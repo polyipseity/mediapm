@@ -156,13 +156,9 @@ async fn a_zip_folder_variant_opens_a_sub_bar_under_its_parent_row() {
     let ops = recording.ops();
     assert_eq!(
         truncation_prefixes(&ops),
-        vec![
-            "materializing".to_string(),
-            "[src1] album".to_string(),
-            "[src1] [default] album".to_string(),
-        ],
-        "the parent row names the entry's identity, and the member row under it adds the \
-         variant; got {ops:?}",
+        vec!["materializing".to_string(), "src1".to_string(), "src1 [default]".to_string(),],
+        "the parent row names the media id, and the member row under it adds the variant; \
+         got {ops:?}",
     );
     assert_eq!(
         add_bar_seeds(&ops),
@@ -350,7 +346,7 @@ async fn a_failed_playlist_row_carries_the_failure_marker() {
             ProgressOp::SetTruncation { prefix, .. } => Some(prefix.as_str()),
             _ => None,
         }),
-        Some("[F] broken.m3u8"),
-        "the failure marker must sit on the row's identity; got {ops:?}",
+        Some("[F]"),
+        "the failure marker must lead the row's prefix; got {ops:?}",
     );
 }

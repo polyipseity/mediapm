@@ -1,9 +1,10 @@
 //! The identity an entry row renders, read off the real bar constructor.
 //!
-//! Rows carry media id, variant and basename, and a row's total is the
-//! files it writes; no phase enum exists to reach the row's text. These
-//! tests drive [`EntryRowBar`] through a [`RecordingProgressTracker`], so
-//! what is asserted is what the screen receives.
+//! Rows put the media id, variant and status marker on the left and the
+//! basename on the right. A row's total is the files it writes; no phase enum
+//! exists to reach the row's text. These tests drive [`EntryRowBar`] through
+//! a [`RecordingProgressTracker`], so what is asserted is what the screen
+//! receives.
 
 use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 
@@ -24,10 +25,10 @@ fn rendered_prefixes(tracker: &RecordingProgressTracker) -> Vec<String> {
 /// A row opens on its entry's identity and finishes with its marker on the
 /// same identity.
 ///
-/// The finish marker is the only label change a row makes after creation —
-/// the fraction and the outcome colour carry everything else — so a failed
-/// row reads `[F] [album-id] album`, with no phase tag anywhere on the
-/// install path.
+/// The finish marker is the only prefix change a row makes after creation;
+/// the fraction and the outcome colour carry everything else. A failed row
+/// reads `[F] album-id` on the left and `album` on the right, with no phase
+/// tag anywhere on the install path.
 #[test]
 fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     let tracker = RecordingProgressTracker::new();
@@ -44,7 +45,7 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     );
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec!["[album-id] album".to_string(), "[F] [album-id] album".to_string(),],
+        vec!["album-id".to_string(), "[F] album-id".to_string(),],
         "a row opens on its identity and the finish puts the marker on it; got {ops:?}",
     );
 }
@@ -67,9 +68,9 @@ fn a_media_row_carries_its_resolved_variant() {
     assert_eq!(
         rendered_prefixes(&tracker),
         vec![
-            "[song-id] song.mkv".to_string(),
-            "[song-id] [remaster] song.mkv".to_string(),
-            "[W] [song-id] [remaster] song.mkv".to_string(),
+            "song-id".to_string(),
+            "song-id [remaster]".to_string(),
+            "[W] song-id [remaster]".to_string(),
         ],
         "the variant reaches the label when the selector resolves, and the marker sits \
          on it; got {ops:?}",
@@ -84,8 +85,7 @@ fn a_media_row_carries_its_resolved_variant() {
 /// through a [`RecordingProgressTracker`], so nothing here builds a label
 /// by hand. The shared media id is the point: the parent row covers every
 /// variant of the entry and names none of its own, each sub-bar names one,
-/// and the media id is what ties parent and children together in one
-/// column.
+/// and the media id ties parent and children together in one column.
 #[test]
 fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
     let tracker = RecordingProgressTracker::new();
@@ -109,7 +109,7 @@ fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
     );
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec!["[album-id] album".to_string(), "[album-id] [links] album".to_string(),],
+        vec!["album-id".to_string(), "album-id [links]".to_string(),],
         "the parent opens on the entry's identity and the sub-bar adds the variant; \
          got {ops:?}",
     );

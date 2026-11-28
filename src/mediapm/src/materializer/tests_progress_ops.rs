@@ -154,19 +154,19 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
             ProgressOp::AddBar { total: 1, label: "test_file".into() },
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
-            ProgressOp::SetTruncation { prefix: "[src1] test_file".into(), suffix: String::new() },
-            // The resolved variant joins the identity. The label no longer
-            // carries the phase, so there is no later phase re-install.
+            ProgressOp::SetTruncation { prefix: "src1".into(), suffix: "test_file".into() },
+            // The resolved variant joins the left side. The entry name stays
+            // on the right, and the label carries no phase.
             ProgressOp::SetTruncation {
-                prefix: "[src1] [default] test_file".into(),
-                suffix: String::new(),
+                prefix: "src1 [default]".into(),
+                suffix: "test_file".into(),
             },
-            // Skipped: advance(1) on entry_bar, the `[W]` label that
+            // Skipped: advance(1) on entry_bar, the `[W]` marker that
             // names the skip in the text, then FinishWarning.
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "[W] [src1] [default] test_file".into(),
-                suffix: String::new(),
+                prefix: "[W] src1 [default]".into(),
+                suffix: "test_file".into(),
             },
             ProgressOp::FinishWarning,
             // Overall bar: advance(1) after entry completes + finish_error,
@@ -222,8 +222,8 @@ async fn sync_hierarchy_marks_a_missing_entry_warning() {
     assert_eq!(
         ops.get(finish.saturating_sub(1)),
         Some(&ProgressOp::SetTruncation {
-            prefix: "[W] [src1] [default] test_file".into(),
-            suffix: String::new(),
+            prefix: "[W] src1 [default]".into(),
+            suffix: "test_file".into(),
         }),
         "the label installed before the warning finish must carry [W]; got {ops:?}",
     );
@@ -328,10 +328,7 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
         .expect("a refused variant name finishes the entry bar with an error");
     assert_eq!(
         ops.get(finish.saturating_sub(1)),
-        Some(&ProgressOp::SetTruncation {
-            prefix: "[F] [src1] album".into(),
-            suffix: String::new(),
-        }),
+        Some(&ProgressOp::SetTruncation { prefix: "[F] src1".into(), suffix: "album".into() }),
         "the label installed before the error finish must carry [F]; got {ops:?}",
     );
 }

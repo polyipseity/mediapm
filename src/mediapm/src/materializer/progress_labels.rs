@@ -1,66 +1,57 @@
 //! Client-defined bar-label truncation for materialization progress.
 //!
-//! Materialization bars carry identity: the media id they are materializing
-//! for, the variant they write, and the basename of the file or folder the
-//! row names. The [`MaterializationBarLabel`] struct owns its field names and
-//! truncation order independently of the conductor's `StepBarLabel` and
-//! `WorkerBarLabel`, which live in `mediapm-conductor` and are not visible
-//! to rustdoc from this crate.
+//! A child row splits its identity across the bar: status, media id and
+//! variant on the left, entry name on the right. The overall row keeps its
+//! pinned [`OVERALL_LABEL`] name on the left and the count, rate and ETA on
+//! the right. Neither draws elapsed seconds or a phase tag; the fraction and
+//! the outcome colour already say what the row is doing and how it ended.
 //!
-//! The label renders no phase tag. The `A/B` fraction, the outcome colour
-//! and the status marker already say what a row is doing and how it ended;
-//! a bracketed phase tag cost three columns each to repeat it. The screen
-//! has no phase model: a row's total is the number of files it writes and
-//! its label carries only identity.
+//! [`MaterializationBarLabel`] owns its field names and truncation order
+//! independently of the conductor's `StepBarLabel` and `WorkerBarLabel`,
+//! which live in `mediapm-conductor` and are not visible to rustdoc from
+//! this crate.
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments,
 };
 
+/// Name of the overall bar, pinned by `sync_hierarchy` when it opens the bar.
+///
+/// A child row names a hierarchy entry instead. The overall row carries only
+/// this name, and the example screens quote the same seed, so the label can
+/// tell the two apart without a separate role field.
+pub(crate) const OVERALL_LABEL: &str = "materializing";
+
 /// Truncation order for a materialization bar.
 ///
-/// Segments are ordered most important first and yield from the tail. The
-/// prefix is `status_marker`, `media_id`, `variant`, `entry_name`, with the
-/// two identity segments bracketed and elastic and the basename elastic.
-/// The suffix is `elapsed`, `rate`, `eta`, then an elastic `custom`, in the
-/// same order `WorkerBarLabel` uses.
+/// Segments are ordered most important first and yield from the tail. A
+/// child prefix is `status_marker`, `media_id`, `variant`; its suffix is the
+/// `entry_name`. The overall prefix is the `entry_name`, and its suffix is
+/// `count/total`, `rate`, `eta`.
 ///
 /// The order is the whole mechanism. `fit_segments` drops from the tail
-/// unconditionally, so a field survives by its position in the list, and it
-/// shrinks elastic fields from the tail too, so a field listed later is
-/// the one that gives up columns first. A narrowing terminal therefore
-/// spends the basename, then the variant, then the media id, and the row
-/// keeps the identity that separates one entry from another at every width
-/// that holds any of it.
+/// unconditionally and shrinks elastic fields from the tail too, so a field
+/// listed later gives up columns first. A narrowing child row therefore
+/// spends the variant before the media id, while the entry name on the right
+/// keeps its extension-bearing tail.
 ///
-/// The brackets on the identity segments are decoration, not text: the
-/// clipper strips the pair from any segment it shortens, so a squeezed
-/// media id renders bare (`media-001`) rather than as half a pair
-/// (`a-001]`). A bracket pair whose opener was cut away reads as a typo on
-/// the row, which is why decoration lives on [`Segment`] instead of inside
-/// the field's text.
+/// Brackets are decoration, not text: the clipper strips the pair from any
+/// segment it shortens, so a squeezed variant renders bare (`1080p`) rather
+/// than as half a pair (`80p]`). The status marker is kept whole because a
+/// clipped `[W]` or `[F]` would leave a failed row reading like a succeeded
+/// one. The media id is bare so it takes no columns for decoration.
 ///
-/// The status marker leads because a `[W]` or `[F]` clipped away would
-/// leave a failed row reading like a succeeded one. Tool-sync leads its
-/// marker for the same reason.
-///
-/// The basename is one elastic segment and is cut from the left, so its
-/// informative end — the extension, the tail of a long title — is what
-/// survives. An embedded bracket group inside a projected filename
+/// An embedded bracket group inside a projected filename
 /// (`... [youtube.dQw4w9WgXcQ].link.mkv`) is filename text and is cut blind
-/// like any other text: the identity that must survive a narrow row is the
-/// media-id segment in front of it, not a second copy embedded in the name.
-///
-/// The prefix carries no path directory, no phase tag, no count/total, and
-/// no workflow identity, and neither does the suffix: the bar's position
-/// out of total is not a number this label can put a name to.
+/// like any other text. The media id on the left is the identity a narrow
+/// row has to keep, not a second copy embedded in the name.
 #[derive(Debug, Clone, Default)]
 pub struct MaterializationBarLabel {
     /// Terminal-state marker, rendered bracketed as `[F]` or `[W]`. Empty
     /// when the entry has no status, in which case the segment is omitted.
     pub status_marker: String,
-    /// Identity the row is materializing for, rendered bracketed, e.g.
-    /// `[youtube.dQw4w9WgXcQ]`. Elastic, so an id longer than its column
+    /// Identity the row is materializing for, rendered bare, e.g.
+    /// `youtube.dQw4w9WgXcQ`. Elastic, so an id longer than its column
     /// budget shortens from the front and keeps the tail that discriminates
     /// it from its siblings. A playlist entry carries no media id, so its
     /// row passes the hierarchy id here (empty omits the segment).
@@ -70,67 +61,75 @@ pub struct MaterializationBarLabel {
     /// resolved, on a folder row that covers every variant of the entry,
     /// and on the overall bar.
     pub variant: String,
-    /// Basename of the hierarchy entry, e.g. `"song.mkv"`. Elastic and cut
-    /// from the left, so the suffix carrying the extension survives a cut
-    /// that the stem cannot.
+    /// Basename of the hierarchy entry, e.g. `"song.mkv"`. On a child row
+    /// this is the whole suffix, cut from the left so the extension survives.
+    /// On the overall row it is the prefix.
     pub entry_name: String,
 }
 
 impl MaterializationBarLabel {
+    /// Whether this label belongs to the overall bar rather than a child row.
+    ///
+    /// The overall bar is opened with the pinned [`OVERALL_LABEL`] seed and
+    /// carries no child identity. Production child rows carry a media id, a
+    /// variant or a status marker; the example's child rows carry a basename
+    /// other than this seed. Checking the name and the three identity fields
+    /// keeps a marked entry on the child side.
+    fn is_overall(&self) -> bool {
+        self.entry_name == OVERALL_LABEL
+            && self.media_id.is_empty()
+            && self.variant.is_empty()
+            && self.status_marker.is_empty()
+    }
+
     /// Build the prefix segments, most important first.
     ///
-    /// `status_marker` leads, so width pressure sheds everything else before
-    /// it sheds the field that says whether the row went wrong. The two
-    /// identity segments rank next and truncate independently of each other
-    /// and of the basename: each is its own bracketed elastic segment, so a
-    /// narrow row can shorten the variant while the media id stays whole.
-    /// `entry_name` ranks last and yields first, because a row that lost its
-    /// ids has lost the entry and a row that lost its basename still names
-    /// which entry it is.
+    /// The overall row keeps its name here. A child row keeps its status,
+    /// media id and variant here, in that order, and leaves the entry name to
+    /// the suffix. The marker leads so width pressure sheds the identity
+    /// before it sheds the field that says whether the row went wrong.
     fn prefix_segments(&self) -> Vec<Segment> {
         let mut segs = Vec::new();
+        if self.is_overall() {
+            if !self.entry_name.is_empty() {
+                segs.push(Segment::elastic(self.entry_name.clone()));
+            }
+            return segs;
+        }
         if !self.status_marker.is_empty() {
             segs.push(Segment::keep(self.status_marker.clone()).brackets(Brackets::Square));
         }
         if !self.media_id.is_empty() {
-            segs.push(Segment::elastic(self.media_id.clone()).brackets(Brackets::Square));
+            segs.push(Segment::elastic(self.media_id.clone()));
         }
         if !self.variant.is_empty() {
             segs.push(Segment::elastic(self.variant.clone()).brackets(Brackets::Square));
-        }
-        if !self.entry_name.is_empty() {
-            segs.push(Segment::elastic(self.entry_name.clone()));
         }
         segs
     }
 
     /// Build the suffix segments, most important first.
     ///
-    /// Takes no `&self`: a materialization row has no suffix field of its own
-    /// to contribute.
-    ///
-    /// The renderer passes its merged `SuffixComponents` in, and
-    /// `elapsed`, `rate`, and `eta` arrive through it, so reading them here
-    /// is the only way a materialization row shows how long it has been
-    /// running. They are `Segment::keep`, so a narrow suffix drops them whole
-    /// rather than clipping `0m12s` down to `2s`. Only free-form `custom`
-    /// text is elastic.
-    ///
-    /// The count and the total are not rendered: this label has no tally of
-    /// its own to name the numbers.
-    fn suffix_segments(suffix: &SuffixComponents) -> Vec<Segment> {
+    /// A child row contributes its entry name and nothing else, so the
+    /// renderer's timing never reaches it. The overall row takes the count,
+    /// rate and ETA out of the merged `SuffixComponents`; the rate and ETA
+    /// are kept whole rather than clipped into meaningless fragments.
+    fn suffix_segments(&self, suffix: &SuffixComponents) -> Vec<Segment> {
         let mut segs = Vec::new();
-        if !suffix.elapsed.is_empty() {
-            segs.push(Segment::keep(suffix.elapsed.clone()));
+        if self.is_overall() {
+            if !suffix.count.is_empty() && !suffix.total.is_empty() {
+                segs.push(Segment::keep(format!("{}/{}", suffix.count, suffix.total)));
+            }
+            if let Some(ref rate) = suffix.rate {
+                segs.push(Segment::keep(rate.clone()));
+            }
+            if let Some(ref eta) = suffix.eta {
+                segs.push(Segment::keep(eta.clone()));
+            }
+            return segs;
         }
-        if let Some(ref rate) = suffix.rate {
-            segs.push(Segment::keep(rate.clone()));
-        }
-        if let Some(ref eta) = suffix.eta {
-            segs.push(Segment::keep(eta.clone()));
-        }
-        if !suffix.custom.is_empty() {
-            segs.push(Segment::elastic(suffix.custom.clone()));
+        if !self.entry_name.is_empty() {
+            segs.push(Segment::elastic(self.entry_name.clone()));
         }
         segs
     }
@@ -142,7 +141,7 @@ impl BarLabelTruncation for MaterializationBarLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
-        fit_segments(&Self::suffix_segments(suffix), max_width)
+        fit_segments(&self.suffix_segments(suffix), max_width)
     }
 }
 
@@ -169,60 +168,99 @@ pub fn split_entry_path(path: &str) -> (&str, &str) {
 mod tests {
     use super::*;
 
-    /// A row with all three identity fields renders them in truncation-
-    /// priority order: media id, variant, basename.
+    fn no_auto_timing() -> SuffixComponents {
+        SuffixComponents::default()
+    }
+
+    /// A child row puts the status, the media id and the bracketed variant on
+    /// the left, and nothing else there. The entry name belongs on the right.
     ///
-    /// This is the shape every per-`(entry, variant)` row draws on a terminal
-    /// wide enough for all of it, and the order is the whole mechanism:
-    /// [`fit_segments`] drops from the tail, so the basename is the first
-    /// field a narrowing terminal takes and the media id is the last.
+    /// Moving the entry name back into the prefix, or bracketing the media id,
+    /// is the break this catches. The timing passed in by the renderer is
+    /// deliberately absent from the child suffix.
     #[test]
-    fn three_identity_segments_render_in_order() {
+    fn child_materialization_label_puts_entry_on_the_right() {
+        let label = MaterializationBarLabel {
+            status_marker: "W".into(),
+            media_id: "youtube.dQw4w9WgXcQ".into(),
+            variant: "video".into(),
+            entry_name: "video.mkv".into(),
+        };
+        let auto = SuffixComponents {
+            elapsed: "0m12s".into(),
+            rate: Some("0/d".into()),
+            eta: Some("[0m03s]".into()),
+            ..Default::default()
+        };
+        assert_eq!(label.truncate_prefix(80), "[W] youtube.dQw4w9WgXcQ [video]");
+        assert_eq!(label.truncate_suffix(80, &auto), "video.mkv");
+        assert!(!label.truncate_suffix(80, &auto).contains("0s"));
+    }
+
+    /// The overall row keeps the tally and the derived rate and ETA on the
+    /// right, and drops the elapsed seconds.
+    ///
+    /// A child suffix installed here would hide the count, so this pins the
+    /// only row that is allowed to draw those fields.
+    #[test]
+    fn overall_materialization_label_puts_count_rate_and_eta_on_the_right() {
+        let label =
+            MaterializationBarLabel { entry_name: "materializing".into(), ..Default::default() };
+        let auto = SuffixComponents {
+            count: "2".into(),
+            total: "5".into(),
+            elapsed: "0m12s".into(),
+            rate: Some("1.2 MiB/s".into()),
+            eta: Some("[0m03s]".into()),
+            ..Default::default()
+        };
+        assert_eq!(label.truncate_prefix(80), "materializing");
+        assert_eq!(label.truncate_suffix(80, &auto), "2/5 1.2 MiB/s [0m03s]");
+    }
+
+    /// The child prefix carries identity only, so a wide terminal never
+    /// repeats the entry name on both sides of the bar.
+    #[test]
+    fn child_prefix_drops_the_entry_name_and_keeps_media_and_variant() {
         let label = MaterializationBarLabel {
             media_id: "media-001".into(),
             variant: "1080p".into(),
             entry_name: "Movie (2024).mkv".into(),
             ..Default::default()
         };
-        assert_eq!(label.truncate_prefix(80), "[media-001] [1080p] Movie (2024).mkv");
+        assert_eq!(label.truncate_prefix(80), "media-001 [1080p]");
     }
 
-    /// The basename elides from the left before either id gives anything up,
-    /// and what it keeps is its tail: the extension-bearing end.
+    /// The entry name sits in the suffix and elides from the left, so what it
+    /// keeps is its tail: the extension-bearing end.
     ///
-    /// `...e (2024).mkv` beats `Movie (2024)...`: a name cut from the front
+    /// `e (2024).mkv` beats `Movie (2024)...`: a name cut from the front
     /// still says which file the row is writing, while a name cut from the
-    /// back loses exactly the suffix that names the format.
+    /// back loses the suffix that names the format.
     #[test]
-    fn the_basename_elides_from_the_left_and_keeps_its_extension() {
-        let label = MaterializationBarLabel {
-            media_id: "media-001".into(),
-            variant: "1080p".into(),
-            entry_name: "Movie (2024).mkv".into(),
-            ..Default::default()
-        };
-        assert_eq!(label.truncate_prefix(32), "[media-001] [1080p] e (2024).mkv");
-        assert_eq!(label.truncate_prefix(24), "[media-001] [1080p] .mkv");
+    fn the_entry_name_in_the_suffix_elides_from_the_left_and_keeps_its_extension() {
+        let label =
+            MaterializationBarLabel { entry_name: "Movie (2024).mkv".into(), ..Default::default() };
+        assert_eq!(label.truncate_suffix(12, &no_auto_timing()), "e (2024).mkv");
+        assert_eq!(label.truncate_suffix(4, &no_auto_timing()), ".mkv");
     }
 
-    /// Under sustained width pressure the fields yield in reverse rank: the
-    /// basename first, then the variant, then the media id, and the media id
-    /// gives its brackets up before its characters.
+    /// Under width pressure the child prefix yields the variant before the
+    /// media id, and a shortened variant loses its brackets.
     ///
-    /// A bracket pair is decoration on the segment, so a shortened segment
-    /// renders bare rather than wearing half a pair: `media-001` at ten
-    /// columns is the id with its decoration gone, never `a-001]`.
+    /// Brackets are decoration on the segment, so a shortened segment renders
+    /// bare rather than wearing half a pair.
     #[test]
-    fn identity_segments_yield_basename_then_variant_then_media_id() {
+    fn narrow_child_prefix_yields_variant_then_media_id() {
         let label = MaterializationBarLabel {
             media_id: "media-001".into(),
             variant: "1080p".into(),
             entry_name: "Movie (2024).mkv".into(),
             ..Default::default()
         };
-        assert_eq!(label.truncate_prefix(18), "[media-001] 1080p");
-        assert_eq!(label.truncate_prefix(12), "[media-001]");
-        assert_eq!(label.truncate_prefix(10), "media-001");
+        assert_eq!(label.truncate_prefix(18), "media-001 [1080p]");
+        assert_eq!(label.truncate_prefix(12), "media-001 0p");
+        assert_eq!(label.truncate_prefix(9), "media-001");
     }
 
     /// The status marker survives every width that can hold it, and no width
@@ -270,50 +308,35 @@ mod tests {
         }
     }
 
-    /// A basename wider than the whole budget still names itself by its tail.
+    /// A basename wider than the suffix budget still names itself by its tail.
     ///
-    /// The name is the online demo's 45-column folder basename, ordinary for
-    /// a YouTube-style title. A name kept whole is a name the fitter drops
-    /// once nothing else can shrink, and the row would render as bare ids
-    /// with no file on it. The tail it keeps can begin inside the name's own
-    /// embedded bracket group, because the group is filename text now and the
-    /// identity that must survive is the media-id segment in front of it.
+    /// The name is the online demo's 59-column folder basename, ordinary for
+    /// a YouTube-style title. The media id stays on the left where it cannot
+    /// compete with the name, so the whole suffix can go to the name's tail.
     #[test]
     fn a_basename_wider_than_the_budget_shortens_rather_than_dropping() {
         let label = MaterializationBarLabel {
-            media_id: "youtube.dQw4w9WgXcQ".into(),
             entry_name: "Rick Astley - Never Gonna Give You Up [youtube.dQw4w9WgXcQ]".into(),
             ..Default::default()
         };
-        let out = label.truncate_prefix(40);
-        assert!(
-            out.starts_with("[youtube.dQw4w9WgXcQ] "),
-            "the identifying media id was not kept whole: {out:?}"
-        );
-        assert!(
-            out.ends_with("dQw4w9WgXcQ]"),
-            "the basename lost the tail that names the video: {out:?}"
-        );
+        let out = label.truncate_suffix(40, &no_auto_timing());
+        assert_eq!(out, " Gonna Give You Up [youtube.dQw4w9WgXcQ]");
         assert!(out.chars().count() <= 40, "overflowed: {out:?}");
     }
 
     /// A truncated `entry_name` always ends in the file's extension.
     ///
-    /// Regression pin for the demo naming fix: the materialized file basename
-    /// is a long single-source title (`${artist} - ${title} [${media-id}].mkv`), and a
-    /// narrowing terminal must still show its `.mkv` tail so the row names the format it
-    /// writes. The fixture below is upstream's own provider title, the longest spelling the
-    /// family takes; a truncated name is cut the same way whatever produced its stem. This is
-    /// the end-shown truncation the materialization screen depends on.
+    /// The materialized basename is a long single-source title
+    /// (`${artist} - ${title} [${media-id}].mkv`). The suffix keeps its `.mkv`
+    /// tail so the row still names the format it writes.
     #[test]
     fn truncated_entry_name_keeps_its_extension() {
         let label = MaterializationBarLabel {
-            media_id: "youtube.dQw4w9WgXcQ".into(),
-            variant: "video".into(),
             entry_name: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) [youtube.dQw4w9WgXcQ].mkv".into(),
             ..Default::default()
         };
-        let out = label.truncate_prefix(44);
+        let out = label.truncate_suffix(44, &no_auto_timing());
+        assert_eq!(out, "deo) (4K Remaster) [youtube.dQw4w9WgXcQ].mkv");
         assert!(
             std::path::Path::new(&out).extension() == Some(std::ffi::OsStr::new("mkv")),
             "truncated entry_name lost its extension tail: {out:?}",
@@ -367,14 +390,18 @@ mod tests {
         assert_eq!(name, "song.mkv");
     }
 
-    /// A materialization row shows the timing the renderer derives for it.
+    /// A child row drops every derived timing field, even at a width where
+    /// all of them would fit.
     ///
-    /// `elapsed`, `rate`, and `eta` reach the label through the merged
-    /// `SuffixComponents` the renderer passes in, so dropping them from
-    /// `truncate_suffix` strips the timing off every row on the screen.
+    /// The renderer still passes the timing in; the child label has to ignore
+    /// it so the right side can carry the entry name alone.
     #[test]
-    fn suffix_renders_the_auto_derived_timing() {
-        let label = MaterializationBarLabel { entry_name: "song.mkv".into(), ..Default::default() };
+    fn child_suffix_drops_auto_derived_timing() {
+        let label = MaterializationBarLabel {
+            entry_name: "song.mkv".into(),
+            media_id: "media-001".into(),
+            ..Default::default()
+        };
         let suffix = SuffixComponents {
             count: "2".into(),
             total: "5".into(),
@@ -383,9 +410,7 @@ mod tests {
             eta: Some("[0m03s]".into()),
             custom: String::new(),
         };
-        assert_eq!(label.truncate_suffix(80, &suffix), "0m12s 1.2 MiB/s [0m03s]");
-        // eta yields before rate, and rate before elapsed, so a narrow
-        // suffix still names how long the row has been running.
-        assert_eq!(label.truncate_suffix(6, &suffix), "0m12s");
+        assert_eq!(label.truncate_suffix(80, &suffix), "song.mkv");
+        assert_eq!(label.truncate_suffix(6, &suffix), "ng.mkv");
     }
 }
