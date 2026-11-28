@@ -15,6 +15,25 @@
 use mediapm_conductor::orchestration::progress_labels::{StepBarLabel, WorkerBarLabel};
 use mediapm_utils::progress::{BarLabelTruncation, SuffixComponents};
 
+/// Visible columns of a rendered row. A worker marker's SGR escapes add bytes
+/// but no columns, so a width bound has to ignore them.
+fn visible_width(row: &str) -> usize {
+    let mut count = 0;
+    let mut in_escape = false;
+    for ch in row.chars() {
+        if in_escape {
+            if ch == 'm' {
+                in_escape = false;
+            }
+        } else if ch == '\x1b' {
+            in_escape = true;
+        } else {
+            count += 1;
+        }
+    }
+    count
+}
+
 #[test]
 fn worker_label_ignores_a_populated_tally_in_the_suffix() {
     let label = WorkerBarLabel {
@@ -237,7 +256,7 @@ fn worker_label_head_survives_across_narrow_widths() {
         assert!(out.contains("[F]"), "status lost at width {width}: {out:?}");
         assert!(out.contains("wf"), "workflow lost at width {width}: {out:?}");
         assert!(out.contains("s1"), "step lost at width {width}: {out:?}");
-        assert!(out.chars().count() <= width, "overflowed at width {width}: {out:?}");
+        assert!(visible_width(&out) <= width, "overflowed at width {width}: {out:?}");
     }
 }
 
@@ -255,13 +274,15 @@ fn worker_label_sheds_the_activity_tag_after_the_names_and_tool() {
         completed: String::new(),
         total: String::new(),
     };
+    // The worker marker is red: its escapes take no visible columns.
+    let red_f = "\x1b[31m[F]\x1b[0m";
     // 18: names at floor, tool clipped bare to what the floor left, no
     // room for the 8-column tag.
-    assert_eq!(label.truncate_prefix(18), "[F] wf s1 echo@v1");
+    assert_eq!(label.truncate_prefix(18), format!("{red_f} wf s1 echo@v1"));
     // 27: tool back in brackets, still no room for the tag.
-    assert_eq!(label.truncate_prefix(27), "[F] wf s1 (echo@v1)");
+    assert_eq!(label.truncate_prefix(27), format!("{red_f} wf s1 (echo@v1)"));
     // 28: exactly enough left after the row for the tag.
-    assert_eq!(label.truncate_prefix(28), "[F] wf s1 (echo@v1) [active]");
+    assert_eq!(label.truncate_prefix(28), format!("{red_f} wf s1 (echo@v1) [active]"));
 }
 
 #[test]

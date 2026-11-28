@@ -22,11 +22,12 @@ pub struct StatusCount {
     pub count: Option<u32>,
 }
 
-/// Render a list of statuses as a comma-joined string with no parentheses.
+/// Render a list of statuses as space-separated `n word` groups.
 ///
 /// Qualitative entries (`count: None`) render as the bare word.
 /// Quantitative entries (`count: Some(n)`, `n > 0`) render as `n word`.
-/// Zero-count entries are omitted. Empty input yields an empty string.
+/// Zero-count entries are omitted, so no separator is left behind. Empty
+/// input yields an empty string.
 pub fn format_status_list(statuses: &[StatusCount]) -> String {
     let parts: Vec<String> = statuses
         .iter()
@@ -36,7 +37,7 @@ pub fn format_status_list(statuses: &[StatusCount]) -> String {
             Some(n) => Some(format!("{n} {}", s.word)),
         })
         .collect();
-    parts.join(", ")
+    parts.join(" ")
 }
 
 // ---- style constants --------------------------------------------------
@@ -412,8 +413,8 @@ impl SuffixComponents {
         }
     }
 
-    /// Build a `SuffixComponents` whose `custom` field is a comma-joined
-    /// status list (no parentheses). All other fields default to empty.
+    /// Build a `SuffixComponents` whose `custom` field is a space-separated
+    /// status list. All other fields default to empty.
     #[must_use]
     pub fn status_list(statuses: &[StatusCount]) -> Self {
         SuffixComponents { custom: format_status_list(statuses), ..Default::default() }
@@ -871,13 +872,26 @@ mod tests {
         assert_eq!(out, "");
     }
 
+    /// Status groups are separated by a single space, and a zero count is
+    /// dropped without leaving punctuation behind.
     #[test]
-    fn status_list_joins_commas() {
+    fn status_list_is_space_separated_and_omits_zero_counts() {
+        let out = format_status_list(&[
+            StatusCount { word: "cached", count: Some(2) },
+            StatusCount { word: "failed", count: Some(8) },
+            StatusCount { word: "to retry", count: Some(1) },
+            StatusCount { word: "retried", count: Some(0) },
+        ]);
+        assert_eq!(out, "2 cached 8 failed 1 to retry");
+    }
+
+    #[test]
+    fn status_list_joins_with_spaces() {
         let out = format_status_list(&[
             StatusCount { word: "cached", count: Some(1) },
             StatusCount { word: "failed", count: Some(2) },
         ]);
-        assert_eq!(out, "1 cached, 2 failed");
+        assert_eq!(out, "1 cached 2 failed");
     }
 
     #[test]
@@ -886,7 +900,7 @@ mod tests {
             StatusCount { word: "skipped", count: None },
             StatusCount { word: "retried", count: Some(3) },
         ]);
-        assert_eq!(out, "skipped, 3 retried");
+        assert_eq!(out, "skipped 3 retried");
     }
 
     #[test]

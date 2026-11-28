@@ -243,6 +243,32 @@ fn count_advances(ops: &[ProgressOp]) -> usize {
     ops.iter().filter(|op| matches!(op, ProgressOp::Advance { .. })).count()
 }
 
+/// The last status-list suffix the overall bar recorded.
+fn overall_status_suffix(tracker: &RecordingProgressTracker) -> Option<String> {
+    ops_on_overall(&tracker.recorded()).into_iter().rev().find_map(|op| match op {
+        ProgressOp::SetSuffixComponents { components } => Some(components.custom),
+        _ => None,
+    })
+}
+
+/// A `SetSuffixComponents` op carrying one worker status list.
+fn worker_status_op(custom: &str) -> ProgressOp {
+    ProgressOp::SetSuffixComponents {
+        components: SuffixComponents { custom: custom.into(), ..Default::default() },
+    }
+}
+
+/// Every status-list suffix recorded on a worker slot, in op order.
+fn worker_status_suffixes(tracker: &RecordingProgressTracker) -> Vec<String> {
+    ops_on_worker_slots(&tracker.recorded())
+        .into_iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetSuffixComponents { components } => Some(components.custom),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Runs `workflow_name` with a recording progress group and custom options.
 async fn run_with_progress_opts(
     tc: &TestConductor,
@@ -405,10 +431,10 @@ async fn single_step_success_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: one executed
-            // step, everything else zero-count and dropped.
+            // No status word is displayed: nothing was cached or failed and
+            // no retry is waiting in the queue.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "1 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -480,10 +506,10 @@ async fn two_step_same_level_success_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: two executed
-            // steps.
+            // No status word is displayed: executed steps and settled work
+            // have no place on the overall row.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "2 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -585,10 +611,10 @@ async fn three_step_same_level_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: three
-            // executed steps.
+            // No status word is displayed: all three steps executed, and
+            // executed is not part of the overall status list.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "3 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -636,7 +662,11 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
     }
     assert_eq!(
         idle,
-        BTreeSet::from(["[idle]".to_string(), "[W] [idle]".to_string(), "[F] [idle]".to_string()]),
+        BTreeSet::from([
+            "[idle]".to_string(),
+            "\x1b[33m[W]\x1b[0m [idle]".to_string(),
+            "\x1b[31m[F]\x1b[0m [idle]".to_string(),
+        ]),
         "a slot with no step running names no tool"
     );
     assert_eq!(
@@ -740,10 +770,10 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: two
-            // executed steps.
+            // Overall bar finishes with an empty status list: both steps
+            // executed, and executed has no word on the final row.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "2 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -1131,10 +1161,9 @@ async fn impure_retries_like_any_other_tool() {
     tc.shutdown().await;
 }
 
-/// The overall workflow bar's suffix is a comma-joined status list of
-/// `cached`/`failed`/`retried` counts. When a step fails, the rendered
-/// suffix contains the `failed` word; when all steps succeed, the `failed`
-/// word is absent (zero-count entries are dropped).
+/// The overall workflow bar's suffix is a space-separated status list of
+/// `cached`/`failed`/`to retry` counts. When a step fails, the rendered
+/// suffix contains the `failed` word; zero-count entries are dropped.
 #[tokio::test]
 async fn overall_bar_suffix_status_list() {
     fix_worker_pool_size();
@@ -1170,10 +1199,9 @@ async fn overall_bar_suffix_status_list() {
     tc.shutdown().await;
 }
 
-/// When all steps succeed, the overall bar's status-list suffix contains no
-/// `failed` word (the zero-count entry is dropped) and no `cached`/`retried`
-/// words either — and it carries the executed count, so a clean run no
-/// longer renders an empty suffix.
+/// When all steps execute successfully, the overall bar's status-list suffix
+/// is empty: executed steps have no word on this row, and the other three
+/// counts are zero.
 #[tokio::test]
 async fn overall_bar_suffix_no_failed_on_success() {
     fix_worker_pool_size();
@@ -1199,10 +1227,62 @@ async fn overall_bar_suffix_no_failed_on_success() {
     assert!(!suffix.contains("failed"), "no failed word on success: {suffix:?}");
     assert!(!suffix.contains("cached"), "zero-count cached dropped: {suffix:?}");
     assert!(!suffix.contains("retried"), "zero-count retried dropped: {suffix:?}");
-    assert_eq!(
-        suffix, "1 executed",
-        "a clean run reports its executed count instead of an empty suffix: {suffix:?}"
-    );
+    assert_eq!(suffix, "", "a clean run has no status word to report: {suffix:?}");
+    tc.shutdown().await;
+}
+
+/// The overall status list names only cached work, terminal failures and
+/// retries still waiting in the ready queue. Steps that merely executed and
+/// retries that already settled have no word on this row.
+#[tokio::test]
+async fn overall_bar_shows_only_cached_failed_and_to_retry() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    // Seed one instance with a clean run, then replace the second step with a
+    // broken tool so the measured run has one cache hit and one terminal
+    // failure without changing the first step's instance key.
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([
+            ("echo@v1".into(), echo_tool("echo@v1")),
+            ("flaky@v1".into(), crate::flaky_tool("flaky@v1")),
+        ]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("s1", "echo@v1", "hello"), flaky_step("s2", "flaky@v1", 1, 1, "seed")],
+        }],
+    ));
+    tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await.expect("seed run");
+
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([
+            ("echo@v1".into(), echo_tool("echo@v1")),
+            ("echo-new@v1".into(), echo_tool("echo-new@v1")),
+            ("broken".into(), broken_tool("broken")),
+        ]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![
+                step("s1", "echo@v1", "hello"),
+                step("s2", "broken", ""),
+                step("s3", "echo-new@v1", "fresh"),
+            ],
+        }],
+    ));
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.executed_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.cached_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.failed_steps, 1, "summary: {summary:?}");
+
+    let suffix = overall_status_suffix(&tracker).expect("overall bar sets a status-list suffix");
+    assert_eq!(suffix, "1 cached 1 failed");
+    assert!(!suffix.contains("executed"), "executed is not displayed: {suffix:?}");
+    assert!(!suffix.contains("retried"), "cumulative retries are not displayed: {suffix:?}");
     tc.shutdown().await;
 }
 
@@ -1371,9 +1451,13 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             // Attempt 1 fails retryably: the assignment stays in total, and
             // completed does not move — a retryable failure is not terminal.
             pending_retry_pc(0, 1),
+            worker_status_op("1 to retry"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishWarning,
+            // The retry stops being queued when worker-1 takes it, so
+            // worker-0's status list is cleared.
+            worker_status_op(""),
             // Attempt 2 re-dispatches to worker-1 (FIFO): 0/1 there.
             ProgressOp::Restart,
             dispatch_pc("default", "s1", "flaky@v1", 0, 1),
@@ -1386,15 +1470,152 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // The status list reports the executed step and the retry.
+            // The retry has been dispatched, so no status word remains.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents {
-                    custom: "1 executed, 1 retried".into(),
-                    ..Default::default()
-                },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
+    );
+    tc.shutdown().await;
+}
+
+/// A terminal failure parks the worker in the red `Failed` style and its
+/// client label carries a red `[F]` marker. A warning finish would leave the
+/// bar green while claiming a terminal failure.
+#[tokio::test]
+async fn terminal_failure_finishes_error_with_a_red_marker() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("s1", "broken", "")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.failed_steps, 1);
+    let ops = ops_on_worker_slots(&tracker.recorded());
+    assert!(ops.contains(&ProgressOp::FinishError), "worker ops: {ops:?}");
+    assert!(!ops.contains(&ProgressOp::FinishWarning), "worker ops: {ops:?}");
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, .. }
+                if prefix == "\x1b[31m[F]\x1b[0m [idle]"
+        )),
+        "the terminal worker marker must be red: {ops:?}"
+    );
+    tc.shutdown().await;
+}
+
+/// A retryable failure keeps the yellow warning style and a yellow `[W]`
+/// marker until the retry is dispatched.
+#[tokio::test]
+async fn pending_retry_finishes_warning_with_a_yellow_marker() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "yellow_retry")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.retried_steps, 1);
+    let ops = ops_on_worker_slots(&tracker.recorded());
+    assert!(ops.contains(&ProgressOp::FinishWarning), "worker ops: {ops:?}");
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, .. }
+                if prefix == "\x1b[33m[W]\x1b[0m [idle]"
+        )),
+        "the pending-retry worker marker must be yellow: {ops:?}"
+    );
+    tc.shutdown().await;
+}
+
+/// A worker's cached count comes from successful attempts that hit the
+/// cache, not from the run-wide executed count.
+#[tokio::test]
+async fn worker_bar_counts_a_cache_hit_on_its_slot() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(crate::single_echo_doc("echo@v1", "default"));
+    tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await.expect("seed run");
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.cached_steps, 1, "summary: {summary:?}");
+    assert_eq!(worker_status_suffixes(&tracker), vec!["1 cached".to_string()]);
+    tc.shutdown().await;
+}
+
+/// A retryable failure and a terminal failure are different states on the
+/// worker row: the first shows a live to-retry count, the second a failed
+/// count. Neither is an executed step.
+#[tokio::test]
+async fn worker_bar_counts_a_retry_and_a_terminal_failure() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![WorkflowStepSpec {
+                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
+                ..step("s1", "broken", "")
+            }],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.failed_steps, 1, "summary: {summary:?}");
+    let suffixes = worker_status_suffixes(&tracker);
+    assert!(suffixes.contains(&"1 to retry".to_string()), "suffixes: {suffixes:?}");
+    assert!(suffixes.contains(&"1 failed".to_string()), "suffixes: {suffixes:?}");
+    assert!(!suffixes.iter().any(|s| s.contains("executed")), "suffixes: {suffixes:?}");
+    tc.shutdown().await;
+}
+
+/// A to-retry count lives only while the retry waits in the queue. Once the
+/// retry is dispatched, the slot that failed clears its count even when the
+/// retry runs on a different worker.
+#[tokio::test]
+async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "live_retry")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.executed_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.retried_steps, 1, "summary: {summary:?}");
+    assert_eq!(
+        worker_status_suffixes(&tracker),
+        vec!["1 to retry".to_string(), String::new()],
+        "the retry is counted until a worker takes it, then cleared on the slot that queued it"
     );
     tc.shutdown().await;
 }
@@ -1446,9 +1667,11 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetAnimating { animating: true },
             pending_retry_pc(0, 1),
+            worker_status_op("1 to retry"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishWarning,
+            worker_status_op(""),
             // Attempt 2 re-dispatches to worker-1 and fails for good: the
             // terminal failure moves completed, closing the tally at 1/1.
             ProgressOp::Restart,
@@ -1456,12 +1679,12 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetAnimating { animating: true },
             final_failure_pc(1, 1),
+            worker_status_op("1 failed"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishWarning,
+            ProgressOp::FinishError,
             ProgressOp::Advance { delta: 1 },
-            // The status list reports the failed step; the executed count is
-            // zero and is dropped by the builder.
+            // The terminal failure is the only status word left.
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },
