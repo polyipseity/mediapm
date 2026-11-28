@@ -19,10 +19,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use bytes::Bytes;
-use mediapm_cas::{CasApi, FileSystemCas, Hash};
+use mediapm_cas::{CasApi, FileSystemCas, Hash, InMemoryCas};
 use mediapm_conductor::derived_hash::DerivedHash;
+use mediapm_conductor::gc::GcClassification;
+use mediapm_conductor::instance_key_secret::{InstanceKeySecret, ResolvedSecretMode};
 use mediapm_conductor::{
-    CapturedOutput, ConductorState, RuntimeStoragePaths, decode_state_json, encode_state_json,
+    CapturedOutput, Conductor, ConductorState, RuntimeStoragePaths, decode_state_json,
+    encode_state_json,
 };
 
 use super::gc::sample_instance;
@@ -102,6 +105,85 @@ async fn write_starting_state(
 fn read_state(path: &Path) -> ConductorState {
     let bytes = std::fs::read(path).expect("read the state file");
     decode_state_json(&bytes).expect("decode the state file")
+}
+
+/// An explicit GC pass judges the state file even when it is the first thing
+/// the process does.
+///
+/// This catches the CI failure where the facade started with an empty snapshot,
+/// spawning the actor started the background sweep, and the pass snapshotted
+/// the empty state. It declared every seeded workflow unrun and reclaimed the
+/// seeded record's blob. The fixture never calls
+/// `ensure_persisted_state_loaded`, so the pass has to load the file itself.
+/// The keyed boot also holds a verifier the file does not, so the saved state
+/// has to carry it back.
+#[tokio::test]
+async fn explicit_gc_loads_persisted_state_before_judging() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
+            vec![workflow_with_steps("w", vec![echo_step("echo@v1", "seeded work")])],
+        ),
+    );
+
+    let paths = RuntimeStoragePaths::new(dir.path());
+    let cas = InMemoryCas::new();
+    let key = Hash::from_content(b"explicit gc seeded instance");
+    let blob = cas
+        .put(Bytes::from_static(b"explicit gc seeded output"))
+        .await
+        .expect("stage the seeded output");
+    cas.flush().await.expect("flush the staged output");
+
+    let mut instance = sample_instance(key);
+    instance.outputs = BTreeMap::from([(
+        "result".to_string(),
+        CapturedOutput { capture: "stdout".to_string(), hash_nk: Some(blob), saved_nk: true },
+    )]);
+    let mut state = ConductorState::new_empty();
+    state.tool_call_instances.insert(dk(key), instance);
+    state.step_instances.insert("w".to_string(), BTreeMap::from([("s1".to_string(), dk(key))]));
+    state.instance_key_secret_verifier = None;
+    std::fs::write(
+        &paths.state_file_path,
+        encode_state_json(&state).expect("encode the state file"),
+    )
+    .expect("write the state file");
+
+    let secret_hex = b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let secret = InstanceKeySecret::parse_relaxed(secret_hex).expect("parse test secret");
+    let expected_verifier = secret.verifier();
+    let conductor = Conductor::new(
+        paths.clone(),
+        cas.clone(),
+        ResolvedSecretMode::Keyed(secret),
+        Some(expected_verifier),
+    );
+
+    let report = conductor.run_gc().await.expect("explicit gc");
+    conductor.shutdown().await.expect("shutdown");
+
+    assert_eq!(
+        report.classification,
+        GcClassification::Classified,
+        "the pass must judge the seeded workflow; report: {report:?}",
+    );
+    let saved = read_state(&paths.state_file_path);
+    assert!(
+        saved.tool_call_instances.contains_key(&dk(key)),
+        "the seeded record must survive the explicit pass"
+    );
+    assert!(
+        cas.stat(blob).await.is_ok(),
+        "the seeded record's saved output must stay in the store"
+    );
+    assert_eq!(
+        saved.instance_key_secret_verifier,
+        Some(expected_verifier),
+        "the boot's verifier must survive a pass that loads a null-verifier state file",
+    );
 }
 
 /// The spawned `gc` subcommand starts the clock on one pass and reclaims an

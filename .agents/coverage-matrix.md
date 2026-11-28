@@ -1233,6 +1233,7 @@ The key no longer covers captures. One instance is now shared by every step that
 | The background pass on its own interval keeps the live records and the declared bytes, reclaims what is past its TTL, and a reopened library is left idempotently alone by the next pass. | `the_background_pass_keeps_what_is_live_and_what_is_declared` (mediapm-conductor `tests/int/gc_automatic.rs`) | [covered] |
 | An abstaining pass freezes the library and records no clock until the declared workflow finally runs; a staged blob without a declaration is reclaimed and repaired by re-import and declaration. | `an_abstaining_pass_freezes_until_the_declared_workflow_runs`, `staged_bytes_without_a_declaration_are_reclaimed_and_repaired` (mediapm-conductor `tests/int/gc_automatic.rs`) | [covered] |
 | The spawned `conductor gc` binary judges across invocations (clock first, eviction next) with its printed line, the state file and the store all agreeing, and abstains naming a declared workflow that never ran. | `the_spawned_gc_pass_starts_the_clock_then_reclaims_the_aged_record`, `the_spawned_gc_pass_abstains_on_a_workflow_that_never_ran` (mediapm-conductor `tests/int/cli_gc.rs`) | [covered] |
+| An explicit in-process GC pass reads persisted state before judging and keeps the seeded record, its bytes, and the boot verifier. | `explicit_gc_loads_persisted_state_before_judging` (mediapm-conductor `tests/int/cli_gc.rs`) | [covered] |
 
 ## Root ownership, payload consumption, and request pacing (2026-10-23)
 

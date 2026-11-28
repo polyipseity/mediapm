@@ -750,6 +750,11 @@ where
     /// written to the state file before this returns: the eviction is the only
     /// record that those bytes are gone, and a later process reads the file.
     ///
+    /// The pass starts from the state on disk, not from the empty snapshot a
+    /// fresh facade was built with. Starting the actor also starts the
+    /// background sweep, and a pass that snapshotted that empty state would
+    /// declare every seeded workflow unrun and reclaim its blobs.
+    ///
     /// # Errors
     ///
     /// Delegates to the conductor actor, and to the state-file write.
@@ -769,8 +774,13 @@ where
         let client = self.ensure_actor_client().await?;
         let unified = load_unified_config(self.storage_paths())?;
         let _gate = self.state_gate.lock().await;
+        self.ensure_persisted_state_loaded().await?;
         let state = self.state.lock().expect("state lock").clone();
-        let (new_state, report) = client.run_gc(state, unified, self.gc_ttl_seconds).await?;
+        let (mut new_state, report) = client.run_gc(state, unified, self.gc_ttl_seconds).await?;
+        // A state file written by an earlier boot can carry no verifier. The
+        // boot that resolved this facade's key mode is the one whose verifier
+        // matches the keys this pass and the next run write.
+        new_state.instance_key_secret_verifier = self.boot_verifier;
         self.save_state(&new_state)?;
         *self.state.lock().expect("state lock") = new_state;
         Ok(report)
