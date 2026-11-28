@@ -26,15 +26,11 @@ use tokio::sync::OnceCell;
 
 use crate::api::{PathOverrides, RunWorkflowOptions, RuntimeStoragePaths};
 use crate::conductor_impl::Conductor;
-use crate::config::InstanceKeySecretConfig;
 use crate::defaults;
 use crate::derived_hash::DerivedHash;
 use crate::error::ConductorError;
 use crate::gc::{ConductorGcReport, GcClassification};
-use crate::instance_key_secret::{
-    InstanceKeySecretPolicy, ResolvedSecretMode, resolve_secret_mode,
-};
-use crate::keyed_hash::KeyedHash;
+use crate::instance_key_secret::InstanceKeySecretPolicy;
 use crate::state::ConductorState;
 use crate::tools::HostBuiltins;
 
@@ -77,23 +73,6 @@ fn secret_policy_from_cli(cli: &Cli) -> InstanceKeySecretPolicy {
     }
 }
 
-/// Combines the CLI policy with the resolved config policy at boot.
-///
-/// Each policy boolean is restrictive: a `false` on either side wins, so a
-/// user config can narrow what the operator's switches allow but never widen
-/// it. Force flags are CLI-only because config documents cannot state them.
-fn boot_secret_policy(
-    cli: InstanceKeySecretPolicy,
-    config: InstanceKeySecretConfig,
-) -> InstanceKeySecretPolicy {
-    InstanceKeySecretPolicy {
-        use_secret: cli.use_secret && config.use_secret,
-        require_generated_format: cli.require_generated_format && config.require_generated_format,
-        force_generate: cli.force_generate,
-        force_disable: cli.force_disable,
-    }
-}
-
 /// Returns the CLI policy stored at entry, or the default when a caller
 /// bypassed the entry point. Config policy is applied separately at boot.
 fn secret_policy() -> InstanceKeySecretPolicy {
@@ -103,26 +82,6 @@ fn secret_policy() -> InstanceKeySecretPolicy {
         force_generate: false,
         force_disable: false,
     })
-}
-
-/// Resolves the instance-key mode from the state on disk and the boot policy.
-///
-/// The state is read before the facade exists so a newly generated secret can
-/// be recorded through the facade's initial state rather than lost.
-///
-/// # Errors
-///
-/// Returns [`ConductorError`] when the state cannot be read or the secret
-/// policy cannot be satisfied.
-async fn resolve_boot_secret_mode<C: mediapm_cas::CasApi>(
-    paths: &RuntimeStoragePaths,
-    cas: &C,
-    policy: InstanceKeySecretPolicy,
-) -> Result<(ResolvedSecretMode, Option<KeyedHash>), ConductorError> {
-    let stored_verifier = crate::conductor_impl::load_state_file_async(cas, paths)
-        .await?
-        .and_then(|state| state.instance_key_secret_verifier);
-    resolve_secret_mode(policy, &paths.state_file_path, stored_verifier)
 }
 
 // ---------------------------------------------------------------------------
@@ -255,17 +214,14 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 crate::runtime_env::default_runtime_env_file_names(),
             )?;
             let config_paths = crate::conductor_impl::discover_config_paths(&paths);
-            let config = if config_paths.is_empty() {
-                InstanceKeySecretConfig::default()
-            } else {
-                crate::config::versions::merge_document_sources(&config_paths)?
-                    .runtime
-                    .instance_key_secret
-            };
-            let (mode, verifier) =
-                resolve_boot_secret_mode(&paths, &cas, boot_secret_policy(secret_policy(), config))
-                    .await?;
-            Ok(Conductor::new(paths, cas, mode, verifier))
+            let boot = crate::conductor_impl::boot_secret_mode(
+                &config_paths,
+                &paths,
+                &cas,
+                secret_policy(),
+            )
+            .await?;
+            Ok(Conductor::new(paths, cas, boot.mode, boot.verifier))
         })
         .await
 }
@@ -604,7 +560,7 @@ mod tests {
         set_instance_invalidation,
     };
     use crate::api::RuntimeStoragePaths;
-    use crate::conductor_impl::Conductor;
+    use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
     use crate::config::{InstanceKeySecretConfig, NickelDocument};
     use crate::derived_hash::DerivedHash;
     use crate::gc::{ConductorGcReport, GcClassification};
@@ -663,7 +619,7 @@ mod tests {
     /// Each restrictive boolean wins from whichever side states it, and the
     /// force flags stay CLI-only.
     #[test]
-    fn boot_secret_policy_combines_cli_and_config_restrictively() {
+    fn merged_secret_policy_combines_cli_and_config_restrictively() {
         let cli = InstanceKeySecretPolicy {
             use_secret: true,
             require_generated_format: true,
@@ -672,7 +628,7 @@ mod tests {
         };
         let config = InstanceKeySecretConfig { use_secret: false, require_generated_format: false };
         assert_eq!(
-            super::boot_secret_policy(cli, config),
+            merge_secret_policy(cli, config),
             InstanceKeySecretPolicy {
                 use_secret: false,
                 require_generated_format: false,
@@ -687,7 +643,7 @@ mod tests {
             force_generate: false,
             force_disable: true,
         };
-        assert_eq!(super::boot_secret_policy(cli_off, InstanceKeySecretConfig::default()), cli_off,);
+        assert_eq!(merge_secret_policy(cli_off, InstanceKeySecretConfig::default()), cli_off,);
     }
 
     /// A user-authored config that disables secrets must survive the same
@@ -716,21 +672,18 @@ mod tests {
 
         let paths = RuntimeStoragePaths::new(&conductor_dir);
         let config_paths = crate::conductor_impl::discover_config_paths(&paths);
-        let merged = crate::config::versions::merge_document_sources(&config_paths)
-            .expect("merge the config document");
         let cli = Cli::try_parse_from(["conductor", "gc"]).expect("parse gc");
-        let policy = super::boot_secret_policy(
-            super::secret_policy_from_cli(&cli),
-            merged.runtime.instance_key_secret,
-        );
-        assert!(!policy.use_secret, "the config's false must restrict the CLI default");
 
-        let (mode, verifier) =
-            super::resolve_boot_secret_mode(&paths, &mediapm_cas::new_in_memory_cas(), policy)
-                .await
-                .expect("unkeyed boot resolves");
-        assert_eq!(mode, ResolvedSecretMode::Unkeyed);
-        assert_eq!(verifier, None);
+        let boot = boot_secret_mode(
+            &config_paths,
+            &paths,
+            &mediapm_cas::new_in_memory_cas(),
+            super::secret_policy_from_cli(&cli),
+        )
+        .await
+        .expect("unkeyed boot resolves");
+        assert_eq!(boot.mode, ResolvedSecretMode::Unkeyed);
+        assert_eq!(boot.verifier, None);
         assert!(
             !crate::instance_key_secret::secret_path_for_state(&paths.state_file_path).exists(),
             "an unkeyed boot must not publish a secret",
@@ -749,13 +702,12 @@ mod tests {
         let cas = mediapm_cas::new_in_memory_cas();
         let cli = Cli::try_parse_from(["conductor", "gc"]).expect("parse gc");
 
-        let (mode, verifier) =
-            super::resolve_boot_secret_mode(&paths, &cas, super::secret_policy_from_cli(&cli))
-                .await
-                .expect("resolve secret mode on a fresh boot");
+        let boot = boot_secret_mode(&[], &paths, &cas, super::secret_policy_from_cli(&cli))
+            .await
+            .expect("resolve secret mode on a fresh boot");
 
-        assert!(matches!(mode, ResolvedSecretMode::Keyed(_)));
-        assert!(verifier.is_some(), "a keyed boot must return a state verifier");
+        assert!(matches!(boot.mode, ResolvedSecretMode::Keyed(_)));
+        assert!(boot.verifier.is_some(), "a keyed boot must return a state verifier");
         let secret_path = crate::instance_key_secret::secret_path_for_state(&paths.state_file_path);
         let bytes = std::fs::read(&secret_path).expect("generated secret file");
         assert_eq!(bytes.len(), 65, "generated format is 64 hex characters plus a newline");

@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v4.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v6.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v5.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v6.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -182,6 +182,29 @@ pub struct RuntimeEnvironmentConfigLatest {
     pub profiler_enabled: Option<bool>,
 }
 
+/// Wire shape of the v6 instance-key secret policy.
+///
+/// Both fields deserialize to the built-in restrictive defaults when absent,
+/// matching the conductor boundary and keeping a migrated document loadable.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceKeySecretConfigLatest {
+    #[serde(default = "defaults::default_instance_key_secret_use")]
+    pub use_secret: bool,
+    #[serde(default = "defaults::default_instance_key_secret_require_generated_format")]
+    pub require_generated_format: bool,
+}
+
+impl Default for InstanceKeySecretConfigLatest {
+    fn default() -> Self {
+        Self {
+            use_secret: defaults::default_instance_key_secret_use(),
+            require_generated_format:
+                defaults::default_instance_key_secret_require_generated_format(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRuntimeStorageLatest {
@@ -199,6 +222,8 @@ pub struct MediaRuntimeStorageLatest {
     pub environment: RuntimeEnvironmentConfigLatest,
     #[serde(default)]
     pub path_sanitization: Option<SanitizeNamesConfig>,
+    #[serde(default)]
+    pub instance_key_secret: InstanceKeySecretConfigLatest,
 
     // Holding field for the boundary conversion (tools live at the document
     // top level, not inside runtime); never serialized.
@@ -341,6 +366,10 @@ pub fn resolve_runtime_storage(
                 .unwrap_or_else(defaults::default_profiler_enabled),
         },
         path_sanitization: latest.path_sanitization.clone().unwrap_or(SanitizeNamesConfig::Inherit),
+        instance_key_secret: super::super::InstanceKeySecretConfig {
+            use_secret: latest.instance_key_secret.use_secret,
+            require_generated_format: latest.instance_key_secret.require_generated_format,
+        },
 
         tools: latest.tools.clone(),
         cache_root_override: None,

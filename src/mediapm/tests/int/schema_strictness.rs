@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use mediapm::{
     ConfigPayloadStaging, MediaPmDocument, MediaRuntimeStorage, MediaStep, OutputSaveConfig,
     OutputVariantValue, PayloadStaging, ToolRegistryEntry, VerifyStrategy, apply_v1_contract,
-    apply_v2_contract, apply_v3_contract, apply_v4_contract, evaluate_mod_ncl_expression,
-    validate_v1_document, validate_v2_document, validate_v3_document, validate_v4_document,
+    apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v6_contract,
+    evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document, validate_v3_document,
+    validate_v4_document, validate_v6_document,
 };
 
 /// Realistic v1 document exercising every closed contract surface.
@@ -77,6 +78,14 @@ fn expect_rejected_v4(contract: &str, source: &str) {
     assert!(
         result.is_err(),
         "expected v4 contract '{contract}' to reject source, but it validated successfully: {result:?}"
+    );
+}
+
+fn expect_rejected_v6(contract: &str, source: &str) {
+    let result = apply_v6_contract(contract, source);
+    assert!(
+        result.is_err(),
+        "expected v6 contract '{contract}' to reject source, but it validated successfully: {result:?}"
     );
 }
 
@@ -376,8 +385,8 @@ fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(mod_source.contains("current_version = "), "mod.ncl must export current_version");
     assert!(
-        mod_source.contains("supported_versions = [1, 2, 3, 4, 5]"),
-        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5]"
+        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6]"),
+        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6]"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -385,11 +394,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v5_migration.validate_document_v5"),
+        mod_source.contains("validate_document = v6_migration.validate_document_v6"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v5_migration.envelope_contract_v5"),
+        mod_source.contains("envelope_contract = v6_migration.envelope_contract_v6"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
@@ -1092,6 +1101,7 @@ fn strict_exported_contracts_are_the_sources_the_runtime_evaluates() {
         ("v3.ncl", ncl(include_str!("../../src/config/versions/v3.ncl"))),
         ("v4.ncl", ncl(include_str!("../../src/config/versions/v4.ncl"))),
         ("v5.ncl", ncl(include_str!("../../src/config/versions/v5.ncl"))),
+        ("v6.ncl", ncl(include_str!("../../src/config/versions/v6.ncl"))),
     ];
     for (name, source) in mediapm_expected {
         let written = ncl(&std::fs::read_to_string(export_dir.join(name))
@@ -1480,6 +1490,62 @@ fn parity_v4_ncl_exports_validator_and_envelope() {
         schema.contains("migrate_v3_to_v4 = migrate_v3_to_v4_fn"),
         "v4.ncl must export the migration INTO v4"
     );
+}
+
+/// The v6 module exports the version-locked validator, envelope contract,
+/// and the migration edge into v6.
+#[test]
+fn parity_v6_ncl_exports_validator_and_envelope() {
+    let schema = ncl(include_str!("../../src/config/versions/v6.ncl"));
+    assert!(
+        schema.contains("validate_document_v6 = fun document => document | _media_pm_document_v6"),
+        "v6.ncl must export validate_document_v6"
+    );
+    assert!(
+        schema.contains("envelope_contract_v6 = _media_pm_document_v6"),
+        "v6.ncl must export envelope_contract_v6"
+    );
+    assert!(
+        schema.contains("migrate_v5_to_v6 = migrate_v5_to_v6_fn"),
+        "v6.ncl must own the migration INTO v6"
+    );
+}
+
+/// The closed v6 secret-policy record rejects unknown fields and non-booleans.
+#[test]
+fn strict_v6_secret_policy_rejects_unknown_field_and_non_boolean() {
+    expect_rejected_v6(
+        "validate_document_v6",
+        r"{ version = 6, runtime = { instance_key_secret = { use_secret = true, typo = 1 } } }",
+    );
+    expect_rejected_v6(
+        "validate_document_v6",
+        r#"{ version = 6, runtime = { instance_key_secret = { use_secret = "yes" } } }"#,
+    );
+    let accepted = validate_v6_document(
+        r"{ version = 6, runtime = { instance_key_secret = { use_secret = false, require_generated_format = true } } }",
+    );
+    assert!(accepted.is_ok(), "the closed policy record must accept both booleans: {accepted:?}");
+}
+
+/// The v6 module keeps strict version separation: no older contract name
+/// appears in its source.
+#[test]
+fn strict_v6_no_older_contract_names() {
+    let schema = ncl(include_str!("../../src/config/versions/v6.ncl"));
+    for older_name in [
+        "MediaPmDocumentV1",
+        "MediaPmDocumentV2",
+        "MediaPmDocumentV3",
+        "MediaPmDocumentV4",
+        "MediaPmDocumentV5",
+        "InstanceKeySecretConfigV5",
+    ] {
+        assert!(
+            !schema.contains(older_name),
+            "v6.ncl must not define or reference {older_name} (strict version separation)"
+        );
+    }
 }
 
 /// STRICT VERSION SEPARATION: the v4 module defines no `*V1`/`*V2`/`*V3`

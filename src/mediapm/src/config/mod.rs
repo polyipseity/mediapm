@@ -323,6 +323,32 @@ pub struct RuntimeEnvironmentConfig {
     pub profiler_enabled: bool,
 }
 
+/// Policy for the conductor-owned instance-key secret.
+///
+/// Mirrors the conductor's two policy booleans so a `mediapm.ncl` can narrow
+/// the keyed mode just as a conductor document can. Secret bytes never appear
+/// here: this is policy only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceKeySecretConfig {
+    /// Whether keyed derivation is enabled.
+    #[serde(default = "defaults::default_instance_key_secret_use")]
+    pub use_secret: bool,
+    /// Whether generated-format and entropy checks apply.
+    #[serde(default = "defaults::default_instance_key_secret_require_generated_format")]
+    pub require_generated_format: bool,
+}
+
+impl Default for InstanceKeySecretConfig {
+    fn default() -> Self {
+        Self {
+            use_secret: defaults::default_instance_key_secret_use(),
+            require_generated_format:
+                defaults::default_instance_key_secret_require_generated_format(),
+        }
+    }
+}
+
 /// Runtime storage and behavior overrides for mediapm document processing.
 ///
 /// Fields here use `#[serde(default)]` to fill in defaults when omitted.
@@ -340,6 +366,9 @@ pub struct MediaRuntimeStorage {
     pub caching: RuntimeCachingConfig,
     pub lifecycle: RuntimeLifecycleConfig,
     pub environment: RuntimeEnvironmentConfig,
+    /// Policy for the conductor-owned instance-key secret.
+    #[serde(default)]
+    pub instance_key_secret: InstanceKeySecretConfig,
     #[serde(default = "defaults::default_path_sanitization")]
     pub path_sanitization: SanitizeNamesConfig,
 
@@ -395,6 +424,7 @@ impl Default for MediaRuntimeStorage {
             caching: RuntimeCachingConfig::default(),
             lifecycle: RuntimeLifecycleConfig::default(),
             environment: RuntimeEnvironmentConfig::default(),
+            instance_key_secret: InstanceKeySecretConfig::default(),
             path_sanitization: defaults::default_path_sanitization(),
 
             tools: BTreeMap::new(),

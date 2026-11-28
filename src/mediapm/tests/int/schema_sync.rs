@@ -132,7 +132,7 @@ fn parity_mediapm_document_serialization_invariants() {
     // the document never made ---
     assert_eq!(
         obj["version"],
-        serde_json::json!(5),
+        serde_json::json!(mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION),
         "a default document is written at the active schema version"
     );
     assert!(

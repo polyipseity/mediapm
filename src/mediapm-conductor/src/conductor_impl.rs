@@ -15,10 +15,13 @@ use crate::api::{
     ConductorApi, InstanceMarkerCounts, RunSummary, RunWorkflowOptions, RuntimeDiagnostics,
     RuntimeStoragePaths,
 };
+use crate::config::InstanceKeySecretConfig;
 use crate::config::documents::NickelDocument;
 use crate::config::versions;
 use crate::error::ConductorError;
-use crate::instance_key_secret::ResolvedSecretMode;
+use crate::instance_key_secret::{
+    InstanceKeySecretPolicy, ResolvedSecretMode, resolve_secret_mode,
+};
 use crate::keyed_hash::KeyedHash;
 use crate::orchestration::node::ConductorActorClient;
 use crate::orchestration::protocol::{UnifiedNickelDocument, find_tool_by_name};
@@ -1110,6 +1113,62 @@ pub(crate) fn discover_config_paths(storage_paths: &RuntimeStoragePaths) -> Vec<
     }
 
     paths
+}
+
+/// Non-secret outcome of resolving the instance-key policy at boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretBoot {
+    /// Mode the caller must use when constructing its conductor facade.
+    pub mode: ResolvedSecretMode,
+    /// Verifier to seed into the facade's initial state, if keyed.
+    pub verifier: Option<KeyedHash>,
+}
+
+/// Combines an operator policy with the policy stated by config documents.
+///
+/// Each boolean is restrictive: a `false` on either side wins. Force flags
+/// stay with the operator because config documents cannot state them. This is
+/// the single merge used by both the conductor CLI and [`boot_secret_mode`].
+#[must_use]
+pub(crate) fn merge_secret_policy(
+    policy: InstanceKeySecretPolicy,
+    config: InstanceKeySecretConfig,
+) -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy {
+        use_secret: policy.use_secret && config.use_secret,
+        require_generated_format: policy.require_generated_format
+            && config.require_generated_format,
+        force_generate: policy.force_generate,
+        force_disable: policy.force_disable,
+    }
+}
+
+/// Resolves the keyed or unkeyed boot mode from config documents and state.
+///
+/// Config documents are merged before the policy is narrowed, and the state
+/// is read through the same CAS-aware loader the CLI uses, so a V1 envelope
+/// is migrated before its verifier is consulted. No secret bytes enter this
+/// function's result: [`SecretBoot`] carries only the resolved mode and its
+/// non-secret verifier.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when a config document cannot be merged, the
+/// state file cannot be read or decoded, or the policy cannot be satisfied.
+pub async fn boot_secret_mode<C: CasApi>(
+    config_paths: &[PathBuf],
+    storage_paths: &RuntimeStoragePaths,
+    cas: &C,
+    policy: InstanceKeySecretPolicy,
+) -> Result<SecretBoot, ConductorError> {
+    let config = versions::merged_instance_key_secret_config(config_paths)?;
+    let merged_policy = merge_secret_policy(policy, config);
+    let stored_verifier = load_state_file_async(cas, storage_paths)
+        .await?
+        .and_then(|state| state.instance_key_secret_verifier);
+    let (mode, verifier) =
+        resolve_secret_mode(merged_policy, &storage_paths.state_file_path, stored_verifier)?;
+    Ok(SecretBoot { mode, verifier })
 }
 
 /// The directory that directly contains the outermost conductor document a

@@ -45,6 +45,9 @@ mod capture_union;
 /// Decode + migration pipeline (regression: record field shorthand).
 mod decode_migration;
 
+/// Boot-time secret policy shared with embedding hosts.
+mod cli_secret_policy;
+
 /// Nickel schema sync-prevention tests — validates v2.ncl stays in sync
 /// with `NickelDocument` Rust types.
 mod schema_sync;

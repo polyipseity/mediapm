@@ -1,6 +1,8 @@
 //! Focused integration tests for mediapm contracts.
 
 mod builtins;
+/// Versioned config behavior, including the v6 instance-key secret policy.
+mod config_versions;
 mod demo;
 mod demo_hierarchy_golden;
 mod demo_online;

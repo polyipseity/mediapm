@@ -56,8 +56,8 @@ pub use conductor_bridge::sync::{ToolDeployments, content_map_hash, find_active_
 pub use config::ToolRecheck;
 pub use config::versions::{
     apply_v1_contract, apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v5_contract,
-    evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document, validate_v3_document,
-    validate_v4_document, validate_v5_document,
+    apply_v6_contract, evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document,
+    validate_v3_document, validate_v4_document, validate_v5_document, validate_v6_document,
 };
 pub use config::{
     ConfigPayloadStaging, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
@@ -506,6 +506,12 @@ pub fn merge_runtime_storage(
         environment: config::RuntimeEnvironmentConfig {
             inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
             profiler_enabled: override_value.environment.profiler_enabled,
+        },
+        instance_key_secret: config::InstanceKeySecretConfig {
+            use_secret: config_value.instance_key_secret.use_secret
+                && override_value.instance_key_secret.use_secret,
+            require_generated_format: config_value.instance_key_secret.require_generated_format
+                && override_value.instance_key_secret.require_generated_format,
         },
         path_sanitization: override_value.path_sanitization.clone(),
 

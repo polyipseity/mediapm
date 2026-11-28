@@ -432,6 +432,23 @@ let migrate_v4_to_v5_fn = fun data =>
   with_tools & { version = 5 }
 in
 
+# ||| Migration edge INTO V5 from V6 (placement policy: each version file owns
+# ||| the migration into that version; `mod.ncl` only dispatches).
+# |||
+# ||| V5 has no instance-key secret policy record, so the hop drops it from
+# ||| `runtime` and states the V5 version marker.
+let migrate_v6_to_v5_fn = fun data =>
+  let without_version = drop_field "version" data in
+  let with_runtime =
+    if std.record.has_field "runtime" without_version then
+      (drop_field "runtime" without_version)
+      & { runtime = drop_field "instance_key_secret" without_version.runtime }
+    else
+      without_version
+  in
+  with_runtime & { version = 5 }
+in
+
 {
   # ||| Validates one V5 mediapm document, filling in defaults.
   validate_document_v5 = fun document => document | _media_pm_document_v5,
@@ -440,6 +457,9 @@ in
   # ||| Migrates one V4 document to V5 (widens `recheck_seconds` and states the
   # ||| new version marker).
   migrate_v4_to_v5 = migrate_v4_to_v5_fn,
+  # ||| Migrates one V6 document down to V5 (drops the secret policy and
+  # ||| restores the V5 version marker).
+  migrate_v6_to_v5 = migrate_v6_to_v5_fn,
   PayloadStagingV5 = _payload_staging_v5,
   ConfigPayloadStagingV5 = _config_payload_staging_v5,
   MediaPmDocumentV5 = _media_pm_document_v5,
