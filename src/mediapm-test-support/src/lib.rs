@@ -65,12 +65,13 @@
 //! needs: [`stub_media::mount_offline_tool_chain`] writes an executable per
 //! managed tool, and [`stub_media::mount_managed_tool_upstreams`] answers the
 //! provider seams with those same executables, so a sync provisions them without
-//! a network. [`MockMusicBrainz`] covers the one upstream that is not a tool:
-//! the media tagger is a host builtin, so its lookup needs an answer rather than
-//! an executable.
+//! a network. [`MockMusicBrainz`] answers the tagger's recording and release
+//! lookups. [`MockAuthServer`] answers the OAuth and `AcoustID` auth probes and
+//! keeps token state local to the test.
 
 pub mod env_registry;
 pub mod media_fixture;
+pub mod mock_auth;
 pub mod mock_musicbrainz;
 pub mod mock_upstream;
 pub mod normalize;
@@ -81,6 +82,10 @@ pub mod stub_payload;
 pub mod stub_tool;
 
 pub use media_fixture::{MatroskaFacts, media_fixture_path, read_matroska_facts};
+pub use mock_auth::{
+    AcoustIdProbeResponse, MockAuthServer, MockEndpointOutcome, RevokeOutcome, SCOPE_STRING,
+    TokenExchange,
+};
 pub use mock_musicbrainz::MockMusicBrainz;
 pub use mock_upstream::MockUpstream;
 pub use picard_contract::{
