@@ -1,0 +1,314 @@
+//! Online auth commands exercised against the local mock through the library
+//! endpoint seam. The fake opener sends the authorize request itself; the
+//! loopback listener, callback parser, and token endpoints stay real.
+
+use std::cell::RefCell;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use clap::Parser;
+use mediapm::auth::error::AuthError;
+use mediapm::auth::musicbrainz::MusicBrainzAuthError;
+use mediapm::auth::prompt::SecretPrompt;
+use mediapm::auth::service::{AuthAction, AuthEndpoints, AuthOptions, AuthRuntime, AuthServiceId};
+use mediapm::auth::store::{
+    AuthFile, AuthServices, MusicBrainzCredential, load_auth_file, save_auth_file,
+};
+use mediapm_cli::{AcoustidAuthCommand, AuthCommand, Cli, Command, MusicbrainzAuthCommand};
+use mediapm_test_support::MockAuthServer;
+
+const CLIENT_ID: &str = "mock-library-client-id";
+const CLIENT_SECRET: &str = "mock-library-client-secret";
+const ACOUSTID_KEY: &str = "mock-acoustid-key";
+
+/// Refuses to supply a secret: the auth file must carry the client credentials.
+struct FailOnPrompt;
+
+impl SecretPrompt for FailOnPrompt {
+    fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
+        Err(AuthError::EmptySecret)
+    }
+}
+
+#[tokio::test]
+async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
+    let mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
+    let runtime = AuthRuntime::with_endpoints(AuthEndpoints {
+        musicbrainz_base: mock.musicbrainz_base_url(),
+        acoustid_base: mock.acoustid_base_url(),
+    });
+
+    let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+    let auth_file = dir.path().join("auth.json");
+    let mut auth = AuthFile { services: AuthServices::default() };
+    auth.services.musicbrainz = Some(MusicBrainzCredential {
+        client_id: CLIENT_ID.to_owned(),
+        client_secret: CLIENT_SECRET.to_owned(),
+        token: None,
+    });
+    save_auth_file(&auth_file, &auth).expect("seed client credentials");
+
+    let browser_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(None));
+    let thread_slot = Arc::clone(&browser_thread);
+    let outcome = runtime
+        .login_musicbrainz_with_fake_browser(&auth_file, &FailOnPrompt, false, move |url| {
+            let url = url.to_owned();
+            let handle = std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("local redirect client");
+                let _ = client.get(url).send();
+            });
+            *thread_slot.lock().expect("browser handle slot") = Some(handle);
+            Ok(())
+        })
+        .await
+        .expect("mocked login");
+    let handle = browser_thread.lock().expect("browser handle slot").take().expect("opener ran");
+    handle.join().expect("fake browser thread");
+
+    assert!(outcome.message.contains("logged in"), "login outcome must report success");
+    assert!(mock.saw_pkce_challenge(), "authorize must carry a PKCE challenge");
+    assert!(mock.saw_loopback_redirect(), "authorize must redirect to the loopback listener");
+    assert_eq!(mock.issued_token_count(), 1, "login exchanges one authorization code");
+
+    let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    let first_refresh = stored
+        .services
+        .musicbrainz
+        .expect("stored record")
+        .token
+        .expect("stored token")
+        .refresh_token
+        .expect("issued refresh token");
+    assert!(
+        first_refresh == mock.latest_refresh_token(),
+        "stored refresh token must match the one the mock issued"
+    );
+
+    let mut auth = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    auth.services
+        .musicbrainz
+        .as_mut()
+        .expect("stored record")
+        .token
+        .as_mut()
+        .expect("stored token")
+        .expires_at_unix = 0;
+    save_auth_file(&auth_file, &auth).expect("expire stored token");
+
+    let access_token = runtime.ensure_musicbrainz_access_token(&auth_file).await.expect("refresh");
+    assert!(!access_token.is_empty(), "refresh must return an access token");
+    assert_eq!(mock.issued_token_count(), 2, "refresh uses the token endpoint once");
+
+    let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    let next_refresh = stored
+        .services
+        .musicbrainz
+        .expect("stored record")
+        .token
+        .expect("refreshed token")
+        .refresh_token
+        .expect("rotated refresh token");
+    assert!(next_refresh != first_refresh, "refresh must replace the refresh token");
+    assert!(
+        next_refresh == mock.latest_refresh_token(),
+        "stored refresh token must match the rotated token"
+    );
+}
+
+/// Maps a parsed CLI command to the API call the dispatch would make.
+fn parse_auth(args: &[&str]) -> (AuthServiceId, AuthAction, bool) {
+    let cli = Cli::try_parse_from(args).expect("valid auth CLI invocation");
+    let Command::Auth { offline, command } = cli.command else {
+        panic!("expected an auth command");
+    };
+    let (service, action) = match command {
+        AuthCommand::Musicbrainz { command } => (
+            AuthServiceId::Musicbrainz,
+            match command {
+                MusicbrainzAuthCommand::Login => AuthAction::Login,
+                MusicbrainzAuthCommand::Status => AuthAction::Status,
+                MusicbrainzAuthCommand::Logout => AuthAction::Logout,
+            },
+        ),
+        AuthCommand::Acoustid { command } => (
+            AuthServiceId::Acoustid,
+            match command {
+                AcoustidAuthCommand::Login => AuthAction::Login,
+                AcoustidAuthCommand::Status => AuthAction::Status,
+                AcoustidAuthCommand::Logout => AuthAction::Logout,
+            },
+        ),
+    };
+    (service, action, offline)
+}
+
+/// Endpoints whose socket is closed, so any request from a local-only action fails.
+fn unreachable_endpoints() -> AuthEndpoints {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bound socket");
+    let address = listener.local_addr().expect("bound address");
+    drop(listener);
+    let mut base = reqwest::Url::parse(&format!("http://{address}")).expect("loopback URL");
+    let mut acoustid_base = base.clone();
+    acoustid_base.set_path("/v2/lookup");
+    base.set_path("");
+    AuthEndpoints { musicbrainz_base: base, acoustid_base }
+}
+
+/// Replaces the browser launch and keeps its thread for an explicit join.
+#[derive(Default)]
+struct FakeBrowser {
+    thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
+
+impl FakeBrowser {
+    fn opener(&self) -> impl FnOnce(&str) -> Result<(), MusicBrainzAuthError> + '_ {
+        let slot = Arc::clone(&self.thread);
+        move |url| {
+            let url = url.to_owned();
+            let handle = std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("local redirect client");
+                let _ = client.get(url).send();
+            });
+            *slot.lock().expect("browser handle slot") = Some(handle);
+            Ok(())
+        }
+    }
+
+    fn join(&self) {
+        let handle = self.thread.lock().expect("browser handle slot").take().expect("opener ran");
+        handle.join().expect("fake browser thread");
+    }
+}
+
+/// Fails if an action that should not launch a browser reaches the opener.
+fn no_browser(_url: &str) -> Result<(), MusicBrainzAuthError> {
+    panic!("unexpected browser launch");
+}
+
+/// Feeds a fixed key to the `AcoustID` login prompt without a terminal.
+struct QueuePrompt {
+    secrets: RefCell<Vec<String>>,
+}
+
+impl QueuePrompt {
+    fn new(secret: String) -> Self {
+        Self { secrets: RefCell::new(vec![secret]) }
+    }
+}
+
+impl SecretPrompt for QueuePrompt {
+    fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
+        let secret = self.secrets.borrow_mut().remove(0);
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            return Err(AuthError::EmptySecret);
+        }
+        Ok(trimmed.to_owned())
+    }
+}
+
+#[tokio::test]
+async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
+    let mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
+    let endpoints = AuthRuntime::with_endpoints(AuthEndpoints {
+        musicbrainz_base: mock.musicbrainz_base_url(),
+        acoustid_base: mock.acoustid_base_url(),
+    });
+
+    let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+    let auth_file = dir.path().join("auth.json");
+    let mut auth = AuthFile { services: AuthServices::default() };
+    auth.services.musicbrainz = Some(MusicBrainzCredential {
+        client_id: CLIENT_ID.to_owned(),
+        client_secret: CLIENT_SECRET.to_owned(),
+        token: None,
+    });
+    save_auth_file(&auth_file, &auth).expect("seed client credentials");
+    let runtime = AuthRuntime { auth_file: &auth_file, prompt: &FailOnPrompt };
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "login"]);
+    let browser = FakeBrowser::default();
+    let login = endpoints
+        .run(service, action, AuthOptions { offline }, &runtime, browser.opener())
+        .await
+        .expect("CLI login");
+    browser.join();
+    assert!(login.message.contains("logged in"), "login must report success");
+    assert!(mock.saw_pkce_challenge(), "authorize must carry a PKCE challenge");
+    assert!(mock.saw_loopback_redirect(), "authorize must use the loopback listener");
+    assert_eq!(mock.issued_token_count(), 1, "login exchanges one authorization code");
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "status"]);
+    let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
+    let status = closed
+        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .await
+        .expect("status must work without reaching the endpoint");
+    assert!(status.message.contains("logged in"), "status must report the stored token");
+    assert_eq!(mock.issued_token_count(), 1, "status must not call the token endpoint");
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "logout"]);
+    let logout = endpoints
+        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .await
+        .expect("CLI logout");
+    assert!(logout.message.contains("revoked"), "logout must report revocation");
+    let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    assert!(stored.services.musicbrainz.is_none(), "logout must remove the local record");
+}
+
+#[tokio::test]
+async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
+    let mock = MockAuthServer::start().await;
+    let endpoints = AuthRuntime::with_endpoints(AuthEndpoints {
+        musicbrainz_base: mock.musicbrainz_base_url(),
+        acoustid_base: mock.acoustid_base_url(),
+    });
+
+    let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+    let auth_file = dir.path().join("auth.json");
+    let prompt = QueuePrompt::new(ACOUSTID_KEY.to_owned());
+    let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "login"]);
+    let login = endpoints
+        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .await
+        .expect("CLI login");
+    assert!(login.message.contains("validated"), "login must report a validated key");
+    assert_eq!(mock.acoustid_probe_count(), 1, "login probes the key once");
+    let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    assert!(
+        stored.services.acoustid.expect("stored key").api_key == ACOUSTID_KEY,
+        "login must store the prompted key"
+    );
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "status"]);
+    let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
+    let status = closed
+        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .await
+        .expect("status must work without reaching the endpoint");
+    assert_eq!(status.message, "AcoustID: logged in");
+    assert_eq!(mock.acoustid_probe_count(), 1, "status must not probe the key");
+
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "logout"]);
+    let logout = endpoints
+        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .await
+        .expect("CLI logout");
+    assert!(
+        logout.message.contains("https://acoustid.org/api-key"),
+        "logout must direct the user to the API-key page"
+    );
+    assert_eq!(mock.acoustid_probe_count(), 1, "logout must not call the service");
+    let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
+    assert!(stored.services.acoustid.is_none(), "logout must remove the local key");
+}

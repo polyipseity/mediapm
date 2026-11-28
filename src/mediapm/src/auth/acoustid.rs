@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::AuthError;
 use super::prompt::SecretPrompt;
-use super::service::{AuthOutcome, AuthServiceId};
+use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{AcoustIdCredential, load_auth_file, remove_service, save_auth_file};
 
 /// Canonical `AcoustID` lookup endpoint.
@@ -135,6 +135,20 @@ pub async fn login(
     login_with_endpoint(auth_file, prompt, offline, &endpoint()).await
 }
 
+/// Same as [`login`] against a local lookup endpoint.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when the prompt, probe, load, or save fails.
+pub async fn login_with_endpoints(
+    auth_file: &Path,
+    prompt: &dyn SecretPrompt,
+    offline: bool,
+    endpoints: &AuthEndpoints,
+) -> Result<AuthOutcome, AuthError> {
+    login_with_endpoint(auth_file, prompt, offline, endpoints.acoustid_base.as_str()).await
+}
+
 /// Same as [`login`] with an explicit probe endpoint for hermetic callers.
 ///
 /// # Errors
@@ -172,14 +186,18 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     Ok(AuthOutcome { message: message.to_owned() })
 }
 
-/// Removes the stored `AcoustID` key. There is no remote revocation step.
+/// Removes the stored `AcoustID` key. There is no remote revocation step; the
+/// outcome points the user to the page where the key itself is managed.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError`] when the auth file cannot be read, decoded, or saved.
 pub fn logout(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
-    Ok(AuthOutcome { message: "AcoustID: logged out".to_owned() })
+    Ok(AuthOutcome {
+        message: "AcoustID: logged out locally; manage API keys at https://acoustid.org/api-key"
+            .to_owned(),
+    })
 }
 
 /// Returns the stored `AcoustID` key, or `None` when not logged in.

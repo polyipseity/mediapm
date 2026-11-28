@@ -5,7 +5,8 @@
 //! domain types and atomic file IO live in [`store`]. Secrets enter through
 //! the [`prompt`] seam, and [`service`] maps each CLI action to one service.
 //! [`acoustid`] validates API keys with the shared HTTP client unless a login
-//! explicitly opts out.
+//! explicitly opts out. Tests use the library-only endpoint seam in [`service`]
+//! to point both services at a local mock.
 
 pub mod acoustid;
 pub mod error;
@@ -14,3 +15,5 @@ pub mod prompt;
 pub mod service;
 pub mod store;
 mod versions;
+
+pub use service::AuthEndpoints;
