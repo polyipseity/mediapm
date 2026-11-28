@@ -18,6 +18,7 @@ async fn reconcile_desired_tools_records_progress_ops() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -93,6 +94,7 @@ async fn reconcile_desired_tools_resolve_failure_fails_fast() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -152,6 +154,7 @@ async fn reconcile_desired_tools_drives_the_callers_overall_bar() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -293,6 +296,7 @@ async fn reconcile_desired_tools_finish_overall_bar_red_when_tail_fails() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -373,6 +377,7 @@ async fn reconcile_desired_tools_finish_prune_bar_red_when_tail_fails() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,

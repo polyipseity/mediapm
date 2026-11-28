@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use mediapm::MediaPmService;
+use mediapm::{MediaPmPaths, MediaPmService};
+use mediapm_conductor::instance_key_secret::{InstanceKeySecretPolicy, ResolvedSecretMode};
 
 /// Recursively collects Rust source files below `root`.
 fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
@@ -19,6 +20,26 @@ fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
 /// Counts literal occurrences of `needle` in `source`.
 fn count(source: &str, needle: &str) -> usize {
     source.match_indices(needle).count()
+}
+
+/// A keyed boot starts the same background maintenance as an unkeyed one, so
+/// its shutdown must quiesce the actor and let the service drop cleanly.
+#[tokio::test]
+async fn shutdown_after_keyed_boot_leaves_no_live_service() {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let policy = InstanceKeySecretPolicy {
+        use_secret: true,
+        require_generated_format: true,
+        force_generate: false,
+        force_disable: false,
+    };
+    let service =
+        MediaPmService::open_with_policy(&paths, &policy).await.expect("keyed service opens");
+    assert!(matches!(service.conductor().instance_key_mode(), ResolvedSecretMode::Keyed(_)));
+
+    service.shutdown().await.expect("keyed shutdown succeeds");
+    drop(service);
 }
 
 /// Each literal service owner must have at least one awaited shutdown line.

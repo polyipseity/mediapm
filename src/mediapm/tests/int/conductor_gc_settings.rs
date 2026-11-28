@@ -4,7 +4,118 @@
 //! built-in defaults.
 
 use mediapm::config::{MediaRuntimeStorage, RuntimeLifecycleConfig};
-use mediapm::{MediaPmService, load_mediapm_document, save_mediapm_document};
+use mediapm::{MediaPmPaths, MediaPmService, load_mediapm_document, save_mediapm_document};
+use mediapm_conductor::instance_key_secret::{
+    InstanceKeySecret, InstanceKeySecretPolicy, ResolvedSecretMode,
+};
+
+/// The policy a caller hands to the internal test constructor: keyed mode,
+/// strict generated format, no forced transition.
+fn keyed_policy() -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy {
+        use_secret: true,
+        require_generated_format: true,
+        force_generate: false,
+        force_disable: false,
+    }
+}
+
+/// Reads the state file directly, so an assertion about a persisted verifier
+/// cannot be satisfied by the facade's in-memory copy.
+fn persisted_secret_verifier(
+    path: &std::path::Path,
+) -> Option<mediapm_conductor::keyed_hash::KeyedHash> {
+    let bytes = std::fs::read(path).expect("read conductor state");
+    mediapm_conductor::decode_state_json(&bytes)
+        .expect("decode conductor state")
+        .instance_key_secret_verifier
+}
+
+/// The service constructor resolves the policy before building the conductor,
+/// writes the secret beside the conductor state, and persists its verifier.
+#[tokio::test]
+async fn mediapm_service_boots_keyed_and_persists_verifier() {
+    let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let service = MediaPmService::open_with_policy(&paths, &keyed_policy())
+        .await
+        .expect("keyed service opens");
+
+    let secret_bytes =
+        std::fs::read(paths.conductor_state_config.with_file_name("instance-key-secret.hex"))
+            .expect("read generated secret");
+    let secret =
+        InstanceKeySecret::parse_generated(&secret_bytes).expect("generated secret parses");
+    assert_eq!(
+        service.conductor().instance_key_mode(),
+        ResolvedSecretMode::Keyed(secret.clone()),
+        "the service must derive instance keys with the generated secret"
+    );
+    assert_eq!(
+        persisted_secret_verifier(&paths.conductor_state_config),
+        Some(secret.verifier()),
+        "the non-secret verifier must be on disk at boot"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+}
+
+/// A V1 state envelope at the state file is migrated during boot. The
+/// verifier is written after that CAS-backed decode, so the service must not
+/// reread V1 bytes with the direct JSON decoder.
+#[tokio::test]
+async fn mediapm_service_boots_with_a_v1_state_envelope() {
+    let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = MediaPmPaths::from_root(root.path());
+    std::fs::create_dir_all(paths.conductor_state_config.parent().expect("state file parent"))
+        .expect("create state dir");
+    std::fs::write(&paths.conductor_state_config, r#"{"version":1,"instances":{},"aux":{}}"#)
+        .expect("write V1 state envelope");
+
+    let policy = InstanceKeySecretPolicy { force_generate: true, ..keyed_policy() };
+    let service =
+        MediaPmService::open_with_policy(&paths, &policy).await.expect("V1 state must boot");
+    assert!(
+        persisted_secret_verifier(&paths.conductor_state_config).is_some(),
+        "the boot verifier must survive the V1 migration"
+    );
+    service.shutdown().await.expect("service shutdown");
+}
+
+/// `mediapm.ncl` is the authority for the config half of the policy: an
+/// explicit false there disables secrets even on the default service path.
+#[tokio::test]
+async fn mediapm_ncl_false_disables_the_service_secret() {
+    let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let unkeyed = InstanceKeySecretPolicy {
+        use_secret: false,
+        require_generated_format: true,
+        force_generate: false,
+        force_disable: false,
+    };
+    let service =
+        MediaPmService::open_with_policy(&paths, &unkeyed).await.expect("unkeyed scaffold");
+    service.shutdown().await.expect("scaffold shutdown");
+    drop(service);
+
+    let ncl = root.path().join("mediapm.ncl");
+    let mut document = load_mediapm_document(&ncl).expect("scaffolded document loads");
+    document.runtime.instance_key_secret.use_secret = false;
+    save_mediapm_document(&ncl, &document).expect("stated document saves");
+
+    let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen with false policy");
+    assert_eq!(
+        service.conductor().instance_key_mode(),
+        ResolvedSecretMode::Unkeyed,
+        "a documented false must keep the service unkeyed"
+    );
+    assert!(
+        !root.path().join(".mediapm").join("instance-key-secret.hex").exists(),
+        "an unkeyed boot must not write a secret"
+    );
+    service.shutdown().await.expect("service shutdown");
+}
 
 /// Document-stated lifecycle values reach the facade: the constructor
 /// merges the document with the service overrides before the facade is

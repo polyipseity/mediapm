@@ -313,9 +313,10 @@ fn append_unique_env_var_name(target: &mut Vec<String>, raw_name: &str) {
 
 /// Canonical conductor `.gitignore` content for the runtime root.
 ///
-/// Created at startup to keep generated dotenv files out of version control.
+/// Created at startup to keep generated dotenv files and the instance-key
+/// secret out of version control.
 pub const CONDUCTOR_GITIGNORE_CONTENT: &str =
-    concat!("/.env\n", "/.env.generated\n", "/.env.example\n");
+    concat!("/.env\n", "/.env.generated\n", "/.env.example\n", "/instance-key-secret.hex\n");
 
 /// Canonical `# @generated` header for `.env.generated` files.
 ///
@@ -626,6 +627,24 @@ mod tests {
                 "{entry} must appear exactly once, got {count}\ncontent:\n{content}"
             );
         }
+    }
+
+    /// The instance-key secret is generated beside the conductor state file,
+    /// so a fresh runtime root's gitignore must exclude it before the first
+    /// boot writes the bytes.
+    #[test]
+    fn runtime_gitignore_excludes_the_instance_key_secret() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = dir.path().join(".conductor");
+        fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+
+        ensure_runtime_gitignore(&conductor_dir).expect("ensure_runtime_gitignore");
+        let content =
+            fs::read_to_string(conductor_dir.join(".gitignore")).expect("read .gitignore");
+        assert!(
+            content.contains("/instance-key-secret.hex"),
+            "CONDUCTOR_GITIGNORE_CONTENT must exclude the secret\ncontent:\n{content}"
+        );
     }
 
     /// One ensure call owns the runtime root's three env files: the `.env`

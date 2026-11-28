@@ -1608,6 +1608,54 @@ fn finish_overall_bar(bar: &dyn ProgressBarApi, warnings: &[String]) {
     }
 }
 
+/// The two policy booleans `mediapm.ncl` owns, read at its boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MediapmSecretPolicy {
+    /// Whether keyed derivation is allowed.
+    pub use_secret: bool,
+    /// Whether generated format and entropy checks apply.
+    pub require_generated_format: bool,
+}
+
+/// The explicit keyed policy test callers hand to [`reconcile_desired_tools`].
+///
+/// Keeping it at the call site means no test depends on the phase to find a
+/// document it never created.
+#[cfg(test)]
+pub(crate) const TEST_SECRET_POLICY: MediapmSecretPolicy =
+    MediapmSecretPolicy { use_secret: true, require_generated_format: true };
+
+/// Mirrors one mediapm secret policy into a generated conductor document.
+///
+/// The generated file is machine-owned, so copying `mediapm.ncl`'s two policy
+/// booleans here is what stops an older generated value from surviving into
+/// the next boot. Force switches are never written: they belong to the
+/// invocation, not to either document.
+pub(crate) fn stamp_secret_policy(document: &mut NickelDocument, policy: MediapmSecretPolicy) {
+    document.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: policy.use_secret,
+        require_generated_format: policy.require_generated_format,
+    };
+}
+
+/// Writes the mirrored policy into the generated document before a boot.
+///
+/// The conductor boot merges user and generated documents; refreshing the
+/// generated half first makes the user-owned `mediapm.ncl` authoritative.
+///
+/// # Errors
+///
+/// Returns a document I/O or encode error when the generated file cannot be
+/// read or written.
+pub(crate) fn mirror_secret_policy_into_generated_document(
+    paths: &MediaPmPaths,
+    policy: MediapmSecretPolicy,
+) -> Result<(), MediaPmError> {
+    let mut document = load_conductor_generated_document(paths)?;
+    stamp_secret_policy(&mut document, policy);
+    save_conductor_generated_document(paths, &document)
+}
+
 /// Runs the full tool-reconciliation cycle for the current workspace.
 ///
 /// This phase owns no progress terminal and builds no screen: every bar it
@@ -1618,6 +1666,9 @@ fn finish_overall_bar(bar: &dyn ProgressBarApi, warnings: &[String]) {
 /// # Arguments
 ///
 /// - `progress_group`: the live screen every bar of this phase is added to.
+/// - `secret_policy`: the policy already resolved from `mediapm.ncl` by the
+///   caller. The phase mirrors it into the generated document; it never reads
+///   the user document itself.
 /// - `overall_bar`: the caller's pinned `"syncing tools"` overall bar. When
 ///   supplied it becomes the phase's own progress bar and the phase sets its
 ///   total; when absent the phase registers a child bar on `progress_group`
@@ -1648,11 +1699,12 @@ fn finish_overall_bar(bar: &dyn ProgressBarApi, warnings: &[String]) {
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 10 parameters are distinct required inputs"
+    reason = "reconciliation entrypoint; all 11 parameters are distinct required inputs"
 )]
 pub(crate) async fn reconcile_desired_tools(
     workspace_cas: Arc<FileSystemCas>,
     paths: &MediaPmPaths,
+    secret_policy: MediapmSecretPolicy,
     desired_tools: &BTreeMap<String, serde_json::Value>,
     inherited_env_vars: &BTreeMap<String, Vec<String>>,
     library_payload_staging: PayloadStaging,
@@ -1697,6 +1749,11 @@ pub(crate) async fn reconcile_desired_tools(
 
     // 1. Load or create generated document.
     let mut generated_doc = load_conductor_generated_document(paths)?;
+
+    // The caller resolved `mediapm.ncl` once. Mirroring that policy into the
+    // generated half means the next boot cannot pick up a stale value from a
+    // document this run is about to replace.
+    stamp_secret_policy(&mut generated_doc, secret_policy);
 
     // The document records which env var names each platform inherits, the
     // same fact `mediapm.ncl` declares under `inherited_env_vars`. It is

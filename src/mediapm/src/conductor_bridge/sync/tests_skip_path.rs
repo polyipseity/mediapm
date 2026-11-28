@@ -61,6 +61,7 @@ async fn reconcile_desired_tools_skipped_tool_preserves_env_entries() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -170,6 +171,7 @@ async fn reconcile_keys_tool_runtimes_by_conductor_tool_id() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -268,6 +270,7 @@ async fn regression_skip_path_registers_managed_tool() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -369,6 +372,7 @@ async fn reconcile_media_tagger(
     let report = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -705,6 +709,7 @@ impl SkipPathFixture {
         let report = reconcile_desired_tools(
             workspace_cas,
             &self.paths,
+            TEST_SECRET_POLICY,
             &self.desired_tools,
             &BTreeMap::new(),
             PayloadStaging::InPlace,

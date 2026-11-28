@@ -19,7 +19,7 @@ pub mod env_registry;
 
 use std::path::PathBuf;
 
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 /// The default values the `builtin media-tagger` options carry.
@@ -101,6 +101,10 @@ use defaults::{
 /// `mediapm` orchestration CLI.
 #[derive(Debug, Parser)]
 #[command(name = "mediapm", author, version, about = "mediapm orchestration CLI")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the clap definition mirrors conductor's five independent operator switches whose names and defaults are the CLI contract"
+)]
 pub struct Cli {
     /// Workspace root that hosts `mediapm.ncl` and `.mediapm/` runtime state.
     #[arg(long, default_value = ".", env = "MEDIAPM_ROOT")]
@@ -141,6 +145,35 @@ pub struct Cli {
     /// its own directory.
     #[arg(long, env = "MEDIAPM_TOOL_CACHE_DIR")]
     pub tool_cache_dir: Option<PathBuf>,
+    /// Use a conductor-owned secret for instance-key derivation.
+    #[arg(
+        long,
+        env = "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+        default_value_t = true,
+        default_missing_value = "true",
+        num_args = 0..=1,
+        require_equals = true,
+        action = ArgAction::Set,
+        conflicts_with = "no_use_instance_key_secret"
+    )]
+    pub use_instance_key_secret: bool,
+    /// Disable conductor-owned secret use for instance-key derivation.
+    #[arg(long, env = "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET")]
+    pub no_use_instance_key_secret: bool,
+    /// Require the generated secret format and entropy sanity check.
+    #[arg(
+        long,
+        env = "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub require_generated_instance_key_secret_format: bool,
+    /// Generate a secret when state says no secret was used.
+    #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")]
+    pub force_generate_instance_key_secret: bool,
+    /// Continue without a secret when state says one was used.
+    #[arg(long, env = "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")]
+    pub force_disable_instance_key_secret: bool,
     /// Top-level command selector.
     #[command(subcommand)]
     pub command: Command,

@@ -327,6 +327,49 @@ fn strict_payload_free_tool_spec_refuses_an_id_outside_the_published_set() {
     );
 }
 
+/// The reconciliation phase stamps the policy its caller supplies, so a
+/// fixture that only creates `MediaPmPaths` needs no `mediapm.ncl`.
+///
+/// Reading the user document here would couple every reconciliation test to
+/// a file the phase does not own; the service resolves that document once and
+/// passes the result in.
+#[tokio::test]
+async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    assert!(!paths.mediapm_ncl.exists(), "this fixture must not create the user document");
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
+
+    let document = load_conductor_generated_document(&paths).expect("load generated document");
+    assert_eq!(
+        document.runtime.instance_key_secret,
+        mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: false,
+        },
+        "the generated document must carry the caller's policy"
+    );
+}
+
 /// D5: a generated document states a policy only where a preset overrides one, so
 /// a user document that states the defaults never collides with it.
 ///
