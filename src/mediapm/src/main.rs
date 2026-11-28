@@ -153,52 +153,73 @@ async fn async_main() -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "cli")]
-/// Resolves the generated dotenv path from raw invocation arguments.
+/// The two dotenv files a raw invocation will load before clap parses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EarlyDotenvPaths {
+    /// User-authored dotenv, resolved from `runtime.env_file`.
+    env_file: PathBuf,
+    /// Machine-generated dotenv, resolved from `runtime.env_generated_file`.
+    env_generated_file: PathBuf,
+}
+
+#[cfg(feature = "cli")]
+/// Resolves both dotenv paths from raw invocation arguments.
 ///
-/// The CLI needs this before clap parses: a generated value can supply the
-/// very flags clap is about to read. Only `--root` and `--env-generated-file`
-/// are inspected, in either `--flag value` or `--flag=value` form; a later
-/// occurrence wins, matching clap's last-one-wins behavior for these options.
-/// The environment overrides are passed in so tests need no process globals.
-fn generated_env_path_for_early_load<I>(
+/// A dotenv value can supply the very flags clap is about to read, so both
+/// files are resolved before parsing. `--root`, `--mediapm-dir`, `--env-file`,
+/// and `--env-generated-file` are inspected in `--flag value` and `--flag=value`
+/// forms; a later occurrence wins, as it does in clap. Environment overrides
+/// are passed in so the resolver needs no process globals.
+fn early_dotenv_paths_for_load<I>(
     args: I,
     env_root: Option<std::ffi::OsString>,
+    env_mediapm_dir: Option<std::ffi::OsString>,
+    env_file: Option<std::ffi::OsString>,
     env_generated: Option<std::ffi::OsString>,
-) -> PathBuf
+) -> EarlyDotenvPaths
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
     let mut root = env_root;
+    let mut mediapm_dir = env_mediapm_dir;
+    let mut user_file = env_file;
     let mut generated = env_generated;
     let mut args = args.into_iter().peekable();
     while let Some(argument) = args.next() {
         let text = argument.to_string_lossy();
-        if let Some(value) = text.strip_prefix("--root=") {
-            root = Some(std::ffi::OsString::from(value));
-        } else if text == "--root" {
-            if let Some(value) = args.next() {
-                root = Some(value);
+        for (flag, target) in [
+            ("--root", &mut root),
+            ("--mediapm-dir", &mut mediapm_dir),
+            ("--env-file", &mut user_file),
+            ("--env-generated-file", &mut generated),
+        ] {
+            let with_equals = format!("{flag}=");
+            if let Some(value) = text.strip_prefix(&with_equals) {
+                *target = Some(std::ffi::OsString::from(value));
+            } else if text == flag {
+                if let Some(value) = args.next() {
+                    *target = Some(value);
+                }
+                break;
             }
-        } else if let Some(value) = text.strip_prefix("--env-generated-file=") {
-            generated = Some(std::ffi::OsString::from(value));
-        } else if text == "--env-generated-file"
-            && let Some(value) = args.next()
-        {
-            generated = Some(value);
         }
     }
-    let root = root.unwrap_or_else(|| std::ffi::OsString::from("."));
-    if let Some(generated) = generated {
-        let generated = PathBuf::from(generated);
-        // A relative `--env-generated-file` belongs to the workspace `--root`;
-        // an absolute path is already complete and stays as given.
-        return if generated.is_absolute() {
-            generated
-        } else {
-            PathBuf::from(root).join(generated)
-        };
+
+    let root = PathBuf::from(root.unwrap_or_else(|| std::ffi::OsString::from(".")));
+    // `MediaPmPaths::with_overrides` resolves relative overrides against the
+    // directory holding `mediapm.ncl`, which is the workspace root here.
+    let relative_to_root = |value: std::ffi::OsString| {
+        let path = PathBuf::from(value);
+        if path.is_absolute() { path } else { root.join(path) }
+    };
+    let runtime_root =
+        mediapm_dir.map_or_else(|| MediaPmPaths::from_root(&root).runtime_root, &relative_to_root);
+
+    EarlyDotenvPaths {
+        env_file: user_file.map_or_else(|| runtime_root.join(".env"), &relative_to_root),
+        env_generated_file: generated
+            .map_or_else(|| runtime_root.join(".env.generated"), &relative_to_root),
     }
-    MediaPmPaths::from_root(PathBuf::from(root)).env_generated_file
 }
 
 /// Maps conductor's five operator switches onto the policy the service boot
@@ -274,15 +295,17 @@ async fn main_cli() -> anyhow::Result<()> {
         )
         .init();
 
-    // A generated dotenv can supply the values of the switches clap is about
-    // to parse, so it is resolved and loaded from raw arguments first. The
-    // resolved paths reload it below, before any service is constructed.
-    let early_generated_env = generated_env_path_for_early_load(
+    // Both dotenv files can supply the values of the switches clap is about
+    // to parse, so they are resolved and loaded from raw arguments first. The
+    // resolved paths reload them below, before any service is constructed.
+    let early_env = early_dotenv_paths_for_load(
         std::env::args_os().skip(1),
         std::env::var_os("MEDIAPM_ROOT"),
+        std::env::var_os("MEDIAPM_DIR"),
+        std::env::var_os("MEDIAPM_ENV_FILE"),
         std::env::var_os("MEDIAPM_ENV_GENERATED_FILE"),
     );
-    let _ = dotenvy::from_path_override(&early_generated_env);
+    load_runtime_dotenv(&early_env.env_file, &early_env.env_generated_file);
 
     let cli = Cli::parse();
     let secret_policy = secret_policy_from_cli(&cli);
@@ -1050,9 +1073,9 @@ mod tests {
 
     use super::{
         AuthCommand, Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
-        generated_env_path_for_early_load, inject_cas_passthrough_defaults,
-        inject_conductor_passthrough_defaults, secret_policy_from_cli, sync_exit_status,
-        tool_sync_exit_status,
+        early_dotenv_paths_for_load, inject_cas_passthrough_defaults,
+        inject_conductor_passthrough_defaults, load_runtime_dotenv, secret_policy_from_cli,
+        sync_exit_status, tool_sync_exit_status,
     };
 
     static SECRET_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1891,7 +1914,7 @@ mod tests {
             OsString::from("sync"),
         ];
         assert_eq!(
-            generated_env_path_for_early_load(args, None, None),
+            early_dotenv_paths_for_load(args, None, None, None, None).env_generated_file,
             MediaPmPaths::from_root(root.path()).env_generated_file
         );
 
@@ -1900,7 +1923,7 @@ mod tests {
             root.path().join("custom.env").display()
         ))];
         assert_eq!(
-            generated_env_path_for_early_load(explicit, None, None),
+            early_dotenv_paths_for_load(explicit, None, None, None, None).env_generated_file,
             root.path().join("custom.env")
         );
     }
@@ -1917,7 +1940,7 @@ mod tests {
             OsString::from("--env-generated-file=custom.env"),
         ];
         assert_eq!(
-            generated_env_path_for_early_load(relative, None, None),
+            early_dotenv_paths_for_load(relative, None, None, None, None).env_generated_file,
             root.path().join("custom.env")
         );
 
@@ -1927,7 +1950,120 @@ mod tests {
             root_arg,
             OsString::from(format!("--env-generated-file={}", absolute.display())),
         ];
-        assert_eq!(generated_env_path_for_early_load(explicit, None, None), absolute);
+        assert_eq!(
+            early_dotenv_paths_for_load(explicit, None, None, None, None).env_generated_file,
+            absolute
+        );
+    }
+
+    /// Both dotenv files are resolved from raw arguments before clap runs.
+    ///
+    /// The four path switches accept either `--flag value` or `--flag=value`,
+    /// and a later occurrence wins. Relative paths belong to the workspace
+    /// root; `--mediapm-dir` moves the runtime root both files default to.
+    #[test]
+    fn early_dotenv_paths_follow_all_four_flag_forms_and_env_overrides() {
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let later_root = mediapm_utils::temp::output_dir().expect("later tempdir");
+        let args = vec![
+            OsString::from(format!("--root={}", root.path().display())),
+            OsString::from("--mediapm-dir=runtime-a"),
+            OsString::from("--env-file=user.env"),
+            OsString::from("--env-generated-file=generated.env"),
+            OsString::from("--root"),
+            later_root.path().as_os_str().to_os_string(),
+            OsString::from("--mediapm-dir"),
+            OsString::from("runtime-b"),
+            OsString::from("--env-file"),
+            OsString::from("second.env"),
+            OsString::from("--env-generated-file"),
+            OsString::from("second-generated.env"),
+            OsString::from("completions"),
+        ];
+        let paths = early_dotenv_paths_for_load(args, None, None, None, None);
+        assert_eq!(
+            paths.env_file,
+            later_root.path().join("second.env"),
+            "the last space-form path wins"
+        );
+        assert_eq!(
+            paths.env_generated_file,
+            later_root.path().join("second-generated.env"),
+            "the last space-form path wins"
+        );
+
+        let from_env = early_dotenv_paths_for_load(
+            vec![OsString::from("completions")],
+            Some(later_root.path().as_os_str().to_os_string()),
+            Some(OsString::from("runtime-c")),
+            Some(OsString::from("env-user")),
+            Some(OsString::from("env-generated")),
+        );
+        assert_eq!(from_env.env_file, later_root.path().join("env-user"));
+        assert_eq!(from_env.env_generated_file, later_root.path().join("env-generated"));
+    }
+
+    /// User and generated dotenv values reach clap before it parses.
+    ///
+    /// The user file sets one operator switch and the generated file both
+    /// overrides it and sets another. Without the early two-file load, clap
+    /// would see the compiled defaults instead of either value.
+    #[test]
+    fn generated_env_is_loaded_before_cli_parse() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+        let _force_clear = unsafe {
+            SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")
+        };
+        let _require_clear = unsafe {
+            SecretEnvGuard::removed(
+                "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            )
+        };
+
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let runtime = root.path().join("runtime");
+        std::fs::create_dir(&runtime).expect("create runtime dir");
+        std::fs::write(
+            runtime.join(".env"),
+            "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET=true\n\
+             MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=true\n",
+        )
+        .expect("write user dotenv");
+        std::fs::write(
+            runtime.join(".env.generated"),
+            "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=false\n",
+        )
+        .expect("write generated dotenv");
+
+        let args = vec![
+            OsString::from("--root"),
+            root.path().as_os_str().to_os_string(),
+            OsString::from("--mediapm-dir"),
+            OsString::from("runtime"),
+            OsString::from("sync"),
+        ];
+        let paths = early_dotenv_paths_for_load(args, None, None, None, None);
+        assert_eq!(paths.env_file, runtime.join(".env"));
+        assert_eq!(paths.env_generated_file, runtime.join(".env.generated"));
+        load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
+
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "--root",
+            &root.path().to_string_lossy(),
+            "--mediapm-dir",
+            "runtime",
+            "sync",
+        ])
+        .expect("the dotenv values must still form a valid command");
+        assert!(
+            cli.force_generate_instance_key_secret,
+            "the user dotenv value must reach the parsed flag"
+        );
+        assert!(
+            !cli.require_generated_instance_key_secret_format,
+            "the generated dotenv value must override the user value before parse"
+        );
     }
 
     /// The mediapm binary accepts conductor's five instance-key switches with

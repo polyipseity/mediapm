@@ -1427,14 +1427,18 @@ impl MediaPmService<FileSystemCas> {
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
-        // The generated conductor document is machine-owned. Refresh its two
-        // policy booleans from mediapm.ncl before the boot merges documents,
-        // so a stale generated false cannot override the user document.
+        // The generated conductor document is machine-owned and optional until
+        // sync applies it. Refresh its two policy booleans from mediapm.ncl
+        // only when the file exists, so a stale generated false cannot
+        // override the user document. Boot passes the policy directly to
+        // `restrict_secret_policy` when there is no generated document yet.
         let config_policy = MediapmSecretPolicy {
             use_secret: document.runtime.instance_key_secret.use_secret,
             require_generated_format: document.runtime.instance_key_secret.require_generated_format,
         };
-        mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
+        if effective_paths.conductor_generated_ncl.exists() {
+            mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
+        }
         let policy = restrict_secret_policy(*operator_policy, config_policy);
 
         // Open the filesystem CAS.
@@ -1881,7 +1885,9 @@ impl MediaPmService<InMemoryCas> {
             require_generated_format:
                 crate::config::defaults::default_instance_key_secret_require_generated_format(),
         };
-        mirror_secret_policy_into_generated_document(&paths, config_policy)?;
+        if paths.conductor_generated_ncl.exists() {
+            mirror_secret_policy_into_generated_document(&paths, config_policy)?;
+        }
         let policy = restrict_secret_policy(default_secret_policy(), config_policy);
 
         let cas = InMemoryCas::new();

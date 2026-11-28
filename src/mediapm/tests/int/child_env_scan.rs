@@ -133,6 +133,187 @@ fn runtime_command_spawns_use_the_child_environment_whitelist() {
     );
 }
 
+/// The binary must load the user dotenv before clap reads env-backed flags.
+///
+/// An invalid boolean is harmless to dispatch but impossible to parse. If the
+/// value reaches clap, the `completions` command fails before it prints a
+/// script; if the file is loaded later, the command succeeds and the test
+/// fails. The child's relevant environment is cleared so the value can only
+/// come from the dotenv file under the named runtime directory.
+#[test]
+fn env_file_is_loaded_before_cli_parse_in_the_binary() {
+    let root = mediapm_utils::temp::output_dir().expect("temp root");
+    let runtime = root.path().join("runtime");
+    std::fs::create_dir(&runtime).expect("create runtime dir");
+    std::fs::write(runtime.join(".env"), "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET=not-a-bool\n")
+        .expect("write user dotenv");
+
+    let output = early_env_command(root.path(), &["--mediapm-dir", "runtime"])
+        .output()
+        .expect("spawn mediapm");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "an invalid dotenv value must fail parse: {stderr}");
+    assert!(stderr.contains("not-a-bool"), "clap must see the dotenv value: {stderr}");
+}
+
+/// The generated dotenv named by `--mediapm-dir` must also load before parse.
+///
+/// The early loader historically followed `--root` and
+/// `--env-generated-file` only, so a runtime root moved by `--mediapm-dir`
+/// left the generated flags unread.
+#[test]
+fn generated_env_file_follows_mediapm_dir_before_cli_parse() {
+    let root = mediapm_utils::temp::output_dir().expect("temp root");
+    let runtime = root.path().join("runtime");
+    std::fs::create_dir(&runtime).expect("create runtime dir");
+    std::fs::write(
+        runtime.join(".env.generated"),
+        "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=also-not-a-bool\n",
+    )
+    .expect("write generated dotenv");
+
+    let output = early_env_command(root.path(), &["--mediapm-dir", "runtime"])
+        .output()
+        .expect("spawn mediapm");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "an invalid generated value must fail parse: {stderr}");
+    assert!(stderr.contains("also-not-a-bool"), "clap must see the generated value: {stderr}");
+}
+
+/// Builds a completion command in `root` with dotenv-owned env names cleared.
+fn early_env_command(root: &Path, extra_args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mediapm"));
+    command.current_dir(root);
+    command.arg("--root").arg(root);
+    command.args(extra_args);
+    command.args(["completions", "bash"]);
+    for name in [
+        "MEDIAPM_ROOT",
+        "MEDIAPM_DIR",
+        "MEDIAPM_ENV_FILE",
+        "MEDIAPM_ENV_GENERATED_FILE",
+        "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+        "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+        "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+        "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+        "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Returns the part of a Rust source file that ships.
+///
+/// A `#[cfg(test)]` on a helper does not end production code. Only a test
+/// module does: a `mod` declaration after the attribute and any attributes
+/// that follow it.
+fn production_source(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut production = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if lines[index].trim() == "#[cfg(test)]" {
+            let mut after = index + 1;
+            while after < lines.len()
+                && (lines[after].trim().starts_with("#[") || lines[after].trim().is_empty())
+            {
+                after += 1;
+            }
+            if after < lines.len() && lines[after].trim_start().starts_with("mod ") {
+                break;
+            }
+        }
+        production.push(lines[index]);
+        index += 1;
+    }
+    production.join("\n")
+}
+
+/// Whether text carries a run of 64 hex digits, the length of a generated
+/// secret.
+fn has_secret_length_hex_run(source: &str) -> bool {
+    let mut run = 0usize;
+    for byte in source.bytes() {
+        if byte.is_ascii_hexdigit() {
+            run += 1;
+            if run == 64 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+/// Runtime source must not carry a literal generated secret.
+///
+/// A generated secret is 64 hex characters. Test modules are excluded because
+/// their synthetic fixtures are fixed, published inputs rather than key
+/// material; this gate watches the code that ships. A digest with a `blake3:`
+/// prefix is also not a secret, so none appears in the scanned production
+/// portion today.
+#[test]
+fn runtime_source_has_no_hardcoded_secret_bytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&root.join("src/mediapm/src"), &mut files);
+    rust_files(&root.join("src/mediapm-conductor/src"), &mut files);
+    files.sort();
+
+    let mut violations = Vec::new();
+    for file in files {
+        let Ok(source) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let production = production_source(&source);
+        if has_secret_length_hex_run(&production) {
+            violations.push(file.display().to_string());
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "runtime source contains a 64-character hex literal that could be a secret:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn source_scan_sees_production_code_after_a_helper_level_cfg_test() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(test)]\n",
+        "fn fixture() {}\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    let production = production_source(source);
+    assert!(
+        production.contains("const KEY"),
+        "a helper-level cfg(test) must not hide the production code after it"
+    );
+    assert!(
+        has_secret_length_hex_run(&production),
+        "a secret literal after a helper-level cfg(test) must be reported"
+    );
+}
+
+#[test]
+fn source_scan_stops_at_a_test_module_declaration() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(test)]\n",
+        "#[allow(dead_code)]\n",
+        "mod tests;\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    assert!(
+        !has_secret_length_hex_run(&production_source(source)),
+        "fixtures inside a test module must stay outside the gate"
+    );
+}
+
 /// CI provisions exactly one host tool, and a test that spawns anything else is
 /// a red job that only a developer machine hides.
 ///

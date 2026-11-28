@@ -583,6 +583,41 @@ mod tests {
         assert_eq!(verifier, Some(expected_verifier));
     }
 
+    /// A real secret file paired with another secret's verifier is an error.
+    ///
+    /// The assertion names only the guard's diagnostic. It never prints either
+    /// secret, and the other fixture uses distinct bytes so the two verifiers
+    /// cannot coincide.
+    #[test]
+    fn a_verifier_that_disagrees_with_the_secret_file_fails() {
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let state_path = root.path().join("state.conductor.json");
+        write_state_file(&state_path);
+        let stored_secret = InstanceKeySecret::from_bytes_for_test(HIGH_ENTROPY_SECRET_BYTES);
+        let other_bytes: [u8; 32] = std::array::from_fn(|index| 0x40 + index as u8);
+        let other_secret = InstanceKeySecret::from_bytes_for_test(other_bytes);
+        write_secret_file(&secret_path_for_state(&state_path), &other_secret.to_generated_bytes())
+            .expect("write other secret");
+        assert_ne!(other_secret.verifier(), stored_secret.verifier());
+
+        let error = resolve_secret_mode(
+            InstanceKeySecretPolicy {
+                use_secret: true,
+                require_generated_format: true,
+                force_generate: false,
+                force_disable: false,
+            },
+            &state_path,
+            Some(stored_secret.verifier()),
+        )
+        .expect_err("a mismatched verifier must fail");
+
+        assert!(
+            error.to_string().contains("does not match the state verifier"),
+            "the error must name the verifier mismatch: {error}"
+        );
+    }
+
     #[test]
     fn force_disable_with_non_null_verifier_returns_unkeyed() {
         let root = mediapm_utils::temp::output_dir().expect("temp root");

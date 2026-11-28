@@ -392,6 +392,77 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     Ok(())
 }
 
+/// The generated conductor document is optional until sync applies it. Boot
+/// passes the config policy directly, so a fresh workspace stays free of a
+/// generated document it has not earned.
+#[tokio::test]
+async fn boot_leaves_a_missing_generated_document_absent() -> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+
+    let service = service_at(root.path(), None).await?;
+    assert!(
+        !paths.conductor_generated_ncl.exists(),
+        "boot must not create the optional generated document"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
+/// A generated document that already exists is still refreshed from
+/// `mediapm.ncl` on boot. A stale true must not outrank the user's false.
+#[tokio::test]
+async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+
+    let mut config = mediapm::MediaPmDocument::default();
+    config.runtime.instance_key_secret.use_secret = false;
+    config.runtime.instance_key_secret.require_generated_format = false;
+    save_mediapm_document(&paths.mediapm_ncl, &config)?;
+
+    let mut stale = mediapm_conductor::NickelDocument::default();
+    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: true,
+        require_generated_format: true,
+    };
+    let encoded =
+        mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
+    std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "seed stale generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+
+    let service = service_at(root.path(), None).await?;
+    let bytes = std::fs::read(&paths.conductor_generated_ncl).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "read refreshed generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let generated = mediapm_conductor::decode_document(&bytes)
+        .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
+    assert!(
+        !generated.runtime.instance_key_secret.use_secret,
+        "boot must refresh a stale generated use_secret"
+    );
+    assert!(
+        !generated.runtime.instance_key_secret.require_generated_format,
+        "boot must refresh a stale generated format requirement"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
 /// A persisted state with a null verifier needs force generation. The boot
 /// replaces the verifier and keeps the secret out of every other artifact.
 #[tokio::test]
