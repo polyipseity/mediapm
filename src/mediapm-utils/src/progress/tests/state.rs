@@ -170,6 +170,33 @@ fn shared_state_elapsed_frozen_after_mark_finished() {
     assert_eq!(frozen, frozen2, "elapsed should be frozen after mark_finished");
 }
 
+/// A second finish must not replace the duration captured by the first.
+///
+/// The value is the whole [`Duration`] at the first finish, not a seconds
+/// bucket: a later finish after more subsecond work would otherwise move the
+/// frozen value forward and lose the boundary the renderer already drew.
+#[test]
+fn shared_state_elapsed_stays_frozen_when_mark_finished_repeats() {
+    let ts = std::sync::Arc::new(super::super::TestTimeSource::new());
+    let s = SharedState::with_time_source(
+        100,
+        "test",
+        std::sync::Arc::clone(&ts) as std::sync::Arc<dyn super::super::TimeSource>,
+    );
+    ts.advance(std::time::Duration::from_millis(10));
+    s.mark_finished();
+    let frozen = s.elapsed();
+    assert_eq!(
+        frozen,
+        std::time::Duration::from_millis(10),
+        "first finish captures the elapsed duration"
+    );
+
+    ts.advance(std::time::Duration::from_millis(20));
+    s.mark_finished();
+    assert_eq!(s.elapsed(), frozen, "a repeated finish must not advance the frozen duration");
+}
+
 #[test]
 fn shared_state_elapsed_not_frozen_before_finish() {
     let s = SharedState::new(100, "test");
