@@ -1063,6 +1063,40 @@ async fn no_retry_when_max_retries_zero() {
     tc.shutdown().await;
 }
 
+/// A terminal step failure reports its workflow, step id and error.
+///
+/// The count alone leaves a reader with eight or nine failures and no way to
+/// tell which step broke or why. This assertion reads the detail the summary
+/// carries, so a coordinator that keeps only the count fails here.
+#[tokio::test]
+async fn failed_step_details_name_workflow_step_and_error() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "diagnostics".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("step-2-ffmpeg", "broken", "")],
+        }],
+    ));
+
+    let (_tracker, summary) = run_with_progress(&tc, "diagnostics").await;
+
+    assert_eq!(summary.failed_steps, 1);
+    assert_eq!(summary.failed_step_details.len(), 1, "summary: {summary:?}");
+    let detail = &summary.failed_step_details[0];
+    assert_eq!(detail.workflow_name, "diagnostics");
+    assert_eq!(detail.step_id, "step-2-ffmpeg");
+    assert!(
+        detail.error.contains("mediapm-tool-that-does-not-exist"),
+        "the error has to name the executable that could not be launched: {detail:?}"
+    );
+    tc.shutdown().await;
+}
+
 /// D4a: impurity no longer gates retries. An impure tool with two retries is
 /// dispatched three times, and the pending-retry marker that the old flag
 /// suppressed now appears exactly as it does for a pure tool.

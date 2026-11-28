@@ -1544,6 +1544,8 @@ impl MediaPmService<FileSystemCas> {
             Some(Arc::new(workflow_group));
         let workflow_overall: Option<Arc<dyn ProgressBarApi>> =
             Some(Arc::new(workflow_overall_handle));
+        let mut workflow_warnings = Vec::new();
+        let mut workflow_errors = Vec::new();
         for workflow_name in workflow_names {
             let mut run_options = conductor_run_workflow_options(
                 &merged,
@@ -1566,10 +1568,23 @@ impl MediaPmService<FileSystemCas> {
             cached_steps += summary.cached_steps;
             if summary.failed_steps > 0 {
                 workflow_failed_steps += summary.failed_steps;
-                warnings.push(format!(
-                    "workflow '{workflow_name}' had {} failed step(s)",
-                    summary.failed_steps
-                ));
+                if summary.failed_step_details.is_empty() {
+                    let warning = format!(
+                        "workflow '{workflow_name}' had {} failed step(s)",
+                        summary.failed_steps
+                    );
+                    warnings.push(warning.clone());
+                    workflow_warnings.push(warning);
+                } else {
+                    for detail in &summary.failed_step_details {
+                        let detail = format!(
+                            "workflow '{}' step '{}' failed: {}",
+                            detail.workflow_name, detail.step_id, detail.error
+                        );
+                        warnings.push(detail.clone());
+                        workflow_errors.push(detail);
+                    }
+                }
             }
         }
         // Block until the conductor-owned workflow screen has flushed its
@@ -1585,6 +1600,8 @@ impl MediaPmService<FileSystemCas> {
                 executed_steps,
                 cached_steps,
                 failed_steps: workflow_failed_steps,
+                warnings: workflow_warnings,
+                errors: workflow_errors,
             }));
         }
 
@@ -1651,6 +1668,15 @@ impl MediaPmService<FileSystemCas> {
                     missing_paths: materialize_report.missing_paths,
                     removed_paths: materialize_report.removed_paths,
                     removed_empty_dirs: materialize_report.removed_empty_dirs,
+                    warnings: materialize_report.notices.clone(),
+                    errors: if materialize_report.missing_paths > 0 {
+                        vec![format!(
+                            "materialization left {} path(s) missing",
+                            materialize_report.missing_paths
+                        )]
+                    } else {
+                        Vec::new()
+                    },
                 },
             ));
         }

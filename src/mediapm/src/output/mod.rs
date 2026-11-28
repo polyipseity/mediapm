@@ -28,6 +28,8 @@ pub use progress::{
 };
 
 use crate::{SyncSummary, ToolsSyncSummary};
+use console::style;
+use std::fmt::Write;
 
 /// How a finished sync amounts to something for a caller.
 ///
@@ -149,6 +151,35 @@ pub fn tool_sync_icon(summary: &ToolsSyncSummary) -> StatusIcon {
     }
 }
 
+/// Renders summary diagnostics: warnings first, then errors.
+///
+/// One renderer keeps the `Δ` and `✗` line shapes in one place, so every
+/// summary printer that carries warnings or errors writes the same lines.
+#[must_use]
+pub fn render_summary_diagnostics(warnings: &[String], errors: &[String]) -> String {
+    let mut rendered = String::new();
+    for warning in warnings {
+        writeln!(rendered, "  {} {warning}", style("\u{0394}").yellow())
+            .expect("writing to a String cannot fail");
+    }
+    for error in errors {
+        writeln!(rendered, "{} {error}", style("\u{2717}").red().bold())
+            .expect("writing to a String cannot fail");
+    }
+    rendered
+}
+
+/// Prints summary diagnostics on stderr, with errors after warnings.
+pub fn print_summary_diagnostics(warnings: &[String], errors: &[String]) {
+    eprint!("{}", render_summary_diagnostics(warnings, errors));
+}
+
+/// Renders the diagnostics carried by a whole-run sync summary.
+#[must_use]
+pub fn render_sync_summary(summary: &SyncSummary) -> String {
+    render_summary_diagnostics(&summary.warnings, &[])
+}
+
 /// Print a sync summary line with status icon and duration tracking.
 ///
 /// Constructs the field list from [`SyncSummary`] and calls [`print_result`].
@@ -200,9 +231,7 @@ pub fn print_sync_summary(summary: &SyncSummary) {
 
     print_result(icon, "sync complete", &ref_fields, None);
 
-    for warning in &summary.warnings {
-        print_warning(warning);
-    }
+    print_summary_diagnostics(&summary.warnings, &[]);
 }
 
 #[cfg(test)]

@@ -3791,6 +3791,25 @@ fn path_with_chain_dir(dir: &Path) -> ExampleResult<String> {
     })
 }
 
+/// Reconciles the demo body's result with its shutdown outcome.
+///
+/// The body's error is what ended the run, so it wins when both halves fail.
+/// A clean body has no other error to report, so a shutdown failure becomes
+/// the result in that case only.
+fn reconcile_result_with_shutdown<T, E, S>(
+    result: Result<T, E>,
+    shutdown: Result<(), S>,
+) -> Result<T, E>
+where
+    S: Into<E>,
+{
+    match (result, shutdown) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(error), Ok(()) | Err(_)) => Err(error),
+    }
+}
+
 /// Runs the online demo end to end and returns the paths it wrote.
 ///
 /// `route` decides which upstream the run reaches and which post-sync assertions
@@ -3815,149 +3834,181 @@ async fn run_online_demo(
         "the chain handle is present exactly when the route is the stub chain, so the run reads \
          one decision rather than two that could disagree"
     );
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .try_init();
 
-    let (root, _fallback_output) = reset_output_root()?;
-    let workspace_root = root.clone();
-    let runtime_storage = example_runtime_storage();
+    // Every early error leaves the demo body as this one result. The service
+    // stays outside the body so shutdown runs once whether the result is Ok
+    // or Err, and no return path can drop it unquieted.
+    let mut service: Option<MediaPmService<FileSystemCas>> = None;
+    let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
 
-    let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
-    let logical_tool_ids =
-        configure_document_for_online_demo(&workspace_root, tagger_endpoint.as_deref())?;
+        let (root, _fallback_output) = reset_output_root()?;
+        let workspace_root = root.clone();
+        let runtime_storage = example_runtime_storage();
 
-    // Full library sync with a filesystem-backed CAS. `sync_library*` re-provisions
-    // managed tools internally (step 2), so there is no separate tool-sync
-    // precheck: running one would only re-provision the same tools into a
-    // discarded in-memory CAS before the real sync re-provisions them again.
-    let mut sync_service =
-        MediaPmService::new_fs_at_with_runtime_storage_overrides(&workspace_root, runtime_storage)
+        let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
+        let logical_tool_ids =
+            configure_document_for_online_demo(&workspace_root, tagger_endpoint.as_deref())?;
+
+        // Full library sync with a filesystem-backed CAS. `sync_library*` re-provisions
+        // managed tools internally (step 2), so there is no separate tool-sync
+        // precheck: running one would only re-provision the same tools into a
+        // discarded in-memory CAS before the real sync re-provisions them again.
+        let created = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+            &workspace_root,
+            runtime_storage,
+        )
+        .await
+        .map_err(|error| format!("opening filesystem sync service: {error}"))?;
+        service = Some(created);
+        let sync_service = service.as_mut().expect("the service was just installed");
+
+        eprintln!(
+            "[demo_online] starting sync (timeout={}s) in '{}'",
+            sync_timeout.as_secs(),
+            workspace_root.display()
+        );
+
+        let options = mediapm::SyncLibraryOptions {
+            verify_materialization: true,
+            observer: Some(mediapm::output::observer::cli_observer()),
+            ..Default::default()
+        };
+        let summary = sync_service
+            .sync_library_with_options(options)
             .await
-            .map_err(|error| format!("opening filesystem sync service: {error}"))?;
+            .map_err(|error| format!("online demo sync failed: {error}"))?;
 
-    eprintln!(
-        "[demo_online] starting sync (timeout={}s) in '{}'",
-        sync_timeout.as_secs(),
-        workspace_root.display()
-    );
+        mediapm::output::print_sync_summary(&summary);
 
-    let options = mediapm::SyncLibraryOptions {
-        verify_materialization: true,
-        observer: Some(mediapm::output::observer::cli_observer()),
-        ..Default::default()
-    };
-    let summary = sync_service
-        .sync_library_with_options(options)
-        .await
-        .map_err(|error| format!("online demo sync failed: {error}"))?;
+        eprintln!("[demo_online] running post-sync verification and artifact summary...");
+        let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
+        let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
+        configure_demo_ffprobe_command(&machine, &tool_binaries)?;
 
-    mediapm::output::print_sync_summary(&summary);
+        let yt_dlp_tool_id = resolve_managed_tool_id(&machine, "yt-dlp")?;
+        let _ = assert_yt_dlp_concurrency_policy(&machine, &yt_dlp_tool_id)?;
+        let _ = assert_yt_dlp_retry_policy(&machine, &yt_dlp_tool_id)?;
+        let (_workflow_id, workflow_step_count) = assert_demo_workflow_shape(&machine)?;
+        let hierarchy_root = sync_service.resolve_effective_paths()?.hierarchy_root_dir;
+        let resolved = resolve_demo_output_paths(route, &hierarchy_root)?;
+        let playlist_path = hierarchy_root.join("playlists").join("rickroll.m3u8");
+        assert_playlist_content_format(&playlist_path)?;
+        if route.is_online() {
+            assert_tagged_media_replaygain_tags(&resolved.tagged_video).await?;
+        }
+        let cas_root = sync_service.paths().runtime_root.join("store");
+        let lock = load_mediapm_state_document(&sync_service.paths().mediapm_state_json)?;
+        let cas = sync_service.conductor().cas();
+        assert_materialized_output_hardlinked_to_cas(
+            cas,
+            &hierarchy_root,
+            &lock,
+            &resolved.untagged_video,
+        )
+        .await?;
+        assert_materialized_output_hardlinked_to_cas(
+            cas,
+            &hierarchy_root,
+            &lock,
+            &resolved.tagged_video,
+        )
+        .await?;
+        let offline_evidence = match offline {
+            Some(run) => Some(run.evidence(&resolved.metadata).await),
+            None => None,
+        };
 
-    eprintln!("[demo_online] running post-sync verification and artifact summary...");
-    let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
-    let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
-    configure_demo_ffprobe_command(&machine, &tool_binaries)?;
+        // Second sync: the demo's idempotency proof. A full run always re-syncs
+        // and asserts the re-run did no work, so the artifact a human inspects
+        // shows the guarantee rather than claiming it. The materialized file set
+        // is snapshotted before and after, so a re-materialization (even one that
+        // rewrote identical bytes) fails the run.
+        eprintln!();
+        eprintln!("re-running sync: it must do nothing");
+        eprintln!();
+        let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
+        let second_options = mediapm::SyncLibraryOptions {
+            verify_materialization: true,
+            no_progress: true,
+            observer: Some(mediapm::output::observer::cli_observer()),
+            ..Default::default()
+        };
+        let second = sync_service
+            .sync_library_with_options(second_options)
+            .await
+            .map_err(|error| format!("online demo second sync failed: {error}"))?;
+        let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
+        let second_run = SecondRunTally {
+            executed_steps: second.executed_steps,
+            cached_steps: second.cached_steps,
+            materialized_paths: second.materialized_paths,
+            skipped_paths: second.skipped_paths,
+            removed_paths: second.removed_paths,
+            added_tools: second.added_tools,
+            updated_tools: second.updated_tools,
+            skipped_tools: second.skipped_tools,
+            pruned_tools: second.pruned_tools,
+            warning_count: second.warnings.len(),
+        };
+        assert_second_sync_did_no_work(
+            &summary,
+            &second,
+            &materialized_before,
+            &materialized_after,
+        )?;
+        mediapm::output::print_sync_summary(&second);
 
-    let yt_dlp_tool_id = resolve_managed_tool_id(&machine, "yt-dlp")?;
-    let _ = assert_yt_dlp_concurrency_policy(&machine, &yt_dlp_tool_id)?;
-    let _ = assert_yt_dlp_retry_policy(&machine, &yt_dlp_tool_id)?;
-    let (_workflow_id, workflow_step_count) = assert_demo_workflow_shape(&machine)?;
-    let hierarchy_root = sync_service.resolve_effective_paths()?.hierarchy_root_dir;
-    let resolved = resolve_demo_output_paths(route, &hierarchy_root)?;
-    let playlist_path = hierarchy_root.join("playlists").join("rickroll.m3u8");
-    assert_playlist_content_format(&playlist_path)?;
-    if route.is_online() {
-        assert_tagged_media_replaygain_tags(&resolved.tagged_video).await?;
+        let store_size_bytes =
+            summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;
+
+        let _yt_dlp_binary =
+            tool_binaries.get(&yt_dlp_tool_id).ok_or("yt-dlp command selector missing")?;
+
+        let media_folder = resolved
+            .tagged_video
+            .parent()
+            .ok_or("tagged demo video should live inside its media folder")?;
+
+        let manifest = DemoManifest {
+            generated_unix_epoch_seconds: unix_timestamp_seconds(),
+            workflow_step_count,
+            executed_steps: summary.executed_steps,
+            cached_steps: summary.cached_steps,
+            materialized_paths: summary.materialized_paths,
+            removed_paths: summary.removed_paths,
+            added_tools: summary.added_tools,
+            updated_tools: summary.updated_tools,
+            warning_count: summary.warnings.len(),
+            second_run: Some(second_run),
+            store_size_bytes,
+            offline: offline_evidence,
+            media_folder: display_path(media_folder),
+        };
+
+        let manifest_path = root.join("manifest.json");
+        write_json_file(&manifest_path, &manifest)?;
+
+        let paths = DemoRunPaths { output_root: root, workspace_root, manifest_path };
+        let probe_cache_file =
+            sync_service.paths().workspace_mediapm_cache_dir().join("metadata.json");
+        Ok((paths, probe_cache_file))
     }
-    let cas_root = sync_service.paths().runtime_root.join("store");
-    let lock = load_mediapm_state_document(&sync_service.paths().mediapm_state_json)?;
-    let cas = sync_service.conductor().cas();
-    assert_materialized_output_hardlinked_to_cas(
-        cas,
-        &hierarchy_root,
-        &lock,
-        &resolved.untagged_video,
-    )
-    .await?;
-    assert_materialized_output_hardlinked_to_cas(
-        cas,
-        &hierarchy_root,
-        &lock,
-        &resolved.tagged_video,
-    )
-    .await?;
-    let offline_evidence = match offline {
-        Some(run) => Some(run.evidence(&resolved.metadata).await),
-        None => None,
+    .await;
+
+    let shutdown = match service.as_ref() {
+        Some(service) => service.shutdown().await,
+        None => Ok(()),
     };
+    drop(service);
 
-    // Second sync: the demo's idempotency proof. A full run always re-syncs
-    // and asserts the re-run did no work, so the artifact a human inspects
-    // shows the guarantee rather than claiming it. The materialized file set
-    // is snapshotted before and after, so a re-materialization (even one that
-    // rewrote identical bytes) fails the run.
-    eprintln!();
-    eprintln!("re-running sync: it must do nothing");
-    eprintln!();
-    let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
-    let second_options = mediapm::SyncLibraryOptions {
-        verify_materialization: true,
-        no_progress: true,
-        observer: Some(mediapm::output::observer::cli_observer()),
-        ..Default::default()
-    };
-    let second = sync_service
-        .sync_library_with_options(second_options)
-        .await
-        .map_err(|error| format!("online demo second sync failed: {error}"))?;
-    let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
-    let second_run = SecondRunTally {
-        executed_steps: second.executed_steps,
-        cached_steps: second.cached_steps,
-        materialized_paths: second.materialized_paths,
-        skipped_paths: second.skipped_paths,
-        removed_paths: second.removed_paths,
-        added_tools: second.added_tools,
-        updated_tools: second.updated_tools,
-        skipped_tools: second.skipped_tools,
-        pruned_tools: second.pruned_tools,
-        warning_count: second.warnings.len(),
-    };
-    assert_second_sync_did_no_work(&summary, &second, &materialized_before, &materialized_after)?;
-    mediapm::output::print_sync_summary(&second);
-
-    let store_size_bytes = summarize_store_size(sync_service.conductor().cas(), &cas_root).await?;
-
-    let _yt_dlp_binary =
-        tool_binaries.get(&yt_dlp_tool_id).ok_or("yt-dlp command selector missing")?;
-
-    let media_folder = resolved
-        .tagged_video
-        .parent()
-        .ok_or("tagged demo video should live inside its media folder")?;
-
-    let manifest = DemoManifest {
-        generated_unix_epoch_seconds: unix_timestamp_seconds(),
-        workflow_step_count,
-        executed_steps: summary.executed_steps,
-        cached_steps: summary.cached_steps,
-        materialized_paths: summary.materialized_paths,
-        removed_paths: summary.removed_paths,
-        added_tools: summary.added_tools,
-        updated_tools: summary.updated_tools,
-        warning_count: summary.warnings.len(),
-        second_run: Some(second_run),
-        store_size_bytes,
-        offline: offline_evidence,
-        media_folder: display_path(media_folder),
-    };
-
-    let manifest_path = root.join("manifest.json");
-    write_json_file(&manifest_path, &manifest)?;
-
-    sync_service.shutdown().await?;
+    // A shutdown failure cannot replace the error that ended the run. A
+    // successful run has no other error to report, so that one propagates.
+    let outcome = reconcile_result_with_shutdown(result, shutdown);
+    let (paths, probe_cache_file) = outcome?;
 
     // S2's demo clause: the materializer's probe answers through the
     // service's workspace `MetadataCache` (this demo calls no
@@ -3968,8 +4019,6 @@ async fn run_online_demo(
     // probe: every `${media.metadata.*}` name resolves through a variant
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
-    let probe_cache_file = sync_service.paths().workspace_mediapm_cache_dir().join("metadata.json");
-    drop(sync_service);
     if !probe_cache_file.is_file() {
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
@@ -3979,7 +4028,7 @@ async fn run_online_demo(
         .into());
     }
 
-    Ok(DemoRunPaths { output_root: root, workspace_root, manifest_path })
+    Ok(paths)
 }
 
 fn logical_name_from_managed_tool_id(tool_id: &str) -> Option<&str> {
@@ -4204,6 +4253,47 @@ mod tests {
     /// artifact's title assertion follows at run time.
     const UPSTREAM_TITLE: &str =
         "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)";
+
+    /// The demo body's error wins over a shutdown error in every combination.
+    ///
+    /// The four cases are written out instead of generated so a change to the
+    /// precedence in one quadrant fails a named case.
+    #[test]
+    fn shutdown_reconciliation_keeps_the_run_error_in_all_four_cases() {
+        let ok_ok: Result<i32, String> =
+            super::reconcile_result_with_shutdown(Ok(7), Ok::<(), String>(()));
+        assert_eq!(ok_ok, Ok(7), "a clean run with a clean shutdown must keep its value");
+
+        let ok_err: Result<i32, String> = super::reconcile_result_with_shutdown(
+            Ok(7),
+            Err::<(), String>("shutdown failed".to_owned()),
+        );
+        assert_eq!(
+            ok_err,
+            Err("shutdown failed".to_owned()),
+            "a clean run must report a failed shutdown"
+        );
+
+        let err_ok: Result<i32, String> = super::reconcile_result_with_shutdown(
+            Err::<i32, String>("run failed".to_owned()),
+            Ok::<(), String>(()),
+        );
+        assert_eq!(
+            err_ok,
+            Err("run failed".to_owned()),
+            "the run error must survive a clean shutdown"
+        );
+
+        let err_err: Result<i32, String> = super::reconcile_result_with_shutdown(
+            Err::<i32, String>("run failed".to_owned()),
+            Err::<(), String>("shutdown failed".to_owned()),
+        );
+        assert_eq!(
+            err_err,
+            Err("run failed".to_owned()),
+            "the run error must win when both halves failed"
+        );
+    }
 
     /// Ensures the pre-tagging artifact's tag assertion accepts the upstream download.
     ///

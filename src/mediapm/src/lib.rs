@@ -173,6 +173,11 @@ pub struct WorkflowSyncSummary {
     pub cached_steps: usize,
     /// Steps that failed after exhausting retries across all workflows.
     pub failed_steps: usize,
+    /// Non-fatal workflow findings, one `Δ` line each at the phase printer.
+    pub warnings: Vec<String>,
+    /// Terminal step failures, one `✗` line each at the phase printer. A
+    /// detail here also reaches the final [`SyncSummary::warnings`].
+    pub errors: Vec<String>,
 }
 
 /// Aggregate result of the materialization phase.
@@ -196,6 +201,10 @@ pub struct MaterializationSyncSummary {
     pub removed_paths: usize,
     /// Empty parent directories removed after stale-path cleanup.
     pub removed_empty_dirs: usize,
+    /// Findings from the write path, one `Δ` line each at the phase printer.
+    pub warnings: Vec<String>,
+    /// Paths the phase could not write, one `✗` line at the phase printer.
+    pub errors: Vec<String>,
 }
 
 /// Summary of tool sync operations.

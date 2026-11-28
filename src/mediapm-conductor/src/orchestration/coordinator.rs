@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use mediapm_cas::Hash;
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi};
 
-use crate::api::{RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
+use crate::api::{FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
 use mediapm_utils::Timestamp;
 
 #[cfg(feature = "progress")]
@@ -576,6 +576,7 @@ where
             let mut executed_steps = 0usize;
             let mut cached_steps = 0usize;
             let mut failed_steps = 0usize;
+            let mut failed_step_details = Vec::new();
             let mut retried_steps = 0usize;
 
             // Compose the conductor-owned workflow progress screen: one overall
@@ -1095,6 +1096,11 @@ where
                             ready.push_back((step_id.clone(), attempt + 1));
                         } else {
                             failed_steps += 1;
+                            failed_step_details.push(FailedStepDetail {
+                                workflow_name: workflow_name.to_owned(),
+                                step_id: step_id.clone(),
+                                error: e.to_string(),
+                            });
                             match kind {
                                 StepFailureKind::Step => {
                                     tracing::error!("step '{step_id}' failed: {e}");
@@ -1262,6 +1268,7 @@ where
                 cached_steps,
                 failed_steps,
                 retried_steps,
+                failed_step_details,
             })
         }
         .await;

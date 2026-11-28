@@ -21,7 +21,8 @@ use mediapm::auth::service::{AuthAction, AuthServiceId};
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
-    StatusIcon, print_error, print_hint, print_result, print_status_report, print_warning,
+    StatusIcon, print_error, print_hint, print_result, print_status_report,
+    print_summary_diagnostics,
 };
 #[cfg(feature = "cli")]
 use mediapm::{
@@ -99,6 +100,25 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
         mediapm::output::ToolSyncOutcome::Clean => None,
         mediapm::output::ToolSyncOutcome::Warning => Some(EXIT_WARNING),
     }
+}
+
+/// Prints the `mediapm tool sync` result line and its diagnostics.
+///
+/// The warnings go through the same renderer as the other summaries, so one
+/// notice has one line shape across every command.
+fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
+    print_result(
+        mediapm::output::tool_sync_icon(summary),
+        "tools synced",
+        &[
+            ("added", &summary.added_tools as &dyn std::fmt::Display),
+            ("updated", &summary.updated_tools),
+            ("pruned", &summary.pruned_tools),
+            ("removed", &summary.removed_tools),
+        ],
+        None,
+    );
+    print_summary_diagnostics(&summary.warnings, &[]);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -272,20 +292,7 @@ async fn main_cli() -> anyhow::Result<()> {
                     let summary = service
                         .sync_tools_with_tag_update_checks(recheck_override, no_progress)
                         .await?;
-                    print_result(
-                        mediapm::output::tool_sync_icon(&summary),
-                        "tools synced",
-                        &[
-                            ("added", &summary.added_tools as &dyn std::fmt::Display),
-                            ("updated", &summary.updated_tools),
-                            ("pruned", &summary.pruned_tools),
-                            ("removed", &summary.removed_tools),
-                        ],
-                        None,
-                    );
-                    for warning in &summary.warnings {
-                        print_warning(warning);
-                    }
+                    print_tool_sync_summary(&summary);
                     // The `Δ` lines above carry which tool failed and why, so the
                     // status only has to add that the run was not clean.
                     if let Some(status) = tool_sync_exit_status(&summary) {
@@ -1598,6 +1605,45 @@ mod tests {
             skipped_tools: 0,
             warnings: vec![],
         }
+    }
+
+    /// The tool-sync printer sends its warnings through the shared renderer.
+    ///
+    /// The line shape alone cannot prove the route: the old `print_warning`
+    /// loop wrote the same `Δ` line. The call site and the helper that owns
+    /// the printing are pinned here, and the rendered line is asserted from
+    /// the one renderer both use.
+    #[test]
+    fn tool_sync_printer_uses_the_shared_diagnostics_renderer() {
+        let source = include_str!("main.rs");
+        let arm_start =
+            source.find("ToolCommand::Sync(args) =>").expect("the tool sync arm is present");
+        let arm_end = source.find("ToolCommand::List =>").expect("the next arm follows");
+        let arm = &source[arm_start..arm_end];
+        assert!(
+            arm.contains("print_tool_sync_summary(&summary)"),
+            "the tool sync arm must call the one printer: {arm}"
+        );
+        assert!(!arm.contains("print_warning("), "the old warning loop must be gone: {arm}");
+
+        let helper_start =
+            source.find("fn print_tool_sync_summary(").expect("the tool sync printer is defined");
+        let helper_end = source[helper_start..].find("\n}\n").expect("the helper's end");
+        let helper = &source[helper_start..helper_start + helper_end + 2];
+        assert!(
+            helper.contains("print_summary_diagnostics(&summary.warnings, &[])"),
+            "the printer must use the shared renderer: {helper}"
+        );
+
+        let summary = mediapm::ToolsSyncSummary {
+            warnings: vec!["backfilled resolved fields for 3 tool(s)".to_string()],
+            ..tools_sync_summary()
+        };
+        assert_eq!(
+            mediapm::output::render_summary_diagnostics(&summary.warnings, &[]),
+            "  Δ backfilled resolved fields for 3 tool(s)\n",
+            "the shared renderer keeps the tool warning line shape"
+        );
     }
 
     /// A run that registered every desired tool exits as it always did.
