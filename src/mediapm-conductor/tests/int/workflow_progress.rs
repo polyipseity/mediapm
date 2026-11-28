@@ -7,14 +7,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{TestConductor, doc_with_workflows, echo_tool};
 use mediapm_conductor::api::RunWorkflowOptions;
+use mediapm_conductor::orchestration::progress_labels::WorkerBarLabel;
 use mediapm_conductor::{ToolKindSpec, ToolRuntime, WorkflowSpec, WorkflowStepSpec};
-use mediapm_utils::progress::BarLabelTruncation;
-use mediapm_utils::progress::SuffixComponents;
 use mediapm_utils::progress::recording::{
     BarId, ProgressOp, RecordedProgressOp, RecordingProgressTracker,
+};
+use mediapm_utils::progress::{
+    BarLabelTruncation, PrefixComponents, ProgressBarApi, ProgressScreenApi, SuffixComponents,
+    TrackSnapshot,
 };
 
 // ---------------------------------------------------------------------------
@@ -104,14 +108,44 @@ fn broken_tool(name: &str) -> mediapm_conductor::ToolSpec {
     }
 }
 
-/// Builds the `SetTruncation` op a worker-slot bar records, with the slot's
-/// live tally filled in.
+/// Build the worker label a truncation op renders.
 ///
-/// Mirrors `worker_slot_label` in the coordinator: the tally renders in the
-/// suffix only when `total` is above zero (a slot nothing has been assigned
-/// to yet renders timing only), and the suffix is measured through the
-/// label's own `truncate_suffix` so the assertion follows the same rendering
-/// path the coordinator's label goes through.
+/// Mirrors `worker_slot_label` in the coordinator: the tally renders only
+/// when `total` is above zero, so a slot nothing has been assigned to yet
+/// renders timing alone.
+fn worker_label(
+    status_marker: &str,
+    workflow_id: &str,
+    step_id: &str,
+    tool: &str,
+    activity: &str,
+    completed: usize,
+    total: usize,
+) -> WorkerBarLabel {
+    WorkerBarLabel {
+        status_marker: status_marker.into(),
+        workflow_id: workflow_id.into(),
+        step_id: step_id.into(),
+        tool: tool.into(),
+        activity: activity.into(),
+        completed: if total == 0 { String::new() } else { completed.to_string() },
+        total: if total == 0 { String::new() } else { total.to_string() },
+    }
+}
+
+/// Builds the `SetTruncation` op a worker-slot bar records.
+///
+/// The suffix is measured through the label's own `truncate_suffix`, so the
+/// assertion follows the same rendering path the coordinator's label uses.
+fn label_pc(label: &WorkerBarLabel, elapsed: &str) -> ProgressOp {
+    let suffix = SuffixComponents { elapsed: elapsed.into(), ..Default::default() };
+    ProgressOp::SetTruncation {
+        prefix: label.truncate_prefix(usize::MAX),
+        suffix: label.truncate_suffix(usize::MAX, &suffix),
+    }
+}
+
+/// Worker truncation op with no elapsed field (the initial idle slot).
 fn slot_pc(
     status_marker: &str,
     workflow_id: &str,
@@ -121,20 +155,10 @@ fn slot_pc(
     completed: usize,
     total: usize,
 ) -> ProgressOp {
-    use mediapm_conductor::orchestration::progress_labels::WorkerBarLabel;
-    let label = WorkerBarLabel {
-        status_marker: status_marker.into(),
-        workflow_id: workflow_id.into(),
-        step_id: step_id.into(),
-        tool: tool.into(),
-        activity: activity.into(),
-        completed: if total == 0 { String::new() } else { completed.to_string() },
-        total: if total == 0 { String::new() } else { total.to_string() },
-    };
-    ProgressOp::SetTruncation {
-        prefix: label.truncate_prefix(usize::MAX),
-        suffix: label.truncate_suffix(usize::MAX, &SuffixComponents::default()),
-    }
+    label_pc(
+        &worker_label(status_marker, workflow_id, step_id, tool, activity, completed, total),
+        "",
+    )
 }
 
 /// Idle worker-slot label for a slot that has not been assigned any work yet
@@ -146,7 +170,7 @@ fn idle_pc() -> ProgressOp {
 /// Idle worker-slot label after `completed` terminal outcomes on `total`
 /// assignments.
 fn idle_pc_count(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Dispatch label for a step assigned to a worker slot, carrying the slot's
@@ -159,20 +183,20 @@ fn dispatch_pc(
     completed: usize,
     total: usize,
 ) -> ProgressOp {
-    slot_pc("", workflow_id, step_id, tool, "active", completed, total)
+    label_pc(&worker_label("", workflow_id, step_id, tool, "active", completed, total), "0s")
 }
 
 /// Pending-retry worker-slot label: the failed attempt counts toward `total`
 /// (it consumed an assignment) but not toward `completed` — a retryable
 /// failure is not a terminal outcome.
 fn pending_retry_pc(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("W", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("W", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Final-failure worker-slot label: the step reached its terminal outcome,
 /// so it counts toward both `completed` and `total`.
 fn final_failure_pc(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("F", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("F", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Counts dispatch operations (truncation prefixes whose activity marker
@@ -289,6 +313,119 @@ async fn run_with_progress_opts(
         .await
         .expect("workflow");
     (tracker, summary)
+}
+
+/// A recorded bar whose snapshot reports one fixed attempt duration.
+///
+/// The recording harness runs each attempt far faster than a whole display
+/// second. Scripted time is the only way to pin the boundary where two
+/// short attempts cross one second without pinning the machine's speed.
+struct FixedElapsedBar {
+    /// Recording handle that still receives every progress operation.
+    inner: Arc<dyn ProgressBarApi>,
+    /// Duration reported by `snapshot`, standing in for one attempt's work.
+    attempt_elapsed: Duration,
+}
+
+impl ProgressBarApi for FixedElapsedBar {
+    fn advance(&self, delta: u64) {
+        self.inner.advance(delta);
+    }
+    fn finish_success(&self) {
+        self.inner.finish_success();
+    }
+    fn finish_error(&self) {
+        self.inner.finish_error();
+    }
+    fn finish_warning(&self) {
+        self.inner.finish_warning();
+    }
+    fn snapshot(&self) -> TrackSnapshot {
+        let mut snap = self.inner.snapshot();
+        snap.elapsed = self.attempt_elapsed;
+        snap
+    }
+    fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+    fn set_position(&self, pos: u64) {
+        self.inner.set_position(pos);
+    }
+    fn set_total(&self, total: u64) {
+        self.inner.set_total(total);
+    }
+    fn set_prefix_components(&self, components: PrefixComponents) {
+        self.inner.set_prefix_components(components);
+    }
+    fn set_suffix_components(&self, components: SuffixComponents) {
+        self.inner.set_suffix_components(components);
+    }
+    fn set_truncation(&self, truncation: Arc<dyn BarLabelTruncation>) {
+        self.inner.set_truncation(truncation);
+    }
+    fn restart(&self) {
+        self.inner.restart();
+    }
+    fn set_style(&self, style: mediapm_utils::progress::BarStyle) {
+        self.inner.set_style(style);
+    }
+    fn set_animating(&self, animating: bool) {
+        self.inner.set_animating(animating);
+    }
+    fn set_suppress_rate_eta(&self, suppress: bool) {
+        self.inner.set_suppress_rate_eta(suppress);
+    }
+}
+
+/// Recording group that hands out [`FixedElapsedBar`] handles.
+struct FixedElapsedGroup {
+    /// Tracker that owns the shared operation log.
+    tracker: RecordingProgressTracker,
+    /// Duration every bar reports as its current attempt's elapsed.
+    attempt_elapsed: Duration,
+}
+
+impl ProgressScreenApi for FixedElapsedGroup {
+    fn add_bar(&self, total: u64, label: &str) -> Arc<dyn ProgressBarApi> {
+        let inner = Arc::new(self.tracker.add_bar(total, label));
+        Arc::new(FixedElapsedBar { inner, attempt_elapsed: self.attempt_elapsed })
+    }
+    fn add_bar_with_prefix(
+        &self,
+        total: u64,
+        prefix: &PrefixComponents,
+    ) -> Arc<dyn ProgressBarApi> {
+        let inner = Arc::new(self.tracker.add_bar_with_prefix(total, prefix));
+        Arc::new(FixedElapsedBar { inner, attempt_elapsed: self.attempt_elapsed })
+    }
+    fn join(&self) {
+        self.tracker.join();
+    }
+}
+
+/// Elapsed token of every truncation recorded on one bar, in op order.
+///
+/// The worker label renders `count/total elapsed`, so the elapsed is the
+/// first duration-shaped token in the suffix. An empty token is an idle bar
+/// installed before any elapsed is displayed.
+fn elapsed_tokens_on_bar(recorded: &[RecordedProgressOp], bar: BarId) -> Vec<String> {
+    recorded
+        .iter()
+        .filter(|entry| entry.bar == bar)
+        .filter_map(|entry| match &entry.op {
+            ProgressOp::SetTruncation { suffix, .. } => Some(
+                suffix
+                    .split_whitespace()
+                    .find(|token| {
+                        token.ends_with('s')
+                            && token.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                    })
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Runs `workflow_name` with a recording progress group and returns the
@@ -1691,5 +1828,72 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::FinishError,
         ],
     );
+    tc.shutdown().await;
+}
+
+/// Each worker's displayed elapsed keeps the sum of its finished attempts
+/// across later dispatches, and drops the wall-clock gap between them.
+///
+/// Six chained steps hand three attempts to each of the two workers. Every
+/// attempt reports 400 ms, so the third dispatch crosses the whole-second
+/// boundary at 1.2 s. The recorded frames have to show `1s` from that
+/// dispatch onward: a timer restarted on each attempt would leave every
+/// frame at `0s`, and a timer left running through the idle gaps would
+/// report far more.
+#[tokio::test]
+async fn worker_elapsed_accumulates_across_short_tasks() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![
+                step("s1", "echo@v1", "a"),
+                step_depends("s2", "echo@v1", "b", &["s1"]),
+                step_depends("s3", "echo@v1", "c", &["s2"]),
+                step_depends("s4", "echo@v1", "d", &["s3"]),
+                step_depends("s5", "echo@v1", "e", &["s4"]),
+                step_depends("s6", "echo@v1", "f", &["s5"]),
+            ],
+        }],
+    ));
+
+    let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
+    let group =
+        FixedElapsedGroup { tracker: tracker.clone(), attempt_elapsed: Duration::from_millis(400) };
+    let summary = tc
+        .conductor()
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                progress_group: Some(Arc::new(group)),
+                overall_bar: Some(Arc::new(overall)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("workflow");
+    assert_eq!(summary.executed_steps, 6);
+
+    let recorded = tracker.recorded();
+    let workers: Vec<BarId> = recorded
+        .iter()
+        .filter_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label == "idle" => Some(entry.bar),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(workers.len(), 2, "pool size is pinned to two: {recorded:?}");
+    for worker in workers {
+        assert_eq!(
+            elapsed_tokens_on_bar(&recorded, worker),
+            vec!["", "0s", "0s", "0s", "0s", "1s", "1s"],
+            "worker {worker:?} shows accumulated active time"
+        );
+    }
     tc.shutdown().await;
 }

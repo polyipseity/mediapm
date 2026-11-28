@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "progress")]
+use std::time::Duration;
 
 use futures_util::StreamExt;
 #[cfg(test)]
@@ -17,7 +19,7 @@ use crate::api::{FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagno
 use mediapm_utils::Timestamp;
 
 #[cfg(feature = "progress")]
-use mediapm_utils::progress::{BarStyle, ProgressBarApi};
+use mediapm_utils::progress::{BarLabelTruncation, BarStyle, ProgressBarApi, SuffixComponents};
 
 #[cfg(feature = "progress")]
 use super::progress_labels::WorkerBarLabel;
@@ -515,6 +517,109 @@ fn set_worker_status_suffix(
     ]));
 }
 
+/// Render a worker's accumulated active time in the compact shape the
+/// renderer uses for every other elapsed column.
+///
+/// The renderer's formatter is private to `mediapm-utils`, while a worker
+/// label has to supply a total its bar's own clock cannot hold: `restart()`
+/// clears that clock when the next attempt begins. Keeping the same shape
+/// here stops a worker row from switching formats halfway down the screen.
+#[cfg(feature = "progress")]
+fn format_worker_elapsed(elapsed: Duration) -> String {
+    let total_secs = elapsed.as_secs();
+    if total_secs == 0 {
+        return "0s".into();
+    }
+    let secs = total_secs % 60;
+    let total_mins = total_secs / 60;
+    if total_mins == 0 {
+        return format!("{secs}s");
+    }
+    let mins = total_mins % 60;
+    let total_hours = total_mins / 60;
+    if total_hours == 0 {
+        return if secs > 0 { format!("{total_mins}m{secs}s") } else { format!("{total_mins}m") };
+    }
+    let hours = total_hours % 24;
+    let days = total_hours / 24;
+    if days == 0 {
+        return if mins > 0 { format!("{total_hours}h{mins}m") } else { format!("{total_hours}h") };
+    }
+    if hours > 0 {
+        return format!("{days}d{hours}h");
+    }
+    format!("{days}d")
+}
+
+/// Worker-slot label that adds settled attempts to the slot's live clock.
+///
+/// `restart()` is still what clears a finished slot's marker, but it also
+/// resets the bar's clock. The label keeps the sum of settled attempts and
+/// reads the bar's clock only while an attempt is in flight, so the elapsed
+/// column carries neither the reset nor the idle gap between dispatches.
+#[cfg(feature = "progress")]
+struct WorkerElapsedLabel {
+    /// State marker and tally drawn by the coordinator's worker label.
+    label: WorkerBarLabel,
+    /// The bar owns this label through its truncation slot; a weak reference
+    /// back lets the label read the live clock without forming a cycle.
+    bar: std::sync::Weak<dyn ProgressBarApi>,
+    /// Sum of attempts that have already settled on this slot.
+    accumulated: Duration,
+    /// Whether the bar's clock is a running attempt or a frozen terminal one.
+    live_attempt: bool,
+}
+
+#[cfg(feature = "progress")]
+impl WorkerElapsedLabel {
+    /// Bind a label to the bar that owns it.
+    fn new(
+        bar: &Arc<dyn ProgressBarApi>,
+        label: WorkerBarLabel,
+        accumulated: Duration,
+        live_attempt: bool,
+    ) -> Self {
+        Self { label, bar: Arc::downgrade(bar), accumulated, live_attempt }
+    }
+
+    /// Total active time to display, excluding any idle gap.
+    fn elapsed(&self) -> Duration {
+        let live = if self.live_attempt {
+            self.bar.upgrade().map_or(Duration::ZERO, |bar| bar.snapshot().elapsed)
+        } else {
+            Duration::ZERO
+        };
+        self.accumulated + live
+    }
+}
+
+#[cfg(feature = "progress")]
+impl BarLabelTruncation for WorkerElapsedLabel {
+    fn truncate_prefix(&self, max_width: usize) -> String {
+        self.label.truncate_prefix(max_width)
+    }
+
+    fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+        let mut suffix = suffix.clone();
+        suffix.elapsed = format_worker_elapsed(self.elapsed());
+        self.label.truncate_suffix(max_width, &suffix)
+    }
+}
+
+/// Install a worker label carrying the slot's accumulated active time.
+///
+/// The initial idle label is installed directly: no attempt has settled on
+/// that slot, so it has nothing to accumulate yet.
+#[cfg(feature = "progress")]
+fn set_worker_elapsed_label(
+    bar: &Arc<dyn ProgressBarApi>,
+    label: WorkerBarLabel,
+    accumulated: Duration,
+    live_attempt: bool,
+) {
+    bar.set_truncation(Arc::new(WorkerElapsedLabel::new(bar, label, accumulated, live_attempt)));
+}
+
 impl<C> WorkflowCoordinator<C>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
@@ -647,6 +752,11 @@ where
             let mut worker_terminal_failed: Vec<usize> = vec![0; pool_size];
             #[cfg(feature = "progress")]
             let mut worker_pending_retry: Vec<usize> = vec![0; pool_size];
+            // Settled attempt time per worker slot. The bar's own clock is
+            // restarted for each attempt; this total survives the restart and
+            // leaves the gap between two dispatches out of the elapsed column.
+            #[cfg(feature = "progress")]
+            let mut worker_active_elapsed: Vec<Duration> = vec![Duration::ZERO; pool_size];
 
             #[cfg(feature = "progress")]
             if let Some(ref pg) = options.progress_group {
@@ -839,22 +949,28 @@ where
                         worker_steps_assigned[worker_idx] += 1;
                         let bar = worker_bars[worker_idx].clone();
                         // Re-activate the worker bar from finished-idle
-                        // to active — restart() clears the terminal state
-                        // marker and resets elapsed tracking.
+                        // to active. restart() clears the terminal marker and
+                        // starts this attempt's clock from zero; the label
+                        // adds the settled attempts back on top of it.
                         bar.restart();
                         let assigned = worker_steps_assigned[worker_idx];
-                        bar.set_truncation(Arc::new(worker_slot_label(
-                            WorkerSlotState::Active,
-                            workflow_name,
-                            &step_id,
-                            &step.tool,
-                            // Terminal outcomes so far; the step just
-                            // dispatched is in flight, so it counts toward
-                            // the total only.
-                            worker_steps_succeeded[worker_idx]
-                                + worker_terminal_failed[worker_idx],
-                            assigned,
-                        )));
+                        set_worker_elapsed_label(
+                            &bar,
+                            worker_slot_label(
+                                WorkerSlotState::Active,
+                                workflow_name,
+                                &step_id,
+                                &step.tool,
+                                // Terminal outcomes so far; the step just
+                                // dispatched is in flight, so it counts toward
+                                // the total only.
+                                worker_steps_succeeded[worker_idx]
+                                    + worker_terminal_failed[worker_idx],
+                                assigned,
+                            ),
+                            worker_active_elapsed[worker_idx],
+                            true,
+                        );
                         bar.set_total(assigned as u64);
                         // Dispatch declares in-flight work (Task 6):
                         // the bar spins until its settlement finishes
@@ -925,6 +1041,16 @@ where
                     ))
                 })?;
                 let StepCompletion { step_id, attempt, worker_idx, step, result } = completion;
+
+                // The bar's clock still measures only the attempt that just
+                // settled. Move that duration into the slot's total before
+                // the terminal label is installed, so the label does not add
+                // a frozen clock a second time.
+                #[cfg(feature = "progress")]
+                if options.progress_group.is_some() {
+                    let attempt_elapsed = worker_bars[worker_idx].snapshot().elapsed;
+                    worker_active_elapsed[worker_idx] += attempt_elapsed;
+                }
 
                 // Retries resolve once, here: a step may lower or raise its
                 // tool's count, and an absent override means the tool's value
@@ -1100,17 +1226,22 @@ where
                             worker_steps_succeeded[worker_idx] += 1;
                             let bar = &worker_bars[worker_idx];
                             let assigned = worker_steps_assigned[worker_idx];
-                            bar.set_truncation(Arc::new(worker_slot_label(
-                                WorkerSlotState::Idle,
-                                "",
-                                "",
-                                "",
-                                // This settlement is terminal, so it moves
-                                // the completed count.
-                                worker_steps_succeeded[worker_idx]
-                                    + worker_terminal_failed[worker_idx],
-                                assigned,
-                            )));
+                            set_worker_elapsed_label(
+                                bar,
+                                worker_slot_label(
+                                    WorkerSlotState::Idle,
+                                    "",
+                                    "",
+                                    "",
+                                    // This settlement is terminal, so it moves
+                                    // the completed count.
+                                    worker_steps_succeeded[worker_idx]
+                                        + worker_terminal_failed[worker_idx],
+                                    assigned,
+                                ),
+                                worker_active_elapsed[worker_idx],
+                                false,
+                            );
                             if cache_hit {
                                 worker_cached[worker_idx] += 1;
                                 set_worker_status_suffix(
@@ -1145,18 +1276,23 @@ where
                                 worker_pending_retry[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
-                                bar.set_truncation(Arc::new(worker_slot_label(
-                                    WorkerSlotState::PendingRetry,
-                                    "",
-                                    "",
-                                    "",
-                                    // A retryable failure is not terminal:
-                                    // the assignment stays in the total but
-                                    // the completed count does not move.
-                                    worker_steps_succeeded[worker_idx]
-                                        + worker_terminal_failed[worker_idx],
-                                    assigned,
-                                )));
+                                set_worker_elapsed_label(
+                                    bar,
+                                    worker_slot_label(
+                                        WorkerSlotState::PendingRetry,
+                                        "",
+                                        "",
+                                        "",
+                                        // A retryable failure is not terminal:
+                                        // the assignment stays in the total but
+                                        // the completed count does not move.
+                                        worker_steps_succeeded[worker_idx]
+                                            + worker_terminal_failed[worker_idx],
+                                        assigned,
+                                    ),
+                                    worker_active_elapsed[worker_idx],
+                                    false,
+                                );
                                 set_worker_status_suffix(
                                     bar,
                                     worker_cached[worker_idx],
@@ -1194,17 +1330,22 @@ where
                                 worker_terminal_failed[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
-                                bar.set_truncation(Arc::new(worker_slot_label(
-                                    WorkerSlotState::Failed,
-                                    "",
-                                    "",
-                                    "",
-                                    // A final failure is terminal, so it
-                                    // moves the completed count.
-                                    worker_steps_succeeded[worker_idx]
-                                        + worker_terminal_failed[worker_idx],
-                                    assigned,
-                                )));
+                                set_worker_elapsed_label(
+                                    bar,
+                                    worker_slot_label(
+                                        WorkerSlotState::Failed,
+                                        "",
+                                        "",
+                                        "",
+                                        // A final failure is terminal, so it
+                                        // moves the completed count.
+                                        worker_steps_succeeded[worker_idx]
+                                            + worker_terminal_failed[worker_idx],
+                                        assigned,
+                                    ),
+                                    worker_active_elapsed[worker_idx],
+                                    false,
+                                );
                                 set_worker_status_suffix(
                                     bar,
                                     worker_cached[worker_idx],
