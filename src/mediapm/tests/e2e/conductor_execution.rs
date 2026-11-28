@@ -463,6 +463,96 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     Ok(())
 }
 
+/// A library override that disables the secret also disables it at boot.
+///
+/// Tool provisioning already reads the merged runtime storage, so a boot that
+/// reads only `mediapm.ncl` would provision one policy and then run under
+/// another.
+#[tokio::test]
+async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let runtime = mediapm::MediaRuntimeStorage {
+        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: true,
+        },
+        ..mediapm::MediaRuntimeStorage::default()
+    };
+
+    let service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
+    let secret_path = paths.conductor_state_config.with_file_name("instance-key-secret.hex");
+
+    assert_eq!(
+        service.conductor().instance_key_mode(),
+        ResolvedSecretMode::Unkeyed,
+        "the merged false must reach boot, not just provisioning"
+    );
+    assert!(!secret_path.exists(), "an unkeyed boot must not write a secret");
+    assert_eq!(
+        read_conductor_state(&paths.conductor_state_config)?.instance_key_secret_verifier,
+        None,
+        "an unkeyed boot must not record a secret verifier"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// The generated document mirror uses the same merged policy as boot.
+///
+/// A stale generated `true` would otherwise survive an override that turns the
+/// secret off, leaving the machine-owned document out of step with the policy
+/// the service actually runs.
+#[tokio::test]
+async fn boot_mirrors_merged_secret_policy_into_generated_document()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let mut stale = mediapm_conductor::NickelDocument::default();
+    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: true,
+        require_generated_format: true,
+    };
+    let encoded =
+        mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
+    std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "seed stale generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let runtime = mediapm::MediaRuntimeStorage {
+        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: true,
+        },
+        ..mediapm::MediaRuntimeStorage::default()
+    };
+
+    let service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
+    let bytes = std::fs::read(&paths.conductor_generated_ncl).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "read refreshed generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let generated = mediapm_conductor::decode_document(&bytes)
+        .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
+
+    assert!(
+        !generated.runtime.instance_key_secret.use_secret,
+        "boot must mirror the merged use_secret into the generated document"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
 /// A persisted state with a null verifier needs force generation. The boot
 /// replaces the verifier and keeps the secret out of every other artifact.
 #[tokio::test]
@@ -568,8 +658,8 @@ async fn strict_secret_rejection_names_the_config_flag_and_env_relief() {
         };
     let message = error.to_string();
     assert!(
-        message.contains("instance_key_secret.require_generated_format = false"),
-        "the error must name the config key: {message}"
+        message.contains("runtime.instance_key_secret.require_generated_format = false"),
+        "the error must name the config key under runtime: {message}"
     );
     assert!(
         message.contains("--require-generated-instance-key-secret-format false"),

@@ -1261,16 +1261,20 @@ where
                         }
                     }
                     Err((kind, e)) => {
+                        let kind_label = match kind {
+                            StepFailureKind::Step => "failed",
+                            StepFailureKind::Rpc => "RPC failed",
+                        };
+                        let detail = FailedStepDetail {
+                            workflow_name: workflow_name.to_owned(),
+                            step_id: step_id.clone(),
+                            error: e.to_string(),
+                        };
                         if may_retry {
                             settled = false;
-                            match kind {
-                                StepFailureKind::Step => tracing::warn!(
-                                    "step '{step_id}' failed (attempt {attempt}), retrying: {e}"
-                                ),
-                                StepFailureKind::Rpc => tracing::warn!(
-                                    "step '{step_id}' RPC failed (attempt {attempt}), retrying: {e}"
-                                ),
-                            }
+                            tracing::warn!(
+                                "{kind_label}: {detail} (attempt {attempt}), retrying"
+                            );
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
                                 worker_pending_retry[worker_idx] += 1;
@@ -1312,19 +1316,8 @@ where
                             ready.push_back((step_id.clone(), attempt + 1, Some(worker_idx)));
                         } else {
                             failed_steps += 1;
-                            failed_step_details.push(FailedStepDetail {
-                                workflow_name: workflow_name.to_owned(),
-                                step_id: step_id.clone(),
-                                error: e.to_string(),
-                            });
-                            match kind {
-                                StepFailureKind::Step => {
-                                    tracing::error!("step '{step_id}' failed: {e}");
-                                }
-                                StepFailureKind::Rpc => {
-                                    tracing::error!("step '{step_id}' RPC failed: {e}");
-                                }
-                            }
+                            failed_step_details.push(detail.clone());
+                            tracing::error!("{kind_label}: {detail}");
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
                                 worker_terminal_failed[worker_idx] += 1;

@@ -154,6 +154,16 @@ pub struct FailedStepDetail {
     pub error: String,
 }
 
+impl std::fmt::Display for FailedStepDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "workflow '{}' step '{}' failed: {}",
+            self.workflow_name, self.step_id, self.error
+        )
+    }
+}
+
 /// Aggregated counters for one workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunSummary {

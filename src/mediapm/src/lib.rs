@@ -423,6 +423,10 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// service override (a non-default value) > `mediapm.ncl` > built-in
 /// default. The one expression this cannot make is forcing exactly the
 /// built-in default over a document that states something else.
+///
+/// The `instance_key_secret` booleans are the exception to override precedence.
+/// They combine with AND, so a false on either side turns that flag off. An
+/// override can narrow the policy but cannot turn a disabled flag back on.
 #[must_use]
 pub fn merge_runtime_storage(
     config_value: &MediaRuntimeStorage,

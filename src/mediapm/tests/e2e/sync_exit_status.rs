@@ -206,6 +206,34 @@ fn workspace_missing_content() -> mediapm_utils::temp::ManagedTempDir {
     workspace
 }
 
+/// Creates a workspace whose one media entry selects a declared, unproduced variant.
+///
+/// The step declares `primary` as an output but fails before it supplies bytes,
+/// so the hierarchy still has a media entry to materialize and the variant
+/// resolves to no hash. That is the arm which needs to name the media and the
+/// variant in the summary.
+fn workspace_with_unproduced_variant() -> mediapm_utils::temp::ManagedTempDir {
+    let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let mut document =
+        document_naming(HierarchyNodeKind::Media, BTreeMap::new(), Some("primary".to_string()));
+    let source = document.media.get_mut(MEDIA_ID).expect("the single media source is present");
+    source.steps.push(MediaStep {
+        tool: MediaStepTool::Import,
+        input_variants: Vec::new(),
+        output_variants: BTreeMap::from([(
+            "primary".to_string(),
+            OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
+        )]),
+        options: BTreeMap::from([
+            ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
+            ("hash".to_string(), TransformInputValue::String("x".to_string())),
+        ]),
+    });
+    save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)
+        .expect("the document is written into the workspace");
+    workspace
+}
+
 /// Creates a workspace whose config asks for variants nothing produces.
 ///
 /// Nothing is seeded and the document declares no hash and no step, so the entry
@@ -594,6 +622,53 @@ async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
     assert!(
         stderr.contains(&expected),
         "the summary must print the workflow, step id and error together: {stderr}"
+    );
+}
+
+/// A variant no step produced reaches the summary with its media, variant and reason.
+///
+/// The failed-step line says which workflow broke, but a reader also needs the
+/// entry the run left unwritten. That detail starts as a materializer warning;
+/// this assertion checks it survives into the `Δ` line.
+#[test]
+fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
+    let workspace = workspace_with_unproduced_variant();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!(
+        "{WARNING_GLYPH} media '{MEDIA_ID}' variant 'primary' has no content hash, so its \
+         output was not written"
+    );
+
+    assert!(
+        stderr.contains(&expected),
+        "{}",
+        describe("the unwritten variant has to be named in the warning summary", &output)
+    );
+}
+
+/// A failed step's tracing line names the workflow as well as the step.
+///
+/// The summary line already carries all three parts. The log written while the
+/// step fails is the other place a reader looks, and it should not leave them
+/// guessing which workflow the step belonged to.
+#[test]
+fn sync_tracing_names_the_workflow_of_a_failed_step() {
+    let workspace = workspace_with_unproduced_variant();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        stdout.contains(
+            "workflow 'mediapm.media.exit-status-media' step \
+             'step-0-0-import-primary-to-primary' failed"
+        ),
+        "{}",
+        describe("the failed-step log has to name its workflow", &output)
     );
 }
 

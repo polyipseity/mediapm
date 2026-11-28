@@ -238,7 +238,7 @@ pub fn resolve_secret_mode(
     state_path: &Path,
     stored_verifier: Option<KeyedHash>,
 ) -> Result<(ResolvedSecretMode, Option<KeyedHash>), ConductorError> {
-    const STRICT_FORMAT_GUIDANCE: &str = "; relax the check with instance_key_secret.require_generated_format = false, --require-generated-instance-key-secret-format false, or MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=false";
+    const STRICT_FORMAT_GUIDANCE: &str = "; relax the check with runtime.instance_key_secret.require_generated_format = false, --require-generated-instance-key-secret-format false, or MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=false";
     let secret_path = secret_path_for_state(state_path);
     let present = secret_path.exists();
     let state_present = state_path.exists();
@@ -594,7 +594,9 @@ mod tests {
         let state_path = root.path().join("state.conductor.json");
         write_state_file(&state_path);
         let stored_secret = InstanceKeySecret::from_bytes_for_test(HIGH_ENTROPY_SECRET_BYTES);
-        let other_bytes: [u8; 32] = std::array::from_fn(|index| 0x40 + index as u8);
+        let other_bytes: [u8; 32] = std::array::from_fn(|index| {
+            0x40 + u8::try_from(index).expect("array index fits in u8")
+        });
         let other_secret = InstanceKeySecret::from_bytes_for_test(other_bytes);
         write_secret_file(&secret_path_for_state(&state_path), &other_secret.to_generated_bytes())
             .expect("write other secret");

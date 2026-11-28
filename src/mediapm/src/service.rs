@@ -1428,13 +1428,14 @@ impl MediaPmService<FileSystemCas> {
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
         // The generated conductor document is machine-owned and optional until
-        // sync applies it. Refresh its two policy booleans from mediapm.ncl
-        // only when the file exists, so a stale generated false cannot
-        // override the user document. Boot passes the policy directly to
-        // `restrict_secret_policy` when there is no generated document yet.
+        // sync applies it. Refresh its two policy booleans from the merged
+        // runtime storage only when the file exists, so a stale generated false
+        // cannot outrank either the user document or a library override. Boot
+        // uses those same merged booleans, which keeps provisioning and the
+        // running conductor on one policy.
         let config_policy = MediapmSecretPolicy {
-            use_secret: document.runtime.instance_key_secret.use_secret,
-            require_generated_format: document.runtime.instance_key_secret.require_generated_format,
+            use_secret: merged_runtime.instance_key_secret.use_secret,
+            require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
@@ -1733,10 +1734,7 @@ impl MediaPmService<FileSystemCas> {
                     workflow_warnings.push(warning);
                 } else {
                     for detail in &summary.failed_step_details {
-                        let detail = format!(
-                            "workflow '{}' step '{}' failed: {}",
-                            detail.workflow_name, detail.step_id, detail.error
-                        );
+                        let detail = detail.to_string();
                         warnings.push(detail.clone());
                         workflow_errors.push(detail);
                     }

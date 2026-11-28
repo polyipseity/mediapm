@@ -1916,14 +1916,15 @@ impl SyncSharedState {
         std::mem::take(&mut *self.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// Warns that an arm of the run produced nothing. Every caller accompanies such an arm, so
-    /// these messages stay out of `MaterializeReport.notices`, which collects non-fatal findings.
-    #[expect(
-        clippy::unused_self,
-        reason = "method-shaped failure-path helper; self kept for caller symmetry"
-    )]
+    /// Records why an arm of the run left a path unwritten.
+    ///
+    /// The warning keeps the existing tracing output. The notice puts the same
+    /// text in `MaterializeReport.notices`, so the summary can name the media,
+    /// variant and cause instead of only counting the missing path.
     fn missing_reason(&self, message: impl Into<String>) {
-        warn!("{}", message.into());
+        let message = message.into();
+        warn!("{message}");
+        self.record_notices(vec![message]);
     }
 
     /// Whether `target_path` still holds what `hash` names, closely enough
