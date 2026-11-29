@@ -31,9 +31,21 @@ pub const WAL_INLINE_LIMIT: u64 = 1024 * 1024;
 /// Default buffer size for streaming I/O (256 KiB).
 pub const OBJECT_STREAM_BUFFER_SIZE: u32 = 262_144;
 
-/// Default threshold for delta compression (16 MiB).
-/// Objects larger than this are never delta-compressed.
-pub const DELTA_THRESHOLD: u64 = 16 * 1024 * 1024;
+/// Default peak in-memory budget for one delta-compression trial (48 MiB).
+///
+/// A trial holds the base bytes, the target bytes, and a target-sized patch
+/// buffer. Pairs whose estimate exceeds this budget stay in their streamed
+/// full encoding and are counted in the convergence or maintenance report.
+pub const DELTA_COMPRESSION_BUDGET: u64 = 48 * 1024 * 1024;
+
+/// Default largest base admitted to a delta trial (16 MiB).
+///
+/// The VCDIFF encoder writes the whole base as one source window; oxidelta
+/// caps a decoded target window at 16 MiB (`HARD_MAX_WINSIZE` in
+/// `vcdiff/header.rs`). Bases are held to the same bound.
+/// A larger base leaves the target in its streamed full encoding and is
+/// counted in the convergence or maintenance report.
+pub const DELTA_BASE_WINDOW_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Default maximum cache size as a fraction of total store size (10%).
 pub const CACHE_MAX_FRACTION_OF_TOTAL_SIZE: f64 = 0.10;

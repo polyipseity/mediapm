@@ -403,6 +403,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasConvergenceApi for CasStore<J, M
             report.hashes_converged += tick.hashes;
             report.ticks += 1;
             report.maintenance_done |= tick.did_work;
+            report.streamed_objects += tick.streamed_objects;
             report.corrupted_objects = tick.corrupted_objects;
         }
         report.converged_epoch = self.bg_engine.convergence_status().await.last_converged_epoch;
@@ -426,6 +427,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasMaintenanceApi for CasStore<J, M
         Ok(OptimizeReport {
             wal_entries_consumed: count,
             maintenance_done: outcome.did_work,
+            streamed_objects: outcome.streamed_objects,
             corrupted_objects: outcome.corrupted_objects,
         })
     }

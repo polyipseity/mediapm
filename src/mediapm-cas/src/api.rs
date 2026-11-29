@@ -288,6 +288,9 @@ pub struct OptimizeReport {
     pub wal_entries_consumed: usize,
     /// Whether maintenance work was done.
     pub maintenance_done: bool,
+    /// Targets whose delta trial was declined by the memory or window bound,
+    /// and which therefore kept their streamed full encoding.
+    pub streamed_objects: usize,
     /// Number of hashes currently recorded as having no sound physical form.
     ///
     /// A count rather than a list because a maintenance report answers "is there
@@ -334,6 +337,9 @@ pub struct ConvergenceReport {
     pub ticks: usize,
     /// Whether any tick changed stored state.
     pub maintenance_done: bool,
+    /// Targets whose delta trial was declined by the memory or window bound,
+    /// and which therefore kept their streamed full encoding.
+    pub streamed_objects: usize,
     /// Hashes still recorded as having no sound physical form.
     pub corrupted_objects: usize,
     /// Epoch published when the drain reached quiescence.

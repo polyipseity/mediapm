@@ -34,6 +34,18 @@ use super::wal::{Wal, WalEntry, WalPosition};
 /// of [`BackgroundEngine::reconstructed_cache_stats`].
 pub use super::reconstructed_cache::ReconstructedCacheStats;
 
+/// Returns whether one delta trial fits the codec window and memory budget.
+///
+/// The patch workspace is estimated as one target-sized buffer: base and
+/// target bytes are already held by the optimizer, and the encoded patch is
+/// built in memory before it is written. Saturating arithmetic keeps huge
+/// lengths from wrapping into an apparent fit.
+fn delta_trial_fits_bounds(base_len: u64, target_len: u64) -> bool {
+    base_len <= defaults::DELTA_BASE_WINDOW_LIMIT
+        && base_len.saturating_add(target_len).saturating_add(target_len)
+            <= defaults::DELTA_COMPRESSION_BUDGET
+}
+
 /// The facts one maintenance pass reports to its caller.
 ///
 /// `corrupted_objects` is the count after the pass, not the number the pass
@@ -43,6 +55,8 @@ pub use super::reconstructed_cache::ReconstructedCacheStats;
 pub(crate) struct MaintenanceOutcome {
     /// Whether the pass changed stored state.
     pub(crate) did_work: bool,
+    /// Targets declined by the memory or window bound and kept full.
+    pub(crate) streamed_objects: usize,
     /// Hashes currently recorded as having no sound physical form.
     pub(crate) corrupted_objects: usize,
 }
@@ -56,6 +70,8 @@ pub(crate) struct ConvergenceTick {
     pub(crate) hashes: usize,
     /// Whether the pass changed stored state.
     pub(crate) did_work: bool,
+    /// Targets declined by the memory or window bound and kept full.
+    pub(crate) streamed_objects: usize,
     /// Hashes still recorded as unsound after this tick.
     pub(crate) corrupted_objects: usize,
     /// Dirty epoch snapshot published by this tick.
@@ -723,9 +739,11 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         self.refresh_cache_budget().await;
 
         let mut did_work = false;
+        let mut streamed_objects = 0;
         if self.is_cancelled() {
             return Ok(MaintenanceOutcome {
                 did_work,
+                streamed_objects,
                 corrupted_objects: self.metadata.list_corrupted().await?.len(),
             });
         }
@@ -733,7 +751,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         let live: HashSet<Hash> = self.metadata.list_hashes().await?.into_iter().collect();
         let mut targets: Vec<Hash> = live.iter().copied().collect();
         targets.sort_unstable();
-        self.run_optimizer(&live, &targets, &mut did_work).await?;
+        self.run_optimizer(&live, &targets, &mut did_work, &mut streamed_objects).await?;
         if self.collapse_blob_forms(&targets).await? {
             did_work = true;
         }
@@ -743,7 +761,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             did_work = true;
         }
 
-        Ok(MaintenanceOutcome { did_work, corrupted_objects })
+        Ok(MaintenanceOutcome { did_work, streamed_objects, corrupted_objects })
     }
 
     /// Refresh the reconstructed-bytes budget from current store bytes.
@@ -762,7 +780,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     ///
     /// The caller owns the live set: a full pass supplies every stored hash,
     /// while a convergence tick supplies only the pending hashes and their
-    /// surviving constraint bases.
+    /// surviving constraint bases. Targets rejected by the memory or window
+    /// bounds increment `streamed_objects` and keep their full encoding.
     #[expect(
         clippy::too_many_lines,
         reason = "optimizer phases share live-set state and cancellation checks; splitting would widen borrow plumbing without clarifying either phase"
@@ -772,6 +791,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         live: &HashSet<Hash>,
         targets: &[Hash],
         did_work: &mut bool,
+        streamed_objects: &mut usize,
     ) -> Result<(), CasError> {
         for target in targets {
             if self.is_cancelled() {
@@ -849,7 +869,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             // Rewriting it would produce the same bytes and a second both-forms
             // window, so the pass must report no work instead of churning on
             // every interval.
-            if let Some(entry) = self.metadata.get(target).await?
+            let target_entry = self.metadata.get(target).await?;
+            if let Some(entry) = target_entry.as_ref()
                 && let ObjectEncoding::Delta { base_hash } = entry.encoding
                 && base_hash == best_base
                 && self
@@ -859,6 +880,19 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             {
                 continue;
             }
+            // Check the bounds from metadata before materializing either
+            // payload: a pair outside them keeps its streamed full encoding.
+            let Some(target_entry) = target_entry else {
+                continue;
+            };
+            let Some(base_entry) = self.metadata.get(&best_base).await? else {
+                continue;
+            };
+            if !delta_trial_fits_bounds(base_entry.len, target_entry.len) {
+                *streamed_objects += 1;
+                continue;
+            }
+
             // Reconstruct full bytes for target and base.
             let Some(target_bytes) = self.read_full_bytes(target).await? else {
                 continue;
@@ -866,13 +900,6 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             let Some(base_bytes) = self.read_full_bytes(&best_base).await? else {
                 continue;
             };
-
-            // Skip delta compression for large objects (> 16 MiB).
-            // VCDIFF operates in-memory, so multi-GB objects would
-            // defeat the purpose of streaming.
-            if target_bytes.len() as u64 > defaults::DELTA_THRESHOLD {
-                continue;
-            }
 
             // Compute VCDIFF delta from base to target.
             let patch = DeltaPatch::diff(&base_bytes, &target_bytes)?;
@@ -998,7 +1025,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         }
 
         let mut did_work = false;
-        self.run_optimizer(&live, &constrained, &mut did_work).await?;
+        let mut streamed_objects = 0;
+        self.run_optimizer(&live, &constrained, &mut did_work, &mut streamed_objects).await?;
         if self.collapse_blob_forms(&constrained).await? {
             did_work = true;
         }
@@ -1032,6 +1060,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
 
         Ok(MaintenanceOutcome {
             did_work,
+            streamed_objects,
             corrupted_objects: self.metadata.list_corrupted().await?.len(),
         })
     }
@@ -1061,6 +1090,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         let outcome = if targets.is_empty() || self.is_cancelled() {
             MaintenanceOutcome {
                 did_work: false,
+                streamed_objects: 0,
                 corrupted_objects: self.metadata.list_corrupted().await?.len(),
             }
         } else {
@@ -1072,6 +1102,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             wal_entries,
             hashes: targets.len(),
             did_work: outcome.did_work,
+            streamed_objects: outcome.streamed_objects,
             corrupted_objects: outcome.corrupted_objects,
             epoch,
         })
@@ -1513,5 +1544,85 @@ mod tests {
             vec![target],
             "a best-effort clear failure must leave the corruption record for the collapse pass"
         );
+    }
+
+    /// A target inside the compression budget is still rewritten as a delta,
+    /// and the convergence report does not count it as streamed.
+    #[tokio::test]
+    async fn memory_bounded_under_budget_delta_compresses() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let (base_content, target_content) = similar_content_pair(b'A', b"BOUND");
+        let base = cas.put(base_content).await.unwrap();
+        let target = cas.put(target_content.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        let report = cas.drain_convergence().await.expect("drain");
+        println!("under_budget_report: {report:?}");
+        assert!(report.maintenance_done, "under-budget target must be rewritten");
+        assert_eq!(report.streamed_objects, 0, "under-budget target must not be streamed");
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        println!("under_budget_encoding: {:?}", entry.encoding);
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Delta { .. }),
+            "under-budget target must be delta-encoded, got {:?}",
+            entry.encoding
+        );
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
+    }
+
+    /// A target above the memory budget keeps its streamed full encoding and
+    /// appears once in the maintenance report instead of being skipped silently.
+    #[tokio::test]
+    async fn memory_bounded_over_budget_is_streamed_and_reported() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let target_bytes = vec![0x7Cu8; 24 * 1024 * 1024];
+        let base = cas.put(Bytes::from(vec![0x7Cu8; 1024 * 1024])).await.unwrap();
+        let target = cas.put_stream(&target_bytes[..]).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        let report = cas.run_maintenance_cycle().await.expect("maintenance");
+        println!("over_budget_report: {report:?}");
+        assert_eq!(report.streamed_objects, 1, "target beyond the budget must be counted");
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        println!("over_budget_encoding: {:?}", entry.encoding);
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Full),
+            "over-budget target must stay full, got {:?}",
+            entry.encoding
+        );
+        assert_eq!(entry.len, 24 * 1024 * 1024);
+        let mut restored = Vec::new();
+        cas.get_to_writer(target, &mut restored).await.unwrap();
+        assert_eq!(restored, target_bytes);
+    }
+
+    /// A base larger than the codec window leaves the target full and reports
+    /// that decision, even when the pair would fit the byte budget.
+    #[tokio::test]
+    async fn memory_bounded_base_over_window_is_streamed_and_reported() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let base_bytes = vec![0x9Eu8; 17 * 1024 * 1024];
+        let target_content = Bytes::from(vec![0x9Eu8; 1024 * 1024 + 64]);
+        let base = cas.put(Bytes::from(base_bytes)).await.unwrap();
+        let target = cas.put(target_content.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        let report = cas.drain_convergence().await.expect("drain");
+        println!("over_window_report: {report:?}");
+        assert_eq!(report.streamed_objects, 1, "base beyond the window must be counted");
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        println!("over_window_encoding: {:?}", entry.encoding);
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Full),
+            "target with an oversized base must stay full, got {:?}",
+            entry.encoding
+        );
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
     }
 }
