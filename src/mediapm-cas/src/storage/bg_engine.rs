@@ -1056,9 +1056,9 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     ///
     /// Only queued objects and their surviving constraint bases reach this
     /// method. The logical bytes are reconstructed first, so a corrupt or
-    /// unavailable chain is left alone instead of being relabelled. A malformed
-    /// envelope is skipped with a warning, and a rewrite that is not smaller
-    /// than the full object is declined.
+    /// unavailable chain is left alone instead of being relabelled. An envelope
+    /// that cannot be read or parsed is skipped with a warning, and a rewrite
+    /// that is not smaller than the full object is declined.
     async fn converge_delta_envelopes(
         &self,
         hashes: &[Hash],
@@ -1075,7 +1075,17 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 continue;
             }
 
-            let raw = self.blob.read_delta(hash).await?;
+            let raw = match self.blob.read_delta(hash).await {
+                Ok(raw) => raw,
+                Err(error) => {
+                    tracing::warn!(
+                        hash = %hash,
+                        %error,
+                        "skipping envelope rewrite because the delta envelope could not be read"
+                    );
+                    continue;
+                }
+            };
             let (version, state) = match crate::delta::versions::decode_delta_state_versioned(&raw)
             {
                 Ok(decoded) => decoded,
@@ -1346,9 +1356,12 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::api::{CasApi, CasConvergenceApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding};
+    use crate::api::{
+        CasApi, CasConvergenceApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding,
+        VerifyTriggerStrategy,
+    };
     use crate::delta::codec::{DeltaCodec, DeltaCodecId};
-    use crate::storage::blob_store::{BlobStore, InMemoryBlobStore};
+    use crate::storage::blob_store::{BlobStore, FileSystemBlobStore, InMemoryBlobStore};
     use crate::storage::in_memory::InMemoryCas;
     use crate::storage::metadata_store::{
         InMemoryMetadataStore, MetadataEntry, MetadataStore, PrunedConstraints,
@@ -1586,6 +1599,109 @@ mod tests {
             "the malformed envelope must be left untouched"
         );
         assert_eq!(cas.get(target_hash).await.unwrap(), target_content);
+    }
+
+    /// The in-memory blob store does not decode a `.diff` on read, so the
+    /// skip test above cannot see an envelope rejected by verification. This
+    /// one uses a filesystem store that checks every read. The bad hash sorts
+    /// before the good one, so a tick that aborts on the bad read never
+    /// reaches the neighbour at all.
+    #[tokio::test]
+    async fn a_rejected_delta_on_a_verifying_filesystem_store_does_not_stop_its_neighbor_rewrite() {
+        let dir = mediapm_utils::temp::output_dir().expect("output dir");
+        let blob = FileSystemBlobStore::create(
+            dir.path().join("blobs"),
+            vec![VerifyTriggerStrategy::Modified, VerifyTriggerStrategy::Sample { denominator: 1 }],
+        )
+        .await
+        .expect("verifying blob store");
+        let metadata = InMemoryMetadataStore::new();
+        let cas = CasStore::new(
+            InMemoryWal::new(),
+            metadata.clone(),
+            blob.clone(),
+            WalPosition::ZERO,
+            Duration::ZERO,
+        );
+
+        let base_content = Bytes::from(vec![b'F'; 4096]);
+        let mut target_vec = base_content.to_vec();
+        target_vec[100..104].copy_from_slice(b"FILE");
+        let target_content = Bytes::from(target_vec);
+        let base_hash = Hash::from_content(&base_content);
+        let target_hash = Hash::from_content(&target_content);
+
+        cas.put(base_content.clone()).await.expect("base must be stored");
+        let legacy_payload = crate::delta::codec::VcdiffCodec
+            .diff(&base_content, &target_content)
+            .expect("legacy patch must encode");
+        let legacy =
+            crate::delta::versions::legacy_v3_wire_for_tests(&crate::delta::object::DeltaState {
+                base_hash,
+                content_len: target_content.len() as u64,
+                payload: legacy_payload,
+                codec: DeltaCodecId::Vcdiff,
+            });
+        blob.write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(legacy.clone()))
+            .await
+            .expect("legacy envelope must be stored");
+        metadata
+            .put(
+                target_hash,
+                MetadataEntry {
+                    len: target_content.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .expect("legacy metadata must be stored");
+        cas.set_constraint(target_hash, [base_hash].into()).await.expect("target constraint");
+
+        // A short search keeps the ordering property independent of a
+        // particular blake3 value. The bad object must come first in the
+        // sorted considered set, not merely be present somewhere in it.
+        let malformed = (0u32..1024)
+            .map(|index| Bytes::from(format!("bad envelope {index}").into_bytes()))
+            .find(|candidate| Hash::from_content(candidate) < target_hash)
+            .expect("some short payload must sort before the target");
+        let malformed_hash = Hash::from_content(&malformed);
+        blob.write(malformed_hash, ObjectEncoding::Delta { base_hash }, malformed.clone())
+            .await
+            .expect("malformed envelope must be stored");
+        metadata
+            .put(
+                malformed_hash,
+                MetadataEntry {
+                    len: malformed.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .expect("malformed metadata must be stored");
+        cas.set_constraint(malformed_hash, [base_hash].into()).await.expect("bad constraint");
+
+        blob.read_delta(&malformed_hash)
+            .await
+            .expect_err("the verifying store must reject the malformed .diff on read");
+
+        let report =
+            cas.drain_convergence().await.expect("one rejected envelope must not abort the pass");
+        assert!(report.maintenance_done, "the good neighbour must still be rewritten");
+
+        let rewritten = blob.read_delta(&target_hash).await.expect("neighbour must survive");
+        let (version, state) = crate::delta::versions::decode_delta_state_versioned(&rewritten)
+            .expect("neighbour envelope must still be rewritten");
+        assert_eq!(version, 4, "the legacy envelope must reach the current version");
+        assert_eq!(state.codec, DeltaCodecId::ReferencePrefixZstd);
+        assert_eq!(cas.get(target_hash).await.expect("target must read"), target_content);
+
+        let on_disk = tokio::fs::read(crate::storage::blob_store::versions::hash_to_delta_path(
+            blob.root(),
+            &malformed_hash,
+        ))
+        .await
+        .expect("the rejected .diff must still be on disk");
+        assert_eq!(on_disk, malformed, "the rejected envelope must be left untouched");
     }
 
     /// A convergence rewrite must not persist a delta envelope larger than
