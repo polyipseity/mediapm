@@ -778,12 +778,30 @@ impl Default for InstanceKeySecretConfig {
     }
 }
 
+/// Verify-on-read trigger name on the conductor config surface.
+///
+/// Mirrors `mediapm_cas::VerifyTriggerStrategy`: `always`, `modified`,
+/// `sample`, `stale`. Unknown names are rejected at the serde boundary
+/// instead of silently disabling verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyStrategy {
+    /// Verify every read.
+    Always,
+    /// Verify when the artifact changed since it was last recorded.
+    Modified,
+    /// Verify a sampled fraction of reads.
+    Sample,
+    /// Verify when the recorded artifact is older than the stale timeout.
+    Stale,
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 ///
 /// This is a serde-deserialization boundary type. Fields with meaningful
 /// defaults are resolved to their resolved values at the boundary — no
 /// `Option<T>` wraps a value that has a sensible default.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConductorRuntimeConfig {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
@@ -799,6 +817,59 @@ pub struct ConductorRuntimeConfig {
     /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
+    /// Triggers for CAS integrity verification on cache reads.
+    #[serde(default = "crate::defaults::default_verify_on_read")]
+    pub verify_on_read: Vec<VerifyStrategy>,
+    /// Denominator for the sampled verify-on-read strategy.
+    #[serde(default = "crate::defaults::default_verify_on_read_sample_denominator")]
+    pub verify_on_read_sample_denominator: u64,
+    /// Timeout, in seconds, for the stale verify-on-read strategy.
+    #[serde(default = "crate::defaults::default_verify_on_read_stale_timeout_secs")]
+    pub verify_on_read_stale_timeout_secs: u64,
+}
+
+impl Default for ConductorRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            environment: RuntimePlatformEnvConfig::default(),
+            payload_staging: PayloadStaging::default(),
+            instance_key_secret: InstanceKeySecretConfig::default(),
+            verify_on_read: crate::defaults::default_verify_on_read(),
+            verify_on_read_sample_denominator:
+                crate::defaults::default_verify_on_read_sample_denominator(),
+            verify_on_read_stale_timeout_secs:
+                crate::defaults::default_verify_on_read_stale_timeout_secs(),
+        }
+    }
+}
+
+impl ConductorRuntimeConfig {
+    /// Maps the typed verify-on-read configuration to CAS enum variants.
+    ///
+    /// The strategy names are closed at the serde boundary, so every decoded
+    /// name maps to exactly one CAS variant. A zero denominator or timeout
+    /// still states a meaningful policy: sample every read, verify on every
+    /// stale check.
+    #[must_use]
+    pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
+        use mediapm_cas::VerifyTriggerStrategy;
+
+        self.verify_on_read
+            .iter()
+            .map(|strategy| match strategy {
+                VerifyStrategy::Always => VerifyTriggerStrategy::Always,
+                VerifyStrategy::Modified => VerifyTriggerStrategy::Modified,
+                VerifyStrategy::Sample => VerifyTriggerStrategy::Sample {
+                    denominator: u32::try_from(self.verify_on_read_sample_denominator)
+                        .unwrap_or(u32::MAX)
+                        .max(1),
+                },
+                VerifyStrategy::Stale => VerifyTriggerStrategy::Stale {
+                    timeout: std::time::Duration::from_secs(self.verify_on_read_stale_timeout_secs),
+                },
+            })
+            .collect()
+    }
 }
 
 impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
@@ -822,26 +893,33 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
             where
                 A: MapAccess<'de>,
             {
-                let mut environment = RuntimePlatformEnvConfig::default();
-                let mut payload_staging = PayloadStaging::default();
-                let mut instance_key_secret = InstanceKeySecretConfig::default();
+                let mut config = ConductorRuntimeConfig::default();
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "environment" => {
-                            environment = map.next_value()?;
+                            config.environment = map.next_value()?;
                         }
                         // Flat form accepted for direct serde tests (S-D3):
                         // `platform_inherited_env_vars` at the top level maps
                         // into the nested `environment` sub-record.
                         "platform_inherited_env_vars" => {
-                            environment.platform_inherited_env_vars = map.next_value()?;
+                            config.environment.platform_inherited_env_vars = map.next_value()?;
                         }
                         "payload_staging" => {
-                            payload_staging = map.next_value()?;
+                            config.payload_staging = map.next_value()?;
                         }
                         "instance_key_secret" => {
-                            instance_key_secret = map.next_value()?;
+                            config.instance_key_secret = map.next_value()?;
+                        }
+                        "verify_on_read" => {
+                            config.verify_on_read = map.next_value()?;
+                        }
+                        "verify_on_read_sample_denominator" => {
+                            config.verify_on_read_sample_denominator = map.next_value()?;
+                        }
+                        "verify_on_read_stale_timeout_secs" => {
+                            config.verify_on_read_stale_timeout_secs = map.next_value()?;
                         }
                         other => {
                             return Err(A::Error::unknown_field(
@@ -851,13 +929,16 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                                     "payload_staging",
                                     "platform_inherited_env_vars",
                                     "instance_key_secret",
+                                    "verify_on_read",
+                                    "verify_on_read_sample_denominator",
+                                    "verify_on_read_stale_timeout_secs",
                                 ],
                             ));
                         }
                     }
                 }
 
-                Ok(ConductorRuntimeConfig { environment, payload_staging, instance_key_secret })
+                Ok(config)
             }
         }
 
@@ -1720,6 +1801,42 @@ mod tests {
     }
 
     // ── ConductorRuntimeConfig (resolved, no-Option) ─────────────────────
+
+    /// All four conductor strategy names map to the CAS enum with their
+    /// configured numbers, instead of collapsing to the two numeric knobs.
+    #[test]
+    fn conductor_runtime_config_maps_all_verify_strategies_to_cas() {
+        let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "verify_on_read": ["always", "modified", "sample", "stale"],
+            "verify_on_read_sample_denominator": 7,
+            "verify_on_read_stale_timeout_secs": 42,
+        }))
+        .expect("all four strategies decode");
+        assert_eq!(
+            config.to_verify_strategies(),
+            vec![
+                mediapm_cas::VerifyTriggerStrategy::Always,
+                mediapm_cas::VerifyTriggerStrategy::Modified,
+                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 7 },
+                mediapm_cas::VerifyTriggerStrategy::Stale {
+                    timeout: std::time::Duration::from_secs(42),
+                },
+            ]
+        );
+    }
+
+    /// An unset conductor runtime resolves to modified plus a one-in-100
+    /// sample at the CAS boundary too.
+    #[test]
+    fn conductor_runtime_config_default_maps_to_modified_and_sample() {
+        assert_eq!(
+            ConductorRuntimeConfig::default().to_verify_strategies(),
+            vec![
+                mediapm_cas::VerifyTriggerStrategy::Modified,
+                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 100 },
+            ]
+        );
+    }
 
     /// Documents that the resolved `ConductorRuntimeConfig` carries plain
     /// values (not `Option`): the platform env-var lists are the document

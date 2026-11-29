@@ -445,9 +445,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             // without that background loop means the cache's drop releases the
             // lock immediately, which lets the next check in the same process
             // open the same store without contending with a lingering task.
-            let cache = match Cache::open_without_background(
+            let cache = match Cache::open_without_background_with_strategies(
                 &cache_root,
                 &[content_domain, metadata_domain],
+                effective.to_verify_strategies(),
             )
             .await
             {

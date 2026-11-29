@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     CaptureKind, ConfigPayloadStaging, DEFAULT_TOOL_MAX_RETRIES, InstanceKeySecretConfig,
     NickelDocument, OutputCaptureSpec, PayloadStaging, SaveMode, ToolInputKind, ToolInputSpec,
-    ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec, WorkflowStepSpec,
+    ToolKindSpec, ToolRuntime, ToolSpec, VerifyStrategy, WorkflowSpec, WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 
@@ -389,6 +389,16 @@ pub(crate) struct ConductorRuntimeConfigLatest {
     /// policy, which resolves to the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
+    /// Verify-on-read triggers. `None` means the document states no policy,
+    /// which resolves to modified plus a one-in-a-hundred sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_on_read: Option<Vec<VerifyStrategy>>,
+    /// Denominator for the sampled verify-on-read strategy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_on_read_sample_denominator: Option<u64>,
+    /// Stale timeout, in seconds, for the stale verify-on-read strategy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_on_read_stale_timeout_secs: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
@@ -415,6 +425,9 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                 let mut environment = RuntimePlatformEnvConfigLatest::default();
                 let mut payload_staging = None;
                 let mut instance_key_secret = None;
+                let mut verify_on_read = None;
+                let mut verify_on_read_sample_denominator = None;
+                let mut verify_on_read_stale_timeout_secs = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -443,6 +456,23 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                         "instance_key_secret" => {
                             instance_key_secret = Some(map.next_value()?);
                         }
+                        "verify_on_read" => {
+                            // A Nickel string reaches the enum field as a
+                            // bare string, which serde's enum reader refuses
+                            // here; the JSON hop is the one `payload_staging`
+                            // already uses for the same shape.
+                            let raw: serde_json::Value = map.next_value()?;
+                            verify_on_read =
+                                Some(serde_json::from_value(raw).map_err(|error| {
+                                    A::Error::custom(format!("invalid verify_on_read: {error}"))
+                                })?);
+                        }
+                        "verify_on_read_sample_denominator" => {
+                            verify_on_read_sample_denominator = Some(map.next_value()?);
+                        }
+                        "verify_on_read_stale_timeout_secs" => {
+                            verify_on_read_stale_timeout_secs = Some(map.next_value()?);
+                        }
                         other => {
                             return Err(A::Error::unknown_field(
                                 other,
@@ -451,6 +481,9 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                                     "payload_staging",
                                     "platform_inherited_env_vars",
                                     "instance_key_secret",
+                                    "verify_on_read",
+                                    "verify_on_read_sample_denominator",
+                                    "verify_on_read_stale_timeout_secs",
                                 ],
                             ));
                         }
@@ -461,6 +494,9 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                     environment,
                     payload_staging,
                     instance_key_secret,
+                    verify_on_read,
+                    verify_on_read_sample_denominator,
+                    verify_on_read_stale_timeout_secs,
                 })
             }
         }
@@ -954,6 +990,15 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
             instance_key_secret: rt
                 .instance_key_secret
                 .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
+            verify_on_read: rt
+                .verify_on_read
+                .unwrap_or_else(crate::defaults::default_verify_on_read),
+            verify_on_read_sample_denominator: rt
+                .verify_on_read_sample_denominator
+                .unwrap_or_else(crate::defaults::default_verify_on_read_sample_denominator),
+            verify_on_read_stale_timeout_secs: rt
+                .verify_on_read_stale_timeout_secs
+                .unwrap_or_else(crate::defaults::default_verify_on_read_stale_timeout_secs),
         }
     }
 }
@@ -974,6 +1019,16 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
             // writing it would restate the contract's default.
             instance_key_secret: (rt.instance_key_secret != InstanceKeySecretConfig::default())
                 .then(|| InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
+            // The default policy is already what an absent field means, so
+            // writing it would restate the contract's default.
+            verify_on_read: (rt.verify_on_read != crate::defaults::default_verify_on_read())
+                .then_some(rt.verify_on_read),
+            verify_on_read_sample_denominator: (rt.verify_on_read_sample_denominator
+                != crate::defaults::default_verify_on_read_sample_denominator())
+            .then_some(rt.verify_on_read_sample_denominator),
+            verify_on_read_stale_timeout_secs: (rt.verify_on_read_stale_timeout_secs
+                != crate::defaults::default_verify_on_read_stale_timeout_secs())
+            .then_some(rt.verify_on_read_stale_timeout_secs),
         }
     }
 }
@@ -1247,6 +1302,60 @@ mod tests {
         assert_eq!(redecoded, back, "strict serde round-trip must be lossless");
     }
 
+    /// The conductor wire surface accepts all four CAS strategy names and
+    /// preserves them, with their numeric knobs, through the boundary into the
+    /// resolved runtime config and back to wire form.
+    #[test]
+    fn verify_on_read_all_four_strategies_round_trip_at_boundary() {
+        let latest: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
+            "verify_on_read": ["always", "modified", "sample", "stale"],
+            "verify_on_read_sample_denominator": 7,
+            "verify_on_read_stale_timeout_secs": 42,
+        }))
+        .expect("all four verify strategies must decode at the boundary");
+
+        let resolved: crate::config::ConductorRuntimeConfig = latest.clone().into();
+        let resolved_json = serde_json::to_value(&resolved).expect("resolved config serializes");
+        assert_eq!(
+            resolved_json["verify_on_read"],
+            serde_json::json!(["always", "modified", "sample", "stale"])
+        );
+        assert_eq!(resolved_json["verify_on_read_sample_denominator"], 7);
+        assert_eq!(resolved_json["verify_on_read_stale_timeout_secs"], 42);
+
+        let back = serde_json::to_value(&latest).expect("wire config serializes");
+        assert_eq!(
+            back["verify_on_read"],
+            serde_json::json!(["always", "modified", "sample", "stale"])
+        );
+        assert_eq!(back["verify_on_read_sample_denominator"], 7);
+        assert_eq!(back["verify_on_read_stale_timeout_secs"], 42);
+    }
+
+    /// A conductor document that names no verify policy resolves to the same
+    /// modified-plus-sample policy the mediapm surface defaults to.
+    #[test]
+    fn verify_on_read_absent_resolves_to_modified_and_sample() {
+        let latest: ConductorRuntimeConfigLatest =
+            serde_json::from_value(serde_json::json!({})).expect("empty runtime decodes");
+        let resolved: crate::config::ConductorRuntimeConfig = latest.into();
+        let value = serde_json::to_value(&resolved).expect("resolved config serializes");
+        assert_eq!(value["verify_on_read"], serde_json::json!(["modified", "sample"]));
+        assert_eq!(value["verify_on_read_sample_denominator"], 100);
+        assert_eq!(value["verify_on_read_stale_timeout_secs"], 604_800);
+    }
+
+    /// A misspelled strategy name fails at the boundary instead of silently
+    /// turning verification off.
+    #[test]
+    fn verify_on_read_rejects_unknown_strategy_name() {
+        let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
+            "verify_on_read": ["sometime"],
+        }))
+        .expect_err("unknown verify strategy must be rejected");
+        assert!(format!("{error}").contains("sometime"), "unexpected error: {error}");
+    }
+
     /// Verifies the shared generated-file banner: every encoded document
     /// starts with the identical banner, and `encode → decode → encode` is
     /// byte-stable (the `#`-comment banner is ignored by the Nickel
@@ -1513,6 +1622,7 @@ mod tests {
             environment: RuntimePlatformEnvConfigLatest::default(),
             payload_staging: None,
             instance_key_secret: None,
+            ..Default::default()
         };
         let cfg: crate::config::ConductorRuntimeConfig = latest.into();
         assert_eq!(

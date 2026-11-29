@@ -1830,10 +1830,14 @@ pub(crate) async fn reconcile_desired_tools(
     // from here to the shutdown below — bar setup, dependency edges, the
     // pool's captured failure — is infallible, so every exit that holds a
     // handle still passes through that shutdown.
-    let cache = Cache::open(&cache_root, &[content_domain, metadata_domain])
-        .await
-        .map(ToolDownloadCache::from_cache)
-        .map_err(|e| MediaPmError::Workflow(format!("failed to open tool download cache: {e}")))?;
+    let cache = Cache::open_with_strategies(
+        &cache_root,
+        &[content_domain, metadata_domain],
+        generated_doc.runtime.to_verify_strategies(),
+    )
+    .await
+    .map(ToolDownloadCache::from_cache)
+    .map_err(|e| MediaPmError::Workflow(format!("failed to open tool download cache: {e}")))?;
 
     // Progress bar for the per-tool provisioning loop.
     let total_tools = entries.len() as u64;

@@ -3,6 +3,10 @@
 //! All config defaults live here so core config types can drop `Option`
 //! wrappers and use concrete values directly.
 
+use mediapm_cas::VerifyTriggerStrategy;
+
+use crate::config::VerifyStrategy;
+
 /// Default conductor config directory name.
 pub const DEFAULT_CONDUCTOR_DIR_NAME: &str = ".conductor";
 
@@ -45,6 +49,53 @@ pub const DEFAULT_CONDUCTOR_GC_TTL_SECONDS: u64 = 604_800;
 
 /// Default maximum concurrent extraction tasks for tool content cache.
 pub const DEFAULT_TOOL_CACHE_MAX_CONCURRENT: usize = 8;
+
+/// Default verify-on-read strategies for conductor caches.
+///
+/// Matches the mediapm surface: check once after a restart or a changed
+/// artifact, plus a deterministic one-in-a-hundred sample.
+pub const DEFAULT_VERIFY_ON_READ: [VerifyStrategy; 2] =
+    [VerifyStrategy::Modified, VerifyStrategy::Sample];
+
+/// Default denominator for the sampled verify-on-read strategy.
+pub const DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR: u64 = 100;
+
+/// Default stale timeout, in seconds, for the stale verify-on-read strategy.
+pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
+
+/// Serde default for the verify-on-read strategy list.
+#[must_use]
+pub fn default_verify_on_read() -> Vec<VerifyStrategy> {
+    DEFAULT_VERIFY_ON_READ.to_vec()
+}
+
+/// Serde default for the sampled verify-on-read denominator.
+#[must_use]
+pub fn default_verify_on_read_sample_denominator() -> u64 {
+    DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR
+}
+
+/// Serde default for the stale verify-on-read timeout in seconds.
+#[must_use]
+pub fn default_verify_on_read_stale_timeout_secs() -> u64 {
+    DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS
+}
+
+/// Strategies a cache uses when the caller names none.
+///
+/// Derives from the same constants as the config defaults, so an open that
+/// does not carry a document verifies the same way as an unset document.
+#[must_use]
+pub fn default_verify_strategies() -> Vec<VerifyTriggerStrategy> {
+    vec![
+        VerifyTriggerStrategy::Modified,
+        VerifyTriggerStrategy::Sample {
+            denominator: u32::try_from(DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR)
+                .unwrap_or(u32::MAX)
+                .max(1),
+        },
+    ]
+}
 
 /// Default (primary) output variant name.
 pub const DEFAULT_OUTPUT_VARIANT: &str = "primary";

@@ -430,6 +430,7 @@ mod tests {
                 environment: RuntimePlatformEnvConfigLatest::default(),
                 payload_staging: Some(PayloadStagingLatest::HardLink),
                 instance_key_secret: None,
+                ..Default::default()
             },
         };
         let mut env_platform = env_staging.clone();
@@ -442,6 +443,7 @@ mod tests {
             },
             payload_staging: None,
             instance_key_secret: None,
+            ..Default::default()
         };
 
         let doc = merge_documents(&[

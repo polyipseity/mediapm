@@ -48,6 +48,16 @@ let IntegerNumberV6 =
   )
 in
 
+# ||| Verify-on-read trigger names mirrored from the CAS strategy enum.
+# ||| An unknown name fails the document contract instead of silently
+# ||| turning verification off.
+let VerifyStrategyV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_string value
+      && std.array.elem value ["always", "modified", "sample", "stale"]
+  )
+in
+
 # ||| Nullable count contract: `null` means "unlimited" or "inherit".
 let NullableCountV6 = std.contract.any_of [
   std.contract.from_predicate (fun value => value == null),
@@ -181,6 +191,11 @@ let ConductorRuntimeConfigV6 = {
   # ||| strategy of its own. Absent means `in_place`.
   payload_staging | PayloadStagingV6 | optional,
   instance_key_secret | InstanceKeySecretConfigV6 | optional,
+  # ||| CAS integrity verification triggers for cache reads. Absent means
+  # ||| `modified` plus a one-in-a-hundred `sample`.
+  verify_on_read | Array VerifyStrategyV6 | optional,
+  verify_on_read_sample_denominator | IntegerNumberV6 | optional,
+  verify_on_read_stale_timeout_secs | IntegerNumberV6 | optional,
 }
 in
 

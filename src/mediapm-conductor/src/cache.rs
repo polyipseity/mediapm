@@ -419,13 +419,33 @@ impl Cache {
     ///
     /// Creates the CAS `store/` directory and loads all domain index files.
     /// Starts a background prune loop that iterates ALL domains periodically.
+    /// Reads are verified under the resolved default strategies; a caller with
+    /// a config document should pass its strategies to [`Self::open_with_strategies`].
     ///
     /// # Errors
     ///
     /// Returns [`ConductorError`] when filesystem preparation or CAS opening
     /// fails.
     pub async fn open(root: &Path, domains: &[CacheDomainConfig]) -> Result<Self, ConductorError> {
-        let (cas, domains_map) = open_domain_setup(root, domains, Vec::new()).await?;
+        Self::open_with_strategies(root, domains, crate::defaults::default_verify_strategies())
+            .await
+    }
+
+    /// Opens a loop-starting cache with explicit CAS verify strategies.
+    ///
+    /// The strategies are the resolved config policy, not raw config values:
+    /// callers map their document through `to_verify_strategies()` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when filesystem preparation or CAS opening
+    /// fails.
+    pub async fn open_with_strategies(
+        root: &Path,
+        domains: &[CacheDomainConfig],
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+    ) -> Result<Self, ConductorError> {
+        let (cas, domains_map) = open_domain_setup(root, domains, verify_strategies).await?;
         let mut cache = Self {
             cas,
             domains: domains_map,
@@ -484,7 +504,30 @@ impl Cache {
         root: &Path,
         domains: &[CacheDomainConfig],
     ) -> Result<Self, ConductorError> {
-        let (cas, domains_map) = open_domain_setup(root, domains, Vec::new()).await?;
+        Self::open_without_background_with_strategies(
+            root,
+            domains,
+            crate::defaults::default_verify_strategies(),
+        )
+        .await
+    }
+
+    /// Opens a short-lived cache with explicit CAS verify strategies.
+    ///
+    /// This keeps the no-background-loop contract of
+    /// [`Self::open_without_background`] while letting a config document choose
+    /// how reads are checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when filesystem preparation or CAS opening
+    /// fails.
+    pub async fn open_without_background_with_strategies(
+        root: &Path,
+        domains: &[CacheDomainConfig],
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+    ) -> Result<Self, ConductorError> {
+        let (cas, domains_map) = open_domain_setup(root, domains, verify_strategies).await?;
         Ok(Self {
             cas,
             domains: domains_map,
@@ -3061,6 +3104,170 @@ mod tests {
         )]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions).expect("make the blob writable");
+    }
+
+    /// `Cache::open` verifies a read against the recorded hash under the
+    /// resolved defaults, so a blob overwritten behind the cache's back is a
+    /// miss rather than corrupt bytes.
+    #[tokio::test]
+    async fn cache_open_verifies_corrupted_blob_under_resolved_defaults() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "default".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("open cache");
+
+        let payload = vec![0xabu8; 1024 * 1024 + 1];
+        cache.store_bytes("default", "corrupt-open", &payload).await;
+        let hash: Hash = cache
+            .get_entry_hash("default", "corrupt-open")
+            .expect("entry exists")
+            .parse()
+            .expect("hash text");
+        let blob_path = cache.cas().object_path_for_hash(hash).expect("object path");
+        make_writable(&blob_path);
+        tokio::fs::write(&blob_path, b"garbage data").await.expect("overwrite blob");
+
+        assert!(
+            cache.lookup_bytes("default", "corrupt-open").await.is_none(),
+            "the default verify strategies must reject a corrupted blob"
+        );
+        cache.shutdown().await;
+    }
+
+    /// The short-lived opener verifies too: skipping the prune loop must not
+    /// skip integrity verification on read.
+    #[tokio::test]
+    async fn cache_open_without_background_verifies_corrupted_blob_under_resolved_defaults() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_without_background(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "default".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("open cache");
+
+        let payload = vec![0xabu8; 1024 * 1024 + 1];
+        cache.store_bytes("default", "corrupt-cli", &payload).await;
+        let hash: Hash = cache
+            .get_entry_hash("default", "corrupt-cli")
+            .expect("entry exists")
+            .parse()
+            .expect("hash text");
+        let blob_path = cache.cas().object_path_for_hash(hash).expect("object path");
+        make_writable(&blob_path);
+        tokio::fs::write(&blob_path, b"garbage data").await.expect("overwrite blob");
+
+        assert!(
+            cache.lookup_bytes("default", "corrupt-cli").await.is_none(),
+            "the default verify strategies must reject a corrupted blob"
+        );
+    }
+
+    /// The configured strategy reaches the CAS read path: `always` rejects a
+    /// blob whose mtime is unchanged, where the default `modified` policy
+    /// would trust it after the first read.
+    #[tokio::test]
+    async fn cache_open_with_strategies_uses_configured_always() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_with_strategies(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "default".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+            vec![VerifyTriggerStrategy::Always],
+        )
+        .await
+        .expect("open cache");
+
+        let payload = vec![0xabu8; 1024 * 1024 + 1];
+        cache.store_bytes("default", "always-open", &payload).await;
+        assert_eq!(
+            cache.lookup_bytes("default", "always-open").await,
+            Some(payload.clone()),
+            "first read seeds the modified strategy's mtime"
+        );
+        let hash: Hash = cache
+            .get_entry_hash("default", "always-open")
+            .expect("entry exists")
+            .parse()
+            .expect("hash text");
+        let blob_path = cache.cas().object_path_for_hash(hash).expect("object path");
+        let mtime =
+            std::fs::metadata(&blob_path).expect("blob metadata").modified().expect("mtime");
+        make_writable(&blob_path);
+        tokio::fs::write(&blob_path, b"garbage data").await.expect("overwrite blob");
+        std::fs::File::options()
+            .write(true)
+            .open(&blob_path)
+            .expect("reopen blob")
+            .set_modified(mtime)
+            .expect("restore mtime");
+
+        assert!(
+            cache.lookup_bytes("default", "always-open").await.is_none(),
+            "configured Always must verify even when mtime is unchanged"
+        );
+        cache.shutdown().await;
+    }
+
+    /// The short-lived opener takes the same configured strategies; a
+    /// configured `always` must be observable there too.
+    #[tokio::test]
+    async fn cache_open_without_background_with_strategies_uses_configured_always() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_without_background_with_strategies(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "default".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+            vec![VerifyTriggerStrategy::Always],
+        )
+        .await
+        .expect("open cache");
+
+        let payload = vec![0xabu8; 1024 * 1024 + 1];
+        cache.store_bytes("default", "always-cli", &payload).await;
+        assert_eq!(
+            cache.lookup_bytes("default", "always-cli").await,
+            Some(payload),
+            "first read seeds the modified strategy's mtime"
+        );
+        let hash: Hash = cache
+            .get_entry_hash("default", "always-cli")
+            .expect("entry exists")
+            .parse()
+            .expect("hash text");
+        let blob_path = cache.cas().object_path_for_hash(hash).expect("object path");
+        let mtime =
+            std::fs::metadata(&blob_path).expect("blob metadata").modified().expect("mtime");
+        make_writable(&blob_path);
+        tokio::fs::write(&blob_path, b"garbage data").await.expect("overwrite blob");
+        std::fs::File::options()
+            .write(true)
+            .open(&blob_path)
+            .expect("reopen blob")
+            .set_modified(mtime)
+            .expect("restore mtime");
+
+        assert!(
+            cache.lookup_bytes("default", "always-cli").await.is_none(),
+            "configured Always must verify even when mtime is unchanged"
+        );
     }
 
     /// Dropping a loop-starting cache as the last live handle without a

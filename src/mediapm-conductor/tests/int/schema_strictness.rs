@@ -1648,6 +1648,50 @@ fn strict_serde_runtime_rejects_unknown_field() {
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
 }
 
+/// The active Nickel contract and Rust bridge carry all four verify strategy
+/// names and their numeric knobs through a real document decode/encode hop.
+#[test]
+fn strict_v6_verify_on_read_all_four_strategies_round_trip() {
+    let source = r#"{
+        version = 6,
+        runtime = {
+            verify_on_read = ["always", "modified", "sample", "stale"],
+            verify_on_read_sample_denominator = 7,
+            verify_on_read_stale_timeout_secs = 42,
+        },
+    }"#;
+    let decoded = decode_document(source.as_bytes()).expect("v6 document must decode");
+    let strategies = decoded.runtime.to_verify_strategies();
+    assert_eq!(
+        strategies,
+        vec![
+            mediapm_cas::VerifyTriggerStrategy::Always,
+            mediapm_cas::VerifyTriggerStrategy::Modified,
+            mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 7 },
+            mediapm_cas::VerifyTriggerStrategy::Stale {
+                timeout: std::time::Duration::from_secs(42),
+            },
+        ]
+    );
+
+    let encoded = encode_document(decoded).expect("document must encode");
+    let again = decode_document(&encoded).expect("encoded document must decode");
+    assert_eq!(again.runtime.to_verify_strategies(), strategies);
+}
+
+/// An unknown strategy name is refused by the v6 contract rather than being
+/// dropped into a config that silently stops verifying.
+#[test]
+fn strict_v6_rejects_unknown_verify_strategy() {
+    let error = decode_error(
+        r#"{
+        version = 6,
+        runtime = { verify_on_read = ["sometime"] },
+    }"#,
+    );
+    assert!(!error.is_empty(), "unknown strategy must be refused");
+}
+
 /// S-D1: `OutputCaptureSpec` and `ToolInputSpec` reject unknown fields.
 #[test]
 fn strict_serde_sub_specs_reject_unknown_fields() {
