@@ -118,7 +118,7 @@ mod tests {
     use crate::delta::codec::DeltaCodecId;
 
     /// The gate prints realized stored payloads for both codecs on the same
-    /// pairs and fails when zstd does not beat VCDIFF in total.
+    /// pairs and fails when zstd does not beat VCDIFF per case and in total.
     #[tokio::test]
     async fn realized_stored_payload_zstd_beats_vcdiff_on_matching_pairs() {
         let mut cases = Vec::new();
