@@ -8,11 +8,13 @@
 //! - [`generated`] — `GENERATED_FILE_BANNER`, `prepend_banner`
 //! - [`fs`] — atomic publication of a document's bytes
 //! - [`child_env`] — whitelist resolution and application for child processes
+//! - [`dir_gate`] — lease-counting gate for directory-entry mutations
 //! - [`temp`] — prefixed temp directories for tests, examples, and runtime
 //! - `report` — result-line formatting
 //!   (`StatusIcon`, `print_result`, `format_duration`)
 //!
 //! The `cli` feature enables `BuiltinCliArgs` and `parse_string_pairs`.
+//! The `dir-gate` feature enables the shared gate in `dir_gate`.
 //! The `report` feature enables the centralized output primitives in `report`.
 
 #![warn(clippy::all, clippy::pedantic, missing_docs)]
@@ -27,6 +29,9 @@ pub mod progress;
 pub mod temp;
 pub mod timestamp;
 pub mod types;
+
+#[cfg(feature = "dir-gate")]
+pub mod dir_gate;
 
 #[cfg(feature = "report")]
 pub mod report;
