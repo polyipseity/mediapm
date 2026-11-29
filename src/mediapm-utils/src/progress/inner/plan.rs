@@ -64,8 +64,11 @@ pub(crate) struct PlanRow {
     pub position: u64,
     /// Work total, for the fill ratio.
     pub total: u64,
-    /// Color treatment.
+    /// Color treatment for the spinner glyph.
     pub style: RenderStyle,
+    /// Color treatment for the filled run. The row table carries it
+    /// separately from the glyph.
+    pub fill: RenderStyle,
     /// Spinner policy for this row.
     pub animation: RowAnimation,
 }
@@ -186,7 +189,7 @@ impl FramePlan {
     ///   its all-`░` empty bar.
     fn render_fill(&self, row: &PlanRow) -> String {
         let done_columns =
-            if matches!(row.style, RenderStyle::Done | RenderStyle::Warning) || row.total == 0 {
+            if matches!(row.fill, RenderStyle::Done | RenderStyle::Warning) || row.total == 0 {
                 self.fill_w
             } else {
                 // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
@@ -200,7 +203,7 @@ impl FramePlan {
         let rest_str = "░".repeat(self.fill_w - done_columns);
         let mut out = String::new();
         if !done_str.is_empty() {
-            out.push_str(&done_fill_color(&done_str, row.style));
+            out.push_str(&done_fill_color(&done_str, row.fill));
         }
         if !rest_str.is_empty() {
             out.push_str(&style(rest_str).dim().to_string());
@@ -296,6 +299,7 @@ mod tests {
             position: 3,
             total: 6,
             style,
+            fill: style,
             animation,
         };
         let plan = FramePlan {
@@ -352,6 +356,7 @@ mod tests {
                 position: 1,
                 total: 4,
                 style: RenderStyle::Warning,
+                fill: RenderStyle::Warning,
                 animation: RowAnimation::Static("terminal"),
             }],
             prefix_w: 4,
@@ -373,6 +378,7 @@ mod tests {
                 position: 0,
                 total: 0,
                 style: RenderStyle::Active,
+                fill: RenderStyle::Active,
                 animation: RowAnimation::Static("idle"),
             }],
             prefix_w: 6,
@@ -399,6 +405,7 @@ mod tests {
                     position: 0,
                     total: 1,
                     style: RenderStyle::Active,
+                    fill: RenderStyle::Active,
                     animation: RowAnimation::Animate,
                 },
                 PlanRow {
@@ -407,6 +414,7 @@ mod tests {
                     position: 1,
                     total: 2,
                     style: RenderStyle::Active,
+                    fill: RenderStyle::Active,
                     animation: RowAnimation::Animate,
                 },
             ],
@@ -436,6 +444,7 @@ mod tests {
                         position: 0,
                         total: 1,
                         style: RenderStyle::Active,
+                        fill: RenderStyle::Active,
                         animation: RowAnimation::Animate,
                     },
                     PlanRow {
@@ -444,6 +453,7 @@ mod tests {
                         position: 0,
                         total: 0,
                         style: RenderStyle::Blank,
+                        fill: RenderStyle::Blank,
                         animation: RowAnimation::Static("cleared"),
                     },
                 ],
@@ -460,5 +470,41 @@ mod tests {
                 "blank row must match the live width (draw_fill={draw_fill}): {rendered:?}"
             );
         }
+    }
+
+    /// The bar is drawn from `fill`, not from the glyph style. With a dim
+    /// white tick and a failed fill at 1/4, the row shows one red cell and
+    /// five dim cells; reading the glyph instead would draw a full green bar.
+    #[test]
+    fn fill_style_drives_the_bar_when_it_differs_from_the_glyph() {
+        use console::style;
+        console::set_colors_enabled(true);
+
+        let first = super::TICK_CHARS.chars().next().expect("tick chars");
+        let plan = FramePlan {
+            rows: vec![PlanRow {
+                prefix: "split".to_string(),
+                message: "1/4".to_string(),
+                position: 1,
+                total: 4,
+                style: RenderStyle::Done,
+                fill: RenderStyle::Failed,
+                animation: RowAnimation::Animate,
+            }],
+            prefix_w: 5,
+            suffix_w: 3,
+            fill_w: 6,
+            draw_fill: true,
+            spinner_index: 0,
+        };
+        assert_eq!(
+            plan.render()[0],
+            format!(
+                "{} split {}{} 1/4",
+                style(first).white().dim(),
+                style("█").red(),
+                style("░░░░░").dim()
+            )
+        );
     }
 }

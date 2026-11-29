@@ -653,7 +653,7 @@ impl ProgressRenderer {
                 timing.rate_str.as_deref(),
                 timing.eta_str.as_deref(),
             );
-            let (style, animation) = if is_overall {
+            let (style, fill, animation) = if is_overall {
                 // The pinned aggregate row wears `Overall` at every status,
                 // exactly as the plan's fill palette paints it; only a
                 // live one cycles, and only while its owner declared the run
@@ -665,13 +665,13 @@ impl ProgressRenderer {
                 } else {
                     RowAnimation::Static("terminal")
                 };
-                (RenderStyle::Overall, animation)
+                (RenderStyle::Overall, RenderStyle::Overall, animation)
             } else {
                 // The table owns the status-to-style choice. The renderer only
                 // decides whether an active row cycles: `Active` alone does
                 // not animate (Task 6, spec R3/AC2), so a forgotten
                 // `set_animating(true)` parks the row instead of spinning it.
-                let style = row_style(snap.status);
+                let styles = row_style(snap.status);
                 let animation = if snap.status != TrackStatus::Active {
                     RowAnimation::Static("terminal")
                 } else if snap.animating {
@@ -679,7 +679,7 @@ impl ProgressRenderer {
                 } else {
                     RowAnimation::Static("idle")
                 };
-                (style.glyph, animation)
+                (styles.glyph, styles.fill, animation)
             };
             rows.push(PlanRow {
                 prefix: strings.prefix,
@@ -687,6 +687,7 @@ impl ProgressRenderer {
                 position: strings.position,
                 total: strings.total,
                 style,
+                fill,
                 animation,
             });
         }
@@ -703,10 +704,11 @@ impl ProgressRenderer {
     fn retained_row(&self, i: usize) -> PlanRow {
         let slot = &self.slots[i];
         let key = slot.cache.style_key.get();
-        let style = if key.is_overall {
-            RenderStyle::Overall
+        let (style, fill) = if key.is_overall {
+            (RenderStyle::Overall, RenderStyle::Overall)
         } else {
-            row_style(TrackStatus::from_code(key.status_code)).glyph
+            let styles = row_style(TrackStatus::from_code(key.status_code));
+            (styles.glyph, styles.fill)
         };
         PlanRow {
             prefix: slot.cache.prefix.borrow().clone(),
@@ -714,6 +716,7 @@ impl ProgressRenderer {
             position: slot.cache.position.get(),
             total: slot.cache.total.get(),
             style,
+            fill,
             animation: RowAnimation::Static("retained"),
         }
     }
@@ -729,6 +732,7 @@ impl ProgressRenderer {
             position: 0,
             total: 0,
             style: RenderStyle::Blank,
+            fill: RenderStyle::Blank,
             animation,
         }
     }

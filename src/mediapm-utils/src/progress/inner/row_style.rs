@@ -1,8 +1,8 @@
 //! The one `TrackStatus` to row-style table.
 //!
-//! The renderer reads the glyph and fill from here, the tracked snapshot reads
-//! the marker from here, and later label paths read the same fields. Nothing
-//! that draws a row switches on status again.
+//! The renderer reads a child row's glyph and fill from here, and the tracked
+//! snapshot reads the marker from here. This table owns that style choice.
+//! The prefix renderer still picks marker colours from status.
 
 use super::plan::RenderStyle;
 use super::renderer::TrackStatus;
