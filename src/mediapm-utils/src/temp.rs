@@ -7,6 +7,7 @@
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -32,11 +33,17 @@ pub const MEDIAPM_TEMP_PREFIX: &str = "mediapm-";
 /// Everything else about the directory is the wrapped [`tempfile::TempDir`],
 /// reached through [`Deref`](std::ops::Deref), so `path()` and the coercions a
 /// `&TempDir` accepts keep working at every call site.
+///
+/// A tree that still exists after the retries is reported on stderr with its
+/// path, the caller that created it, and the last removal error, so a surviving
+/// root can be attributed instead of silently becoming a janitor orphan.
 #[derive(Debug)]
 pub struct ManagedTempDir {
     /// The wrapped directory. Taken at most once, by [`Drop`], which then owns
     /// the removal itself.
     dir: Option<tempfile::TempDir>,
+    /// Caller that created the root, used only for the survival report.
+    created_at: &'static Location<'static>,
 }
 
 impl ManagedTempDir {
@@ -46,9 +53,14 @@ impl ManagedTempDir {
     /// The role helpers build their own directories under `$TMPDIR`. This exists
     /// for the caller that has to place one under a parent of its choosing, which
     /// today is the conductor's isolated scratch workspace in tests.
+    ///
+    /// The caller's location is recorded as the creation site for a later
+    /// survival report; a `#[track_caller]` role helper passes its own caller
+    /// through to this constructor.
     #[must_use]
+    #[track_caller]
     pub fn new(dir: tempfile::TempDir) -> Self {
-        Self { dir: Some(dir) }
+        Self { dir: Some(dir), created_at: Location::caller() }
     }
 }
 
@@ -77,7 +89,15 @@ impl Drop for ManagedTempDir {
         // tree is already gone when the retry succeeds, and a second removal
         // would report nothing the first one did not.
         std::mem::forget(dir);
-        let _ = remove_dir_all_with_retry(&path);
+        if let Err(error) = remove_dir_all_with_retry(&path) {
+            eprintln!(
+                "mediapm temp root survived removal: {} (created at {}:{}): {}",
+                path.display(),
+                self.created_at.file(),
+                self.created_at.line(),
+                error
+            );
+        }
     }
 }
 
@@ -94,6 +114,7 @@ impl Drop for ManagedTempDir {
 /// # Errors
 ///
 /// Returns [`io::Error`] when the directory cannot be created.
+#[track_caller]
 pub fn output_dir() -> io::Result<ManagedTempDir> {
     let dir =
         tempfile::Builder::new().prefix(&format!("{MEDIAPM_TEMP_PREFIX}output-")).tempdir()?;
@@ -105,6 +126,7 @@ pub fn output_dir() -> io::Result<ManagedTempDir> {
 /// # Errors
 ///
 /// Returns [`io::Error`] when the directory cannot be created.
+#[track_caller]
 pub fn cache_dir() -> io::Result<ManagedTempDir> {
     let dir = tempfile::Builder::new().prefix(&format!("{MEDIAPM_TEMP_PREFIX}cache-")).tempdir()?;
     Ok(ManagedTempDir::new(dir))
@@ -369,5 +391,186 @@ mod tests {
             expected,
             "PowerShell janitor glob set must match the temp.rs prefix contract"
         );
+    }
+
+    /// Tells a test process to run the child branch instead of the harness
+    /// branch. libtest captures a test's stderr without exposing it to the
+    /// test, so a spawned copy of the binary is the only way to read it.
+    const CHILD_MODE_ENV: &str = "MEDIAPM_TEMP_DROP_CHILD_MODE";
+    const SURVIVING_CHILD: &str = "surviving";
+    const CLEAN_CHILD: &str = "clean";
+    const HELD_FILE: &str = "held-by-test";
+
+    /// Spawns this test binary in one child mode with its output piped back.
+    fn spawn_drop_child(test_name: &str, mode: &str) -> std::process::Output {
+        std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("--exact")
+            .arg(format!("temp::tests::{test_name}"))
+            .arg("--nocapture")
+            .env(CHILD_MODE_ENV, mode)
+            .output()
+            .expect("spawn drop-test child")
+    }
+
+    /// Reads a `KEY=value` line written by the child to its stdout.
+    fn child_value<'a>(stdout: &'a str, key: &str) -> &'a str {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("child did not report {key}: {stdout}"))
+    }
+
+    /// Keeps a file inside the root unremovable for the drop under test.
+    ///
+    /// An open descriptor alone does not stop `unlink` on macOS, so the
+    /// fixture also sets `uchg` (`man 1 chflags`); the kernel then refuses
+    /// removal with `EPERM` for as long as the flag is set.
+    #[cfg(target_os = "macos")]
+    struct HeldFile {
+        path: PathBuf,
+        _file: fs::File,
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hold_file(root: &Path) -> HeldFile {
+        let path = root.join(HELD_FILE);
+        fs::write(&path, b"held").expect("write held file");
+        let file = fs::File::open(&path).expect("open held file");
+        let status = std::process::Command::new("chflags")
+            .arg("uchg")
+            .arg(&path)
+            .status()
+            .expect("set uchg on held file");
+        assert!(status.success(), "chflags uchg must succeed");
+        HeldFile { path, _file: file }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for HeldFile {
+        fn drop(&mut self) {
+            let status = std::process::Command::new("chflags")
+                .arg("nouchg")
+                .arg(&self.path)
+                .status()
+                .expect("clear uchg on held file");
+            assert!(status.success(), "chflags nouchg must succeed");
+        }
+    }
+
+    /// Holds a Windows file handle that blocks deletion until it closes.
+    #[cfg(windows)]
+    struct HeldFile {
+        _file: fs::File,
+    }
+
+    #[cfg(windows)]
+    fn hold_file(root: &Path) -> HeldFile {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let path = root.join(HELD_FILE);
+        fs::write(&path, b"held").expect("write held file");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("open held file without delete sharing");
+        HeldFile { _file: file }
+    }
+
+    /// Clears the fixture's OS-level block so the leaked root can be removed.
+    #[cfg(any(target_os = "macos", windows))]
+    fn cleanup_surviving_root(path: &Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("chflags")
+                .arg("nouchg")
+                .arg(path.join(HELD_FILE))
+                .status()
+                .expect("clear uchg for cleanup");
+            assert!(status.success(), "cleanup must clear uchg");
+        }
+        fs::remove_dir_all(path).expect("remove surviving test root");
+    }
+
+    /// Child branch: drop a root whose removal fails while a file is held.
+    #[cfg(any(target_os = "macos", windows))]
+    fn run_surviving_root_child() {
+        let creation_line = line!() + 1;
+        let dir = output_dir().expect("output dir"); // creation site under test
+        let path = dir.path().to_path_buf();
+        let held = hold_file(&path);
+        let last_error = fs::remove_dir_all(&path).expect_err("removal must fail while held");
+        println!("PATH={}", path.display());
+        println!("ERROR={last_error}");
+        println!("CREATION={}:{}", file!(), creation_line);
+        drop(dir);
+        drop(held);
+    }
+
+    /// A root that survives removal reports path, creation site, and error once.
+    ///
+    /// The break this catches: `ManagedTempDir::drop` discarding the removal
+    /// error, leaving CI unable to name the owner of a leaked temp root.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn drop_reports_surviving_root_in_one_line() {
+        if std::env::var(CHILD_MODE_ENV).as_deref() == Ok(SURVIVING_CHILD) {
+            run_surviving_root_child();
+            return;
+        }
+
+        let output = spawn_drop_child("drop_reports_surviving_root_in_one_line", SURVIVING_CHILD);
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("utf8 child stdout");
+        let path = child_value(&stdout, "PATH");
+        let root_survived = Path::new(path).exists();
+        // Clean up before asserting: a failing attribution check must not
+        // leave this deliberately surviving root for the janitor.
+        cleanup_surviving_root(Path::new(path));
+
+        let last_error = child_value(&stdout, "ERROR");
+        let creation_site = child_value(&stdout, "CREATION");
+        let stderr = String::from_utf8(output.stderr).expect("utf8 child stderr");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "attribution must be one line: {stderr:?}");
+        assert!(lines[0].contains(path), "line must name the root: {stderr:?}");
+        assert!(lines[0].contains(creation_site), "line must name the creation site: {stderr:?}");
+        assert!(lines[0].contains(last_error), "line must name the last removal error: {stderr:?}");
+        assert!(root_survived, "the root must actually survive");
+    }
+
+    /// Child branch for the quiet-root case: drop a normally removable root.
+    fn run_clean_root_child() {
+        let dir = output_dir().expect("output dir");
+        println!("PATH={}", dir.path().display());
+        drop(dir);
+    }
+
+    /// A root that removes cleanly writes nothing to stderr and leaves nothing.
+    ///
+    /// The break this catches: an attribution line emitted on the success path,
+    /// which would make the janitor's stderr gate unusable.
+    #[test]
+    fn drop_clean_root_is_silent() {
+        if std::env::var(CHILD_MODE_ENV).as_deref() == Ok(CLEAN_CHILD) {
+            run_clean_root_child();
+            return;
+        }
+
+        let output = spawn_drop_child("drop_clean_root_is_silent", CLEAN_CHILD);
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("utf8 child stdout");
+        let path = child_value(&stdout, "PATH");
+        let stderr = String::from_utf8(output.stderr).expect("utf8 child stderr");
+        assert!(stderr.is_empty(), "clean drop must not write stderr: {stderr:?}");
+        assert!(!Path::new(path).exists(), "clean drop must leave no root");
     }
 }
