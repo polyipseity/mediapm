@@ -8,7 +8,7 @@ use super::{FRAME_OVERHEAD_COLUMNS, PARKED_GLYPH, TICK_CHARS, visible_width};
 use console::style;
 
 /// Which color treatment a row renders with. A child row's value comes from
-/// the shared [`super::row_style`] table; the overall and blank rows are the
+/// the shared [`super::row_style()`] table; the overall and blank rows are the
 /// frame's own shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderStyle {

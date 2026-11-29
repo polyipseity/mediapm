@@ -1,6 +1,6 @@
 //! Patch wrapper and delta-chain application for CAS objects.
 //!
-//! Patch bytes are produced and applied through the codec seam in [`codec`].
+//! Patch bytes are produced and applied through the codec seam in [`super::codec`].
 //! A decoded envelope supplies the codec identity for its payload.
 
 use bytes::Bytes;
