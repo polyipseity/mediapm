@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 
 use crate::api::{ConvergenceStatus, ObjectEncoding};
 use crate::defaults;
+use crate::delta::codec::DeltaCodecId;
 use crate::delta::object::StoredObject;
 use crate::delta::patch::DeltaPatch;
 use crate::error::CasError;
@@ -426,8 +427,10 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                     hash: Some(dep_hash),
                     details: format!("failed to decode delta envelope for re-materialization: {e}"),
                 })?;
-            let vcdiff = stored_obj.payload();
-            let patch = crate::delta::patch::DeltaPatch::decode(vcdiff);
+            let patch = crate::delta::patch::DeltaPatch::decode(
+                stored_obj.payload(),
+                stored_obj.state().codec,
+            );
             let result = patch.apply(&base_bytes, dep_hash, dep_hash, *hash).map_err(|e| {
                 CasError::CorruptObject {
                     hash: Some(dep_hash),
@@ -970,6 +973,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                     best_base,
                     target_bytes.len() as u64,
                     delta_payload.to_vec(),
+                    patch.codec(),
                 );
                 let envelope = Bytes::from(stored_delta.encode());
                 // Verify the encoded envelope decodes and roundtrips as the
@@ -979,7 +983,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                         hash: Some(*target),
                         details: format!("delta envelope self-check: {e}"),
                     })?;
-                let verify_patch = DeltaPatch::decode(verify_obj.payload());
+                let verify_patch =
+                    DeltaPatch::decode(verify_obj.payload(), verify_obj.state().codec);
                 let verified = verify_patch
                     .apply(&base_bytes, *target, *target, best_base)
                     .is_ok_and(|b| blake3::hash(&b).as_bytes() == target.as_bytes());
@@ -1047,6 +1052,73 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         Ok(())
     }
 
+    /// Rewrites considered delta envelopes that are old or carry the wrong codec.
+    ///
+    /// Only queued objects and their surviving constraint bases reach this
+    /// method. The logical bytes are reconstructed first, so a corrupt or
+    /// unavailable chain is left alone instead of being relabelled.
+    async fn converge_delta_envelopes(
+        &self,
+        hashes: &[Hash],
+        did_work: &mut bool,
+    ) -> Result<(), CasError> {
+        for hash in hashes {
+            if self.is_cancelled() {
+                break;
+            }
+            let Some(entry) = self.metadata.get(hash).await? else {
+                continue;
+            };
+            if !matches!(entry.encoding, ObjectEncoding::Delta { .. }) {
+                continue;
+            }
+
+            let raw = self.blob.read_delta(hash).await?;
+            let (version, state) = crate::delta::versions::decode_delta_state_versioned(&raw)?;
+            if version == crate::delta::versions::LATEST_DELTA_VERSION
+                && state.codec == DeltaCodecId::ReferencePrefixZstd
+            {
+                continue;
+            }
+
+            let Some(target_bytes) = self.read_full_bytes(hash).await? else {
+                continue;
+            };
+            if blake3::hash(&target_bytes).as_bytes() != hash.as_bytes() {
+                tracing::warn!(hash = %hash, "skipping envelope rewrite for unsound target bytes");
+                continue;
+            }
+            let Some(base_bytes) = self.read_full_bytes(&state.base_hash).await? else {
+                continue;
+            };
+
+            let patch = DeltaPatch::diff(&base_bytes, &target_bytes)?;
+            let verified = DeltaPatch::decode(patch.encode(), patch.codec())
+                .apply(&base_bytes, *hash, *hash, state.base_hash)
+                .is_ok_and(|bytes| blake3::hash(&bytes).as_bytes() == hash.as_bytes());
+            if !verified {
+                continue;
+            }
+
+            let rewritten = StoredObject::delta(
+                state.base_hash,
+                target_bytes.len() as u64,
+                patch.encode().to_vec(),
+                patch.codec(),
+            )
+            .encode();
+            self.blob
+                .write(
+                    *hash,
+                    ObjectEncoding::Delta { base_hash: state.base_hash },
+                    Bytes::from(rewritten),
+                )
+                .await?;
+            *did_work = true;
+        }
+        Ok(())
+    }
+
     /// Converge only the hashes a tick took from the pending set.
     ///
     /// The candidate universe is those hashes plus their surviving constraint
@@ -1084,6 +1156,9 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
 
         let mut did_work = false;
         let mut streamed_objects = 0;
+        let mut considered = live.iter().copied().collect::<Vec<_>>();
+        considered.sort_unstable();
+        self.converge_delta_envelopes(&considered, &mut did_work).await?;
         self.run_optimizer(&live, &constrained, &mut did_work, &mut streamed_objects).await?;
         if self.collapse_blob_forms(&constrained).await? {
             did_work = true;
@@ -1254,6 +1329,7 @@ mod tests {
 
     use super::*;
     use crate::api::{CasApi, CasConvergenceApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding};
+    use crate::delta::codec::{DeltaCodec, DeltaCodecId};
     use crate::storage::blob_store::{BlobStore, InMemoryBlobStore};
     use crate::storage::in_memory::InMemoryCas;
     use crate::storage::metadata_store::{
@@ -1332,6 +1408,92 @@ mod tests {
             after.last_converged_epoch > before.last_converged_epoch,
             "a completed drain must publish a newer converged epoch"
         );
+    }
+
+    /// The optimizer is the production writer: a drained delta must carry the
+    /// current envelope version and the zstd identity that produced it.
+    #[tokio::test]
+    async fn optimizer_writes_v4_reference_prefix_zstd_delta() {
+        let (store, _wal, metadata, blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let (base_content, target_content) = similar_content_pair(b'Z', b"V4ZSTD");
+
+        let base = cas.put(base_content.clone()).await.unwrap();
+        let target = cas.put(target_content.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+        cas.drain_convergence().await.expect("drain must converge the pair");
+
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Delta { .. }),
+            "optimizer must store a delta, got {:?}",
+            entry.encoding
+        );
+        let envelope = blob.read_delta(&target).await.expect("delta envelope must be stored");
+        let (version, state) = crate::delta::versions::decode_delta_state_versioned(&envelope)
+            .expect("stored envelope must decode");
+        assert_eq!(version, 4, "new writes must use the new envelope version");
+        assert_eq!(state.codec, DeltaCodecId::ReferencePrefixZstd);
+
+        let restored = DeltaPatch::decode(&state.payload, state.codec)
+            .apply(&base_content, target, target, base)
+            .expect("stored patch must reconstruct with its own codec");
+        assert_eq!(restored, target_content);
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
+    }
+
+    /// A legacy V3 VCDIFF envelope stays readable until convergence considers
+    /// the object, then becomes V4 zstd without changing logical bytes.
+    #[tokio::test]
+    async fn convergence_rewrites_legacy_v3_envelope_to_v4() {
+        let (store, _wal, metadata, blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let base_content = Bytes::from(vec![b'C'; 4096]);
+        let mut target_vec = vec![b'C'; 4096];
+        target_vec[100..104].copy_from_slice(b"LAZY");
+        let target_content = Bytes::from(target_vec);
+        let base_hash = Hash::from_content(&base_content);
+        let target_hash = Hash::from_content(&target_content);
+
+        cas.put(base_content.clone()).await.unwrap();
+        let legacy_payload = crate::delta::codec::VcdiffCodec
+            .diff(&base_content, &target_content)
+            .expect("legacy patch must encode");
+        let legacy =
+            crate::delta::versions::legacy_v3_wire_for_tests(&crate::delta::object::DeltaState {
+                base_hash,
+                content_len: target_content.len() as u64,
+                payload: legacy_payload,
+                codec: DeltaCodecId::Vcdiff,
+            });
+        blob.write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(legacy.clone()))
+            .await
+            .unwrap();
+        metadata
+            .put(
+                target_hash,
+                MetadataEntry {
+                    len: target_content.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .unwrap();
+        cas.set_constraint(target_hash, [base_hash].into()).await.unwrap();
+
+        let before = blob.read_delta(&target_hash).await.unwrap();
+        assert_eq!(before, legacy, "ordinary reads must keep legacy bytes");
+
+        cas.drain_convergence().await.expect("drain must consider the legacy delta");
+
+        let rewritten = blob.read_delta(&target_hash).await.unwrap();
+        let (version, state) = crate::delta::versions::decode_delta_state_versioned(&rewritten)
+            .expect("rewritten envelope must decode");
+        assert_eq!(version, 4, "convergence must land on the current envelope");
+        assert_eq!(state.codec, DeltaCodecId::ReferencePrefixZstd);
+        assert_ne!(rewritten, legacy);
+        assert_eq!(cas.get(target_hash).await.unwrap(), target_content);
     }
 
     /// Replaying a `Put` must not regress an encoding a later event advanced.
@@ -1801,10 +1963,20 @@ mod tests {
         // A legacy delta naming the oversized base, whose patch cannot
         // reconstruct the target. The old already-optimal check reconstructed
         // it before the bounds check; the new order must not read it at all.
-        let wrong_patch = DeltaPatch::diff(b"not the stored base", &target_bytes).unwrap();
+        let wrong_patch = DeltaPatch::diff_with_codec(
+            b"not the stored base",
+            &target_bytes,
+            DeltaCodecId::Vcdiff,
+        )
+        .unwrap();
         let envelope = Bytes::from(
-            StoredObject::delta(base, target_bytes.len() as u64, wrong_patch.encode().to_vec())
-                .encode(),
+            StoredObject::delta(
+                base,
+                target_bytes.len() as u64,
+                wrong_patch.encode().to_vec(),
+                DeltaCodecId::Vcdiff,
+            )
+            .encode(),
         );
         let blob = CountingDeltaReads {
             inner: InMemoryBlobStore::new(),

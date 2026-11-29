@@ -10,6 +10,28 @@ use oxidelta::vcdiff::decoder::decode_memory;
 
 use crate::{CasError, Hash};
 
+/// Identity of the codec that produced a stored delta payload.
+///
+/// The value is version-agnostic. Versioned envelopes own the wire byte for a
+/// codec and bridge it to this type at the versions boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeltaCodecId {
+    /// The original oxidelta VCDIFF payload.
+    Vcdiff,
+    /// zstd compression with the reference object as dictionary.
+    ReferencePrefixZstd,
+}
+
+impl DeltaCodecId {
+    /// Returns the implementation for this identity.
+    pub(crate) fn codec(self) -> &'static dyn DeltaCodec {
+        match self {
+            Self::Vcdiff => &VcdiffCodec,
+            Self::ReferencePrefixZstd => &reference_prefix_delta::ReferencePrefixDelta,
+        }
+    }
+}
+
 /// Produces and applies one kind of encoded delta patch.
 pub(crate) trait DeltaCodec {
     /// Produces patch bytes that turn `base` into `target`.
@@ -58,11 +80,7 @@ impl DeltaCodec for VcdiffCodec {
     }
 }
 
-/// zstd dictionary codec, held off the write path until envelope identity lands.
-#[expect(
-    dead_code,
-    reason = "Task 12 wires codec identity into the envelope before any writer switches to zstd"
-)]
+/// zstd dictionary codec selected through [`DeltaCodecId`].
 mod reference_prefix_delta {
     use std::io::Read;
 

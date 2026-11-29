@@ -1,27 +1,37 @@
 //! Patch wrapper and delta-chain application for CAS objects.
 //!
-//! Patch bytes are produced and applied through the codec seam in [`codec`];
-//! existing delta envelopes carry VCDIFF payloads.
+//! Patch bytes are produced and applied through the codec seam in [`codec`].
+//! A decoded envelope supplies the codec identity for its payload.
 
 use bytes::Bytes;
 
 use crate::{CasError, Hash};
 
-use super::codec::{DeltaCodec, VcdiffCodec};
+use super::codec::DeltaCodecId;
 use super::object::StoredObject;
 
 /// Encoded patch bytes produced by one codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeltaPatch {
     payload: Vec<u8>,
+    codec: DeltaCodecId,
 }
 
 /// Owned-builder helpers for constructing new delta payloads.
 impl DeltaPatch {
-    /// Computes a VCDIFF patch from `base` to `target`.
+    /// Computes a patch with the current writer codec from `base` to `target`.
     pub(crate) fn diff(base: &[u8], target: &[u8]) -> Result<Self, CasError> {
-        let payload = VcdiffCodec.diff(base, target)?;
-        Ok(Self { payload })
+        Self::diff_with_codec(base, target, DeltaCodecId::ReferencePrefixZstd)
+    }
+
+    /// Computes a patch with an explicitly named codec.
+    pub(crate) fn diff_with_codec(
+        base: &[u8],
+        target: &[u8],
+        codec: DeltaCodecId,
+    ) -> Result<Self, CasError> {
+        let payload = codec.codec().diff(base, target)?;
+        Ok(Self { payload, codec })
     }
 
     /// Returns encoded patch bytes.
@@ -29,9 +39,14 @@ impl DeltaPatch {
         &self.payload
     }
 
-    /// Reconstructs a patch wrapper from encoded payload bytes.
-    pub(crate) fn decode(bytes: &[u8]) -> Self {
-        Self { payload: bytes.to_vec() }
+    /// Returns the codec that produced the payload.
+    pub(crate) fn codec(&self) -> DeltaCodecId {
+        self.codec
+    }
+
+    /// Reconstructs a patch wrapper from encoded payload bytes and codec identity.
+    pub(crate) fn decode(bytes: &[u8], codec: DeltaCodecId) -> Self {
+        Self { payload: bytes.to_vec(), codec }
     }
 
     /// Applies this patch to `base` and returns reconstructed target bytes.
@@ -49,7 +64,7 @@ impl DeltaPatch {
         current: Hash,
         base_hash: Hash,
     ) -> Result<Vec<u8>, CasError> {
-        VcdiffCodec.apply(&self.payload, base, target, current, base_hash)
+        self.codec.codec().apply(&self.payload, base, target, current, base_hash)
     }
 }
 /// Apply collected delta envelopes in reverse order (innermost-first) to
@@ -71,8 +86,7 @@ pub(crate) fn apply_delta_chain(
                 hash: Some(dep_hash),
                 details: format!("failed to decode delta envelope during chain resolution: {e}"),
             })?;
-        let vcdiff = stored_obj.payload();
-        let patch = DeltaPatch::decode(vcdiff);
+        let patch = DeltaPatch::decode(stored_obj.payload(), stored_obj.state().codec);
         base_data =
             Bytes::from(patch.apply(&base_data, dep_hash, dep_hash, current).map_err(|e| {
                 CasError::CorruptObject {
@@ -88,15 +102,43 @@ pub(crate) fn apply_delta_chain(
 mod tests {
     use super::DeltaPatch;
     use crate::Hash;
+    use crate::delta::codec::{DeltaCodec, DeltaCodecId, VcdiffCodec};
+    use crate::delta::object::{DeltaState, StoredObject};
+    use crate::delta::versions::legacy_v3_wire_for_tests;
+
+    #[test]
+    fn v3_vcdiff_envelope_decodes_and_reconstructs() {
+        let base = b"legacy base for VCDIFF delta";
+        let target = b"legacy target reconstructed with VCDIFF";
+        let base_hash = Hash::from_content(base);
+        let payload = VcdiffCodec.diff(base, target).expect("VCDIFF diff should encode");
+        let state = DeltaState {
+            base_hash,
+            content_len: target.len() as u64,
+            payload,
+            codec: DeltaCodecId::Vcdiff,
+        };
+        let legacy_bytes = legacy_v3_wire_for_tests(&state);
+
+        let stored =
+            StoredObject::decode_delta(&legacy_bytes).expect("V3 envelope must remain readable");
+        assert_eq!(stored.state().codec, DeltaCodecId::Vcdiff);
+        let restored = DeltaPatch::decode(stored.payload(), stored.state().codec)
+            .apply(base, Hash::from_content(target), Hash::from_content(target), base_hash)
+            .expect("VCDIFF payload must reconstruct the target");
+
+        assert_eq!(restored, target);
+    }
 
     #[test]
     fn vcdiff_patch_roundtrip_reconstructs_target() {
         let base = b"hello base";
         let target = b"hello evolved target payload";
 
-        let patch = DeltaPatch::diff(base, target).expect("diff should encode");
+        let patch = DeltaPatch::diff_with_codec(base, target, DeltaCodecId::Vcdiff)
+            .expect("diff should encode");
         let encoded = patch.encode();
-        let decoded = DeltaPatch::decode(encoded);
+        let decoded = DeltaPatch::decode(encoded, DeltaCodecId::Vcdiff);
         let restored = decoded
             .apply(
                 base,
@@ -136,7 +178,7 @@ mod tests {
         let base = b"shared base for both patch paths";
         let target = b"target produced by the codec trait";
         let patch_bytes = VcdiffCodec.diff(base, target).expect("codec should produce a patch");
-        let patch = DeltaPatch::decode(&patch_bytes);
+        let patch = DeltaPatch::decode(&patch_bytes, DeltaCodecId::Vcdiff);
         let restored = patch
             .apply(
                 base,

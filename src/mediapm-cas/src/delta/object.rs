@@ -5,7 +5,8 @@
 //! module keeps a version-agnostic functional core [`DeltaState`] in
 //! [`StoredObject`] and delegates all wire-format logic to `delta::versions`.
 
-use crate::delta::versions::{decode_delta_state, encode_delta_state};
+use crate::delta::codec::DeltaCodecId;
+use crate::delta::versions::{decode_delta_state, encode_delta_state_with_codec};
 use crate::{CasError, Hash};
 
 /// Version-agnostic delta state used by all wire versions.
@@ -15,8 +16,10 @@ pub struct DeltaState {
     pub base_hash: Hash,
     /// Reconstructed logical content length.
     pub content_len: u64,
-    /// Encoded patch payload (VCDIFF bytes).
+    /// Encoded patch payload bytes.
     pub payload: Vec<u8>,
+    /// Codec that produced the payload.
+    pub codec: DeltaCodecId,
 }
 
 /// Wrapper around a [`DeltaState`] for persisted delta encoding/decoding.
@@ -28,8 +31,13 @@ pub(crate) struct StoredObject {
 
 impl StoredObject {
     /// Builds one delta stored object wrapper.
-    pub(crate) const fn delta(base_hash: Hash, content_len: u64, payload: Vec<u8>) -> Self {
-        Self { state: DeltaState { base_hash, content_len, payload } }
+    pub(crate) const fn delta(
+        base_hash: Hash,
+        content_len: u64,
+        payload: Vec<u8>,
+        codec: DeltaCodecId,
+    ) -> Self {
+        Self { state: DeltaState { base_hash, content_len, payload, codec } }
     }
 
     /// Returns payload bytes.
@@ -43,8 +51,11 @@ impl StoredObject {
     }
 
     /// Encodes this stored object's delta payload to wire format.
+    ///
+    /// The codec identity travels with the state, so an envelope written by
+    /// this wrapper can be decoded without assuming VCDIFF.
     pub(crate) fn encode(&self) -> Vec<u8> {
-        encode_delta_state(self.state.clone())
+        encode_delta_state_with_codec(self.state.clone(), self.state.codec)
     }
 
     /// Decodes one delta object from `.diff` bytes and validates invariants.
@@ -66,7 +77,7 @@ mod tests {
     fn diff_payload_roundtrip_preserves_delta_fields() {
         let base_hash = Hash::from_content(b"base-object");
         let payload = b"encoded-delta-payload".to_vec();
-        let original = StoredObject::delta(base_hash, 42, payload.clone());
+        let original = StoredObject::delta(base_hash, 42, payload.clone(), DeltaCodecId::Vcdiff);
 
         let encoded = original.encode();
         let decoded =

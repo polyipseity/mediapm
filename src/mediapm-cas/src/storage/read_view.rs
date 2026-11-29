@@ -671,6 +671,7 @@ mod tests {
     use super::*;
     use crate::{
         api::ObjectEncoding,
+        delta::codec::DeltaCodecId,
         delta::object::StoredObject,
         error::CasError,
         hash::Hash,
@@ -764,9 +765,18 @@ mod tests {
             .unwrap();
 
         // Create a delta blob.
-        let diff = crate::delta::patch::DeltaPatch::diff(base_data, delta_data).unwrap();
-        let stored =
-            StoredObject::delta(base_hash, delta_data.len() as u64, diff.encode().to_vec());
+        let diff = crate::delta::patch::DeltaPatch::diff_with_codec(
+            base_data,
+            delta_data,
+            DeltaCodecId::Vcdiff,
+        )
+        .unwrap();
+        let stored = StoredObject::delta(
+            base_hash,
+            delta_data.len() as u64,
+            diff.encode().to_vec(),
+            DeltaCodecId::Vcdiff,
+        );
         let encoded = stored.encode();
         view.blob
             .write(data_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(encoded))
@@ -782,8 +792,15 @@ mod tests {
     async fn put_delta_edge(view: &TestView, base: &[u8], target: &[u8]) -> Hash {
         let base_hash = Hash::from_content(base);
         let target_hash = Hash::from_content(target);
-        let diff = crate::delta::patch::DeltaPatch::diff(base, target).unwrap();
-        let stored = StoredObject::delta(base_hash, target.len() as u64, diff.encode().to_vec());
+        let diff =
+            crate::delta::patch::DeltaPatch::diff_with_codec(base, target, DeltaCodecId::Vcdiff)
+                .unwrap();
+        let stored = StoredObject::delta(
+            base_hash,
+            target.len() as u64,
+            diff.encode().to_vec(),
+            DeltaCodecId::Vcdiff,
+        );
         view.blob
             .write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(stored.encode()))
             .await

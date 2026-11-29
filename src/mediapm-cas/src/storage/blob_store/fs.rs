@@ -740,31 +740,11 @@ impl BlobStore for FileSystemBlobStore {
         let data = fs::read(&path).await.map_err(|_| CasError::NotFound(*hash))?;
         if self.verify_evaluator.should_verify(hash, mtime) {
             // A delta envelope is a derived encoding: its bytes are the patch
-            // plus the base it applies to, so they cannot hash to `hash`. What
-            // the format carries is `diff_hash`, introduced in V3 and validated
-            // by decoding. A V1 or V2 envelope has no integrity field, so
-            // accepting it would be accepting unverifiable bytes under a
-            // strategy that promised to verify: it is re-encoded in the current
-            // format instead, once, and then verified like any other envelope.
-            let (version, state) = crate::delta::versions::decode_delta_state_versioned(&data)?;
-            if version < crate::delta::versions::LATEST_DELTA_VERSION {
-                let base_hash = state.base_hash;
-                let rewritten = crate::delta::versions::encode_delta_state(state);
-                self.write(
-                    *hash,
-                    ObjectEncoding::Delta { base_hash },
-                    Bytes::from(rewritten.clone()),
-                )
-                .await?;
-                tracing::info!(
-                    hash = %hash,
-                    from_version = version,
-                    "rewrote a legacy delta envelope in the current format so it carries an integrity field"
-                );
-                let fresh_mtime = self.materialized_mtime(hash, BlobForm::Delta).await;
-                self.verify_evaluator.record_verification(hash, fresh_mtime);
-                return Ok(Bytes::from(rewritten));
-            }
+            // plus the base it applies to, so they cannot hash to `hash`.
+            // Decoding validates the integrity field carried by V3 and V4 and
+            // the envelope shape carried by older versions. Rewriting an old
+            // envelope is convergence work, not part of an ordinary read.
+            crate::delta::versions::decode_delta_state(&data)?;
             self.verify_evaluator.record_verification(hash, mtime);
         }
         Ok(Bytes::from(data))
@@ -1036,11 +1016,17 @@ mod tests {
     /// raw bytes.
     fn valid_delta_envelope(base: Hash, target_bytes: &[u8]) -> Bytes {
         let base_bytes = b"delta-test-base";
-        let patch = crate::delta::patch::DeltaPatch::diff(base_bytes, target_bytes).unwrap();
+        let patch = crate::delta::patch::DeltaPatch::diff_with_codec(
+            base_bytes,
+            target_bytes,
+            crate::delta::codec::DeltaCodecId::Vcdiff,
+        )
+        .unwrap();
         let stored = crate::delta::object::StoredObject::delta(
             base,
             target_bytes.len() as u64,
             patch.encode().to_vec(),
+            crate::delta::codec::DeltaCodecId::Vcdiff,
         );
         Bytes::from(stored.encode())
     }
@@ -1071,7 +1057,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_delta_rewrite_records_fresh_mtime() {
+    async fn legacy_delta_read_does_not_refresh_mtime() {
         let dir = mediapm_utils::temp::output_dir().unwrap();
         let store = FileSystemBlobStore::create(
             dir.path().to_path_buf(),
@@ -1086,12 +1072,17 @@ mod tests {
 
         let target_bytes = Bytes::from_static(b"target for legacy delta mtime");
         let target_hash = Hash::from_content(&target_bytes);
-        let patch = crate::delta::patch::DeltaPatch::diff(&base_bytes, &target_bytes)
-            .expect("compute delta patch");
+        let patch = crate::delta::patch::DeltaPatch::diff_with_codec(
+            &base_bytes,
+            &target_bytes,
+            crate::delta::codec::DeltaCodecId::Vcdiff,
+        )
+        .expect("compute delta patch");
         let v3 = crate::delta::versions::encode_delta_state(crate::delta::object::DeltaState {
             base_hash,
             content_len: target_bytes.len() as u64,
             payload: patch.encode().to_vec(),
+            codec: crate::delta::codec::DeltaCodecId::Vcdiff,
         });
         let v1 = crate::delta::versions::legacy_delta_v1_wire_from_current(&v3);
         let delta_path = hash_to_delta_path(dir.path(), &target_hash);
@@ -1107,22 +1098,22 @@ mod tests {
 
         let _raw = store.read_delta(&target_hash).await.unwrap();
 
-        let fresh_mtime = store.materialized_mtime(&target_hash, BlobForm::Delta).await;
-        assert!(
-            fresh_mtime.is_some_and(|mtime| mtime > stale_instant),
-            "rewrite should record an mtime newer than the stale fixture instant, got {fresh_mtime:?}"
+        let unchanged_mtime = store.materialized_mtime(&target_hash, BlobForm::Delta).await;
+        assert_eq!(
+            unchanged_mtime,
+            Some(stale_instant),
+            "ordinary reads must not rewrite the legacy envelope"
         );
         assert!(
-            !store.verify_evaluator.should_verify(&target_hash, fresh_mtime),
-            "legacy rewrite must record the fresh mtime"
+            !store.verify_evaluator.should_verify(&target_hash, unchanged_mtime),
+            "mtime must stay at the fixture value, not be refreshed by a read"
         );
     }
 
-    /// A legacy `.diff` has no integrity field, so a verifying store could not
-    /// check it. The first read must rewrite it in the current format and
-    /// return the rewritten bytes.
+    /// A legacy `.diff` has no integrity field, but it stays readable. The
+    /// rewrite belongs to convergence, not to this read path.
     #[tokio::test]
-    async fn legacy_delta_envelope_is_rewritten_in_place() {
+    async fn legacy_delta_envelope_is_read_without_rewrite() {
         let dir = mediapm_utils::temp::output_dir().unwrap();
         let store = FileSystemBlobStore::create(
             dir.path().to_path_buf(),
@@ -1137,12 +1128,17 @@ mod tests {
 
         let target_bytes = Bytes::from_static(b"target for legacy delta rewrite");
         let target_hash = Hash::from_content(&target_bytes);
-        let patch = crate::delta::patch::DeltaPatch::diff(&base_bytes, &target_bytes)
-            .expect("compute delta patch");
+        let patch = crate::delta::patch::DeltaPatch::diff_with_codec(
+            &base_bytes,
+            &target_bytes,
+            crate::delta::codec::DeltaCodecId::Vcdiff,
+        )
+        .expect("compute delta patch");
         let v3 = crate::delta::versions::encode_delta_state(crate::delta::object::DeltaState {
             base_hash,
             content_len: target_bytes.len() as u64,
             payload: patch.encode().to_vec(),
+            codec: crate::delta::codec::DeltaCodecId::Vcdiff,
         });
         let v1 = crate::delta::versions::legacy_delta_v1_wire_from_current(&v3);
         let delta_path = hash_to_delta_path(dir.path(), &target_hash);
@@ -1152,12 +1148,11 @@ mod tests {
         let read_back = store.read_delta(&target_hash).await.unwrap();
         assert_eq!(
             read_back.as_ref(),
-            v3.as_slice(),
-            "a verifying read must return the rewritten current envelope"
+            v1.as_slice(),
+            "a verifying read must return the stored legacy envelope"
         );
         let on_disk = fs::read(&delta_path).await.unwrap();
-        assert_ne!(on_disk, v1, "the on-disk envelope must no longer be the legacy encoding");
-        assert_eq!(on_disk, v3, "the on-disk envelope must be rewritten to the current format");
+        assert_eq!(on_disk, v1, "the on-disk envelope must stay untouched by ordinary reads");
     }
 
     #[tokio::test]

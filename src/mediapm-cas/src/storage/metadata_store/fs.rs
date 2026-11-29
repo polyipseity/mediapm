@@ -891,7 +891,12 @@ mod tests {
         let ghost = Hash::from_content(b"derived-ghost");
 
         blob.write(full, ObjectEncoding::Full, Bytes::from_static(b"full bytes")).await.unwrap();
-        let stored = crate::delta::object::StoredObject::delta(base, 11, b"delta bytes".to_vec());
+        let stored = crate::delta::object::StoredObject::delta(
+            base,
+            11,
+            b"delta bytes".to_vec(),
+            crate::delta::codec::DeltaCodecId::Vcdiff,
+        );
         blob.write(delta, ObjectEncoding::Delta { base_hash: base }, Bytes::from(stored.encode()))
             .await
             .unwrap();

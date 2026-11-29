@@ -18,12 +18,16 @@
 //! - Do not directly re-export `versions::vX` structs/types from this module.
 //!   Expose unversioned APIs here and keep versioned internals encapsulated.
 
+use crate::delta::codec::DeltaCodecId;
 use crate::delta::object::DeltaState;
 use crate::{CasError, HashParseError};
 
 pub(crate) mod v1;
 pub(crate) mod v2;
 pub(crate) mod v3;
+pub(crate) mod v4;
+
+use v4::{CodecTagV4, DeltaStateV4, V4Envelope};
 
 /// Bytes required to dispatch a delta envelope: the six-byte magic prefix plus
 /// the two-byte version field that follows it.
@@ -97,6 +101,17 @@ pub(crate) fn decode_delta_state_versioned(bytes: &[u8]) -> Result<(u32, DeltaSt
     let version = decode_magic_embedded_version(bytes)?;
 
     let state = match version {
+        4 => {
+            let envelope = V4Envelope::parse(bytes)?;
+            envelope.validate()?;
+            let state = DeltaStateV4::from(envelope);
+            DeltaState {
+                base_hash: state.base_hash,
+                content_len: state.content_len,
+                payload: state.payload,
+                codec: codec_id_from_v4(state.codec_tag),
+            }
+        }
         3 => {
             let envelope = v3::V3Envelope::parse(bytes)?;
             envelope.validate()?;
@@ -105,6 +120,7 @@ pub(crate) fn decode_delta_state_versioned(bytes: &[u8]) -> Result<(u32, DeltaSt
                 base_hash: state.base_hash,
                 content_len: state.content_len,
                 payload: state.payload,
+                codec: DeltaCodecId::Vcdiff,
             }
         }
         2 => {
@@ -116,6 +132,7 @@ pub(crate) fn decode_delta_state_versioned(bytes: &[u8]) -> Result<(u32, DeltaSt
                 base_hash: state_v3.base_hash,
                 content_len: state_v3.content_len,
                 payload: state_v3.payload,
+                codec: DeltaCodecId::Vcdiff,
             }
         }
         1 => {
@@ -128,6 +145,7 @@ pub(crate) fn decode_delta_state_versioned(bytes: &[u8]) -> Result<(u32, DeltaSt
                 base_hash: state_v3.base_hash,
                 content_len: state_v3.content_len,
                 payload: state_v3.payload,
+                codec: DeltaCodecId::Vcdiff,
             }
         }
         _ => {
@@ -177,18 +195,51 @@ pub(crate) fn check_payload_bounds(bytes_len: usize, payload_end: usize) -> Resu
     Ok(())
 }
 
-/// Encodes unversioned runtime delta state using the latest wire version.
+/// Bridges a V4 wire tag to the version-agnostic codec identity.
+///
+/// This is the only place where a version-local codec tag crosses the versions
+/// boundary.
+fn codec_id_from_v4(tag: CodecTagV4) -> DeltaCodecId {
+    match tag {
+        CodecTagV4::Vcdiff => DeltaCodecId::Vcdiff,
+        CodecTagV4::ReferencePrefixZstd => DeltaCodecId::ReferencePrefixZstd,
+    }
+}
+
+/// Bridges a version-agnostic codec identity to the V4 wire tag.
+fn codec_tag_for_v4(codec: DeltaCodecId) -> CodecTagV4 {
+    match codec {
+        DeltaCodecId::Vcdiff => CodecTagV4::Vcdiff,
+        DeltaCodecId::ReferencePrefixZstd => CodecTagV4::ReferencePrefixZstd,
+    }
+}
+
+/// Encodes state with the VCDIFF codec default used by tests and helpers.
+///
+/// The production writer passes its chosen codec to
+/// [`encode_delta_state_with_codec`] instead of relying on this default.
+#[cfg(test)]
 pub(crate) fn encode_delta_state(state: DeltaState) -> Vec<u8> {
-    let envelope = v3::V3Envelope::from_parts(state.base_hash, state.content_len, state.payload);
+    encode_delta_state_with_codec(state, DeltaCodecId::Vcdiff)
+}
+
+/// Encodes state in the latest wire version with an explicit codec identity.
+pub(crate) fn encode_delta_state_with_codec(state: DeltaState, codec: DeltaCodecId) -> Vec<u8> {
+    let envelope = V4Envelope::from_parts(
+        state.base_hash,
+        state.content_len,
+        codec_tag_for_v4(codec),
+        state.payload,
+    );
     envelope.encode()
 }
 
-/// Wire version written by [`encode_delta_state`].
+/// Wire version written by the latest-state encoders.
 ///
 /// A reader that rewrites a legacy envelope compares the version it found with
 /// this constant, so the "is this current?" decision lives next to the writer
 /// that defines what "current" means.
-pub(crate) const LATEST_DELTA_VERSION: u32 = 3;
+pub(crate) const LATEST_DELTA_VERSION: u32 = 4;
 
 /// Re-encodes delta state as a legacy V1 envelope.
 ///
@@ -219,6 +270,20 @@ pub(crate) fn legacy_delta_v1_wire_from_current(current: &[u8]) -> Vec<u8> {
     legacy_delta_bytes_for_tests(&state)
 }
 
+/// Encodes a state as a V3 VCDIFF envelope for legacy-read tests.
+///
+/// The codec identity lives in the wire version, so a test that needs a V3
+/// VCDIFF object must keep writing the V3 bytes even after the current writer
+/// moves to a new version.
+#[cfg(test)]
+#[doc(hidden)]
+#[must_use]
+pub(crate) fn legacy_v3_wire_for_tests(state: &DeltaState) -> Vec<u8> {
+    let envelope =
+        v3::V3Envelope::from_parts(state.base_hash, state.content_len, state.payload.clone());
+    envelope.encode()
+}
+
 // The test module is split into themed siblings because it exceeded the
 // ~300-line inline-test limit in
 // `.agents/instructions/rust-workflow.instructions.md`. Both siblings
@@ -242,11 +307,12 @@ mod tests {
             base_hash: crate::Hash::from_content(b"base"),
             content_len: 4,
             payload: vec![b'd', b'i', b'f', b'f'],
+            codec: DeltaCodecId::Vcdiff,
         };
-        let v3 = encode_delta_state(state.clone());
+        let current = encode_delta_state(state.clone());
         let (version, decoded) =
-            decode_delta_state_versioned(&v3).expect("a V3 envelope must decode");
-        assert_eq!(version, 3);
+            decode_delta_state_versioned(&current).expect("a current envelope must decode");
+        assert_eq!(version, 4);
         assert_eq!(decoded, state);
 
         let v1_state = v1::DeltaStateV1 {
@@ -264,16 +330,17 @@ mod tests {
     /// Re-encoding a legacy state must produce bytes the current format owns,
     /// which is what makes the one-time rewrite a fix rather than a copy.
     #[test]
-    fn re_encoding_a_legacy_state_yields_a_v3_envelope() {
+    fn re_encoding_a_legacy_state_yields_a_v4_envelope() {
         let state = DeltaState {
             base_hash: crate::Hash::from_content(b"base"),
             content_len: 4,
             payload: vec![b'd', b'i', b'f', b'f'],
+            codec: DeltaCodecId::Vcdiff,
         };
         let rewritten = encode_delta_state(state.clone());
         let (version, decoded) =
             decode_delta_state_versioned(&rewritten).expect("re-encoded bytes must decode");
-        assert_eq!(version, 3, "the rewrite must land on the newest format");
+        assert_eq!(version, 4, "the rewrite must land on the newest format");
         assert_eq!(decoded, state);
     }
 
@@ -286,9 +353,27 @@ mod tests {
             base_hash: crate::Hash::from_content(b"base"),
             content_len: 1,
             payload: vec![0],
+            codec: DeltaCodecId::Vcdiff,
         };
         let bytes = encode_delta_state(state);
         let (version, _) = decode_delta_state_versioned(&bytes).expect("fresh bytes must decode");
         assert_eq!(version, LATEST_DELTA_VERSION);
+    }
+
+    /// The explicit encoder is the writer seam: its codec must be the one a
+    /// decoder reports, not the VCDIFF default of the helper encoder.
+    #[test]
+    fn codec_aware_encoder_records_the_writer_codec() {
+        let state = DeltaState {
+            base_hash: crate::Hash::from_content(b"base"),
+            content_len: 3,
+            payload: vec![7, 8, 9],
+            codec: DeltaCodecId::Vcdiff,
+        };
+        let bytes = encode_delta_state_with_codec(state, DeltaCodecId::ReferencePrefixZstd);
+        let (_, decoded) =
+            decode_delta_state_versioned(&bytes).expect("codec-aware bytes must decode");
+
+        assert_eq!(decoded.codec, DeltaCodecId::ReferencePrefixZstd);
     }
 }

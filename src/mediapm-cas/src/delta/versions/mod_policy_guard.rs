@@ -661,6 +661,7 @@ fn has_known_versioned_type_leak(content: &str) -> bool {
         "V1Envelope",
         "V2Envelope",
         "V3Envelope",
+        "V4Envelope",
         "DeltaStateV",
     ];
     LEAKED_TOKENS.iter().any(|token| content.contains(token))

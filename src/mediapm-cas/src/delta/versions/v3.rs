@@ -32,6 +32,7 @@ use crate::{CasError, Hash};
 /// DO NOT REMOVE: In the fat future when there are more than 65535 versions,
 /// we use 0 for both bytes to represent the version, and we will at that time
 /// find a better way to represent the version.
+#[cfg(test)]
 pub(crate) const DIFF_STORAGE_MAGIC: &[u8; 8] = b"CASDLT\x03\x00";
 
 /// Version-local delta state for V3 wire semantics.
@@ -122,6 +123,9 @@ impl V3Envelope {
     }
 
     /// Encodes this envelope into bytes.
+    ///
+    /// V3 is read-only in production; the encoder exists for legacy fixtures.
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(
             V3Metadata::SIZE + self.base_hash.storage_bytes().len() + self.payload.len(),
@@ -136,6 +140,7 @@ impl V3Envelope {
 
     /// Builds an envelope from content parameters, computing
     /// [`diff_hash`](Self::diff_hash) internally.
+    #[cfg(test)]
     pub(crate) fn from_parts(base_hash: Hash, content_len: u64, payload: Vec<u8>) -> Self {
         let diff_hash = *blake3::hash(&payload).as_bytes();
         V3Envelope { base_hash, content_len, diff_hash, payload }

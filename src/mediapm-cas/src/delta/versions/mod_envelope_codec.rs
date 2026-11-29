@@ -35,10 +35,12 @@ fn decode_latest_roundtrip_restores_state() {
         base_hash: Hash::from_content(b"base"),
         content_len: 12,
         payload: vec![1, 2, 3, 4],
+        codec: DeltaCodecId::Vcdiff,
     };
 
     let bytes = encode_delta_state(state.clone());
-    let restored = decode_delta_state(&bytes).expect("v1 payload should decode via dispatcher");
+    let restored =
+        decode_delta_state(&bytes).expect("latest envelope should decode via dispatcher");
 
     assert_eq!(restored, state);
 }
@@ -64,6 +66,7 @@ fn decode_dispatches_v1_and_restores_state() {
             base_hash: v1_envelope.base_hash,
             content_len: v1_envelope.content_len,
             payload: v1_envelope.payload,
+            codec: DeltaCodecId::Vcdiff,
         }
     );
 }
@@ -75,6 +78,7 @@ fn decode_rejects_bad_magic() {
         base_hash: Hash::from_content(b"base"),
         content_len: 12,
         payload: vec![1, 2, 3, 4],
+        codec: DeltaCodecId::Vcdiff,
     };
 
     let mut bytes = encode_delta_state(state);
@@ -92,10 +96,11 @@ fn decode_rejects_unsupported_version() {
         base_hash: Hash::from_content(b"base"),
         content_len: 12,
         payload: vec![1, 2, 3, 4],
+        codec: DeltaCodecId::Vcdiff,
     };
 
     let mut bytes = encode_delta_state(state);
-    // Use version 99 (well beyond latest=3) to ensure rejection
+    // Use version 99 (well beyond latest=4) to ensure rejection
     bytes[6] = 99;
     bytes[7] = 0;
 
