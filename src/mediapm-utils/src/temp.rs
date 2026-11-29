@@ -397,8 +397,10 @@ mod tests {
     /// branch. libtest captures a test's stderr without exposing it to the
     /// test, so a spawned copy of the binary is the only way to read it.
     const CHILD_MODE_ENV: &str = "MEDIAPM_TEMP_DROP_CHILD_MODE";
+    #[cfg(any(target_os = "macos", windows))]
     const SURVIVING_CHILD: &str = "surviving";
     const CLEAN_CHILD: &str = "clean";
+    #[cfg(any(target_os = "macos", windows))]
     const HELD_FILE: &str = "held-by-test";
 
     /// Spawns this test binary in one child mode with its output piped back.
