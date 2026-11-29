@@ -34,7 +34,7 @@ use super::wal::{Wal, WalEntry, WalPosition};
 /// of [`BackgroundEngine::reconstructed_cache_stats`].
 pub use super::reconstructed_cache::ReconstructedCacheStats;
 
-/// Returns whether one delta trial fits the codec window and memory budget.
+/// Returns whether one delta trial fits both codec windows and the memory budget.
 ///
 /// The patch workspace is estimated as one target-sized buffer: base and
 /// target bytes are already held by the optimizer, and the encoded patch is
@@ -42,6 +42,7 @@ pub use super::reconstructed_cache::ReconstructedCacheStats;
 /// lengths from wrapping into an apparent fit.
 fn delta_trial_fits_bounds(base_len: u64, target_len: u64) -> bool {
     base_len <= defaults::DELTA_BASE_WINDOW_LIMIT
+        && target_len <= defaults::DELTA_TARGET_WINDOW_LIMIT
         && base_len.saturating_add(target_len).saturating_add(target_len)
             <= defaults::DELTA_COMPRESSION_BUDGET
 }
@@ -55,7 +56,10 @@ fn delta_trial_fits_bounds(base_len: u64, target_len: u64) -> bool {
 pub(crate) struct MaintenanceOutcome {
     /// Whether the pass changed stored state.
     pub(crate) did_work: bool,
-    /// Targets declined by the memory or window bound and kept full.
+    /// Full targets whose delta trial was declined by a bound in this pass.
+    ///
+    /// One count per declined trial, not a unique-object total over a drain;
+    /// an object already stored as a Delta is not counted.
     pub(crate) streamed_objects: usize,
     /// Hashes currently recorded as having no sound physical form.
     pub(crate) corrupted_objects: usize,
@@ -70,7 +74,10 @@ pub(crate) struct ConvergenceTick {
     pub(crate) hashes: usize,
     /// Whether the pass changed stored state.
     pub(crate) did_work: bool,
-    /// Targets declined by the memory or window bound and kept full.
+    /// Full targets whose delta trial was declined by a bound in this tick.
+    ///
+    /// One count per declined trial, not a unique-object total over a drain;
+    /// an object already stored as a Delta is not counted.
     pub(crate) streamed_objects: usize,
     /// Hashes still recorded as unsound after this tick.
     pub(crate) corrupted_objects: usize,
@@ -781,7 +788,9 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     /// The caller owns the live set: a full pass supplies every stored hash,
     /// while a convergence tick supplies only the pending hashes and their
     /// surviving constraint bases. Targets rejected by the memory or window
-    /// bounds increment `streamed_objects` and keep their full encoding.
+    /// bounds leave Full targets in their streamed encoding and count one
+    /// declined trial in `streamed_objects`; existing Deltas are untouched and
+    /// not counted.
     #[expect(
         clippy::too_many_lines,
         reason = "optimizer phases share live-set state and cancellation checks; splitting would widen borrow plumbing without clarifying either phase"
@@ -864,32 +873,35 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             let Some(best_base) = best_base else {
                 continue;
             };
+            let Some(target_entry) = self.metadata.get(target).await? else {
+                continue;
+            };
+            let Some(base_entry) = self.metadata.get(&best_base).await? else {
+                continue;
+            };
+            // Check the bounds from metadata before materializing either
+            // payload: a pair outside them keeps its stored encoding. Only a
+            // Full target was a candidate for a streamed full encoding, so
+            // that is the only decline `streamed_objects` counts.
+            if !delta_trial_fits_bounds(base_entry.len, target_entry.len) {
+                if matches!(target_entry.encoding, ObjectEncoding::Full) {
+                    *streamed_objects += 1;
+                }
+                continue;
+            }
             // Already optimal: the target is delta-encoded against the base this
             // pass would choose, and the stored payload still reconstructs it.
             // Rewriting it would produce the same bytes and a second both-forms
             // window, so the pass must report no work instead of churning on
-            // every interval.
-            let target_entry = self.metadata.get(target).await?;
-            if let Some(entry) = target_entry.as_ref()
-                && let ObjectEncoding::Delta { base_hash } = entry.encoding
+            // every interval. The bounds check above keeps a legacy oversized
+            // pair from being reconstructed merely to confirm this.
+            if let ObjectEncoding::Delta { base_hash } = target_entry.encoding
                 && base_hash == best_base
                 && self
                     .read_full_bytes(target)
                     .await?
                     .is_some_and(|bytes| blake3::hash(&bytes).as_bytes() == target.as_bytes())
             {
-                continue;
-            }
-            // Check the bounds from metadata before materializing either
-            // payload: a pair outside them keeps its streamed full encoding.
-            let Some(target_entry) = target_entry else {
-                continue;
-            };
-            let Some(base_entry) = self.metadata.get(&best_base).await? else {
-                continue;
-            };
-            if !delta_trial_fits_bounds(base_entry.len, target_entry.len) {
-                *streamed_objects += 1;
                 continue;
             }
 
@@ -1624,5 +1636,198 @@ mod tests {
             entry.encoding
         );
         assert_eq!(cas.get(target).await.unwrap(), target_content);
+    }
+
+    /// A target at the VCDIFF hard window is admitted and the streaming read
+    /// path reconstructs it across multiple 8 MiB encode windows.
+    #[tokio::test]
+    async fn memory_bounded_target_at_vcdiff_window_roundtrips_through_writer() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let base_bytes = Bytes::from(vec![0xA7u8; 64 * 1024]);
+        let target_bytes = Bytes::from(vec![0xA7u8; 16 * 1024 * 1024]);
+        let base = cas.put(base_bytes).await.unwrap();
+        let target = cas.put(target_bytes.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        let report = cas.drain_convergence().await.expect("drain");
+        assert_eq!(report.streamed_objects, 0, "a target at the codec window must not be declined");
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Delta { .. }),
+            "large in-budget target must be delta-encoded, got {:?}",
+            entry.encoding
+        );
+        let mut restored = Vec::new();
+        cas.get_to_writer(target, &mut restored).await.unwrap();
+        assert_eq!(restored, target_bytes, "multi-window VCDIFF must round-trip");
+    }
+
+    /// A target already delta-encoded against a different base keeps that
+    /// encoding when a new trial is declined, so it is not a streamed object.
+    #[tokio::test]
+    async fn memory_bounded_existing_delta_is_not_counted_as_streamed() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let (base_content, target_content) = similar_content_pair(b'X', b"KEEPDELTA");
+        let base = cas.put(base_content).await.unwrap();
+        let oversized_base = cas.put(Bytes::from(vec![0xC2u8; 17 * 1024 * 1024])).await.unwrap();
+        let target = cas.put(target_content).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(oversized_base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+        cas.run_maintenance_cycle().await.expect("first maintenance");
+
+        let before = metadata.get(&target).await.unwrap().expect("target metadata");
+        let ObjectEncoding::Delta { base_hash } = before.encoding else {
+            panic!("precondition: target must first be a delta against the small base");
+        };
+        assert_eq!(base_hash, base);
+
+        cas.set_constraint(target, [oversized_base].into()).await.unwrap();
+        let report = cas.run_maintenance_cycle().await.expect("second maintenance");
+        assert_eq!(
+            report.streamed_objects, 0,
+            "a decline that leaves a Delta object in place is not a streamed object"
+        );
+        let after = metadata.get(&target).await.unwrap().expect("target metadata");
+        assert_eq!(after.encoding, before.encoding, "declined trial must preserve the delta");
+    }
+
+    /// An already-optimal delta with an oversized base must be declined from
+    /// metadata without reconstructing the target first.
+    #[tokio::test]
+    async fn memory_bounded_oversized_existing_delta_is_not_materialized() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone)]
+        struct CountingDeltaReads {
+            inner: InMemoryBlobStore,
+            target: Hash,
+            target_delta_reads: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl BlobStore for CountingDeltaReads {
+            async fn write(
+                &self,
+                hash: Hash,
+                encoding: ObjectEncoding,
+                data: Bytes,
+            ) -> Result<(), CasError> {
+                self.inner.write(hash, encoding, data).await
+            }
+
+            async fn read(&self, hash: &Hash) -> Result<Bytes, CasError> {
+                self.inner.read(hash).await
+            }
+
+            async fn read_delta(&self, hash: &Hash) -> Result<Bytes, CasError> {
+                if *hash == self.target {
+                    self.target_delta_reads.fetch_add(1, Ordering::SeqCst);
+                }
+                self.inner.read_delta(hash).await
+            }
+
+            async fn delete(&self, hash: &Hash) -> Result<(), CasError> {
+                self.inner.delete(hash).await
+            }
+
+            async fn delete_encoding(
+                &self,
+                hash: Hash,
+                encoding: ObjectEncoding,
+            ) -> Result<(), CasError> {
+                self.inner.delete_encoding(hash, encoding).await
+            }
+        }
+
+        let wal = InMemoryWal::new();
+        let metadata = InMemoryMetadataStore::new();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let base_bytes = Bytes::from(vec![0xD3u8; 17 * 1024 * 1024]);
+        let target_bytes = Bytes::from(vec![0xD3u8; 4096]);
+        let base = Hash::from_content(&base_bytes);
+        let target = Hash::from_content(&target_bytes);
+
+        // A legacy delta naming the oversized base, whose patch cannot
+        // reconstruct the target. The old already-optimal check reconstructed
+        // it before the bounds check; the new order must not read it at all.
+        let wrong_patch = DeltaPatch::diff(b"not the stored base", &target_bytes).unwrap();
+        let envelope = Bytes::from(
+            StoredObject::delta(base, target_bytes.len() as u64, wrong_patch.encode().to_vec())
+                .encode(),
+        );
+        let blob = CountingDeltaReads {
+            inner: InMemoryBlobStore::new(),
+            target,
+            target_delta_reads: reads.clone(),
+        };
+        blob.write(base, ObjectEncoding::Full, base_bytes).await.unwrap();
+        blob.write(target, ObjectEncoding::Delta { base_hash: base }, envelope).await.unwrap();
+        metadata
+            .put(base, MetadataEntry { len: 17 * 1024 * 1024, encoding: ObjectEncoding::Full })
+            .await
+            .unwrap();
+        metadata
+            .put(
+                target,
+                MetadataEntry {
+                    len: target_bytes.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash: base },
+                },
+            )
+            .await
+            .unwrap();
+        metadata.set_constraint(target, [base].into()).await.unwrap();
+
+        let store = CasStore::new(wal, metadata.clone(), blob, WalPosition::ZERO, Duration::ZERO);
+        let report = store.run_maintenance_cycle().await.expect("maintenance");
+
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            0,
+            "bounds must be checked before the already-optimal delta read"
+        );
+        assert_eq!(
+            report.streamed_objects, 0,
+            "an existing Delta declined by bounds is not a streamed object"
+        );
+        let entry = metadata.get(&target).await.unwrap().expect("target metadata");
+        assert_eq!(
+            entry.encoding,
+            ObjectEncoding::Delta { base_hash: base },
+            "the existing delta must be left alone"
+        );
+    }
+
+    /// The byte budget and both 16 MiB codec-window edges are inclusive.
+    #[test]
+    fn delta_trial_bounds_accept_48_mib_estimate_and_reject_16_mib_edges() {
+        assert_eq!(
+            defaults::DELTA_COMPRESSION_BUDGET,
+            defaults::DELTA_BASE_WINDOW_LIMIT + 2 * defaults::DELTA_TARGET_WINDOW_LIMIT,
+            "the 48 MiB budget must match two target-sized buffers plus a maximal base"
+        );
+        assert!(
+            delta_trial_fits_bounds(
+                defaults::DELTA_BASE_WINDOW_LIMIT,
+                defaults::DELTA_TARGET_WINDOW_LIMIT
+            ),
+            "16 MiB base plus two 16 MiB buffers is exactly the 48 MiB budget"
+        );
+        assert!(
+            !delta_trial_fits_bounds(defaults::DELTA_BASE_WINDOW_LIMIT + 1, 0),
+            "a base one byte over 16 MiB must be declined"
+        );
+        assert!(
+            !delta_trial_fits_bounds(0, defaults::DELTA_TARGET_WINDOW_LIMIT + 1),
+            "a target one byte over 16 MiB must be declined"
+        );
+        assert!(!delta_trial_fits_bounds(
+            defaults::DELTA_BASE_WINDOW_LIMIT,
+            defaults::DELTA_TARGET_WINDOW_LIMIT + 1
+        ));
     }
 }

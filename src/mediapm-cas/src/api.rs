@@ -288,8 +288,12 @@ pub struct OptimizeReport {
     pub wal_entries_consumed: usize,
     /// Whether maintenance work was done.
     pub maintenance_done: bool,
-    /// Targets whose delta trial was declined by the memory or window bound,
-    /// and which therefore kept their streamed full encoding.
+    /// Full targets whose delta trial was declined by a memory or codec-window
+    /// bound and which kept their streamed full encoding.
+    ///
+    /// Counts declined trials in this pass, not unique objects across a drain.
+    /// A target already stored as a Delta is not counted when a new trial is
+    /// declined.
     pub streamed_objects: usize,
     /// Number of hashes currently recorded as having no sound physical form.
     ///
@@ -337,8 +341,12 @@ pub struct ConvergenceReport {
     pub ticks: usize,
     /// Whether any tick changed stored state.
     pub maintenance_done: bool,
-    /// Targets whose delta trial was declined by the memory or window bound,
-    /// and which therefore kept their streamed full encoding.
+    /// Full targets whose delta trial was declined by a memory or codec-window
+    /// bound and which kept their streamed full encoding.
+    ///
+    /// Counts declined trials across the drain's ticks, not unique objects.
+    /// A target already stored as a Delta is not counted when a new trial is
+    /// declined.
     pub streamed_objects: usize,
     /// Hashes still recorded as having no sound physical form.
     pub corrupted_objects: usize,
