@@ -7,6 +7,8 @@
 //! APIs, never `delta::versions::vX` imports.
 
 pub(crate) mod codec;
+#[cfg(test)]
+pub(crate) mod measurement_gate;
 pub(crate) mod object;
 pub(crate) mod patch;
 pub(crate) mod versions;
