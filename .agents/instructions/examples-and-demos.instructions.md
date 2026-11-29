@@ -12,7 +12,8 @@ Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[t
 
 - Deterministic: full path in tests, no CI detection/reduced mode. Nondeterministic: route from argv parsed once in `main`, `--online` = real upstream; no env route, no CI detection inside `main`.
 - `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before watchdog/tool resolve, naming `--release`.
-- Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`: gates need no credentials. `--online` leaves defaults, owner/manual: user data needs `mediapm auth musicbrainz login`, never a CI claim.
+- Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`: gates need no credentials. `--online` leaves defaults, owner/manual: user data needs the logins below, never a CI claim.
+- From repo root, `mediapm auth musicbrainz login` and `mediapm auth acoustid login` write `<repo>/.mediapm/auth.json` (`MEDIAPM_ROOT` defaults to `.`), the examples' default. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates read it.
 - Assertions by route: real ffprobe streams, untagged/tagged tags, ReplayGain, media-root name online only; offline reads materialized file via `mediapm_test_support::read_matroska_facts`.
 
 ## Network-bound tests

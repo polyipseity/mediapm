@@ -1217,6 +1217,7 @@ fn script_files_exist_and_are_executable() {
 }
 
 mod docs_budget;
+mod gitignore;
 
 /// Coverage-matrix reference gate.
 ///

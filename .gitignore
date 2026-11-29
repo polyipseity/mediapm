@@ -130,6 +130,7 @@ target
 
 # self {
 **/examples/outputs/
+/.mediapm/
 /.bin/
 /.worktrees/
 # }
