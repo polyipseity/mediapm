@@ -1,44 +1,40 @@
-//! VCDIFF-based delta codec used by CAS delta objects.
+//! Patch wrapper and delta-chain application for CAS objects.
 //!
-//! This module intentionally delegates patch generation/application to
-//! `oxidelta`, which implements RFC 3284 VCDIFF and interoperates with xdelta3.
-
-use oxidelta::compress::encoder::{CompressOptions, encode_all};
-use oxidelta::vcdiff::decoder::decode_memory;
+//! Patch bytes are produced and applied through the codec seam in [`codec`];
+//! existing delta envelopes carry VCDIFF payloads.
 
 use bytes::Bytes;
 
 use crate::{CasError, Hash};
 
+use super::codec::{DeltaCodec, VcdiffCodec};
 use super::object::StoredObject;
 
-/// Encoded VCDIFF patch payload.
+/// Encoded patch bytes produced by one codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeltaPatch {
-    vcdiff: Vec<u8>,
+    payload: Vec<u8>,
 }
 
 /// Owned-builder helpers for constructing new delta payloads.
 impl DeltaPatch {
     /// Computes a VCDIFF patch from `base` to `target`.
     pub(crate) fn diff(base: &[u8], target: &[u8]) -> Result<Self, CasError> {
-        let mut output = Vec::new();
-        encode_all(&mut output, base, target, CompressOptions::default())
-            .map_err(|err| CasError::codec(format!("vcdiff encode failed: {err}")))?;
-        Ok(Self { vcdiff: output })
+        let payload = VcdiffCodec.diff(base, target)?;
+        Ok(Self { payload })
     }
 
     /// Returns encoded patch bytes.
     pub(crate) fn encode(&self) -> &[u8] {
-        &self.vcdiff
+        &self.payload
     }
 
-    /// Reconstructs patch wrapper from encoded VCDIFF payload.
+    /// Reconstructs a patch wrapper from encoded payload bytes.
     pub(crate) fn decode(bytes: &[u8]) -> Self {
-        Self { vcdiff: bytes.to_vec() }
+        Self { payload: bytes.to_vec() }
     }
 
-    /// Applies this VCDIFF patch to `base` and returns reconstructed target bytes.
+    /// Applies this patch to `base` and returns reconstructed target bytes.
     ///
     /// The `target`, `current`, and `base_hash` parameters provide hash context
     /// for error reporting when delta decode fails during reconstruction.
@@ -53,14 +49,7 @@ impl DeltaPatch {
         current: Hash,
         base_hash: Hash,
     ) -> Result<Vec<u8>, CasError> {
-        decode_memory(&self.vcdiff, base).map_err(|err| {
-            CasError::corrupt_reconstruction(
-                target,
-                current,
-                base_hash,
-                format!("vcdiff decode failed: {err}"),
-            )
-        })
+        VcdiffCodec.apply(&self.payload, base, target, current, base_hash)
     }
 }
 /// Apply collected delta envelopes in reverse order (innermost-first) to
@@ -116,6 +105,46 @@ mod tests {
                 Hash::from_content(b"base"),
             )
             .expect("apply should reconstruct target");
+
+        assert_eq!(restored, target);
+    }
+
+    #[test]
+    fn vcdiff_codec_round_trips_a_patch_through_the_trait() {
+        use crate::delta::codec::{DeltaCodec, VcdiffCodec};
+
+        let base = b"base for the codec seam";
+        let target = b"target reached through the codec trait";
+        let patch = VcdiffCodec.diff(base, target).expect("codec should produce a patch");
+        let restored = VcdiffCodec
+            .apply(
+                &patch,
+                base,
+                Hash::from_content(target),
+                Hash::from_content(target),
+                Hash::from_content(base),
+            )
+            .expect("codec should reconstruct target");
+
+        assert_eq!(restored, target);
+    }
+
+    #[test]
+    fn delta_patch_applies_a_payload_produced_by_the_codec_trait() {
+        use crate::delta::codec::{DeltaCodec, VcdiffCodec};
+
+        let base = b"shared base for both patch paths";
+        let target = b"target produced by the codec trait";
+        let patch_bytes = VcdiffCodec.diff(base, target).expect("codec should produce a patch");
+        let patch = DeltaPatch::decode(&patch_bytes);
+        let restored = patch
+            .apply(
+                base,
+                Hash::from_content(target),
+                Hash::from_content(target),
+                Hash::from_content(base),
+            )
+            .expect("patch wrapper should apply a codec-produced payload");
 
         assert_eq!(restored, target);
     }
