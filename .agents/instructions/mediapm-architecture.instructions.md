@@ -23,6 +23,7 @@ applyTo: "src/**/*.rs"
 | `mediapm/` | Media API, CLI, managed-tool lifecycle |
 | `mediapm-cli/`, `mediapm-cas-cli/`, `mediapm-conductor-cli/` | Clap definitions for binaries/build scripts |
 | `mediapm-utils/` | Shared utilities for builtins |
+| `mediapm-example-support/` | Shared example flags, roots, auth parsing |
 
 Per-crate `AGENTS.md` holds detail.
 
@@ -42,7 +43,7 @@ Deterministic JSON for stable diffs; atomic temp-write/sync/rename; stable `plan
 
 - `materialization_preference_order` (default hardlink, symlink, reflink, copy) read by `materialize_file_entry` from `SyncSharedState`.
 - Fallback = notice (`MaterializeReport.notices` path + method, sync warnings/CLI `Δ`, exit `3`), not error/silence; no method succeeding is error. Direct CAS -> target: validate, remove read-only target, write; no staging/rename (`MediaPmPaths` has none). Skip by content: store hash/length, `zip_member` member hash/length.
-- NFD: config rejects non-NFD user components (`check_nfd_source`/`validate_hierarchy_path_component`); resolved components normalized after interpolation (`sanitize_and_validate_components`) before workers; reject `.`/`..`/unrewritten separators; sanitize `rename_files` replacements. Playlist paths use `/` everywhere: XSPF `<location>`, WPL `<media src>`, ASX `<ref href>` are URI references (`\` not separator); `resolve_playlist_target_relative_path` returns rendered string.
+- NFD: config rejects non-NFD user components (`check_nfd_source`/`validate_hierarchy_path_component`); normalize resolved components after interpolation (`sanitize_and_validate_components`) before workers; reject `.`/`..`/unrewritten separators; sanitize `rename_files` replacements. Playlist paths use `/`: XSPF `<location>`, WPL `<media src>`, and ASX `<ref href>` are URI references (`\` is not a separator); `resolve_playlist_target_relative_path` returns the rendered string.
 
 ## Output save policy
 
@@ -52,7 +53,7 @@ Deterministic JSON for stable diffs; atomic temp-write/sync/rename; stable `plan
 
 ## Cache policy and downloads
 
-No entry-count cap; tool caches clock-expire, materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, current-run confirmations only. User cache `<os-cache-dir>/mediapm/cache/` 7-day eviction, workspace `<mediapm_dir>/tools/` 24h. Download/CAS-import all supported OSes, never host-filter.
+No entry-count cap. Tool caches clock-expire; materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, with current-run confirmations only. User cache `<os-cache-dir>/mediapm/cache/` evicts after 7 days, workspace `<mediapm_dir>/tools/` after 24h. Download and CAS-import on all OSes; never host-filter.
 
 ## Pointers
 

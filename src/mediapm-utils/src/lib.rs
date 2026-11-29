@@ -8,7 +8,7 @@
 //! - [`generated`] — `GENERATED_FILE_BANNER`, `prepend_banner`
 //! - [`fs`] — atomic publication of a document's bytes
 //! - [`child_env`] — whitelist resolution and application for child processes
-//! - [`dir_gate`] — lease-counting gate for directory-entry mutations
+//! - `dir_gate` with the `dir-gate` feature — lease-counting gate for directory-entry mutations
 //! - [`temp`] — prefixed temp directories for tests, examples, and runtime
 //! - `report` — result-line formatting
 //!   (`StatusIcon`, `print_result`, `format_duration`)

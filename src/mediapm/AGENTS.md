@@ -48,8 +48,7 @@ Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`conf
 
 ## Output retention and rerun
 
-- `save` `"auto"` (default) -> `"full"` hierarchy-materialized, `true` final/impure step, else `false`; materialized wins. Materialized `false` refused at plan build as `MPM-E010` (media, step, variant, hierarchy entry).
-- `"full"` records empty object as only permitted base; missing bytes fatal exit-1; retention does not change production. Conductor `true` default only for docs mediapm did not synthesize. Tool upgrades do not change step identity; use explicit invalidation.
+The `save` policy lives in `mediapm-architecture.instructions.md`; materialized `false` is refused as `MPM-E010`. Tool upgrades keep step identity; invalidate explicitly.
 
 ## Managed tool provisioning
 
@@ -59,18 +58,18 @@ Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`conf
 
 ## Host builtin: media-tagger
 
-Registered each run via `RunWorkflowOptions.host_builtins`, in-process dispatch (`MediaTaggerBuiltin`). Bare `media-tagger`, empty content map, builtin kind; prune retains via `HOST_BUILTIN_IDS`. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` refused. Removing command parts changed tagging instance keys once: recorded instances re-execute on first sync. Network/cache bounded, injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
+Each run registers `MediaTaggerBuiltin` via `RunWorkflowOptions.host_builtins` for in-process dispatch. Bare `media-tagger`, empty content map, builtin kind; prune retains via `HOST_BUILTIN_IDS`. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
 
 ## Cache, materialization, CAS integrity
 
 - `<runtime>/cache/`: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media_tagger/`; global `mediapm global tool-cache status|prune`.
-- Materialization CAS -> target directly, no staging commit; skip compares recorded/resolved bytes, `zip_member` hash/length; read-only targets removed first; fallback order `hardlink, symlink, reflink, copy` is a notice.
-- NFD: config rejects non-NFD components, resolved/interpolated normalized before workers; reserved chars/traversal rejected. CAS verify `VerifyTriggerStrategy` (`Always`, `Modified`, `Sample`, `Stale`); hash mismatch no fallback.
+- Materialization CAS -> target directly, no staging commit; skip compares recorded bytes and `zip_member` hash/length; remove read-only targets first; fallback order `hardlink, symlink, reflink, copy` is a notice.
+- CAS verify `VerifyTriggerStrategy` (`Always`, `Modified`, `Sample`, `Stale`); hash mismatch has no fallback. NFD rules live in `mediapm-architecture.instructions.md`.
 
 ## Testing and validation
 
-Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Hermetic `IsolatedExampleRoots`, `mediapm_utils::temp::output_dir()/cache_dir()`, overrides; no real OS cache. Demos `mediapm_demo`/`mediapm_demo_online` (offline default, `--online` manual), update with behavior. Features default `cli,media-tagger`; `cli` clap/completions, `media-tagger` native deps, `proptest` property tests.
+Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Hermetic `IsolatedExampleRoots`, `output_dir()/cache_dir()`, overrides; no real OS cache. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual, update with behavior. Features `cli,media-tagger` by default; `cli` adds clap/completions, `media-tagger` native deps, `proptest` property tests.
 
 ## References
 
-`Cargo.toml`, `paths.rs`, `service.rs`, `config/mod.rs`, `error.rs`, `conductor_bridge/sync/mod.rs`, `tools/provider/mod.rs`, `materializer/mod.rs`; `mediapm-architecture.instructions.md`, `.agents/instructions/tool-provisioning.instructions.md`, `.agents/instructions/state-and-versioning.instructions.md`, `temp-and-paths.instructions.md`, `examples-and-demos.instructions.md`.
+`Cargo.toml`; `mediapm-architecture.instructions.md`, `tool-provisioning.instructions.md`, `state-and-versioning.instructions.md`, `temp-and-paths.instructions.md`, `examples-and-demos.instructions.md`.

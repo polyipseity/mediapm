@@ -5,17 +5,18 @@ Crate: `mediapm-example-support`
 ## Contract
 
 - `ExampleArgs` derives clap `Args`, so an example flattens it beside its own flags. It exposes `--workspace-root`, `--cache-root`, `--keep`, and `--auth-file`.
-- `ExampleRoots::resolve(&args, example_manifest_dir)` takes the calling example's `env!("CARGO_MANIFEST_DIR")`. Explicit flags win over `MEDIAPM_EXAMPLE_OUTPUT_ROOT`, `MEDIAPM_EXAMPLE_CACHE_ROOT`, and `MEDIAPM_AUTH_FILE`; unset roots become prefixed temp dirs from `mediapm_utils::temp`.
+- `ExampleRoots::resolve(&args, manifest_dir)` takes the caller's `env!("CARGO_MANIFEST_DIR")`. Explicit flags win over `MEDIAPM_EXAMPLE_OUTPUT_ROOT`, `MEDIAPM_EXAMPLE_CACHE_ROOT`, and `MEDIAPM_AUTH_FILE`; unset roots become prefixed temp dirs from `mediapm_utils::temp`.
 - The auth file defaults to `<repo>/.mediapm/auth.json` only when the resolved workspace root is inside the repo discovered from the example manifest dir. Otherwise the caller must pass `--auth-file` or set `MEDIAPM_AUTH_FILE`.
-- `Drop` removes only roots this struct created, unless `--keep`; with `--keep` it prints both retained paths and leaves them for the caller.
-- `auth::AuthArgs` parses the binary's `mediapm auth <service> <action>` surface with `mediapm_cli`'s own command enums. `into_parts()` yields `(offline, AuthCommand)`; dispatch belongs to `mediapm::auth::cli`, not this crate.
+- `Drop` removes only roots this struct created; caller-supplied roots survive untouched. `--keep` prints only the roots it created and leaves them for the caller.
+- `ExampleRoots::resolve_without_auth(args, manifest_dir)` resolves roots the same way, ignores `--auth-file`, `MEDIAPM_AUTH_FILE`, and repo discovery, and sets `auth_file` to `<workspace_root>/.mediapm/auth.json`.
+- `auth::AuthArgs` parses `mediapm auth <service> <action>` with `mediapm_cli`'s enums. `into_parts()` yields `(offline, AuthCommand)`; dispatch belongs to `mediapm::auth::cli`.
 
 ## Boundaries
 
-- Dependencies: `clap`, `mediapm-cli` (default features off), and `mediapm-utils` (default features off).
+- Deps: `clap`, `mediapm-cli`, `mediapm-utils` (default features off on both).
 - Never depends on `mediapm`, `mediapm-cas`, `mediapm-conductor`, or `mediapm-test-support`.
-- Temp roots follow `.agents/instructions/temp-and-paths.instructions.md`: role helpers create `mediapm-output-*` and `mediapm-cache-*`, and removal goes through `ManagedTempDir`/`remove_dir_all_with_retry`.
+- Temp roots follow `temp-and-paths.instructions.md`: role helpers create `mediapm-output-*` and `mediapm-cache-*`; removal uses `ManagedTempDir`/`remove_dir_all_with_retry`.
 
 ## Tests
 
-`tests/contract.rs` proves flag parsing, resolution order, repo-local auth default, missing-auth errors, teardown, retention output, and the six auth service/action parses.
+`tests/contract.rs` proves flag parsing, resolution order, auth defaults, missing-auth errors, teardown, retention output, `no_auth_example_roots_resolve_without_a_credentials_path`, and the six auth service/action parses.

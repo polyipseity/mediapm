@@ -4,7 +4,7 @@
 
 ## Scope and entry points
 
-- Source: `Cargo.toml`, `src/lib.rs`, `src/main.rs`, `src/cli.rs`, `src/api.rs`, `src/conductor_impl.rs`, `src/config/`, `src/state/`, `src/orchestration/`, `src/provision/`, `src/tools/`, `src/gc.rs`, `src/defaults.rs`.
+- Source: `Cargo.toml`, `src/{lib,main,cli,api,conductor_impl}.rs`, `src/{config,state,orchestration,provision,tools}/`, `src/gc.rs`, `src/defaults.rs`.
 - CLI/API parity: handlers call `ConductorApi`/`Conductor`, same validation/mutation semantics; only args/formatting differ.
 - No indicatif in library: progress via `RunWorkflowOptions.progress_group`/`progress_sender`, `WorkflowStepEvent`; rules in `workflow-runtime.instructions.md`.
 
@@ -32,12 +32,12 @@ Scrub ambient env; pass only declared names from platform defaults (`runtime.env
 - `INSTANCE_KEY_VERSION = 9` with derivation in `src/mediapm-conductor/src/instance_key.rs` (domain `mediapm/conductor/tool call instances/v9`). Versions `7` and `8` remain migration inputs only. Records carry `key_version`/`attempted_key_version_nk`.
 - Keyed mode reads the sibling `instance-key-secret.hex` beside the conductor state file. The file holds 64 lowercase hex characters plus one newline, is published through a sibling temporary and rename with Unix mode `0600`, and passes a byte-frequency sanity check under the strict generated format; relaxed loads accept uppercase hex without the newline. State stores only a `KeyedHash` verifier with the `blake3-keyed:` prefix. CAS hashes keep `blake3:`.
 - Force-generate replaces the file and verifier when state records no verifier. Force-disable permits unkeyed mode only with the file gone and overrides a stored verifier. A verifier mismatch is an error.
-- Keyed v9 cannot migrate older unkeyed material: those records miss and re-execute rather than being retroactively privatized. Output hashes, timestamps, persistence facts, and inherited host env values stay results, not key material.
+- Keyed v9 misses older unkeyed records, which re-execute instead of being privatized. Output hashes, timestamps, persistence facts, and inherited host env values stay results, not key material.
 - Pointers: `instance_key.rs`, `instance_key_secret.rs`, `keyed_hash.rs`, `derived_hash.rs`, `orchestration/step_worker/cache.rs`, `state/`.
 
 ## Locking and workspace safety
 
-Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. CAS store locking advisory/cooperative. `Conductor` owns `runtime_gate: Arc<DirGate>` for state-root directory-entry mutations (root creation, state temp-file write and rename); `shutdown().await` closes it after the background pass settles and `Drop` closes it best effort, so a refused mutation surfaces as `ConductorError::Io` naming the operation rather than success. Pointers `conductor_impl.rs`, `orchestration/coordinator.rs`, `gc.rs`, CAS lock behavior in `mediapm-cas`.
+Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. CAS store locking advisory/cooperative. `Conductor` owns `runtime_gate: Arc<DirGate>` for runtime-root creation, state temp-file write and rename, and the sandbox and payload-materialization creation sites (`create_sandbox`, `materialize_content_map`). `shutdown().await` closes it after the background pass settles; `Drop` closes it best effort. A refused mutation surfaces as `ConductorError::Io` naming the operation. Pointers `conductor_impl.rs`, `orchestration/coordinator.rs`, `orchestration/step_worker/sandbox.rs`, `gc.rs`; CAS gate in `mediapm-cas`.
 
 ## Work materialization and CAS IO
 
@@ -51,4 +51,4 @@ Single-writer discipline, no stale lock takeover; facade state gate for read-mod
 
 ## Key references
 
-`api.rs`, `conductor_impl.rs`, `cli.rs`, `defaults.rs`; `config/mod.rs`, `config/versions/`, `state/mod.rs`, `state/versions/`; `orchestration/coordinator.rs`, `orchestration/node.rs`, `orchestration/protocol.rs`, `orchestration/step_worker/`; `instance_key.rs`, `provision/`, `tools/{mod,host_builtin}.rs`, `tools/{provider,preset}/`, `gc.rs`; `mediapm-architecture.instructions.md`, `tool-provisioning.instructions.md`, `state-and-versioning.instructions.md`, `workflow-runtime.instructions.md`, `temp-and-paths.instructions.md`, `sdd-tdd.instructions.md`, `rust-workflow.instructions.md`.
+`conductor_impl.rs`, `instance_key.rs`, `provision/`, `tools/`, `gc.rs`; `mediapm-architecture`, `tool-provisioning`, `state-and-versioning`, `workflow-runtime`, `temp-and-paths`, `sdd-tdd`, `rust-workflow` instructions.
