@@ -1,8 +1,9 @@
 //! The one `TrackStatus` to row-style table.
 //!
-//! The renderer reads a child row's glyph and fill from here, and the tracked
-//! snapshot reads the marker from here. This table owns that style choice.
-//! The prefix renderer still picks marker colours from status.
+//! The renderer reads a child row's glyph and fill from here, the tracked
+//! snapshot reads the marker from here, and the shared marker renderer reads
+//! both its letter and its colour from here. Nothing else maps a status to a
+//! style.
 
 use super::plan::RenderStyle;
 use super::renderer::TrackStatus;
@@ -45,5 +46,30 @@ pub const fn row_style(status: TrackStatus) -> RowStyle {
         TrackStatus::Warning => {
             RowStyle { glyph: RenderStyle::Warning, fill: RenderStyle::Warning, marker: "W" }
         }
+    }
+}
+
+/// Render one bracketed status marker, taking its colour from [`row_style`].
+///
+/// Only a letter the table assigns to a terminal status gets a colour. A
+/// caller that must emit plain text can keep the brackets without borrowing
+/// the palette; a letter outside the table renders plain in either case. The
+/// escapes occupy no visible columns.
+#[must_use]
+pub fn render_status_marker(marker: &str, colored: bool) -> String {
+    if marker.is_empty() {
+        return String::new();
+    }
+    let code = if colored {
+        [TrackStatus::Failed, TrackStatus::Warning]
+            .into_iter()
+            .find(|status| row_style(*status).marker == marker)
+            .map(|status| row_style(status).color_code())
+    } else {
+        None
+    };
+    match code {
+        Some(code) => format!("\x1b[{code}m[{marker}]\x1b[0m"),
+        None => format!("[{marker}]"),
     }
 }

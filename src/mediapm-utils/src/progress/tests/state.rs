@@ -891,6 +891,26 @@ fn row_style_palette_matches_bar_color_code() {
     }
 }
 
+/// The shared marker renderer reads its colour from the row table. A failure
+/// is red and a warning yellow; an uncoloured caller gets the bare bracket,
+/// and a letter outside the table is not given a status's colour.
+#[test]
+fn status_marker_renderer_uses_row_style_palette() {
+    use super::super::{TrackStatus, render_status_marker, row_style};
+
+    assert_eq!(render_status_marker("", true), "");
+    assert_eq!(
+        render_status_marker(row_style(TrackStatus::Failed).marker, true),
+        "\x1b[31m[F]\x1b[0m"
+    );
+    assert_eq!(
+        render_status_marker(row_style(TrackStatus::Warning).marker, true),
+        "\x1b[33m[W]\x1b[0m"
+    );
+    assert_eq!(render_status_marker("F", false), "[F]");
+    assert_eq!(render_status_marker("X", true), "[X]");
+}
+
 /// Only terminal states that need a marker carry one, and the letters are the
 /// ones the built-in prefix has always drawn.
 #[test]

@@ -22,13 +22,12 @@
 //! Display order is unchanged: `marker workflow step (tool) activity`.
 //!
 //! A client label also replaces the built-in prefix components outright, so a
-//! label that wants a status marker has to carry one. Only the worker label
-//! colors that marker: worker status is red for a terminal failure and yellow
-//! for a pending retry, while the step label's marker stays plain for its
-//! exact-output fixtures.
+//! label that wants a status marker has to carry one. Both labels draw it
+//! through the shared renderer: failure red, pending retry yellow.
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, front_tail,
+    render_status_marker,
 };
 
 /// Columns a name is held at before the tool gives any of its own back.
@@ -188,7 +187,7 @@ impl StepBarLabel {
 #[cfg(feature = "progress")]
 impl BarLabelTruncation for StepBarLabel {
     fn truncate_prefix(&self, max_width: usize) -> String {
-        let marker = status_marker_segment(&self.status_marker, false);
+        let marker = render_status_marker(&self.status_marker, true);
         allocate_prefix(
             &marker,
             &self.workflow_id,
@@ -319,7 +318,7 @@ impl WorkerBarLabel {
 #[cfg(feature = "progress")]
 impl BarLabelTruncation for WorkerBarLabel {
     fn truncate_prefix(&self, max_width: usize) -> String {
-        let marker = status_marker_segment(&self.status_marker, true);
+        let marker = render_status_marker(&self.status_marker, true);
         allocate_prefix(
             &marker,
             &self.workflow_id,
@@ -341,26 +340,6 @@ impl BarLabelTruncation for WorkerBarLabel {
 #[cfg(feature = "progress")]
 fn bracketed_width(field: &str) -> usize {
     if field.is_empty() { 0 } else { field.chars().count() + 2 }
-}
-
-/// Render a bracketed status marker, colored only when the caller asks.
-///
-/// A worker bar's client-drawn prefix cannot inherit the built-in marker
-/// palette: terminal failure is red (31) and a pending retry is yellow (33).
-/// A step row stays plain for its exact-output fixtures. An absent marker
-/// renders nothing rather than empty brackets. The escapes take no visible
-/// columns, so [`visible_chars`] measures the rendered marker at its visible
-/// width and the caller's budget stays in columns.
-#[cfg(feature = "progress")]
-fn status_marker_segment(marker: &str, colored: bool) -> String {
-    if marker.is_empty() {
-        return String::new();
-    }
-    match (marker, colored) {
-        ("F", true) => format!("\x1b[31m[{marker}]\x1b[0m"),
-        ("W", true) => format!("\x1b[33m[{marker}]\x1b[0m"),
-        _ => format!("[{marker}]"),
-    }
 }
 
 /// Count the visible characters of a rendered prefix, skipping SGR escapes.
@@ -447,10 +426,9 @@ fn split_names(
 /// the clip — only while a name is below [`NAME_FLOOR`], then at its plain
 /// fit so the row never exceeds `width`.
 ///
-/// The status marker arrives rendered: the worker label colors it, the step
-/// label draws it plain. [`visible_chars`] measures both the marker and the
-/// drawn row, so escapes spend no columns and the activity tag's room stays
-/// in columns rather than bytes.
+/// The status marker arrives rendered by the shared palette. [`visible_chars`]
+/// measures both the marker and the drawn row, so escapes spend no columns
+/// and the activity tag's room stays in columns rather than bytes.
 ///
 /// Both fields being cut from the front makes the row's length monotone in
 /// `width`: a narrower slot never draws a longer row, which is what stops a
@@ -631,6 +609,25 @@ mod allocation_policy_tests {
         let out = label.truncate_prefix(16);
         assert_eq!(out, "lpha form g-tool");
         assert!(!out.contains('('), "a shortened tool renders bare: {out:?}");
+    }
+
+    /// A step row's terminal marker wears the same palette as a worker row's.
+    /// A separate plain renderer could drift from the table while the worker
+    /// stayed correct, which is the disagreement this pins.
+    #[test]
+    fn step_status_markers_carry_their_own_colors() {
+        let label = |marker: &str| StepBarLabel {
+            status_marker: marker.into(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: String::new(),
+            version: String::new(),
+            completed: String::new(),
+            total: String::new(),
+        };
+        assert_eq!(label("F").truncate_prefix(40), "\x1b[31m[F]\x1b[0m");
+        assert_eq!(label("W").truncate_prefix(40), "\x1b[33m[W]\x1b[0m");
+        assert_eq!(label("").truncate_prefix(40), "");
     }
 
     /// Idle and terminal worker rows keep their shapes at every width where

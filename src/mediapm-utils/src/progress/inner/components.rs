@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::TrackStatus;
+use super::{TrackStatus, render_status_marker};
 
 /// A single status word with an optional count.
 ///
@@ -500,31 +500,19 @@ pub(crate) fn split_count_total(token: &str) -> (String, String) {
 ///
 /// The render always starts with an ANSI reset to clear any SGR state
 /// from preceding template fields (e.g. `{spinner:.green}`). A non-empty
-/// `marker` renders as a colored `[{marker}] ` bracket — red for
-/// [`TrackStatus::Failed`], yellow for [`TrackStatus::Warning`],
-/// uncolored for other statuses. Then components render as
+/// `marker` renders as a colored `[{marker}] ` bracket for a terminal status,
+/// using the shared renderer's palette; other statuses render it plain.
+/// Then components render as
 /// `{tool_name}[ {version}][ [{phase}]][ {count}/{total}]`; empty
 /// sections are omitted, and `count`/`total` render only as a pair.
 pub fn render_prefix_components(parts: &PrefixComponents, status: TrackStatus) -> String {
     let mut s = String::from("\x1b[0m");
     if !parts.marker.is_empty() {
-        match status {
-            TrackStatus::Failed => {
-                s.push_str("\x1b[31m[");
-                s.push_str(&parts.marker);
-                s.push_str("]\x1b[0m ");
-            }
-            TrackStatus::Warning => {
-                s.push_str("\x1b[33m[");
-                s.push_str(&parts.marker);
-                s.push_str("]\x1b[0m ");
-            }
-            _ => {
-                s.push('[');
-                s.push_str(&parts.marker);
-                s.push_str("] ");
-            }
-        }
+        s.push_str(&render_status_marker(
+            &parts.marker,
+            matches!(status, TrackStatus::Failed | TrackStatus::Warning),
+        ));
+        s.push(' ');
     }
     s.push_str(&parts.display_label());
     s

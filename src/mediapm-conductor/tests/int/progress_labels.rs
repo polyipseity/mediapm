@@ -213,7 +213,7 @@ fn step_label_head_survives_across_narrow_widths() {
         assert!(out.contains("[F]"), "status lost at width {width}: {out:?}");
         assert!(out.contains("wf"), "workflow lost at width {width}: {out:?}");
         assert!(out.contains("s1"), "step lost at width {width}: {out:?}");
-        assert!(out.chars().count() <= width, "overflowed at width {width}: {out:?}");
+        assert!(visible_width(&out) <= width, "overflowed at width {width}: {out:?}");
     }
 }
 
@@ -474,24 +474,24 @@ fn step_label_splits_the_names_evenly_and_keeps_the_marker() {
         total: String::new(),
     };
     // At 16 the whole row fits, brackets included.
-    assert_eq!(label.truncate_prefix(16), "[F] wf s1 (echo)");
+    assert_eq!(label.truncate_prefix(16), "\x1b[31m[F]\x1b[0m wf s1 (echo)");
     // One or two narrower the tool drops its brackets, then clips, while
     // both names stay whole at their floor.
-    assert_eq!(label.truncate_prefix(15), "[F] wf s1 echo");
-    assert_eq!(label.truncate_prefix(14), "[F] wf s1 echo");
+    assert_eq!(label.truncate_prefix(15), "\x1b[31m[F]\x1b[0m wf s1 echo");
+    assert_eq!(label.truncate_prefix(14), "\x1b[31m[F]\x1b[0m wf s1 echo");
     // Ten is the narrowest width at which both names survive whole.
-    assert_eq!(label.truncate_prefix(10), "[F] wf s1");
+    assert_eq!(label.truncate_prefix(10), "\x1b[31m[F]\x1b[0m wf s1");
     // Below that each name shrinks toward its natural width; a name the
     // tool could not lift to its floor is dropped rather than drawn as a
     // one-column fragment that says nothing.
-    assert_eq!(label.truncate_prefix(9), "[F] wf");
+    assert_eq!(label.truncate_prefix(9), "\x1b[31m[F]\x1b[0m wf");
     // At 8 neither name can reach even its own natural floor: both drop
     // and the marker carries the row.
-    assert_eq!(label.truncate_prefix(8), "[F]");
+    assert_eq!(label.truncate_prefix(8), "\x1b[31m[F]\x1b[0m");
     // The names gone, the marker stands alone until it cannot fit at all.
-    assert_eq!(label.truncate_prefix(6), "[F]");
-    assert_eq!(label.truncate_prefix(5), "[F]");
-    assert_eq!(label.truncate_prefix(3), "[F]");
+    assert_eq!(label.truncate_prefix(6), "\x1b[31m[F]\x1b[0m");
+    assert_eq!(label.truncate_prefix(5), "\x1b[31m[F]\x1b[0m");
+    assert_eq!(label.truncate_prefix(3), "\x1b[31m[F]\x1b[0m");
     assert_eq!(label.truncate_prefix(2), "");
 }
 

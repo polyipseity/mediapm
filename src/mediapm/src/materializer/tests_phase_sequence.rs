@@ -346,7 +346,7 @@ async fn a_failed_playlist_row_carries_the_failure_marker() {
             ProgressOp::SetTruncation { prefix, .. } => Some(prefix.as_str()),
             _ => None,
         }),
-        Some("[F]"),
+        Some("\x1b[31m[F]\x1b[0m"),
         "the failure marker must lead the row's prefix; got {ops:?}",
     );
 }

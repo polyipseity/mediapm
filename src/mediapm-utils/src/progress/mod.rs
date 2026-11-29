@@ -29,7 +29,7 @@ pub use inner::{
     ProgressBarHandle, ProgressDebugSink, ProgressRenderer, ProgressScreen, ProgressTerminal,
     ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle, RowStyle,
     StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource, TrackSnapshot,
-    TrackStatus, row_style,
+    TrackStatus, render_status_marker, row_style,
 };
 
 // Shared API traits for dependency injection (feature-gated)

@@ -12,7 +12,7 @@
 //! this crate.
 
 use mediapm_utils::progress::{
-    BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments,
+    BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, render_status_marker,
 };
 
 /// Name of the overall bar, pinned by `sync_hierarchy` when it opens the bar.
@@ -96,8 +96,9 @@ impl MaterializationBarLabel {
             }
             return segs;
         }
-        if !self.status_marker.is_empty() {
-            segs.push(Segment::keep(self.status_marker.clone()).brackets(Brackets::Square));
+        let marker = render_status_marker(&self.status_marker, true);
+        if !marker.is_empty() {
+            segs.push(Segment::keep(marker));
         }
         if !self.media_id.is_empty() {
             segs.push(Segment::elastic(self.media_id.clone()));
@@ -192,9 +193,23 @@ mod tests {
             eta: Some("[0m03s]".into()),
             ..Default::default()
         };
-        assert_eq!(label.truncate_prefix(80), "[W] youtube.dQw4w9WgXcQ [video]");
+        assert_eq!(label.truncate_prefix(80), "\x1b[33m[W]\x1b[0m youtube.dQw4w9WgXcQ [video]");
         assert_eq!(label.truncate_suffix(80, &auto), "video.mkv");
         assert!(!label.truncate_suffix(80, &auto).contains("0s"));
+    }
+
+    /// A materialized entry's terminal marker wears the workflow palette.
+    /// A bare bracket here would leave a failed file looking like a warning
+    /// was only pending, while the worker slots carry red and yellow.
+    #[test]
+    fn materialization_status_markers_carry_their_own_colors() {
+        let label = |marker: &str| MaterializationBarLabel {
+            status_marker: marker.into(),
+            ..Default::default()
+        };
+        assert_eq!(label("F").truncate_prefix(80), "\x1b[31m[F]\x1b[0m");
+        assert_eq!(label("W").truncate_prefix(80), "\x1b[33m[W]\x1b[0m");
+        assert_eq!(label("").truncate_prefix(80), "");
     }
 
     /// The overall row keeps the tally and the derived rate and ETA on the
@@ -263,10 +278,30 @@ mod tests {
         assert_eq!(label.truncate_prefix(9), "media-001");
     }
 
+    /// Count the columns a rendered label occupies, ignoring its SGR escapes.
+    fn visible_width(s: &str) -> usize {
+        let mut count = 0;
+        let mut in_escape = false;
+        for ch in s.chars() {
+            if in_escape {
+                if ch == 'm' {
+                    in_escape = false;
+                }
+            } else if ch == '\x1b' {
+                in_escape = true;
+            } else {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// The status marker survives every width that can hold it, and no width
-    /// overflows. Detects the marker being demoted behind an identity field:
-    /// such a reorder spends the columns on identity first and loses the one
-    /// field that says the row went wrong.
+    /// overflows. Its colour escapes are zero columns, so counting them as
+    /// text would drop the marker at the width it exactly fits. Detects the
+    /// marker being demoted behind an identity field too: such a reorder
+    /// spends the columns on identity first and loses the field that says the
+    /// row went wrong.
     #[test]
     fn the_status_marker_survives_across_narrow_widths() {
         /// Visible width of the leading `[F]` marker.
@@ -280,7 +315,7 @@ mod tests {
         for width in MARKER_WIDTH..=18 {
             let out = label.truncate_prefix(width);
             assert!(out.contains("[F]"), "status lost at width {width}: {out:?}");
-            assert!(out.chars().count() <= width, "overflowed at width {width}: {out:?}");
+            assert!(visible_width(&out) <= width, "overflowed at width {width}: {out:?}");
         }
     }
 

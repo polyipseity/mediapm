@@ -161,11 +161,11 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
                 prefix: "src1 [default]".into(),
                 suffix: "test_file".into(),
             },
-            // Skipped: advance(1) on entry_bar, the `[W]` marker that
+            // Skipped: advance(1) on entry_bar, the yellow `[W]` marker that
             // names the skip in the text, then FinishWarning.
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "[W] src1 [default]".into(),
+                prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
                 suffix: "test_file".into(),
             },
             ProgressOp::FinishWarning,
@@ -222,7 +222,7 @@ async fn sync_hierarchy_marks_a_missing_entry_warning() {
     assert_eq!(
         ops.get(finish.saturating_sub(1)),
         Some(&ProgressOp::SetTruncation {
-            prefix: "[W] src1 [default]".into(),
+            prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
             suffix: "test_file".into(),
         }),
         "the label installed before the warning finish must carry [W]; got {ops:?}",
@@ -328,7 +328,10 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
         .expect("a refused variant name finishes the entry bar with an error");
     assert_eq!(
         ops.get(finish.saturating_sub(1)),
-        Some(&ProgressOp::SetTruncation { prefix: "[F] src1".into(), suffix: "album".into() }),
+        Some(&ProgressOp::SetTruncation {
+            prefix: "\x1b[31m[F]\x1b[0m src1".into(),
+            suffix: "album".into(),
+        }),
         "the label installed before the error finish must carry [F]; got {ops:?}",
     );
 }

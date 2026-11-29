@@ -27,7 +27,7 @@ pub use debug::{
 };
 pub use plan::RenderStyle;
 pub use renderer::{ProgressBarHandle, ProgressRenderer, TrackSnapshot, TrackStatus};
-pub use row_style::{RowStyle, row_style};
+pub use row_style::{RowStyle, render_status_marker, row_style};
 pub use screen::{HasOverall, NoOverall};
 pub use terminal::{ProgressScreen, ProgressTerminal, ProgressTerminalBuilder};
 

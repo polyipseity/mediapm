@@ -375,9 +375,13 @@ fn render(fitted: &[Fitted]) -> String {
 }
 
 /// Visible column count of `text`.
+///
+/// A client label can hand back a coloured status marker. Its SGR escapes
+/// occupy no columns, so they cannot count against the width the fitter has
+/// to spend: a marker that fits exactly must survive the fit.
 #[cfg(feature = "progress")]
 fn visible_len(text: &str) -> usize {
-    text.chars().count()
+    crate::progress::inner::visible_width(text)
 }
 
 /// Fit `segments` to `max_width` visible columns.

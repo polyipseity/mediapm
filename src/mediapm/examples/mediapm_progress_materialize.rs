@@ -382,8 +382,8 @@ mod tests {
     }
 
     /// A warned entry row wore the done style's green fill. These two rows pin
-    /// the palette on screen C: warning yellow, failure red. Their markers stay
-    /// uncoloured here; the shared marker renderer is a separate step.
+    /// the palette on screen C: warning yellow, failure red, with the marker
+    /// carrying the same colour as the fill.
     #[test]
     fn states_warning_and_failure_rows_have_their_palette() {
         let was_enabled = console::colors_enabled();
@@ -395,14 +395,14 @@ mod tests {
         assert_eq!(
             rows[0],
             concat!(
-                "·               [W] \x1b[33m██████████████████████████████████\x1b[m ",
+                "·               \x1b[33m[W]\x1b[m \x1b[33m██████████████████████████████████\x1b[m ",
                 "02 - The Thin Ice.m4a                        \x1b[m"
             )
         );
         assert_eq!(
             rows[6],
             concat!(
-                "·               [F] \x1b[31m██████████████████████████████████\x1b[m ",
+                "·               \x1b[31m[F]\x1b[m \x1b[31m██████████████████████████████████\x1b[m ",
                 "rickroll.m3u8                                \x1b[m"
             )
         );

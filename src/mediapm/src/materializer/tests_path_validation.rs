@@ -160,7 +160,7 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "[W] src1 [default]".into(),
+                prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
                 suffix: "AC_DC".into(),
             },
             ProgressOp::FinishWarning,

@@ -45,7 +45,7 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     );
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec!["album-id".to_string(), "[F] album-id".to_string(),],
+        vec!["album-id".to_string(), "\x1b[31m[F]\x1b[0m album-id".to_string(),],
         "a row opens on its identity and the finish puts the marker on it; got {ops:?}",
     );
 }
@@ -70,7 +70,7 @@ fn a_media_row_carries_its_resolved_variant() {
         vec![
             "song-id".to_string(),
             "song-id [remaster]".to_string(),
-            "[W] song-id [remaster]".to_string(),
+            "\x1b[33m[W]\x1b[0m song-id [remaster]".to_string(),
         ],
         "the variant reaches the label when the selector resolves, and the marker sits \
          on it; got {ops:?}",
