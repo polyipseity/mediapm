@@ -13,7 +13,25 @@
 //! `std::env::args()`, which an in-process test cannot set. They are the only
 //! coverage of the path a user actually takes.
 
+use mediapm_conductor::{ConductorState, encode_state_json};
+use mediapm_utils::Timestamp;
+
 use crate::run_binary;
+
+/// Seeds a conductor directory whose GC clock is a known value.
+///
+/// The clock is `now()` in a real sweep, which would make an exact-output test
+/// impossible. Writing it directly keeps the assertion on the report the CLI
+/// builds from persisted state rather than on the wall clock. Secrets are off so
+/// the boot cannot publish a file beside this hand-written state.
+fn conductor_dir_with_gc_epoch(epoch_nanos: u64) -> mediapm_utils::temp::ManagedTempDir {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let mut state = ConductorState::new_empty();
+    state.conductor_gc_ran_at = Timestamp::from_unix_nanos(epoch_nanos);
+    std::fs::write(dir.path().join("state.json"), encode_state_json(&state).expect("encode state"))
+        .expect("write state");
+    dir
+}
 
 /// Returns the usage line of a clap help text, or `None` when it has none.
 ///
@@ -105,5 +123,65 @@ fn root_help_still_lists_subcommands() {
         usage.contains("<COMMAND>"),
         "the root command requires a subcommand, so its usage line carries the placeholder: \
          {usage}",
+    );
+}
+
+/// `status` prints the CAS convergence snapshot followed by conductor GC state.
+///
+/// Both loops are in the output because the operator of this CLI owns both.
+/// The comparison is exact: the seeded GC clock proves the second section came
+/// from persisted conductor state, and the zero counters prove the first came
+/// from the CAS store this process opened.
+#[test]
+fn status_prints_exact_cas_and_conductor_gc_state() {
+    let dir = conductor_dir_with_gc_epoch(42);
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "status"]);
+
+    assert!(run.success, "`status` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "cas convergence:\n",
+            "  pending wal entries: 0\n",
+            "  pending hashes: 0\n",
+            "  last converged epoch: 0\n",
+            "  idle: true\n",
+            "conductor gc:\n",
+            "  last converged epoch: 42\n",
+            "  recorded instances: 0\n",
+        )
+    );
+}
+
+/// `drain` drains the CAS loop and still reports conductor GC state.
+///
+/// The drain is the CAS entry point, not a second GC sweep: the seeded clock is
+/// printed unchanged, so an operator can tell which loop ran and which was only
+/// inspected.
+#[test]
+fn drain_prints_exact_report_and_conductor_gc_state() {
+    let dir = conductor_dir_with_gc_epoch(42);
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "drain"]);
+
+    assert!(run.success, "`drain` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "cas convergence drained:\n",
+            "  wal entries consumed: 0\n",
+            "  hashes converged: 0\n",
+            "  ticks: 0\n",
+            "  maintenance done: false\n",
+            "  streamed objects: 0\n",
+            "  corrupted objects: 0\n",
+            "  converged epoch: 0\n",
+            "conductor gc:\n",
+            "  last converged epoch: 42\n",
+            "  recorded instances: 0\n",
+        )
     );
 }

@@ -10,7 +10,9 @@ use clap::{CommandFactory, Parser};
 use clap_complete::{Shell, generate};
 use std::io::{self, Read, Write};
 
-use crate::api::{CasApi, CasMaintenanceApi};
+use crate::api::{
+    CasApi, CasConvergenceApi, CasMaintenanceApi, ConvergenceReport, ConvergenceStatus,
+};
 use crate::config::CasConfig;
 use crate::defaults;
 use crate::error::CasError;
@@ -61,6 +63,52 @@ pub async fn run_from_passthrough_args(args: &[String]) -> anyhow::Result<()> {
         }
     };
     run(cli).await
+}
+
+/// Renders the convergence snapshot the `status` command prints.
+///
+/// Pure so the exact wording is assertable without opening a store. Both CLIs
+/// call this, so the CAS half of `conductor status` reads the same as
+/// `mediapm-cas status`.
+#[must_use]
+pub fn format_convergence_status(status: &ConvergenceStatus) -> String {
+    format!(
+        concat!(
+            "cas convergence:\n",
+            "  pending wal entries: {}\n",
+            "  pending hashes: {}\n",
+            "  last converged epoch: {}\n",
+            "  idle: {}",
+        ),
+        status.pending_wal_entries, status.pending_hashes, status.last_converged_epoch, status.idle,
+    )
+}
+
+/// Renders the run-to-completion report the `drain` command prints.
+///
+/// Every field comes from [`ConvergenceReport`]; nothing is recomputed here,
+/// which keeps the command output and the library entry point in step.
+#[must_use]
+pub fn format_convergence_report(report: &ConvergenceReport) -> String {
+    format!(
+        concat!(
+            "cas convergence drained:\n",
+            "  wal entries consumed: {}\n",
+            "  hashes converged: {}\n",
+            "  ticks: {}\n",
+            "  maintenance done: {}\n",
+            "  streamed objects: {}\n",
+            "  corrupted objects: {}\n",
+            "  converged epoch: {}",
+        ),
+        report.wal_entries_consumed,
+        report.hashes_converged,
+        report.ticks,
+        report.maintenance_done,
+        report.streamed_objects,
+        report.corrupted_objects,
+        report.converged_epoch,
+    )
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -115,6 +163,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 "zsh" => generate(Shell::Zsh, &mut cmd, &name, &mut stdout),
                 _ => return Err(anyhow::anyhow!("unsupported shell: {shell}")),
             }
+        }
+        CasCommand::Drain => {
+            let report = cas.drain_convergence().await?;
+            println!("{}", format_convergence_report(&report));
+        }
+        CasCommand::Status => {
+            let status = cas.convergence_status().await;
+            println!("{}", format_convergence_status(&status));
         }
         CasCommand::Corrupted => {
             let corrupted = cas.list_corrupted_objects().await?;

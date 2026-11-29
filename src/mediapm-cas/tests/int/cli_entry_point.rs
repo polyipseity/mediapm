@@ -227,3 +227,56 @@ async fn corrupted_lists_recorded_objects() {
         run.stdout
     );
 }
+
+/// `status` prints the CAS convergence snapshot, and nothing else, on stdout.
+///
+/// The comparison is exact so a field can neither be dropped nor renamed
+/// without a failing test. A fresh store has no queued work, which makes every
+/// count and the idle verdict deterministic across runs.
+#[test]
+fn status_prints_the_exact_convergence_snapshot() {
+    let dir = common::output_dir();
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--storage", storage, "status"]);
+
+    assert!(run.success, "`status` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "cas convergence:\n",
+            "  pending wal entries: 0\n",
+            "  pending hashes: 0\n",
+            "  last converged epoch: 0\n",
+            "  idle: true\n",
+        )
+    );
+}
+
+/// `drain` prints the convergence report, and nothing else, on stdout.
+///
+/// An empty store drains in zero ticks, so the whole report is deterministic.
+/// The assertion still covers every field: a drain that stopped reporting a
+/// count or inverted the maintenance flag changes this exact text.
+#[test]
+fn drain_prints_the_exact_convergence_report() {
+    let dir = common::output_dir();
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--storage", storage, "drain"]);
+
+    assert!(run.success, "`drain` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "cas convergence drained:\n",
+            "  wal entries consumed: 0\n",
+            "  hashes converged: 0\n",
+            "  ticks: 0\n",
+            "  maintenance done: false\n",
+            "  streamed objects: 0\n",
+            "  corrupted objects: 0\n",
+            "  converged epoch: 0\n",
+        )
+    );
+}

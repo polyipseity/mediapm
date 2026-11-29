@@ -21,7 +21,10 @@ use mediapm_utils::progress::ProgressScreenApi;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use mediapm_cas::{CasApi, CasMaintenanceApi, ConfiguredCas, ConstraintApi, FileSystemCas, Hash};
+use mediapm_cas::cli::{format_convergence_report, format_convergence_status};
+use mediapm_cas::{
+    CasApi, CasConvergenceApi, CasMaintenanceApi, ConfiguredCas, ConstraintApi, FileSystemCas, Hash,
+};
 use tokio::sync::OnceCell;
 
 use crate::api::{PathOverrides, RunWorkflowOptions, RuntimeStoragePaths};
@@ -171,6 +174,8 @@ async fn run(cli: Cli) -> Result<(), ConductorError> {
         CliCommand::Cas { args } => cmd_cas(args).await,
         CliCommand::ExportSchemas { output } => cmd_export_schemas(output).await,
         CliCommand::Gc => cmd_gc().await,
+        CliCommand::Drain => cmd_drain().await,
+        CliCommand::Status => cmd_status().await,
         CliCommand::Completions { shell } => {
             cmd_completions(shell);
             Ok(())
@@ -531,6 +536,60 @@ fn gc_summary_line(report: &ConductorGcReport) -> String {
             )
         }
     }
+}
+
+/// Drains the CAS convergence loop and prints both loops' state.
+///
+/// The drain is the CAS API's run-to-completion call. Conductor GC has its own
+/// explicit `gc` command, so this reads the recorded GC clock instead of
+/// starting a sweep; the operator sees which loop ran and which was inspected.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when boot, convergence, or reading the persisted
+/// state fails.
+async fn cmd_drain() -> Result<(), ConductorError> {
+    let conductor = ensure_conductor().await?;
+    let report = conductor.cas().drain_convergence().await?;
+    println!("{}", format_convergence_report(&report));
+    print_conductor_gc_state(conductor).await
+}
+
+/// Prints the CAS convergence snapshot followed by conductor GC state.
+///
+/// Reading the snapshot never schedules or pauses the CAS loop: it is the CAS
+/// API's status call over the store this process opened.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when boot or reading the persisted state fails.
+async fn cmd_status() -> Result<(), ConductorError> {
+    let conductor = ensure_conductor().await?;
+    let status = conductor.cas().convergence_status().await;
+    println!("{}", format_convergence_status(&status));
+    print_conductor_gc_state(conductor).await
+}
+
+/// Prints the conductor GC facts available without starting a sweep.
+///
+/// The clock is the last epoch recorded in state, and the instance count is
+/// what the recorded state holds now. Loading from disk first matters: a fresh
+/// CLI boot has only an empty in-memory snapshot until this call runs.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when the persisted state cannot be loaded.
+async fn print_conductor_gc_state(
+    conductor: &Conductor<ConfiguredCas>,
+) -> Result<(), ConductorError> {
+    conductor.ensure_persisted_state_loaded().await?;
+    let state = conductor.get_state()?;
+    println!(
+        "conductor gc:\n  last converged epoch: {}\n  recorded instances: {}",
+        state.conductor_gc_ran_at.as_unix_nanos(),
+        state.tool_call_instances.len(),
+    );
+    Ok(())
 }
 
 /// Renders `shell`'s completion script for this CLI to stdout.

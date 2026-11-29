@@ -57,6 +57,10 @@ pub enum CasCommand {
     },
     /// List objects whose every physical form is corrupt.
     Corrupted,
+    /// Run CAS convergence until quiescent and print what it did.
+    Drain,
+    /// Print pending convergence work, the last converged epoch, and idle state.
+    Status,
 }
 
 /// Builds the command tree the binary parses with.
@@ -83,7 +87,10 @@ mod tests {
     fn command_declares_the_expected_subcommands() {
         let declared: Vec<String> =
             command().get_subcommands().map(|sub| sub.get_name().to_owned()).collect();
-        assert_eq!(declared, ["put", "get", "stat", "delete", "completions", "corrupted"]);
+        assert_eq!(
+            declared,
+            ["put", "get", "stat", "delete", "completions", "corrupted", "drain", "status"]
+        );
     }
 
     /// The name is the binary's rather than the defining crate's, because it
@@ -103,7 +110,8 @@ mod tests {
     /// than the error a subcommand's own missing arguments would raise.
     #[test]
     fn parser_accepts_every_declared_subcommand() {
-        for name in ["put", "get", "stat", "delete", "completions", "corrupted"] {
+        for name in ["put", "get", "stat", "delete", "completions", "corrupted", "drain", "status"]
+        {
             let error = Cli::try_parse_from(["mediapm-cas", name, "--help"])
                 .expect_err("a help request is reported as an error by clap");
             assert_eq!(

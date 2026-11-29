@@ -122,6 +122,10 @@ pub enum CliCommand {
         /// Target shell.
         shell: Shell,
     },
+    /// Run CAS convergence to quiescence and print both loops' state.
+    Drain,
+    /// Print CAS convergence and conductor GC state.
+    Status,
 }
 
 /// Arguments for the `state` subcommand.
@@ -315,7 +319,9 @@ mod tests {
                 "cas",
                 "export-schemas",
                 "gc",
-                "completions"
+                "completions",
+                "drain",
+                "status"
             ]
         );
     }
@@ -408,6 +414,8 @@ mod tests {
             "export-schemas",
             "gc",
             "completions",
+            "drain",
+            "status",
         ] {
             let error = parse_error(&["conductor", name, "--help"]);
             assert_eq!(

@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::ops::Deref;
 
 use crate::api::{
-    CasApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch, ObjectMeta,
-    OptimizeReport, PruneReport,
+    CasApi, CasConvergenceApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch,
+    ConvergenceReport, ConvergenceStatus, ObjectMeta, OptimizeReport, PruneReport,
 };
 use crate::error::CasError;
 use crate::hash::Hash;
@@ -136,8 +136,8 @@ impl CasConfig {
 
 /// Enum over all configured CAS backends.
 ///
-/// Implements [`CasApi`], [`CasMaintenanceApi`], and [`ConstraintApi`] by
-/// forwarding to the inner variant.
+/// Implements [`CasApi`], [`CasMaintenanceApi`], [`CasConvergenceApi`], and
+/// [`ConstraintApi`] by forwarding to the inner variant.
 #[derive(Clone)]
 pub enum ConfiguredCas {
     /// In-memory (ephemeral) backend.
@@ -237,6 +237,17 @@ impl CasMaintenanceApi for ConfiguredCas {
 
     async fn list_corrupted_objects(&self) -> Result<Vec<Hash>, CasError> {
         forward!(self.list_corrupted_objects().await)
+    }
+}
+
+#[async_trait]
+impl CasConvergenceApi for ConfiguredCas {
+    async fn convergence_status(&self) -> ConvergenceStatus {
+        forward!(self.convergence_status().await)
+    }
+
+    async fn drain_convergence(&self) -> Result<ConvergenceReport, CasError> {
+        forward!(self.drain_convergence().await)
     }
 }
 
