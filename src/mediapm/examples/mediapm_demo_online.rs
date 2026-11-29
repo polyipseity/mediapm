@@ -14,6 +14,10 @@
 //!   the real tool binaries and the real `MusicBrainz`, and only an explicit run
 //!   reaches it. Such a run reuses the real user-level tool download cache
 //!   (`<os-cache-dir>/mediapm/cache`) and persists downloaded tools across runs.
+//!   Before provisioning it checks for both `mediapm auth musicbrainz login`
+//!   and `mediapm auth acoustid login`, and exits with the missing commands
+//!   rather than starting the workflow. `--skip-auth-preflight` opts out; the
+//!   offline route has no logins to check and needs no flag.
 //!
 //! The post-sync assertions follow the path. The real-tool facts — the ffprobe
 //! stream properties, the untagged and tagged tag sets, the `ReplayGain` tags and
@@ -135,6 +139,8 @@
 //! cargo run -p mediapm --example mediapm_demo_online
 //! # The online path: real providers, real binaries, real MusicBrainz. Nothing in a
 //! # gate reaches it; it downloads from YouTube and takes minutes.
+//! # Requires both `mediapm auth musicbrainz login` and
+//! # `mediapm auth acoustid login`; `--skip-auth-preflight` opts out.
 //! cargo run --package mediapm --example mediapm_demo_online -- --online
 //! ```
 
@@ -3815,6 +3821,10 @@ where
 /// `route` decides which upstream the run reaches and which post-sync assertions
 /// it makes; `offline` is present exactly when it is [`ToolRoute::StubChain`], and
 /// supplies the chain's environment and the evidence the manifest records.
+/// `skip_auth_preflight` carries `--skip-auth-preflight` from `main` to the check
+/// made once the workspace root is known: the online route reads the auth file
+/// at that root before it writes the document or constructs the service, so
+/// preflight and the media-tagger gates consult the same store.
 ///
 /// Shuts the conductor the service owns down before returning:
 /// `Conductor::shutdown` awaits the background pass that would otherwise write
@@ -3827,6 +3837,7 @@ async fn run_online_demo(
     route: ToolRoute,
     offline: Option<&OfflineRun<'_>>,
     sync_timeout: Duration,
+    skip_auth_preflight: bool,
 ) -> ExampleResult<DemoRunPaths> {
     debug_assert_eq!(
         route.is_online(),
@@ -3847,6 +3858,11 @@ async fn run_online_demo(
 
         let (root, _fallback_output) = reset_output_root()?;
         let workspace_root = root.clone();
+        demo_auth_preflight(
+            route,
+            skip_auth_preflight,
+            &demo_workspace_auth_file(&workspace_root),
+        )?;
         let runtime_storage = example_runtime_storage();
 
         let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
@@ -4080,12 +4096,14 @@ fn resolve_managed_tool_id(machine: &NickelDocument, logical_name: &str) -> Exam
 struct DemoArgs {
     /// `--online`: run against the real upstream instead of the stub chain.
     online: bool,
+    /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
+    skip_auth_preflight: bool,
     /// `--timeout-secs <N>`: the graceful sync budget; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
-/// The demo's entire grammar: `--online`, `--timeout-secs <positive seconds>`,
-/// and nothing else.
+/// The demo's entire grammar: `--online`, `--skip-auth-preflight`,
+/// `--timeout-secs <positive seconds>`, and nothing else.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
@@ -4096,8 +4114,8 @@ struct DemoArgs {
 /// # Errors
 ///
 /// Returns an error when a token is not a known flag (naming the token and
-/// listing both flags), when `--timeout-secs` has no value, or when its value
-/// is not a positive integer.
+/// listing all three flags), when `--timeout-secs` has no value, or when its
+/// value is not a positive integer.
 fn parse_demo_args<I>(args: I) -> ExampleResult<DemoArgs>
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -4107,6 +4125,7 @@ where
     while let Some(arg) = iter.next() {
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
+            "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
             "--timeout-secs" => {
                 let Some(value) = iter.next() else {
                     return Err(
@@ -4126,7 +4145,7 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online` and `--timeout-secs` <seconds>, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight` and `--timeout-secs` <seconds>, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
@@ -4138,6 +4157,56 @@ where
 /// The one line every offline run opens with, naming the flag that leaves it.
 const OFFLINE_START_NOTICE: &str =
     "offline demo (stub chain): pass --online to run against the real upstream";
+
+/// The auth file at the demo's workspace root.
+///
+/// `MediaPmService` resolves its builtin paths from that same root, so its
+/// media-tagger gates read this file. Named separately from the preflight
+/// itself so a test can pin the derivation without running a sync or reading
+/// the caller's real auth store.
+fn demo_workspace_auth_file(workspace_root: &Path) -> PathBuf {
+    mediapm::MediaPmPaths::from_root(workspace_root).auth_file
+}
+
+/// Checks both logins before the online route does any work.
+///
+/// The opt-out is explicit and only the online route has logins to check. A
+/// missing login is reported with the command that supplies it; every missing
+/// service goes into the one error so a run never reaches tool sync to
+/// discover them one at a time.
+///
+/// # Errors
+///
+/// Returns an error naming every missing service and its login command, or
+/// when the auth file exists but cannot be decoded.
+fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> ExampleResult<()> {
+    if !route.is_online() || skip {
+        return Ok(());
+    }
+    let auth = mediapm::auth::store::load_auth_file(auth_file).map_err(|error| {
+        format!("online demo preflight could not read '{}': {error}", auth_file.display())
+    })?;
+    let now_unix = unix_timestamp_seconds();
+    let musicbrainz_logged_in = auth
+        .as_ref()
+        .and_then(|auth| auth.services.musicbrainz.as_ref())
+        .and_then(|credential| credential.token.as_ref())
+        .is_some_and(|token| !token.is_expired(now_unix) || token.refresh_token.is_some());
+    let acoustid_logged_in = auth.as_ref().is_some_and(|auth| auth.services.acoustid.is_some());
+
+    let mut missing = Vec::new();
+    if !musicbrainz_logged_in {
+        missing.push("MusicBrainz login missing (run 'mediapm auth musicbrainz login')");
+    }
+    if !acoustid_logged_in {
+        missing.push("AcoustID login missing (run 'mediapm auth acoustid login')");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("online demo preflight failed: {}", missing.join("; ")).into())
+    }
+}
 
 /// Runs the demo against the upstream its route names.
 ///
@@ -4174,6 +4243,10 @@ async fn main() -> ExampleResult<()> {
         return Err(refusal.into());
     }
 
+    // The online route checks both logins inside `run_online_demo`, once it
+    // knows the workspace root whose auth file the media-tagger gates read.
+    // `args.skip_auth_preflight` is carried there unchanged.
+
     // The offline route says so before any work starts, and names the flag
     // that leaves it.
     if !route.is_online() {
@@ -4198,7 +4271,9 @@ async fn main() -> ExampleResult<()> {
     let hard_timeout_guard = spawn_hard_timeout_guard(sync_timeout);
 
     let outcome = match route {
-        ToolRoute::RealUpstream => run_online_demo(route, None, sync_timeout).await,
+        ToolRoute::RealUpstream => {
+            run_online_demo(route, None, sync_timeout, args.skip_auth_preflight).await
+        }
         ToolRoute::StubChain => {
             // Held for the whole run: the provider seams and the chain's
             // environment are process-global, so a sibling that installed its own
@@ -4209,7 +4284,10 @@ async fn main() -> ExampleResult<()> {
             // `?`: returning early would leave `main` with the watchdog still armed,
             // and that guard exits the process once its budget elapses.
             match OfflineRun::mount(&env_lock).await {
-                Ok(offline) => run_online_demo(route, Some(&offline), sync_timeout).await,
+                Ok(offline) => {
+                    run_online_demo(route, Some(&offline), sync_timeout, args.skip_auth_preflight)
+                        .await
+                }
                 Err(error) => Err(error),
             }
         }
@@ -4619,6 +4697,15 @@ mod tests {
         assert_eq!(args.timeout_secs, None, "the flag says nothing about the budget");
     }
 
+    /// The owner can opt out of the online login preflight explicitly.
+    #[test]
+    fn parse_demo_args_accepts_the_auth_preflight_opt_out() {
+        let args = super::parse_demo_args([std::ffi::OsString::from("--skip-auth-preflight")])
+            .expect("`--skip-auth-preflight` must parse");
+        assert!(args.skip_auth_preflight, "the flag must reach the preflight decision");
+        assert!(!args.online, "the opt-out says nothing about the route");
+    }
+
     /// `--timeout-secs` carries its value as the next token.
     #[test]
     fn parse_demo_args_reads_the_timeout_flag() {
@@ -4671,6 +4758,10 @@ mod tests {
         assert!(text.contains("builtin"), "the message must name the first argument: {text}");
         assert!(text.contains("`--online`"), "the message must list the valid flags: {text}");
         assert!(text.contains("`--timeout-secs`"), "the message must list the valid flags: {text}");
+        assert!(
+            text.contains("`--skip-auth-preflight`"),
+            "the message must list the opt-out flag: {text}"
+        );
         assert!(text.contains("dispatch"), "the message must still explain what happened: {text}");
     }
 
@@ -4696,6 +4787,140 @@ mod tests {
             super::OFFLINE_START_NOTICE.contains("offline"),
             "the notice must say which route the reader is on: {}",
             super::OFFLINE_START_NOTICE
+        );
+    }
+
+    /// Seeds a complete, hermetic auth file at a temp path the demo never otherwise uses.
+    fn seeded_auth_file() -> (mediapm_utils::temp::ManagedTempDir, PathBuf) {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let auth = mediapm::auth::store::AuthFile {
+            services: mediapm::auth::store::AuthServices {
+                musicbrainz: Some(mediapm::auth::store::MusicBrainzCredential {
+                    client_id: "demo-client".to_owned(),
+                    client_secret: "demo-client-secret".to_owned(),
+                    token: Some(mediapm::auth::store::MusicBrainzToken {
+                        access_token: "demo-access-token".to_owned(),
+                        refresh_token: None,
+                        // 2100-01-01: safely beyond any real run's clock.
+                        expires_at_unix: 4_102_444_800,
+                        scopes: vec!["tag".to_owned()],
+                        token_type: "Bearer".to_owned(),
+                    }),
+                }),
+                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
+                    api_key: "demo-acoustid-key".to_owned(),
+                }),
+            },
+        };
+        mediapm::auth::store::save_auth_file(&path, &auth).expect("seed temp auth file");
+        (dir, path)
+    }
+
+    /// Missing credentials stop the online route at preflight, before any sync starts.
+    #[test]
+    fn online_preflight_without_logins_names_both_login_commands() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let error = super::demo_auth_preflight(super::ToolRoute::RealUpstream, false, &auth_file)
+            .expect_err("a login-less online run must fail before tool sync");
+        assert_eq!(
+            error.to_string(),
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login'); AcoustID login missing (run 'mediapm auth acoustid login')"
+        );
+        assert!(!auth_file.exists(), "preflight must read the auth file, never create one");
+    }
+
+    /// A complete auth file lets the online route continue past preflight.
+    #[test]
+    fn online_preflight_with_both_logins_proceeds() {
+        let (_dir, auth_file) = seeded_auth_file();
+        super::demo_auth_preflight(super::ToolRoute::RealUpstream, false, &auth_file)
+            .expect("both logins present must pass preflight");
+    }
+
+    /// Only the missing service is named when the other login is present.
+    #[test]
+    fn online_preflight_names_only_the_missing_service() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let auth = mediapm::auth::store::AuthFile {
+            services: mediapm::auth::store::AuthServices {
+                musicbrainz: None,
+                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
+                    api_key: "demo-acoustid-key".to_owned(),
+                }),
+            },
+        };
+        mediapm::auth::store::save_auth_file(&auth_file, &auth).expect("seed temp auth file");
+        let error = super::demo_auth_preflight(super::ToolRoute::RealUpstream, false, &auth_file)
+            .expect_err("a missing MusicBrainz login must fail preflight");
+        assert_eq!(
+            error.to_string(),
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login')"
+        );
+    }
+
+    /// The opt-out skips the auth-file read entirely, including a malformed one.
+    #[test]
+    fn online_preflight_opt_out_does_not_read_the_auth_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        std::fs::write(&auth_file, b"{not json").expect("seed malformed auth file");
+        super::demo_auth_preflight(super::ToolRoute::RealUpstream, true, &auth_file)
+            .expect("the explicit opt-out must bypass the read");
+    }
+
+    /// Offline runs have no logins to check and need no opt-out flag.
+    #[test]
+    fn offline_route_needs_no_auth_preflight_flag() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        std::fs::write(&auth_file, b"{not json").expect("seed malformed auth file");
+        super::demo_auth_preflight(super::ToolRoute::StubChain, false, &auth_file)
+            .expect("the offline route must not consult the auth store");
+    }
+
+    /// The online preflight reads the auth file under the demo workspace root,
+    /// which is where `MediaPmService` resolves the gates' auth file — not the
+    /// current directory's file. Both roots are temporary; no real store is read.
+    #[test]
+    fn online_preflight_reads_the_demo_workspace_root_auth_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let workspace_root = dir.path().join("workspace");
+        let auth_file = super::demo_workspace_auth_file(&workspace_root);
+        assert_eq!(
+            auth_file,
+            workspace_root.join(".mediapm").join("auth.json"),
+            "the preflight path must sit under the demo workspace root"
+        );
+        assert_ne!(
+            auth_file,
+            mediapm::MediaPmPaths::from_current_dir().auth_file,
+            "the workspace-root file must not be the current directory's file"
+        );
+
+        let (_auth_dir, seeded_path) = seeded_auth_file();
+        std::fs::create_dir_all(auth_file.parent().expect("auth file has a parent"))
+            .expect("seed workspace .mediapm dir");
+        std::fs::copy(&seeded_path, &auth_file).expect("seed workspace auth file");
+        super::demo_auth_preflight(
+            super::ToolRoute::RealUpstream,
+            false,
+            &super::demo_workspace_auth_file(&workspace_root),
+        )
+        .expect("credentials at the workspace root must pass preflight");
+
+        let unseeded_root = dir.path().join("unseeded-workspace");
+        let error = super::demo_auth_preflight(
+            super::ToolRoute::RealUpstream,
+            false,
+            &super::demo_workspace_auth_file(&unseeded_root),
+        )
+        .expect_err("credentials outside the workspace root must not satisfy preflight");
+        assert_eq!(
+            error.to_string(),
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login'); AcoustID login missing (run 'mediapm auth acoustid login')"
         );
     }
 
