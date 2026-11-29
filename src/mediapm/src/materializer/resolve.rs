@@ -188,10 +188,9 @@ pub(crate) async fn backfill_source_variant_hashes_from_workflow_outputs(
 
 /// Why a variant did not resolve to bytes.
 ///
-/// The two kinds are the caller's decision, and they are why this is a type
-/// rather than one error: a variant nothing has produced is a workflow that has
-/// not run, which the materializer reports as a missing path, while bytes the
-/// store lost are the run's failure.
+/// The two kinds carry provenance rather than severity; both are errors the
+/// caller raises. `NotProduced` says no producer named bytes for the variant;
+/// `Fatal` says a hash resolved but its bytes are unavailable or unusable.
 #[derive(Debug)]
 pub(super) enum VariantResolveFailure {
     /// No producer supplied this variant yet.

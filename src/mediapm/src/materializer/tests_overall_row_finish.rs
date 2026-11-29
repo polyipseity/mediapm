@@ -108,6 +108,60 @@ async fn the_overall_row_finishes_error_on_a_failed_entry() {
     );
 }
 
+/// A media output already occupied by a directory fails the run, and the
+/// entry row it opened carries that failure too.
+///
+/// The conflict is found after the media arm has opened its row, so returning
+/// the error alone would leave a bar with no terminal op: the screen would
+/// show an unfinished row next to a failed run.
+#[tokio::test]
+async fn the_media_entry_row_finishes_error_when_its_output_is_a_directory() {
+    let root = mediapm_utils::temp::output_dir().unwrap();
+    let paths = MediaPmPaths::from_root(root.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let hash = cas.put(bytes::Bytes::from_static(b"blocked-media-output")).await.unwrap();
+
+    let occupied = paths.hierarchy_root_dir.join("song");
+    tokio::fs::create_dir_all(&occupied).await.unwrap();
+    let resident = occupied.join("resident.bin");
+    std::fs::write(&resident, b"not ours").unwrap();
+
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+    let error = sync_hierarchy(
+        &paths,
+        &resolvable_media_document(&hash.to_string()),
+        &mut MediaPmState::default(),
+        &cas,
+        false,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        Some(Arc::new(recording.clone())),
+        Some(Arc::new(overall.clone())),
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+    )
+    .await
+    .expect_err("a directory at a declared media output path is an error");
+    assert!(
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
+    );
+    assert_eq!(std::fs::read(&resident).unwrap(), b"not ours", "the directory must survive");
+    assert_eq!(
+        entry_finishes(&recording),
+        vec![ProgressOp::FinishError],
+        "the media row raised, so it must carry its own error finish; got {ops:?}",
+        ops = recording.ops()
+    );
+    assert_eq!(
+        overall_finish(&recording, &overall),
+        Some(ProgressOp::FinishError),
+        "the overall row must agree with the failed entry; got {ops:?}",
+        ops = recording.recorded()
+    );
+}
+
 /// A media folder whose variant path is already a directory fails the run,
 /// and ends both rows as an error.
 ///
@@ -233,7 +287,7 @@ async fn the_run_fails_when_a_folder_variant_names_bytes_the_store_lost() {
 /// tell an archive that was read and found empty from one the arm never
 /// opened at all.
 #[tokio::test]
-async fn the_overall_row_finishes_error_when_a_zip_folder_variant_holds_no_members() {
+async fn the_overall_row_finishes_success_when_a_zip_folder_variant_holds_no_members() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -303,7 +357,7 @@ async fn the_overall_row_finishes_error_when_a_zip_folder_variant_holds_no_membe
 /// directory is read back because the counters alone cannot tell a folder
 /// that ran and found nothing to write from one never built.
 #[tokio::test]
-async fn the_overall_row_finishes_error_when_a_folder_resolves_to_no_variants() {
+async fn the_overall_row_finishes_success_when_a_folder_resolves_to_no_variants() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;

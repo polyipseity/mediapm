@@ -33,9 +33,9 @@ use super::zip_reader::extract_zip_member_bytes;
 
 /// Per-workflow step output hash table (`step_id -> output_name -> captured CAS hash`).
 ///
-/// `None` means the capture produced no bytes (an empty, `allow_empty` capture);
-/// the materializer resolves such an output as empty bytes rather than reading
-/// from the store.
+/// `None` means the capture recorded no bytes (a null capture under
+/// `allow_empty`), not that the output is an empty file. A variant that
+/// resolves to such a capture fails with "resolved to no bytes".
 pub(super) type StepOutputHashes = BTreeMap<String, BTreeMap<String, Option<Hash>>>;
 
 /// Shared lookup context threaded through materialization workers.

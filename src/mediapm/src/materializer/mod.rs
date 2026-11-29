@@ -116,13 +116,13 @@ use self::zip_reader::{
 
 /// Summary of one `sync_hierarchy` invocation.
 ///
-/// The three path counts are disjoint and mean different things, which is why
-/// they are three counters rather than one counter and an interpretation.
+/// The path counts are disjoint and mean different things, which is why they
+/// are separate counters rather than one counter and an interpretation.
 /// [`Self::skipped_paths`] is a clean outcome: the library matched what this
 /// run resolved, so the run wrote nothing. How much that match was proved
 /// depends on the method that produced each output, which
-/// [`Self::skipped_paths`] describes. [`Self::missing_paths`] is the opposite,
-/// a library left short an entry because its content was unavailable.
+/// [`Self::skipped_paths`] describes. [`Self::missing_paths`] is reserved and
+/// stays zero: an entry whose content is unavailable now raises an error.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MaterializeReport {
     /// Number of hierarchy paths materialized (new or updated).
@@ -133,8 +133,9 @@ pub struct MaterializeReport {
     /// one is checked by length and then by hash; the materializer's
     /// `target_already_holds` says what each of those establishes.
     pub skipped_paths: usize,
-    /// Number of hierarchy paths the run left unwritten because it could not
-    /// produce their output.
+    /// Reserved count of hierarchy paths the run left unwritten because it
+    /// could not produce their output. Such an entry now raises an error, so
+    /// the materializer reports zero here.
     pub missing_paths: usize,
     /// Number of stale hierarchy paths removed.
     pub removed_paths: usize,
@@ -390,13 +391,13 @@ pub async fn sync_hierarchy(
     // success: its content was unavailable, so the library is not the shape
     // the document asked for. A path that already matched its recorded hash
     // and length does not, because writing it again would have produced the
-    // library the run already has.
+    // library the run already has. `missing_paths` is reserved and currently
+    // zero, so the failure comes from `materialize_error`.
     //
     // The `Err` below stays reserved for a real `materialize_error`. Returning
     // one here would discard the report, and the caller still needs it to say
-    // how many paths materialized and how many were left missing. A run that
-    // materialized most of its entries has a real result to report even when
-    // one entry did not land.
+    // how many paths materialized. A run that materialized most of its entries
+    // has a real result to report even when one entry did not land.
     if materialize_error.is_some() || report.missing_paths > 0 {
         pb.finish_error();
     } else {
@@ -707,11 +708,21 @@ async fn prepare_hierarchy_entry(
                 .await
                 .map_err(|error| with_library_target(error, &relative_path))?;
 
-            refuse_occupied_directory(
+            if let Err(error) = refuse_occupied_directory(
                 &target_path,
                 format!("media '{media_id}' variant '{effective_variant}'"),
             )
-            .await?;
+            .await
+            {
+                // The row opened above is already animating, and this error
+                // returns without going through `finish_entry_row`. Finish it
+                // here so the screen does not leave a row running under a
+                // failed run.
+                entry_bar.advance(1);
+                entry_bar.finish("F");
+                entry_bar.finish_error();
+                return Err(error);
+            }
 
             if let Some(hash) = hash {
                 // A variant bound to a ZIP member writes one member extracted
@@ -1310,7 +1321,7 @@ async fn write_zip_folder_variant(
     if let Some(ref sub) = file_bar {
         // A variant that refused a member still ends short of its total. Saying
         // success here would show a green bar that did not reach the end, under
-        // a parent the materializer has already counted as missing.
+        // a parent the materializer has already reported as a notice.
         if wrote_member {
             sub.finish_success();
         } else {
