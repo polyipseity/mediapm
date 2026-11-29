@@ -259,11 +259,12 @@ pub struct ConstraintPatch {
 /// (e.g. from a background task or during idle periods).
 #[async_trait]
 pub trait CasMaintenanceApi: Send + Sync {
-    /// Compatibility wrapper around a convergence drain.
+    /// Run one full maintenance pass over the store.
     ///
-    /// The drain is the unit of work now: it replays the WAL, converges the
-    /// dirty objects, and stops at quiescence. This method keeps the old name
-    /// and report shape for callers that still ask for a maintenance cycle.
+    /// This replays the WAL and then runs the full maintenance work, including
+    /// blob-form collapse and constraint pruning. It stays here for callers that
+    /// need that store-wide pass. [`CasConvergenceApi::drain_convergence`] is the
+    /// bounded alternative when only queued convergence work needs to settle.
     async fn run_maintenance_cycle(&self) -> Result<OptimizeReport, CasError>;
 
     /// Remove a constraint whose target the store no longer holds and drop
