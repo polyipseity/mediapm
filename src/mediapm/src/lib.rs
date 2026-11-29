@@ -128,9 +128,10 @@ pub struct SyncSummary {
     /// Number of hierarchy paths materialized to the resolved library root.
     pub materialized_paths: usize,
     /// Number of hierarchy paths the run left untouched because a record named
-    /// the resolved hash and the file's length matched the length of the CAS
-    /// object that hash names. The target's bytes are not hashed, so this is a
-    /// length match, not a verification, and a same-length edit is not caught.
+    /// the resolved hash and the target still matched what that hash names.
+    /// A hardlink or symlink is compared through the object it names; a copy
+    /// or reflink falls back to length and then a streamed hash, so a
+    /// same-length edit is not a skip.
     pub skipped_paths: usize,
     /// Reserved count of hierarchy paths the run left unwritten. Unavailable
     /// content raises an error, so the materializer reports zero; any nonzero
@@ -193,9 +194,10 @@ pub struct MaterializationSyncSummary {
     /// Paths materialized (new or updated).
     pub materialized_paths: usize,
     /// Paths the run left untouched because a record named the resolved hash
-    /// and the file's length matched the length of the CAS object that hash
-    /// names. The target's bytes are not hashed, so a same-length edit is not
-    /// caught.
+    /// and the target still matched what that hash names. A hardlink or
+    /// symlink is compared through the object it names; a copy or reflink
+    /// falls back to length and then a streamed hash, so a same-length edit
+    /// is not a skip.
     pub skipped_paths: usize,
     /// Reserved count of paths the run left unwritten; currently zero because
     /// content the run cannot produce raises instead.
