@@ -742,10 +742,14 @@ impl BlobStore for FileSystemBlobStore {
             // A delta envelope is a derived encoding: its bytes are the patch
             // plus the base it applies to, so they cannot hash to `hash`.
             // Decoding validates the integrity field carried by V3 and V4 and
-            // the envelope shape carried by older versions. Rewriting an old
-            // envelope is convergence work, not part of an ordinary read.
-            crate::delta::versions::decode_delta_state(&data)?;
-            self.verify_evaluator.record_verification(hash, mtime);
+            // the envelope shape carried by older versions. Only a version
+            // with an integrity field earns a verification record; a shape
+            // check on V1/V2 does not. Rewriting an old envelope is convergence
+            // work, not part of an ordinary read.
+            let (version, _) = crate::delta::versions::decode_delta_state_versioned(&data)?;
+            if version >= 3 {
+                self.verify_evaluator.record_verification(hash, mtime);
+            }
         }
         Ok(Bytes::from(data))
     }
@@ -1105,8 +1109,8 @@ mod tests {
             "ordinary reads must not rewrite the legacy envelope"
         );
         assert!(
-            !store.verify_evaluator.should_verify(&target_hash, unchanged_mtime),
-            "mtime must stay at the fixture value, not be refreshed by a read"
+            store.verify_evaluator.should_verify(&target_hash, unchanged_mtime),
+            "a V1 envelope has no integrity field, so a shape-only read must not record verification"
         );
     }
 

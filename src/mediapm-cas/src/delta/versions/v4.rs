@@ -2,8 +2,9 @@
 //!
 //! V4 is V3 with one codec tag byte inserted after the fixed metadata block.
 //! The tag tells the reader which codec produced the payload, so an old
-//! VCDIFF delta is not decoded as a newer zstd patch. The payload hash keeps
-//! V3 semantics and covers the payload bytes only.
+//! VCDIFF delta is not decoded as a newer zstd patch. `diff_hash` covers the
+//! tag byte followed by the payload; changing the tag without rehashing fails
+//! validation.
 //!
 //! Layout:
 //! `magic_with_embedded_version[8] | content_len[8] | diff_hash[32] | codec_tag[1] | base_hash[...] | payload[...]`
@@ -65,6 +66,14 @@ impl CodecTagV4 {
     }
 }
 
+/// Hashes the tag byte together with the payload it selects.
+fn bound_diff_hash(codec_tag: CodecTagV4, payload: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&[codec_tag.as_byte()]);
+    hasher.update(payload);
+    *hasher.finalize().as_bytes()
+}
+
 /// Version-local delta state for V4 wire semantics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeltaStateV4 {
@@ -72,7 +81,7 @@ pub(crate) struct DeltaStateV4 {
     pub(crate) base_hash: Hash,
     /// Reconstructed logical content length.
     pub(crate) content_len: u64,
-    /// blake3 hash of the patch payload.
+    /// blake3 hash of the codec tag byte followed by the payload.
     pub(crate) diff_hash: [u8; 32],
     /// Codec that produced the patch payload.
     pub(crate) codec_tag: CodecTagV4,
@@ -87,7 +96,7 @@ pub(crate) struct V4Envelope {
     pub(crate) base_hash: Hash,
     /// Reconstructed content length.
     pub(crate) content_len: u64,
-    /// blake3 hash of the patch payload.
+    /// blake3 hash of the codec tag byte followed by the payload.
     pub(crate) diff_hash: [u8; 32],
     /// Codec that produced the patch payload.
     pub(crate) codec_tag: CodecTagV4,
@@ -143,12 +152,13 @@ impl V4Envelope {
         Ok(V4Envelope { base_hash, content_len, diff_hash, codec_tag, payload })
     }
 
-    /// Validates the [`diff_hash`](Self::diff_hash): `blake3(payload) == diff_hash`.
+    /// Validates the [`diff_hash`](Self::diff_hash):
+    /// `blake3(tag || payload) == diff_hash`.
     pub(crate) fn validate(&self) -> Result<(), CasError> {
-        let computed = blake3::hash(&self.payload);
-        if *computed.as_bytes() != self.diff_hash {
+        let computed = bound_diff_hash(self.codec_tag, &self.payload);
+        if computed != self.diff_hash {
             return Err(CasError::corrupt_object(
-                "delta envelope: V4 diff_hash mismatch — payload corrupted or tampered",
+                "delta envelope: V4 diff_hash mismatch: codec tag or payload corrupted or tampered",
             ));
         }
         Ok(())
@@ -175,19 +185,21 @@ impl V4Envelope {
         codec_tag: CodecTagV4,
         payload: Vec<u8>,
     ) -> Self {
-        let diff_hash = *blake3::hash(&payload).as_bytes();
+        let diff_hash = bound_diff_hash(codec_tag, &payload);
         V4Envelope { base_hash, content_len, diff_hash, codec_tag, payload }
     }
 }
 
-/// V3 → V4 migration: preserves the payload and its hash, and records VCDIFF
-/// as the codec because V3 payloads have no other codec identity.
+/// V3 → V4 migration: preserves the payload and records VCDIFF as the codec
+/// because V3 payloads have no other codec identity. V3's payload-only hash is
+/// recomputed so the new tag is covered.
 impl From<DeltaStateV3> for DeltaStateV4 {
     fn from(v3: DeltaStateV3) -> Self {
+        let diff_hash = bound_diff_hash(CodecTagV4::Vcdiff, &v3.payload);
         DeltaStateV4 {
             base_hash: v3.base_hash,
             content_len: v3.content_len,
-            diff_hash: v3.diff_hash,
+            diff_hash,
             codec_tag: CodecTagV4::Vcdiff,
             payload: v3.payload,
         }
@@ -243,6 +255,49 @@ mod tests {
         );
     }
 
+    /// Flipping a valid tag byte must fail validation even when the payload
+    /// bytes are untouched, so the tag cannot be switched to another decoder.
+    #[test]
+    fn v4_rejects_a_tag_changed_without_rehashing() {
+        let envelope = V4Envelope::from_parts(
+            Hash::from_content(b"tag switch base"),
+            5,
+            CodecTagV4::Vcdiff,
+            b"patch".to_vec(),
+        );
+        let mut bytes = envelope.encode();
+        bytes[48] = CodecTagV4::ReferencePrefixZstd.as_byte();
+
+        let parsed = V4Envelope::parse(&bytes).expect("the replacement tag must be a known one");
+        let error = parsed.validate().expect_err("a tag swap must fail the bound diff_hash check");
+        assert!(matches!(error, CasError::CorruptObject { .. }));
+        assert!(
+            error.to_string().contains("diff_hash mismatch"),
+            "error must name the failed hash: {error}"
+        );
+    }
+
+    /// Migrating V3 state must hash the implicit VCDIFF tag with the payload,
+    /// because V3's payload-only hash would leave the new tag unauthenticated.
+    #[test]
+    fn v3_to_v4_migration_hashes_the_vcdiff_tag_with_the_payload() {
+        let payload = b"legacy payload".to_vec();
+        let v3 = DeltaStateV3 {
+            base_hash: Hash::from_content(b"migration base"),
+            content_len: 7,
+            diff_hash: *blake3::hash(&payload).as_bytes(),
+            payload: payload.clone(),
+        };
+
+        let v4 = DeltaStateV4::from(v3);
+        let mut bound = vec![CodecTagV4::Vcdiff.as_byte()];
+        bound.extend_from_slice(&payload);
+        let expected = *blake3::hash(&bound).as_bytes();
+
+        assert_eq!(v4.diff_hash, expected);
+        V4Envelope::from(v4).validate().expect("migrated state must carry a bound hash");
+    }
+
     /// The tag has to survive an encode/parse round trip or a new zstd payload
     /// would come back labelled as VCDIFF.
     #[test]
@@ -277,7 +332,6 @@ mod tests {
 
         let v4 = DeltaStateV4::from(v3.clone());
 
-        assert_eq!(v4.diff_hash, v3.diff_hash);
         assert_eq!(v4.codec_tag, CodecTagV4::Vcdiff);
         assert_eq!(v4.payload, v3.payload);
     }

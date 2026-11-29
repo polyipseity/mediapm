@@ -1056,7 +1056,9 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     ///
     /// Only queued objects and their surviving constraint bases reach this
     /// method. The logical bytes are reconstructed first, so a corrupt or
-    /// unavailable chain is left alone instead of being relabelled.
+    /// unavailable chain is left alone instead of being relabelled. A malformed
+    /// envelope is skipped with a warning, and a rewrite that is not smaller
+    /// than the full object is declined.
     async fn converge_delta_envelopes(
         &self,
         hashes: &[Hash],
@@ -1074,7 +1076,18 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             }
 
             let raw = self.blob.read_delta(hash).await?;
-            let (version, state) = crate::delta::versions::decode_delta_state_versioned(&raw)?;
+            let (version, state) = match crate::delta::versions::decode_delta_state_versioned(&raw)
+            {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    tracing::warn!(
+                        hash = %hash,
+                        %error,
+                        "skipping envelope rewrite for a malformed delta envelope"
+                    );
+                    continue;
+                }
+            };
             if version == crate::delta::versions::LATEST_DELTA_VERSION
                 && state.codec == DeltaCodecId::ReferencePrefixZstd
             {
@@ -1107,6 +1120,11 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 patch.codec(),
             )
             .encode();
+            // A derived form that is not smaller than the full object offers
+            // no benefit and would persist a larger blob under the same hash.
+            if (rewritten.len() as u64) >= target_bytes.len() as u64 {
+                continue;
+            }
             self.blob
                 .write(
                     *hash,
@@ -1493,6 +1511,127 @@ mod tests {
         assert_eq!(version, 4, "convergence must land on the current envelope");
         assert_eq!(state.codec, DeltaCodecId::ReferencePrefixZstd);
         assert_ne!(rewritten, legacy);
+        assert_eq!(cas.get(target_hash).await.unwrap(), target_content);
+    }
+
+    /// One malformed envelope must not stop the considered pass from
+    /// converting its neighbours.
+    #[tokio::test]
+    async fn convergence_skips_a_malformed_envelope_and_rewrites_its_neighbor() {
+        let (store, _wal, metadata, blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let base_content = Bytes::from(vec![b'S'; 4096]);
+        let mut target_vec = base_content.to_vec();
+        target_vec[100..104].copy_from_slice(b"SKIP");
+        let target_content = Bytes::from(target_vec);
+        let base_hash = Hash::from_content(&base_content);
+        let target_hash = Hash::from_content(&target_content);
+
+        cas.put(base_content.clone()).await.unwrap();
+        let legacy_payload = crate::delta::codec::VcdiffCodec
+            .diff(&base_content, &target_content)
+            .expect("legacy patch must encode");
+        let legacy =
+            crate::delta::versions::legacy_v3_wire_for_tests(&crate::delta::object::DeltaState {
+                base_hash,
+                content_len: target_content.len() as u64,
+                payload: legacy_payload,
+                codec: DeltaCodecId::Vcdiff,
+            });
+        blob.write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(legacy.clone()))
+            .await
+            .unwrap();
+        metadata
+            .put(
+                target_hash,
+                MetadataEntry {
+                    len: target_content.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .unwrap();
+        cas.set_constraint(target_hash, [base_hash].into()).await.unwrap();
+
+        // A second delta-encoded hash whose blob is not an envelope at all.
+        let malformed = Bytes::from_static(b"not a delta envelope");
+        let malformed_hash = Hash::from_content(b"malformed target");
+        blob.write(malformed_hash, ObjectEncoding::Delta { base_hash }, malformed.clone())
+            .await
+            .unwrap();
+        metadata
+            .put(
+                malformed_hash,
+                MetadataEntry {
+                    len: malformed.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .unwrap();
+        cas.set_constraint(malformed_hash, [base_hash].into()).await.unwrap();
+
+        cas.drain_convergence()
+            .await
+            .expect("a malformed neighbor must not abort the considered pass");
+
+        let rewritten = blob.read_delta(&target_hash).await.unwrap();
+        let (version, state) = crate::delta::versions::decode_delta_state_versioned(&rewritten)
+            .expect("the neighbor must still be rewritten");
+        assert_eq!(version, 4, "one bad envelope must not abort the considered pass");
+        assert_eq!(state.codec, DeltaCodecId::ReferencePrefixZstd);
+        assert_eq!(
+            blob.read_delta(&malformed_hash).await.unwrap(),
+            malformed,
+            "the malformed envelope must be left untouched"
+        );
+        assert_eq!(cas.get(target_hash).await.unwrap(), target_content);
+    }
+
+    /// A convergence rewrite must not persist a delta envelope larger than
+    /// the full object it is meant to replace.
+    #[tokio::test]
+    async fn convergence_keeps_a_legacy_envelope_when_the_rewrite_is_larger_than_full() {
+        let (store, _wal, metadata, blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let base_content = Bytes::from_static(b"tiny base");
+        let target_content = Bytes::from_static(b"tiny");
+        let base_hash = Hash::from_content(&base_content);
+        let target_hash = Hash::from_content(&target_content);
+
+        cas.put(base_content.clone()).await.unwrap();
+        let legacy_payload = crate::delta::codec::VcdiffCodec
+            .diff(&base_content, &target_content)
+            .expect("legacy patch must encode");
+        let legacy =
+            crate::delta::versions::legacy_v3_wire_for_tests(&crate::delta::object::DeltaState {
+                base_hash,
+                content_len: target_content.len() as u64,
+                payload: legacy_payload,
+                codec: DeltaCodecId::Vcdiff,
+            });
+        blob.write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(legacy.clone()))
+            .await
+            .unwrap();
+        metadata
+            .put(
+                target_hash,
+                MetadataEntry {
+                    len: target_content.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .unwrap();
+        cas.set_constraint(target_hash, [base_hash].into()).await.unwrap();
+
+        cas.drain_convergence().await.expect("drain must survive a small target");
+
+        assert_eq!(
+            blob.read_delta(&target_hash).await.unwrap(),
+            legacy,
+            "an envelope larger than the full object must not be persisted"
+        );
         assert_eq!(cas.get(target_hash).await.unwrap(), target_content);
     }
 
