@@ -4283,6 +4283,9 @@ fn online_auth_file(
     Ok(Some(auth_file))
 }
 
+/// Actionable suffix for every missing-login preflight error.
+const LOGIN_GUIDANCE: &str = "from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed";
+
 /// Checks both logins before the online route does any work.
 ///
 /// The opt-out is explicit and only the online route has logins to check. A
@@ -4311,10 +4314,14 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
 
     let mut missing = Vec::new();
     if !musicbrainz_logged_in {
-        missing.push("MusicBrainz login missing (run 'mediapm auth musicbrainz login')");
+        missing.push(format!(
+            "MusicBrainz login missing (run 'mediapm auth musicbrainz login' {LOGIN_GUIDANCE})"
+        ));
     }
     if !acoustid_logged_in {
-        missing.push("AcoustID login missing (run 'mediapm auth acoustid login')");
+        missing.push(format!(
+            "AcoustID login missing (run 'mediapm auth acoustid login' {LOGIN_GUIDANCE})"
+        ));
     }
     if missing.is_empty() {
         Ok(())
@@ -4479,7 +4486,7 @@ mod tests {
     #[cfg(feature = "cli")]
     use mediapm_cli::{AcoustidAuthCommand, AuthCommand};
     use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec};
-    use mediapm_example_support::{ExampleArgs, ExampleRoots};
+    use mediapm_example_support::{ExampleArgs, ExampleRoots, resolve_example_auth_file};
 
     use super::{CasApi, FileSystemCas};
 
@@ -5170,7 +5177,7 @@ mod tests {
             .expect_err("a login-less online run must fail before tool sync");
         assert_eq!(
             error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login'); AcoustID login missing (run 'mediapm auth acoustid login')"
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed); AcoustID login missing (run 'mediapm auth acoustid login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
         );
         assert!(!auth_file.exists(), "preflight must read the auth file, never create one");
     }
@@ -5201,7 +5208,7 @@ mod tests {
             .expect_err("a missing MusicBrainz login must fail preflight");
         assert_eq!(
             error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login')"
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
         );
     }
 
@@ -5254,6 +5261,40 @@ mod tests {
 
         assert_eq!(resolved, seeded_path);
         assert!(!planted.exists(), "the wiped workspace root must hold no credentials");
+    }
+
+    /// With no explicit flag or env override, examples use the repo auth file
+    /// even when their disposable workspace lives somewhere else.
+    #[test]
+    fn online_auth_file_defaults_to_the_repo_outside_the_workspace() {
+        let _env_lock = example_isolation::lock_process_env();
+        let previous = std::env::var_os(mediapm_example_support::AUTH_FILE_ENV);
+        // SAFETY: the process env lock is held for every write and restore here.
+        unsafe {
+            std::env::remove_var(mediapm_example_support::AUTH_FILE_ENV);
+        }
+        let resolved = resolve_example_auth_file(None, Path::new(env!("CARGO_MANIFEST_DIR")));
+        // SAFETY: the same lock covers the restore.
+        unsafe {
+            match previous {
+                Some(value) => {
+                    std::env::set_var(mediapm_example_support::AUTH_FILE_ENV, value);
+                }
+                None => std::env::remove_var(mediapm_example_support::AUTH_FILE_ENV),
+            }
+        }
+        let resolved = resolved.expect("repo auth path must resolve without a flag");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|ancestor| ancestor.join(".git").exists())
+            .expect("the example must live in a repo");
+        assert_eq!(resolved, repo_root.join(".mediapm").join("auth.json"));
+
+        let workspace = mediapm_utils::temp::output_dir().expect("workspace fixture");
+        assert!(
+            !resolved.starts_with(workspace.path()),
+            "repo credentials must not be read from the disposable workspace root"
+        );
     }
 
     /// The service built from the preflighted path resolves that same file, so

@@ -26,7 +26,7 @@ Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[t
 | `--auth-file` | Credentials; else `MEDIAPM_AUTH_FILE` or repo default |
 | `--keep` | Retains and prints only created roots |
 
-Unset roots are temp dirs removed on exit unless `--keep`; caller roots are never removed or shown. From the repo root, `mediapm auth musicbrainz login` and `mediapm auth acoustid login` write `<repo>/.mediapm/auth.json` (`MEDIAPM_ROOT` defaults to `.`). `--skip-auth-preflight` skips only preflight and never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
+Unset roots are temp dirs removed on exit unless `--keep`; caller roots stay. From the repo root, run `mediapm auth musicbrainz login` or `mediapm auth acoustid login`; either writes `<repo>/.mediapm/auth.json`, which examples read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
 
 ## Network-bound tests
 
