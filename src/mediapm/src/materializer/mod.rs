@@ -846,7 +846,7 @@ async fn prepare_hierarchy_entry(
                 entry_bar.advance(1);
                 entry_bar.finish("F");
                 entry_bar.finish_error();
-                return Err(error);
+                Err(error)
             }
         }
         HierarchyEntryKind::MediaFolder => {
@@ -1484,12 +1484,11 @@ async fn materialize_media_folder_entry(
             // The folder declared this variant and nothing named bytes for
             // it. Leaving it out would still be a library the document did
             // not ask for, so the arm fails instead of counting a miss.
-            Err(VariantResolveFailure::NotProduced(error)) => {
-                return Err(with_library_target(error, relative_path));
-            }
             // Bytes the store lost are not something a later run repairs by
             // itself, and the recording already promised them.
-            Err(VariantResolveFailure::Fatal(error)) => {
+            Err(
+                VariantResolveFailure::NotProduced(error) | VariantResolveFailure::Fatal(error),
+            ) => {
                 return Err(with_library_target(error, relative_path));
             }
         };

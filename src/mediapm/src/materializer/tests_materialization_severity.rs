@@ -57,13 +57,12 @@ async fn declared_output_with_no_content_hash_is_an_error() {
         error.to_string().contains("no content hash"),
         "the error must name the condition so the missing output can be found: {error}"
     );
-    assert_eq!(
+    assert!(
         recording.ops().iter().any(|op| matches!(
             op,
             ProgressOp::SetTruncation { prefix, .. }
                 if prefix == "\x1b[31m[F]\x1b[0m src1 [default]"
         )),
-        true,
         "the failed entry row must carry [F] in red; got {:?}",
         recording.ops()
     );
@@ -231,13 +230,12 @@ async fn folder_variant_that_resolved_to_no_bytes_is_an_error() {
         error.to_string().contains("no local variant hashes"),
         "the error must name the missing resolution: {error}"
     );
-    assert_eq!(
+    assert!(
         recording.ops().iter().any(|op| matches!(
             op,
             ProgressOp::SetTruncation { prefix, .. }
                 if prefix == "\x1b[31m[F]\x1b[0m src1"
         )),
-        true,
         "the failed folder row must carry [F]; got {:?}",
         recording.ops()
     );
