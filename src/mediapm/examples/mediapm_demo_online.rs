@@ -154,6 +154,8 @@
 //! cargo run -p mediapm --example mediapm_demo_online -- --auth-file <path> \
 //!     auth --offline acoustid login
 //! ```
+//!
+//! The `auth` subcommand requires the `cli` feature; the demo route does not.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -4186,6 +4188,41 @@ where
         .ok_or_else(|| format!("`{flag}` needs a value, for example `{flag} {example}`").into())
 }
 
+/// Flags that take a following token as their value before `auth` is parsed.
+#[cfg(feature = "cli")]
+const AUTH_VALUE_FLAGS: [&str; 4] =
+    ["--workspace-root", "--cache-root", "--auth-file", "--timeout-secs"];
+
+/// Index of the `auth` subcommand, skipping values of value-taking flags.
+///
+/// A token spelled `auth` is a value when it follows one of [`AUTH_VALUE_FLAGS`],
+/// and an inline `--flag=value` consumes only its own token. A later bare
+/// `auth` is still the subcommand.
+#[cfg(feature = "cli")]
+fn auth_token_index(tokens: &[std::ffi::OsString]) -> Option<usize> {
+    let mut skip_next = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let text = token.to_string_lossy();
+        let flag = AUTH_VALUE_FLAGS.iter().find(|flag| {
+            let flag = **flag;
+            text.as_ref() == flag
+                || text.as_ref().strip_prefix(flag).is_some_and(|rest| rest.starts_with('='))
+        });
+        if let Some(flag) = flag {
+            skip_next = text.as_ref() == *flag;
+            continue;
+        }
+        if text == "auth" {
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// Parses the `auth` subcommand with the same grammar as the mediapm binary.
 #[cfg(feature = "cli")]
 fn parse_auth_args<I>(args: I) -> ExampleResult<mediapm_example_support::auth::AuthArgs>
@@ -4306,7 +4343,7 @@ async fn main() -> ExampleResult<()> {
     // resolve the same path. It is gated because the API it dispatches into
     // lives behind the `cli` feature.
     #[cfg(feature = "cli")]
-    if let Some(auth_index) = tokens.iter().position(|arg| arg.to_string_lossy() == "auth") {
+    if let Some(auth_index) = auth_token_index(&tokens) {
         let (global, auth_argv) = tokens.split_at(auth_index);
         let global_args = parse_demo_args(global.iter().cloned())?;
         let auth_file = resolve_example_auth_file(
@@ -4964,6 +5001,39 @@ mod tests {
             matches!(command, AuthCommand::Acoustid { command: AcoustidAuthCommand::Login }),
             "the subcommand must be the binary's own AcoustID login"
         );
+    }
+
+    /// A flag's value named `auth` must stay a value, not become a subcommand.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn value_taking_flags_do_not_look_like_the_auth_subcommand() {
+        for words in [
+            &["--workspace-root", "auth"][..],
+            &["--cache-root", "auth"][..],
+            &["--auth-file", "auth"][..],
+            &["--timeout-secs", "auth"][..],
+        ] {
+            let tokens: Vec<std::ffi::OsString> =
+                words.iter().map(|word| std::ffi::OsString::from(*word)).collect();
+            assert_eq!(
+                super::auth_token_index(&tokens),
+                None,
+                "no value-taking flag may hide an auth subcommand: {words:?}"
+            );
+        }
+
+        let with_equals = ["--auth-file=auth", "auth", "--offline", "acoustid", "login"]
+            .map(std::ffi::OsString::from);
+        assert_eq!(
+            super::auth_token_index(&with_equals),
+            Some(1),
+            "an inline value is not a subcommand, but a later bare `auth` still is"
+        );
+
+        let args =
+            super::parse_demo_args(["--workspace-root", "auth"].map(std::ffi::OsString::from))
+                .expect("the normal parser must receive the value-taking flag");
+        assert_eq!(args.example.workspace_root, Some(PathBuf::from("auth")));
     }
 
     /// Test prompt that supplies one queued secret through the public seam.
