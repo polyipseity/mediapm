@@ -37,6 +37,7 @@ zerocopy = { workspace = true, features = ["derive"] }
 zstd.workspace = true
 
 [dev-dependencies]
+mediapm-example-support = { path = "../mediapm-example-support" }
 same-file.workspace = true
 tempfile.workspace = true
 

@@ -66,6 +66,44 @@ impl ExampleRoots {
             keep: args.keep,
         })
     }
+
+    /// Resolves workspace and cache roots for examples that never use credentials.
+    ///
+    /// Root resolution matches [`Self::resolve`]: explicit flag, env var, then a
+    /// role-prefixed temp dir. The auth path is the workspace's own `.mediapm/auth.json`;
+    /// no flag, env var, repo discovery, or workspace-inside-repo check is needed.
+    /// `example_manifest_dir` is accepted for parity with [`Self::resolve`] and is
+    /// deliberately unused.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a root cannot be made absolute or a temp root
+    /// cannot be created.
+    pub fn resolve_without_auth(
+        args: &crate::ExampleArgs,
+        _example_manifest_dir: &Path,
+    ) -> ExampleResult<Self> {
+        let (workspace_root, workspace_dir) = resolve_root(
+            args.workspace_root.as_deref(),
+            OUTPUT_ROOT_ENV,
+            mediapm_utils::temp::output_dir,
+        )?;
+        let (cache_root, cache_dir) = resolve_root(
+            args.cache_root.as_deref(),
+            CACHE_ROOT_ENV,
+            mediapm_utils::temp::cache_dir,
+        )?;
+        let auth_file = workspace_root.join(".mediapm").join("auth.json");
+
+        Ok(Self {
+            workspace_root,
+            cache_root,
+            auth_file,
+            workspace_dir,
+            cache_dir,
+            keep: args.keep,
+        })
+    }
 }
 
 impl Drop for ExampleRoots {

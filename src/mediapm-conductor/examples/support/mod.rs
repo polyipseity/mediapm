@@ -1,14 +1,27 @@
 //! Shared helpers for conductor examples.
 
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::fs;
 use std::path::Path;
 
+use clap::Parser;
 use mediapm_conductor::{ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec};
+use mediapm_example_support::ExampleArgs;
 
-/// Convenient result type for examples.
-pub(crate) type ExampleResult<T> = Result<T, Box<dyn Error>>;
+pub(crate) use mediapm_example_support::{ExampleResult, ExampleRoots};
+
+/// Common flags are the entire CLI surface of the conductor examples.
+#[derive(Debug, Parser)]
+pub(crate) struct ExampleCli {
+    /// Shared example invocation flags.
+    #[command(flatten)]
+    pub(crate) common: ExampleArgs,
+}
+
+/// Returns parsed flags for a real run, or a test-safe default when the harness owns argv.
+pub(crate) fn example_args() -> ExampleArgs {
+    if cfg!(test) { ExampleArgs::default() } else { ExampleCli::parse().common }
+}
 
 pub(crate) fn write_text_file(path: &Path, content: &str) -> ExampleResult<()> {
     if let Some(parent) = path.parent() {

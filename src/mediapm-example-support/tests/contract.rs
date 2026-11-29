@@ -258,6 +258,19 @@ fn example_auth_file_explicit_flag_wins_over_env() {
 }
 
 #[test]
+fn no_auth_example_roots_resolve_without_a_credentials_path() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let manifest_dir = example_dir_without_repo();
+    let parsed = try_parse_common(&["example"]).expect("no flags");
+
+    let roots = ExampleRoots::resolve_without_auth(&parsed.common, manifest_dir.path())
+        .expect("no-auth examples need no flag, env var, or repo");
+
+    assert_eq!(parsed.common.auth_file, None, "the fixture has no auth flag");
+    assert_eq!(roots.auth_file, roots.workspace_root.join(".mediapm").join("auth.json"));
+}
+
+#[test]
 fn auth_file_is_required_when_no_repo_root_is_discoverable() {
     let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
     let manifest_dir = example_dir_without_repo();
