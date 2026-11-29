@@ -48,8 +48,9 @@ pub mod cli;
 
 // Re-export the most important types at crate root for convenience.
 pub use api::{
-    CasApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch, ObjectEncoding,
-    ObjectMeta, OptimizeReport, PruneReport, VerifyTriggerStrategy,
+    CasApi, CasConvergenceApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch,
+    ConvergenceReport, ConvergenceStatus, ObjectEncoding, ObjectMeta, OptimizeReport, PruneReport,
+    VerifyTriggerStrategy,
 };
 pub use background::BackgroundMaintenanceGuard;
 pub use config::{

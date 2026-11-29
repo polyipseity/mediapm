@@ -143,9 +143,9 @@ pub trait CasApi: Send + Sync {
 
 /// How durable a constraint's side effects must be when the call returns.
 ///
-/// A hard constraint can force the store to change a payload file (today only a
-/// promotion to full), and every constraint changes the index. Those are
-/// independent facts, so they are independent flags rather than one
+/// An immediate constraint can force the store to change a payload file
+/// (today only a promotion to full), and every constraint changes the index.
+/// Those are independent facts, so they are independent flags rather than one
 /// "be durable" switch.
 ///
 /// A hand-rolled byte newtype rather than a flags crate: the workspace
@@ -259,8 +259,11 @@ pub struct ConstraintPatch {
 /// (e.g. from a background task or during idle periods).
 #[async_trait]
 pub trait CasMaintenanceApi: Send + Sync {
-    /// Run one round of maintenance: drain the WAL consumer and run
-    /// combined GC + optimizer.
+    /// Compatibility wrapper around a convergence drain.
+    ///
+    /// The drain is the unit of work now: it replays the WAL, converges the
+    /// dirty objects, and stops at quiescence. This method keeps the old name
+    /// and report shape for callers that still ask for a maintenance cycle.
     async fn run_maintenance_cycle(&self) -> Result<OptimizeReport, CasError>;
 
     /// Remove a constraint whose target the store no longer holds and drop
@@ -304,4 +307,52 @@ pub struct PruneReport {
     pub targets_removed: usize,
     /// Number of dead hashes dropped from the base sets of live constraints.
     pub bases_removed: usize,
+}
+
+/// What the convergence loop still owes the store at query time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConvergenceStatus {
+    /// Journal entries that have not been replayed yet.
+    pub pending_wal_entries: u64,
+    /// Hashes queued for convergence after replay.
+    pub pending_hashes: usize,
+    /// Epoch published by the last completed convergence tick.
+    pub last_converged_epoch: u64,
+    /// True when no work is queued and no tick is in flight.
+    pub idle: bool,
+}
+
+/// What a run-to-completion convergence drain did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConvergenceReport {
+    /// Journal entries replayed during the drain.
+    pub wal_entries_consumed: u64,
+    /// Hashes whose convergence work ran during the drain.
+    pub hashes_converged: usize,
+    /// Number of ticks the drain needed to reach quiescence.
+    pub ticks: usize,
+    /// Whether any tick changed stored state.
+    pub maintenance_done: bool,
+    /// Hashes still recorded as having no sound physical form.
+    pub corrupted_objects: usize,
+    /// Epoch published when the drain reached quiescence.
+    pub converged_epoch: u64,
+}
+
+/// Run-to-completion access to the CAS convergence loop.
+///
+/// Convergence is a durable promise, not a shutdown barrier: a caller can ask
+/// for status at any time, or drain now, but dropping the store never waits
+/// for queued work.
+#[async_trait]
+pub trait CasConvergenceApi: Send + Sync {
+    /// Report the pending work and last published epoch.
+    async fn convergence_status(&self) -> ConvergenceStatus;
+
+    /// Drive convergence until no work remains and return what happened.
+    ///
+    /// # Errors
+    ///
+    /// Propagates replay and convergence errors.
+    async fn drain_convergence(&self) -> Result<ConvergenceReport, CasError>;
 }

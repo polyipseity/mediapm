@@ -35,13 +35,13 @@ struct HandleToken;
 /// `FileSystemMetadataStore` for metadata + constraint lookup with per-
 /// directory persistent snapshots alongside blob files.
 ///
-/// Spawns a background WAL consumer on open to periodically materialize
-/// WAL entries into blob + metadata.
+/// Spawns one background convergence loop on open. It replays WAL entries and
+/// settles pending objects whenever work is queued, then sleeps until woken.
 ///
 /// # Teardown
 ///
-/// The background consumer holds an owned `Arc` to the store, so it can
-/// outlive the caller's handle; dropping the last handle cancels it and closes
+/// The convergence loop holds an owned `Arc` to the store, so it can outlive
+/// the caller's handle; dropping the last handle cancels it and closes
 /// the store's internal mutation gate, which waits for every already-dispatched
 /// file-system mutation and refuses new ones. After the last handle drops, no
 /// code path can recreate anything under the store's directory — which is
@@ -95,13 +95,15 @@ impl std::ops::Deref for FileSystemCas {
 
 impl FileSystemCas {
     /// Open or create a file-system CAS store at `dir` with the given
-    /// verify strategies, spawning a background WAL consumer with the
-    /// given interval between cycles.
+    /// verify strategies, spawning the background convergence loop.
     ///
-    /// The consumer starts after a 500 ms initial delay so fast setup flows
-    /// (e.g. tests) finish before the first maintenance cycle races them.
-    /// It runs as a deferred background task, not synchronously during open,
-    /// so the store is readable immediately after construction.
+    /// `bg_interval` is kept for callers of this signature. The loop no longer
+    /// ticks on it: it sleeps only when no work is queued.
+    ///
+    /// The loop starts after a 500 ms setup grace period so fast construction
+    /// flows finish before it races them. It runs as a deferred background
+    /// task, not synchronously during open, so the store is readable
+    /// immediately after construction.
     ///
     /// # Errors
     ///
@@ -111,7 +113,7 @@ impl FileSystemCas {
     pub async fn open_with_strategies_and_interval(
         dir: &Path,
         verify_strategies: Vec<VerifyTriggerStrategy>,
-        bg_interval: Duration,
+        _bg_interval: Duration,
     ) -> Result<Self, CasError> {
         // One gate for the whole store: the WAL, the blob store, and the
         // metadata store (which writes through the blob store) all lease
@@ -135,20 +137,22 @@ impl FileSystemCas {
         metadata.rebuild_from_wal(&wal).await?;
         let store = Arc::new(CasStore::new(wal, metadata, blob, start_pos, defaults::CACHE_TTL));
 
-        // Spawn background WAL consumer with the given interval.
+        // Spawn the single convergence loop. This flag belongs to the guard;
+        // foreground replay and drains keep their own cancellation state.
         let cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled_clone = cancelled.clone();
         let store_clone = store.clone();
+        let cancelled_clone = Arc::clone(&cancelled);
         let handle = tokio::spawn(async move {
-            // Small initial delay so fast tests can set up before
-            // the first maintenance cycle races against them. The
-            // run→sleep lifecycle ensures first real maintenance runs
-            // promptly after this window.
+            // Brief setup grace period, not an interval: once the loop starts
+            // it waits on work, and a wake during this window is retained.
             tokio::time::sleep(Duration::from_millis(500)).await;
-            // Sweep legacy metadata snapshots before the first maintenance
+            // Sweep legacy metadata snapshots before the first convergence
             // pass: a store last written by a build that used the old format
             // keeps those files until something rewrites them, and until then
             // both formats coexist on disk.
+            if cancelled_clone.load(Ordering::Relaxed) {
+                return;
+            }
             if let Err(error) = store_clone.metadata_store().migrate_legacy_snapshots().await {
                 tracing::warn!(error = %error, "legacy metadata snapshot sweep failed");
             }
@@ -156,11 +160,11 @@ impl FileSystemCas {
                 if cancelled_clone.load(Ordering::Relaxed) {
                     break;
                 }
-                let _ = store_clone.bg_engine().run_wal_consumer().await;
-                if cancelled_clone.load(Ordering::Relaxed) {
-                    break;
+                if store_clone.bg_engine().has_pending_work().await {
+                    let _ = store_clone.bg_engine().converge_once().await;
+                    continue;
                 }
-                tokio::time::sleep(bg_interval).await;
+                store_clone.bg_engine().wait_for_work().await;
             }
         });
         let guard = BackgroundMaintenanceGuard::new(cancelled, handle);
@@ -180,16 +184,17 @@ impl FileSystemCas {
 
     /// Deterministically stop background maintenance and quiesce the store.
     ///
-    /// Awaits the background WAL consumer so it has actually stopped, then
-    /// closes the mutation gate so no file-system write it dispatched is still
-    /// running. When this returns, the store's directory is inert: nothing can
-    /// add to it, so the caller may remove it immediately.
+    /// Aborts the convergence loop and awaits its task, then closes the
+    /// mutation gate so no file-system write it dispatched is still running.
+    /// Pending convergence is not drained: it is redundant state recorded in
+    /// the journal and is settled on the next open. When this returns, the
+    /// store's directory is inert, so the caller may remove it immediately.
     ///
     /// Dropping the last handle already does both of these things; `close` is
     /// for callers that want the guarantee *before* the handle goes out of
-    /// scope, or that want the consumer to be observed as fully stopped rather
-    /// than merely aborted. It consumes the handle, so no clone can keep
-    /// writing into a store the caller has already retired.
+    /// scope, or that want the loop to be observed as fully stopped rather than
+    /// merely aborted. It consumes the handle, so no clone can keep writing
+    /// into a store the caller has already retired.
     pub async fn close(self) {
         self.bg_guard.shutdown().await;
         self.io_gate.close();
@@ -211,7 +216,7 @@ impl FileSystemCas {
     }
 
     /// Open or create a file-system CAS store at `dir` with the given
-    /// verify strategies, spawning a background WAL consumer.
+    /// verify strategies, spawning the background convergence loop.
     /// # Errors
     ///
     /// Returns [`CasError::LockContention`] if the directory is already
@@ -227,7 +232,7 @@ impl FileSystemCas {
     }
 
     /// Open or create a file-system CAS store at `dir` with no
-    /// integrity verification enabled.
+    /// integrity verification enabled, spawning the convergence loop.
     /// # Errors
     ///
     /// Returns [`CasError::LockContention`] if the directory is already
@@ -291,5 +296,98 @@ impl FileSystemCas {
     #[must_use]
     pub fn bg_guard_ref(&self) -> &Arc<BackgroundMaintenanceGuard> {
         &self.bg_guard
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Loop-level proof for the file-system store.
+
+    use std::time::Duration;
+
+    use bytes::Bytes;
+
+    use super::FileSystemCas;
+    use crate::api::{CasApi, CasConvergenceApi, ConstraintApi, ObjectEncoding};
+    use crate::hash::Hash;
+
+    #[tokio::test]
+    async fn shutdown_leaves_pending_convergence_undrained() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let cas = FileSystemCas::open_with_strategies_and_interval(
+            dir.path(),
+            Vec::new(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        let observer = cas.clone();
+
+        let initial = cas.convergence_status().await;
+        assert!(initial.idle, "a fresh store must start idle");
+
+        for index in 0..32 {
+            let data = Bytes::from(format!("shutdown-pending-{index}"));
+            cas.put(data).await.unwrap();
+        }
+        let pending = cas.convergence_status().await;
+        assert!(!pending.idle, "pending writes must make the status non-idle");
+
+        cas.close().await;
+
+        let after = observer.convergence_status().await;
+        assert!(!after.idle, "close must not drain pending convergence");
+        assert!(
+            after.pending_wal_entries > 0 || after.pending_hashes > 0,
+            "pending state must survive shutdown: {after:?}"
+        );
+        assert_eq!(
+            after.last_converged_epoch, pending.last_converged_epoch,
+            "close must not publish a converged epoch for work it did not do"
+        );
+    }
+
+    #[tokio::test]
+    async fn background_loop_wakes_for_pending_work_without_an_interval_tick() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let cas = FileSystemCas::open_with_strategies_and_interval(
+            dir.path(),
+            Vec::new(),
+            Duration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+
+        // Past the startup grace period. The interval is an hour, so a store
+        // that still ticks on a timer cannot converge inside this test.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(cas.convergence_status().await.idle, "store with no work must be idle");
+
+        let base_content = Bytes::from(vec![b'W'; 4096]);
+        let mut target_bytes = vec![b'W'; 2048];
+        target_bytes.extend_from_slice(b"WAKE");
+        target_bytes.extend_from_slice(&vec![b'W'; 2048 - b"WAKE".len()]);
+        let target_content = Bytes::from(target_bytes);
+        let base = cas.put(base_content).await.unwrap();
+        let target = cas.put(target_content.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if cas.convergence_status().await.idle {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("pending work must wake the loop without waiting for the interval");
+
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
+        assert!(
+            matches!(cas.stat(target).await.unwrap().encoding, ObjectEncoding::Delta { .. }),
+            "the background loop must converge the constraint into a delta"
+        );
     }
 }

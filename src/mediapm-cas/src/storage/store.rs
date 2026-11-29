@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::api::{
-    CasApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch, ObjectEncoding,
-    ObjectMeta, OptimizeReport, PruneReport,
+    CasApi, CasConvergenceApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch,
+    ConvergenceReport, ConvergenceStatus, ObjectEncoding, ObjectMeta, OptimizeReport, PruneReport,
 };
 use crate::defaults::WAL_INLINE_LIMIT;
 use crate::error::CasError;
@@ -142,6 +142,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasApi for CasStore<J, M, B> {
                     .await?;
             }
         }
+        self.bg_engine.mark_dirty(hash);
         // The ReadView L3 WAL fallback handles visibility for write-back
         // entries until the consumer materializes them.
         Ok(hash)
@@ -177,6 +178,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasApi for CasStore<J, M, B> {
             .put(hash, MetadataEntry { len: content_len, encoding: ObjectEncoding::Full })
             .await?;
         self.wal.append(WalEntry::PutLarge { hash, content_len }).await?;
+        self.bg_engine.mark_dirty(hash);
         Ok(hash)
     }
 
@@ -199,6 +201,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> CasApi for CasStore<J, M, B> {
             cache.invalidate(&hash);
         }
         self.wal.append(WalEntry::Delete { hash }).await?;
+        self.bg_engine.mark_dirty(hash);
         Ok(())
     }
 }
@@ -296,6 +299,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> ConstraintApi for CasStore<J, M, B>
 
         // Write the constraint to WAL first (crash-safe commitment).
         self.wal.append(WalEntry::Constraint { target, bases: bases.clone() }).await?;
+        self.bg_engine.mark_dirty(target);
 
         // Naming the empty object as a base is the only way to say "store this
         // full", and a guarantee that only holds at the next maintenance pass is
@@ -375,6 +379,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> ConstraintApi for CasStore<J, M, B>
 
         // Write the full updated constraint to WAL first.
         self.wal.append(WalEntry::Constraint { target, bases: bases.clone() }).await?;
+        self.bg_engine.mark_dirty(target);
 
         // Materialize Index immediately when SYNC_MATERIALIZE is true.
         if M::SYNC_MATERIALIZE {
@@ -385,12 +390,32 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> ConstraintApi for CasStore<J, M, B>
 }
 
 #[async_trait]
+impl<J: Wal, M: MetadataStore, B: BlobStore> CasConvergenceApi for CasStore<J, M, B> {
+    async fn convergence_status(&self) -> ConvergenceStatus {
+        self.bg_engine.convergence_status().await
+    }
+
+    async fn drain_convergence(&self) -> Result<ConvergenceReport, CasError> {
+        let mut report = ConvergenceReport::default();
+        while !self.bg_engine.is_cancelled() && self.bg_engine.has_pending_work().await {
+            let tick = self.bg_engine.converge_once().await?;
+            report.wal_entries_consumed += tick.wal_entries;
+            report.hashes_converged += tick.hashes;
+            report.ticks += 1;
+            report.maintenance_done |= tick.did_work;
+            report.corrupted_objects = tick.corrupted_objects;
+        }
+        report.converged_epoch = self.bg_engine.convergence_status().await.last_converged_epoch;
+        Ok(report)
+    }
+}
+
+#[async_trait]
 impl<J: Wal, M: MetadataStore, B: BlobStore> CasMaintenanceApi for CasStore<J, M, B> {
     async fn run_maintenance_cycle(&self) -> Result<OptimizeReport, CasError> {
-        // The consumer returns the entries it drained, and a drain that could
-        // exceed `usize::MAX` entries would have to keep more than that many on
-        // disk: on a 64-bit target the cast cannot lose a bit, and on a 32-bit
-        // one the log itself would be larger than the address space.
+        // The old cycle is retained for callers that expect a full pass. The
+        // convergence drain is the new unit of work; this wrapper keeps the
+        // report shape and the full-pass semantics together.
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a drained-entry count is bounded by entries the log held, which cannot exceed \
@@ -483,6 +508,20 @@ where
 
     async fn patch_constraint(&self, target: Hash, patch: ConstraintPatch) -> Result<(), CasError> {
         self.deref().patch_constraint(target, patch).await
+    }
+}
+
+#[async_trait]
+impl<T, J: Wal, M: MetadataStore, B: BlobStore> CasConvergenceApi for T
+where
+    T: Deref<Target = CasStore<J, M, B>> + Send + Sync,
+{
+    async fn convergence_status(&self) -> ConvergenceStatus {
+        self.deref().convergence_status().await
+    }
+
+    async fn drain_convergence(&self) -> Result<ConvergenceReport, CasError> {
+        self.deref().drain_convergence().await
     }
 }
 

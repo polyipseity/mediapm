@@ -1,19 +1,21 @@
-//! Background engine — WAL consumer + maintenance orchestrator.
+//! Convergence engine — WAL replay plus pending-object convergence.
 //!
-//! Drives two background tasks: the WAL consumer drains pending WAL entries
-//! into the [`BlobStore`] and [`MetadataStore`], then trims them; maintenance
-//! runs combined GC + optimizer, pruning constraint metadata toward effective
-//! constraints (stored bases ∩ live hashes) and evaluating delta-compression
-//! opportunities. GC never deletes objects — only explicit `delete()` does —
+//! A tick replays the journal into [`BlobStore`] and [`MetadataStore`], then
+//! converges only the hashes the journal touched: delta evaluation, blob-form
+//! collapse, and constraint pruning toward effective constraints (stored bases
+//! ∩ live hashes). GC never deletes objects — only explicit `delete()` does —
 //! it just prunes orphaned constraint bases individually.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bytes::Bytes;
+use tokio::sync::Notify;
 
-use crate::api::ObjectEncoding;
+use crate::api::{ConvergenceStatus, ObjectEncoding};
 use crate::defaults;
 use crate::delta::object::StoredObject;
 use crate::delta::patch::DeltaPatch;
@@ -45,7 +47,44 @@ pub(crate) struct MaintenanceOutcome {
     pub(crate) corrupted_objects: usize,
 }
 
-/// Background engine driving WAL consumption and maintenance.
+/// Bookkeeping for one convergence pass, shared by the loop and drains.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ConvergenceTick {
+    /// Journal entries replayed by this tick.
+    pub(crate) wal_entries: u64,
+    /// Hashes taken from the pending set by this tick.
+    pub(crate) hashes: usize,
+    /// Whether the pass changed stored state.
+    pub(crate) did_work: bool,
+    /// Hashes still recorded as unsound after this tick.
+    pub(crate) corrupted_objects: usize,
+    /// Dirty epoch snapshot published by this tick.
+    pub(crate) epoch: u64,
+}
+
+/// Mutable wake-driven state behind [`ConvergenceWork`].
+#[derive(Debug, Default)]
+struct WorkState {
+    /// Hashes whose Convergent obligations have not been settled yet.
+    dirty: BTreeSet<Hash>,
+    /// Incremented when a hash enters `dirty`, including reopened journal work.
+    dirty_epoch: u64,
+    /// Last epoch a completed tick published.
+    converged_epoch: u64,
+}
+
+/// Wake-driven queue and serialization for convergence ticks.
+///
+/// The epoch is the loop's progress marker: a tick publishes the snapshot it
+/// took before doing work, so work recorded while that tick ran stays pending.
+#[derive(Debug, Default)]
+struct ConvergenceWork {
+    state: Mutex<WorkState>,
+    wake: Notify,
+    tick: tokio::sync::Mutex<()>,
+}
+
+/// Background engine driving WAL replay and pending-object convergence.
 pub struct BackgroundEngine<J: Wal, M: MetadataStore, B: BlobStore> {
     wal: J,
     metadata: M,
@@ -73,6 +112,8 @@ pub struct BackgroundEngine<J: Wal, M: MetadataStore, B: BlobStore> {
     /// spec `src/mediapm-cas/AGENTS.md` §5.6). `None` when caching is
     /// disabled (zero TTL). Shared with the read view via `Arc`.
     reconstructed_cache: Option<Arc<ReconstructedBytesCache>>,
+    /// Pending work, wake signal, and tick serialization.
+    work: Arc<ConvergenceWork>,
 }
 
 impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
@@ -97,6 +138,62 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             consume_lock: Arc::new(tokio::sync::Mutex::new(())),
             cancelled: Arc::new(AtomicBool::new(false)),
             reconstructed_cache,
+            work: Arc::new(ConvergenceWork::default()),
+        }
+    }
+
+    /// Queue one hash for convergence and wake an idle loop.
+    ///
+    /// Only a newly dirty hash advances the epoch, so replaying the same hash
+    /// that `put()` already queued does not make a drain chase its own wake.
+    pub(crate) fn mark_dirty(&self, hash: Hash) {
+        let mut state = self.work.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.dirty.insert(hash) {
+            return;
+        }
+        state.dirty_epoch = state.dirty_epoch.saturating_add(1);
+        drop(state);
+        self.work.wake.notify_one();
+    }
+
+    /// Journal and hash work still outstanding.
+    pub(crate) async fn pending_counts(&self) -> (u64, usize) {
+        let wal_pending = self.wal.pending_count().await;
+        let hashes = self.work.state.lock().unwrap_or_else(PoisonError::into_inner).dirty.len();
+        (wal_pending, hashes)
+    }
+
+    /// Whether a tick has work to do right now.
+    pub(crate) async fn has_pending_work(&self) -> bool {
+        let (wal_pending, hashes) = self.pending_counts().await;
+        wal_pending > 0 || hashes > 0
+    }
+
+    /// Sleep until work is queued, without polling.
+    ///
+    /// The notification is enabled before the state check, so a wake between
+    /// the check and the await is kept as a permit rather than lost.
+    pub(crate) async fn wait_for_work(&self) {
+        let notified = self.work.wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.has_pending_work().await {
+            return;
+        }
+        notified.await;
+    }
+
+    /// Observable convergence state.
+    pub(crate) async fn convergence_status(&self) -> ConvergenceStatus {
+        let (pending_wal_entries, pending_hashes) = self.pending_counts().await;
+        let state = self.work.state.lock().unwrap_or_else(PoisonError::into_inner);
+        ConvergenceStatus {
+            pending_wal_entries,
+            pending_hashes,
+            last_converged_epoch: state.converged_epoch,
+            idle: pending_wal_entries == 0
+                && pending_hashes == 0
+                && state.converged_epoch >= state.dirty_epoch,
         }
     }
 
@@ -136,6 +233,11 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             return Ok(0);
         }
 
+        // Every replayed entry names a hash whose Convergent state may need
+        // work. Queueing them here also covers a restart, where the pending
+        // set was rebuilt from disk rather than by a live `put()`.
+        let mut affected = BTreeSet::new();
+
         // Replay from checkpoint (inclusive) one segment at a time.
         // Processing entries per-segment bounds memory usage: at most one
         // sealed segment (~75 MB) is loaded at a time, avoiding the
@@ -160,6 +262,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 }
                 match entry {
                     WalEntry::Put { hash, data } => {
+                        affected.insert(*hash);
                         // Write payload to Blob as Full. Idempotent: a
                         // full-encoding object is immutable once present, so
                         // the blob store skips an existing one.
@@ -196,6 +299,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                         }
                     }
                     WalEntry::PutLarge { hash, content_len: _ } => {
+                        affected.insert(*hash);
                         // Large objects are immediately materialized during
                         // put(), so the WAL consumer just advances checkpoint
                         // and trims. The payload is already in Blob + Metadata.
@@ -206,6 +310,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                         }
                     }
                     WalEntry::Delete { hash } => {
+                        affected.insert(*hash);
                         // Empty-content sentinel is indelible; skip deletion.
                         if *hash == Hash::empty() {
                             continue;
@@ -223,6 +328,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                         self.metadata.delete(hash).await?;
                     }
                     WalEntry::Constraint { target, bases } => {
+                        affected.insert(*target);
                         self.metadata.set_constraint(*target, bases.clone()).await?;
                     }
                 }
@@ -234,6 +340,10 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 self.wal.trim(*last_pos).await?;
             }
             total_consumed += entries.len() as u64;
+        }
+
+        for hash in affected {
+            self.mark_dirty(hash);
         }
 
         Ok(total_consumed)
@@ -379,18 +489,16 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         }
     }
 
-    async fn collapse_blob_forms(&self) -> Result<bool, CasError> {
+    async fn collapse_blob_forms(&self, targets: &[Hash]) -> Result<bool, CasError> {
         let mut did_work = false;
-        let mut targets = self.metadata.list_hashes().await?;
-        targets.sort_unstable();
         for target in targets {
             if self.is_cancelled() {
                 break;
             }
-            let Some(entry) = self.metadata.get(&target).await? else {
+            let Some(entry) = self.metadata.get(target).await? else {
                 continue;
             };
-            let present = self.blob.present_encodings(&target).await?;
+            let present = self.blob.present_encodings(target).await?;
             if !(present.full && present.delta) {
                 continue;
             }
@@ -400,50 +508,50 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                     // payload is rewritten from it first when it no longer
                     // verifies, because deleting the delta would then discard
                     // the only sound copy.
-                    let base_hash = match self.blob.read_delta(&target).await {
+                    let base_hash = match self.blob.read_delta(target).await {
                         Ok(envelope) => StoredObject::decode_delta(&envelope)
                             .map(|stored| stored.state().base_hash)?,
                         Err(CasError::NotFound(_)) => continue,
                         Err(error) => return Err(error),
                     };
-                    if self.verified_form_bytes(&target, ObjectEncoding::Full).await?.is_none() {
+                    if self.verified_form_bytes(target, ObjectEncoding::Full).await?.is_none() {
                         let Some(repaired) = self
-                            .verified_form_bytes(&target, ObjectEncoding::Delta { base_hash })
+                            .verified_form_bytes(target, ObjectEncoding::Delta { base_hash })
                             .await?
                         else {
                             tracing::warn!(
                                 hash = %target,
                                 "both physical forms fail to verify; recording the hash as corrupt and leaving both in place for manual repair"
                             );
-                            self.metadata.mark_corrupted(target).await?;
+                            self.metadata.mark_corrupted(*target).await?;
                             did_work = true;
                             continue;
                         };
                         let repaired_len = repaired.len() as u64;
-                        self.blob.write(target, ObjectEncoding::Full, repaired).await?;
+                        self.blob.write(*target, ObjectEncoding::Full, repaired).await?;
                         self.metadata
                             .put(
-                                target,
+                                *target,
                                 MetadataEntry { len: repaired_len, encoding: ObjectEncoding::Full },
                             )
                             .await?;
-                        self.metadata.clear_corrupted(&target).await?;
+                        self.metadata.clear_corrupted(target).await?;
                     }
-                    self.metadata.clear_corrupted(&target).await?;
-                    self.blob.delete_encoding(target, ObjectEncoding::Delta { base_hash }).await?;
+                    self.metadata.clear_corrupted(target).await?;
+                    self.blob.delete_encoding(*target, ObjectEncoding::Delta { base_hash }).await?;
                     did_work = true;
                 }
                 ObjectEncoding::Delta { base_hash } => {
                     if self
-                        .verified_form_bytes(&target, ObjectEncoding::Delta { base_hash })
+                        .verified_form_bytes(target, ObjectEncoding::Delta { base_hash })
                         .await?
                         .is_some()
                     {
                         // Intent is delta, so the full payload is the leftover.
-                        self.blob.delete_encoding(target, ObjectEncoding::Full).await?;
-                        self.metadata.clear_corrupted(&target).await?;
+                        self.blob.delete_encoding(*target, ObjectEncoding::Full).await?;
+                        self.metadata.clear_corrupted(target).await?;
                     } else if self
-                        .verified_form_bytes(&target, ObjectEncoding::Full)
+                        .verified_form_bytes(target, ObjectEncoding::Full)
                         .await?
                         .is_some()
                     {
@@ -451,21 +559,21 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                         // full payload the tree still holds, which is the repair
                         // the owner of a corrupt delta wants.
                         self.blob
-                            .delete_encoding(target, ObjectEncoding::Delta { base_hash })
+                            .delete_encoding(*target, ObjectEncoding::Delta { base_hash })
                             .await?;
                         self.metadata
                             .put(
-                                target,
+                                *target,
                                 MetadataEntry { len: entry.len, encoding: ObjectEncoding::Full },
                             )
                             .await?;
-                        self.metadata.clear_corrupted(&target).await?;
+                        self.metadata.clear_corrupted(target).await?;
                     } else {
                         tracing::warn!(
                             hash = %target,
                             "both physical forms fail to verify; recording the hash as corrupt and leaving both in place for manual repair"
                         );
-                        self.metadata.mark_corrupted(target).await?;
+                        self.metadata.mark_corrupted(*target).await?;
                         did_work = true;
                         continue;
                     }
@@ -609,26 +717,12 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     ///
     /// Returns a [`MaintenanceOutcome`] describing the work done and the number
     /// of hashes currently recorded as corrupt.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "optimizer and constraint-pruning phases share live-set state and cancellation checks; splitting would widen borrow plumbing without clarifying either phase"
-    )]
     pub(crate) async fn run_maintenance(&self) -> Result<MaintenanceOutcome, CasError> {
         // Drain WAL first so we have a consistent view.
         self.run_wal_consumer().await?;
-
-        // Refresh the reconstructed-bytes cache budget from current store
-        // bytes. Best-effort: on metadata failure keep the previous budget —
-        // the cache is an optimization, never a correctness requirement for
-        // maintenance.
-        if let Some(cache) = &self.reconstructed_cache
-            && let Ok(total) = compute_store_bytes(&self.metadata).await
-        {
-            cache.set_max_bytes(budget_from_store_bytes(total));
-        }
+        self.refresh_cache_budget().await;
 
         let mut did_work = false;
-
         if self.is_cancelled() {
             return Ok(MaintenanceOutcome {
                 did_work,
@@ -636,13 +730,50 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             });
         }
 
-        // === Phase 1: Optimizer ===
-        // Build the live set once — it is reused for both the optimizer and
-        // the pruning step that follows.
         let live: HashSet<Hash> = self.metadata.list_hashes().await?.into_iter().collect();
         let mut targets: Vec<Hash> = live.iter().copied().collect();
         targets.sort_unstable();
-        for target in &targets {
+        self.run_optimizer(&live, &targets, &mut did_work).await?;
+        if self.collapse_blob_forms(&targets).await? {
+            did_work = true;
+        }
+        let corrupted_objects = self.metadata.list_corrupted().await?.len();
+        let pruned = self.metadata.prune_targets(&live).await?;
+        if pruned.targets > 0 || pruned.bases > 0 {
+            did_work = true;
+        }
+
+        Ok(MaintenanceOutcome { did_work, corrupted_objects })
+    }
+
+    /// Refresh the reconstructed-bytes budget from current store bytes.
+    ///
+    /// A metadata failure keeps the previous budget: the cache is an
+    /// optimization, never a correctness requirement for maintenance.
+    async fn refresh_cache_budget(&self) {
+        if let Some(cache) = &self.reconstructed_cache
+            && let Ok(total) = compute_store_bytes(&self.metadata).await
+        {
+            cache.set_max_bytes(budget_from_store_bytes(total));
+        }
+    }
+
+    /// Run the optimizer over `targets` using `live` as the candidate universe.
+    ///
+    /// The caller owns the live set: a full pass supplies every stored hash,
+    /// while a convergence tick supplies only the pending hashes and their
+    /// surviving constraint bases.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "optimizer phases share live-set state and cancellation checks; splitting would widen borrow plumbing without clarifying either phase"
+    )]
+    async fn run_optimizer(
+        &self,
+        live: &HashSet<Hash>,
+        targets: &[Hash],
+        did_work: &mut bool,
+    ) -> Result<(), CasError> {
+        for target in targets {
             if self.is_cancelled() {
                 break;
             }
@@ -698,7 +829,7 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                     if !existing_bases.is_empty() {
                         self.metadata.set_constraint(*target, existing_bases).await?;
                     }
-                    did_work = true;
+                    *did_work = true;
                 }
                 continue;
             }
@@ -824,29 +955,126 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                     }
                     continue;
                 }
+                *did_work = true;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Converge only the hashes a tick took from the pending set.
+    ///
+    /// The candidate universe is those hashes plus their surviving constraint
+    /// bases. A full store walk belongs to the explicit maintenance path; a
+    /// convergence tick stays proportional to what it was woken for.
+    async fn run_convergence_pass(&self, targets: &[Hash]) -> Result<MaintenanceOutcome, CasError> {
+        let mut live = HashSet::new();
+        for target in targets {
+            if self.is_cancelled() {
+                break;
+            }
+            if self.metadata.get(target).await?.is_some() {
+                live.insert(*target);
+            }
+            for base in self.metadata.get_constraint(target).await? {
+                if self.metadata.get(&base).await?.is_some() {
+                    live.insert(base);
+                }
+            }
+        }
+
+        // Unconstrained and full-pinned objects are the explicit maintenance
+        // path's speculative work. A wake-driven tick settles only objects
+        // that named a real base, so a put cannot turn into a store-wide pass.
+        let mut constrained = Vec::new();
+        for target in targets {
+            if self.is_cancelled() {
+                break;
+            }
+            let stored = self.metadata.get_constraint(target).await?;
+            if !stored.is_empty() && !stored.contains(&Hash::empty()) {
+                constrained.push(*target);
+            }
+        }
+
+        let mut did_work = false;
+        self.run_optimizer(&live, &constrained, &mut did_work).await?;
+        if self.collapse_blob_forms(&constrained).await? {
+            did_work = true;
+        }
+
+        // Prune the dirty targets' constraints against that same bounded live
+        // set. Replay drops a deleted target's constraint already, so this only
+        // descends into constraints for hashes still in the store.
+        for target in targets {
+            if self.is_cancelled() {
+                break;
+            }
+            if self.metadata.get(target).await?.is_none() {
+                continue;
+            }
+            let stored = self.metadata.get_constraint(target).await?;
+            if stored.is_empty() {
+                continue;
+            }
+            let retained: BTreeSet<Hash> = stored
+                .iter()
+                .copied()
+                .filter(|base| *base == Hash::empty() || live.contains(base))
+                .collect();
+            if retained != stored {
+                let effective =
+                    if retained.is_empty() { BTreeSet::from([Hash::empty()]) } else { retained };
+                self.metadata.set_constraint(*target, effective).await?;
                 did_work = true;
             }
         }
 
-        // === Phase 2: Blob-form collapse ===
-        // Both physical forms of one object are legitimate only while a
-        // transition is in flight. Converging them here, under the same
-        // `consume_lock` the optimizer writes under, is what keeps a store from
-        // carrying two copies indefinitely.
-        if self.collapse_blob_forms().await? {
-            did_work = true;
-        }
-        let corrupted_objects = self.metadata.list_corrupted().await?.len();
+        Ok(MaintenanceOutcome {
+            did_work,
+            corrupted_objects: self.metadata.list_corrupted().await?.len(),
+        })
+    }
 
-        // === Phase 3: Constraint pruning ===
-        // Prune dead bases from constraint entries. The live set from Phase 1
-        // is still valid — the optimizer only changes encodings, not existence.
-        let pruned = self.metadata.prune_targets(&live).await?;
-        if pruned.targets > 0 || pruned.bases > 0 {
-            did_work = true;
+    /// Publish the epoch a tick took before doing its work.
+    ///
+    /// The maximum keeps a late tick from moving the marker backwards; a newer
+    /// dirty epoch stays ahead and therefore still reports as pending.
+    fn publish_converged(&self, epoch: u64) {
+        let mut state = self.work.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if epoch > state.converged_epoch {
+            state.converged_epoch = epoch;
         }
+    }
 
-        Ok(MaintenanceOutcome { did_work, corrupted_objects })
+    /// Run one convergence tick: replay, converge the queued hashes, publish.
+    pub(crate) async fn converge_once(&self) -> Result<ConvergenceTick, CasError> {
+        let _tick_guard = self.work.tick.lock().await;
+        let wal_entries = self.run_wal_consumer().await?;
+
+        let (targets, epoch) = {
+            let mut state = self.work.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let targets = std::mem::take(&mut state.dirty).into_iter().collect::<Vec<_>>();
+            (targets, state.dirty_epoch)
+        };
+
+        let outcome = if targets.is_empty() || self.is_cancelled() {
+            MaintenanceOutcome {
+                did_work: false,
+                corrupted_objects: self.metadata.list_corrupted().await?.len(),
+            }
+        } else {
+            self.run_convergence_pass(&targets).await?
+        };
+        self.publish_converged(epoch);
+
+        Ok(ConvergenceTick {
+            wal_entries,
+            hashes: targets.len(),
+            did_work: outcome.did_work,
+            corrupted_objects: outcome.corrupted_objects,
+            epoch,
+        })
     }
 
     /// Run both WAL consumer and maintenance until nothing remains to do.
@@ -915,6 +1143,7 @@ where
             consume_lock: self.consume_lock.clone(),
             cancelled: self.cancelled.clone(),
             reconstructed_cache: self.reconstructed_cache.clone(),
+            work: Arc::clone(&self.work),
         }
     }
 }
@@ -934,7 +1163,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::api::{CasApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding};
+    use crate::api::{CasApi, CasConvergenceApi, CasMaintenanceApi, ConstraintApi, ObjectEncoding};
     use crate::storage::blob_store::{BlobStore, InMemoryBlobStore};
     use crate::storage::in_memory::InMemoryCas;
     use crate::storage::metadata_store::{
@@ -974,6 +1203,45 @@ mod tests {
         target.extend_from_slice(marker);
         target.extend_from_slice(&vec![fill; 2048 - marker.len()]);
         (base, Bytes::from(target))
+    }
+
+    /// A drain owns both replay and delta convergence: no maintenance command
+    /// may be needed to turn a pending constraint into a delta payload.
+    #[tokio::test]
+    async fn drain_converges_pending_delta_work_without_a_maintenance_command() {
+        let (store, _wal, metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        let (base_content, target_content) = similar_content_pair(b'D', b"DRAIN");
+
+        let base = cas.put(base_content).await.unwrap();
+        let target = cas.put(target_content.clone()).await.unwrap();
+        cas.set_constraint(base, [Hash::empty()].into()).await.unwrap();
+        cas.set_constraint(target, [base].into()).await.unwrap();
+
+        let before = cas.convergence_status().await;
+        assert!(!before.idle, "pending writes must make the status non-idle");
+        assert!(before.pending_wal_entries > 0, "pending WAL entries must be counted");
+
+        let report = cas.drain_convergence().await.expect("drain");
+        assert!(report.wal_entries_consumed > 0, "the drain must replay the WAL");
+        assert!(report.hashes_converged > 0, "the drain must converge queued hashes");
+        assert!(report.maintenance_done, "the drain must report the delta rewrite");
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
+        let entry = metadata.get(&target).await.unwrap().expect("target must be materialized");
+        assert!(
+            matches!(entry.encoding, ObjectEncoding::Delta { .. }),
+            "the drain must leave the target delta-encoded, got {:?}",
+            entry.encoding
+        );
+
+        let after = cas.convergence_status().await;
+        assert!(after.idle, "a completed drain must report idle");
+        assert_eq!(after.pending_wal_entries, 0, "a completed drain must clear WAL pending");
+        assert_eq!(after.pending_hashes, 0, "a completed drain must clear hash pending");
+        assert!(
+            after.last_converged_epoch > before.last_converged_epoch,
+            "a completed drain must publish a newer converged epoch"
+        );
     }
 
     /// Replaying a `Put` must not regress an encoding a later event advanced.
