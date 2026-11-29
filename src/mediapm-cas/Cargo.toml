@@ -34,6 +34,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zerocopy = { workspace = true, features = ["derive"] }
+zstd.workspace = true
 
 [dev-dependencies]
 same-file.workspace = true

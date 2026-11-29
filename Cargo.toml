@@ -98,6 +98,7 @@ zerocopy = { version = "0.8", features = ["derive"] }
 zip = { version = "9.0.5", default-features = false, features = [
 	"deflate-flate2-zlib-rs",
 ] }
+zstd = { version = "0.14.0", default-features = false }
 proptest = "1"
 similar = "3.1"
 
