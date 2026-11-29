@@ -349,38 +349,13 @@ pub async fn sync_hierarchy(
         });
     }
 
-    // Collect results.
     let mut report = MaterializeReport::default();
-    let mut materialize_error: Option<MediaPmError> = None;
     let mut desired_managed_paths = BTreeSet::new();
-    while let Some(result) = join_set.join_next().await {
-        match result {
-            Ok(Ok(entry_result)) => {
-                match entry_result.outcome {
-                    EntryOutcome::Materialized => report.materialized_paths += 1,
-                    EntryOutcome::AlreadyCorrect => report.skipped_paths += 1,
-                    EntryOutcome::Notice => {}
-                }
-                desired_managed_paths.extend(entry_result.managed_files.keys().cloned());
-                for (path, record) in entry_result.managed_files {
-                    state.managed_files.insert(path, record);
-                }
-            }
-            Ok(Err(e)) => {
-                materialize_error = Some(e);
-                break;
-            }
-            Err(e) => {
-                materialize_error = Some(MediaPmError::Workflow(format!(
-                    "hierarchy materialization task panicked: {e}"
-                )));
-                break;
-            }
-        }
-    }
+    let materialize_error =
+        drain_entry_results(join_set, state, &mut report, &mut desired_managed_paths).await;
 
-    // Whatever the entries reported about how they wrote, whether or not the
-    // loop above stopped early: a notice describes work that already finished.
+    // Whatever the entries reported about how they wrote, whether or not one
+    // failed: a notice describes work that already finished.
     // Entry workers finish in whatever order the filesystem and the slot pool
     // give them, so the drained vector is completion-ordered; sorting makes the
     // printed lines a property of the library rather than of the schedule.
@@ -440,6 +415,47 @@ pub async fn sync_hierarchy(
     );
 
     Ok(report)
+}
+
+/// Collects every worker result before returning the first error.
+///
+/// A worker already writing when another fails still has to finish. Returning
+/// first lets its write recreate a tree that teardown already removed.
+async fn drain_entry_results(
+    mut join_set: tokio::task::JoinSet<Result<PreparedHierarchyEntryResult, MediaPmError>>,
+    state: &mut MediaPmState,
+    report: &mut MaterializeReport,
+    desired_managed_paths: &mut BTreeSet<String>,
+) -> Option<MediaPmError> {
+    let mut first_error = None;
+    while let Some(result) = join_set.join_next().await {
+        match result {
+            Ok(Ok(entry_result)) => {
+                match entry_result.outcome {
+                    EntryOutcome::Materialized => report.materialized_paths += 1,
+                    EntryOutcome::AlreadyCorrect => report.skipped_paths += 1,
+                    EntryOutcome::Notice => {}
+                }
+                desired_managed_paths.extend(entry_result.managed_files.keys().cloned());
+                for (path, record) in entry_result.managed_files {
+                    state.managed_files.insert(path, record);
+                }
+            }
+            Ok(Err(error)) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(MediaPmError::Workflow(format!(
+                        "hierarchy materialization task panicked: {error}"
+                    )));
+                }
+            }
+        }
+    }
+    first_error
 }
 
 /// Sanitizes and validates every flattened hierarchy entry's path components,
@@ -2219,6 +2235,8 @@ mod tests_reserved_names;
 mod tests_unchanged_targets;
 #[cfg(test)]
 mod tests_verification;
+#[cfg(test)]
+mod tests_worker_drain;
 #[cfg(test)]
 mod tests_yt_dlp_sandbox_paths;
 #[cfg(test)]
