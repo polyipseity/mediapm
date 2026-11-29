@@ -796,6 +796,37 @@ pub enum VerifyStrategy {
     Stale,
 }
 
+/// Refuses a strategy list that names no trigger.
+///
+/// An empty list is the old `Vec::new()` that disabled verification; every
+/// deserializer of this knob must reject it rather than turn checks off.
+pub(crate) fn validate_verify_on_read<E: serde::de::Error>(
+    strategies: &[VerifyStrategy],
+) -> Result<(), E> {
+    if strategies.is_empty() {
+        return Err(E::custom(
+            "verify_on_read must be non-empty: name at least one verify strategy",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a sample denominator the CAS cannot hold.
+///
+/// The CAS denominator is a `u32`; a larger `u64` would otherwise clamp to
+/// `u32::MAX` and verify at a different rate from the one configured.
+pub(crate) fn validate_verify_sample_denominator<E: serde::de::Error>(
+    denominator: u64,
+) -> Result<(), E> {
+    if denominator > u64::from(u32::MAX) {
+        return Err(E::custom(format!(
+            "verify_on_read_sample_denominator {denominator} exceeds u32::MAX ({})",
+            u32::MAX
+        )));
+    }
+    Ok(())
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 ///
 /// This is a serde-deserialization boundary type. Fields with meaningful
@@ -938,6 +969,10 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                     }
                 }
 
+                validate_verify_on_read::<A::Error>(&config.verify_on_read)?;
+                validate_verify_sample_denominator::<A::Error>(
+                    config.verify_on_read_sample_denominator,
+                )?;
                 Ok(config)
             }
         }
@@ -1822,6 +1857,50 @@ mod tests {
                     timeout: std::time::Duration::from_secs(42),
                 },
             ]
+        );
+    }
+
+    /// An empty trigger list is the old `Vec::new()` that disabled
+    /// verification, so the resolved serde boundary refuses it.
+    #[test]
+    fn conductor_runtime_config_rejects_empty_verify_on_read() {
+        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
+            "verify_on_read": [],
+        }))
+        .expect_err("an empty verify list must be rejected");
+        assert!(
+            format!("{error}").contains("verify_on_read"),
+            "the error must name the field: {error}"
+        );
+    }
+
+    /// A denominator above `u32::MAX` used to clamp to a different sample
+    /// rate, so the resolved serde boundary refuses it.
+    #[test]
+    fn conductor_runtime_config_rejects_oversized_sample_denominator() {
+        let oversized = u64::from(u32::MAX) + 1;
+        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
+            "verify_on_read": ["sample"],
+            "verify_on_read_sample_denominator": oversized,
+        }))
+        .expect_err("an oversized denominator must be rejected");
+        assert!(
+            format!("{error}").contains("verify_on_read_sample_denominator"),
+            "the error must name the field: {error}"
+        );
+    }
+
+    /// The largest denominator the CAS can represent still decodes unchanged.
+    #[test]
+    fn conductor_runtime_config_accepts_max_sample_denominator() {
+        let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "verify_on_read": ["sample"],
+            "verify_on_read_sample_denominator": u32::MAX,
+        }))
+        .expect("the largest u32 denominator must decode");
+        assert_eq!(
+            config.to_verify_strategies(),
+            vec![mediapm_cas::VerifyTriggerStrategy::Sample { denominator: u32::MAX }]
         );
     }
 

@@ -392,9 +392,9 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ///
     /// # Errors
     ///
-    /// Returns [`MediaPmError`] when effective runtime storage resolution
-    /// fails, or when no cache root is configured and the platform default
-    /// tool cache root cannot be determined.
+    /// Returns [`MediaPmError`] when effective runtime storage resolution or
+    /// verify-on-read validation fails, or when no cache root is configured
+    /// and the platform default tool cache root cannot be determined.
     pub async fn logical_tool_requires_sync(
         &self,
         tool_id: &str,
@@ -448,7 +448,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             let cache = match Cache::open_without_background_with_strategies(
                 &cache_root,
                 &[content_domain, metadata_domain],
-                effective.to_verify_strategies(),
+                effective.to_verify_strategies()?,
             )
             .await
             {
@@ -1372,8 +1372,9 @@ impl MediaPmService<FileSystemCas> {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when the CAS or state cannot be prepared, or a
-    /// conductor error when the policy cannot be satisfied.
+    /// Returns an I/O error when the CAS or state cannot be prepared, a
+    /// config-validation error when verify-on-read is invalid, or a conductor
+    /// error when the policy cannot be satisfied.
     pub async fn new_fs_at_with_runtime_storage_overrides_and_policy(
         root_dir: impl Into<std::path::PathBuf>,
         runtime_storage_overrides: MediaRuntimeStorage,
@@ -1450,7 +1451,7 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let strategies = runtime_storage_overrides.to_verify_strategies();
+        let strategies = runtime_storage_overrides.to_verify_strategies()?;
         let cas = FileSystemCas::open_with_strategies(&conductor_cas_root, strategies)
             .await
             .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;

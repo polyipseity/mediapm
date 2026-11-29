@@ -425,7 +425,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                 let mut environment = RuntimePlatformEnvConfigLatest::default();
                 let mut payload_staging = None;
                 let mut instance_key_secret = None;
-                let mut verify_on_read = None;
+                let mut verify_on_read: Option<Vec<VerifyStrategy>> = None;
                 let mut verify_on_read_sample_denominator = None;
                 let mut verify_on_read_stale_timeout_secs = None;
 
@@ -490,6 +490,12 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                     }
                 }
 
+                if let Some(strategies) = &verify_on_read {
+                    crate::config::validate_verify_on_read::<A::Error>(strategies)?;
+                }
+                if let Some(denominator) = verify_on_read_sample_denominator {
+                    crate::config::validate_verify_sample_denominator::<A::Error>(denominator)?;
+                }
                 Ok(ConductorRuntimeConfigLatest {
                     environment,
                     payload_staging,
@@ -1343,6 +1349,36 @@ mod tests {
         assert_eq!(value["verify_on_read"], serde_json::json!(["modified", "sample"]));
         assert_eq!(value["verify_on_read_sample_denominator"], 100);
         assert_eq!(value["verify_on_read_stale_timeout_secs"], 604_800);
+    }
+
+    /// An empty trigger list fails at the wire boundary instead of resolving
+    /// to the empty vector that turned verification off.
+    #[test]
+    fn verify_on_read_empty_is_rejected_at_boundary() {
+        let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
+            "verify_on_read": [],
+        }))
+        .expect_err("an empty verify list must be rejected at the boundary");
+        assert!(
+            format!("{error}").contains("verify_on_read"),
+            "the error must name the field: {error}"
+        );
+    }
+
+    /// A denominator above `u32::MAX` used to clamp to a different sample
+    /// rate, so the wire boundary refuses it.
+    #[test]
+    fn verify_on_read_oversized_denominator_is_rejected_at_boundary() {
+        let oversized = u64::from(u32::MAX) + 1;
+        let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
+            "verify_on_read": ["sample"],
+            "verify_on_read_sample_denominator": oversized,
+        }))
+        .expect_err("an oversized denominator must be rejected at the boundary");
+        assert!(
+            format!("{error}").contains("verify_on_read_sample_denominator"),
+            "the error must name the field: {error}"
+        );
     }
 
     /// A misspelled strategy name fails at the boundary instead of silently

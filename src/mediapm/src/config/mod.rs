@@ -66,6 +66,8 @@ use mediapm_conductor::tools::provider::ConfigVersionSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::error::MediaPmError;
+
 /// Payload staging choice carried by a tool requirement.
 ///
 /// Re-exported because [`ToolRequirement::payload_staging`] is part of the
@@ -267,7 +269,50 @@ pub struct RuntimeMaterializationConfig {
     pub payload_staging: PayloadStaging,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Builds the config-validation error for a verification list that disables checks.
+fn empty_verify_on_read_error() -> MediaPmError {
+    MediaPmError::ConfigValidation {
+        code: "MPM-E004",
+        context: "verify_on_read in mediapm runtime config".to_string(),
+        detail: "verify_on_read must be non-empty: name at least one verify strategy".to_string(),
+        suggestion: "use one or more of: always, modified, sample, stale".to_string(),
+    }
+}
+
+/// Builds the config-validation error for a sampling rate the CAS cannot hold.
+fn oversized_sample_denominator_error(denominator: u64) -> MediaPmError {
+    MediaPmError::ConfigValidation {
+        code: "MPM-E004",
+        context: "verify_on_read_sample_denominator in mediapm runtime config".to_string(),
+        detail: format!(
+            "verify_on_read_sample_denominator {denominator} exceeds u32::MAX ({})",
+            u32::MAX
+        ),
+        suggestion: format!("use a denominator from 0 through {}", u32::MAX),
+    }
+}
+
+/// Refuses verification config that would turn checks off or change the sampled rate.
+///
+/// This is checked at the config boundary, where the `u64` document value meets
+/// the CAS's `u32` denominator, so an oversized value fails instead of being
+/// silently clamped to a different sampling rate.
+///
+/// # Errors
+///
+/// Returns a [`MediaPmError::ConfigValidation`] when the strategy list is empty
+/// or the sample denominator is above `u32::MAX`.
+fn validate_verify_config(config: &RuntimeVerificationConfig) -> Result<(), MediaPmError> {
+    if config.verify_on_read.is_empty() {
+        return Err(empty_verify_on_read_error());
+    }
+    if config.verify_on_read_sample_denominator > u64::from(u32::MAX) {
+        return Err(oversized_sample_denominator_error(config.verify_on_read_sample_denominator));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeVerificationConfig {
     #[serde(default = "defaults::default_verify_on_read")]
@@ -276,6 +321,22 @@ pub struct RuntimeVerificationConfig {
     pub verify_on_read_sample_denominator: u64,
     #[serde(default = "defaults::default_verify_on_read_stale_timeout_secs")]
     pub verify_on_read_stale_timeout_secs: u64,
+}
+
+/// The derived default would zero every field and leave no trigger at all,
+/// silently turning verification off for callers that build storage with
+/// `..Default::default()`. These are the same values the serde defaults and
+/// the conductor surface resolve, so an unset knob always verifies.
+impl Default for RuntimeVerificationConfig {
+    fn default() -> Self {
+        Self {
+            verify_on_read: defaults::default_verify_on_read(),
+            verify_on_read_sample_denominator: defaults::default_verify_on_read_sample_denominator(
+            ),
+            verify_on_read_stale_timeout_secs: defaults::default_verify_on_read_stale_timeout_secs(
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -386,32 +447,45 @@ pub struct MediaRuntimeStorage {
 impl MediaRuntimeStorage {
     /// Map the typed verify-on-read configuration to CAS enum variants.
     ///
-    /// The strategy names are closed at the serde boundary (S-E3), so this
-    /// conversion is total: every decoded name maps to exactly one CAS variant.
-    #[must_use]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "config sample denominator is clamped to u32 at the CAS boundary; oversized values truncate intentionally"
-    )]
-    pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
+    /// The strategy names are closed at the serde boundary (S-E3), so every
+    /// decoded name maps to exactly one CAS variant. A zero denominator still
+    /// means "sample every read"; values above `u32::MAX` are refused before
+    /// the narrowing conversion, never truncated.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`MediaPmError::ConfigValidation`] when the strategy list is
+    /// empty or the sample denominator cannot fit in the CAS's `u32` field.
+    pub fn to_verify_strategies(
+        &self,
+    ) -> Result<Vec<mediapm_cas::VerifyTriggerStrategy>, MediaPmError> {
         use mediapm_cas::VerifyTriggerStrategy;
 
-        self.verification
+        validate_verify_config(&self.verification)?;
+        let denominator = u32::try_from(self.verification.verify_on_read_sample_denominator)
+            .map_err(|_| {
+                oversized_sample_denominator_error(
+                    self.verification.verify_on_read_sample_denominator,
+                )
+            })?;
+
+        Ok(self
+            .verification
             .verify_on_read
             .iter()
             .map(|strategy| match strategy {
                 VerifyStrategy::Always => VerifyTriggerStrategy::Always,
                 VerifyStrategy::Modified => VerifyTriggerStrategy::Modified,
-                VerifyStrategy::Sample => VerifyTriggerStrategy::Sample {
-                    denominator: self.verification.verify_on_read_sample_denominator.max(1) as u32,
-                },
+                VerifyStrategy::Sample => {
+                    VerifyTriggerStrategy::Sample { denominator: denominator.max(1) }
+                }
                 VerifyStrategy::Stale => VerifyTriggerStrategy::Stale {
                     timeout: std::time::Duration::from_secs(
                         self.verification.verify_on_read_stale_timeout_secs,
                     ),
                 },
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -659,5 +733,83 @@ impl MediaPmState {
                 || entry.resolved_version.is_some()
                 || entry.resolved_vcs_hash.is_some()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mediapm_cas::VerifyTriggerStrategy;
+
+    #[test]
+    fn config_to_verify_strategies_rejects_empty_verify_on_read() {
+        let mut storage = MediaRuntimeStorage::default();
+        storage.verification.verify_on_read.clear();
+
+        let error =
+            storage.to_verify_strategies().expect_err("an empty strategy list must be rejected");
+
+        assert_eq!(error.code(), "MPM-E004");
+        match error {
+            MediaPmError::ConfigValidation { code, context, detail, suggestion } => {
+                assert_eq!(code, "MPM-E004");
+                assert!(context.contains("verify_on_read"));
+                assert!(detail.contains("verify_on_read must be non-empty"));
+                assert!(suggestion.contains("always"));
+            }
+            other => panic!("expected a config validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_to_verify_strategies_rejects_oversized_sample_denominator() {
+        let mut storage = MediaRuntimeStorage::default();
+        storage.verification.verify_on_read = vec![VerifyStrategy::Sample];
+        let oversized = u64::from(u32::MAX) + 1;
+        storage.verification.verify_on_read_sample_denominator = oversized;
+
+        let error = storage
+            .to_verify_strategies()
+            .expect_err("a denominator above u32::MAX must be rejected");
+
+        assert_eq!(error.code(), "MPM-E004");
+        match error {
+            MediaPmError::ConfigValidation { code, context, detail, suggestion } => {
+                assert_eq!(code, "MPM-E004");
+                assert!(context.contains("verify_on_read_sample_denominator"));
+                assert!(detail.contains(&format!("{oversized}")));
+                assert!(detail.contains("u32::MAX"));
+                assert!(suggestion.contains(&format!("{}", u32::MAX)));
+            }
+            other => panic!("expected a config validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_to_verify_strategies_keeps_default_strategies() {
+        let strategies = MediaRuntimeStorage::default()
+            .to_verify_strategies()
+            .expect("the default strategy list must stay valid");
+
+        assert_eq!(
+            strategies,
+            vec![
+                VerifyTriggerStrategy::Modified,
+                VerifyTriggerStrategy::Sample { denominator: 100 },
+            ]
+        );
+    }
+
+    #[test]
+    fn config_to_verify_strategies_keeps_max_sample_denominator() {
+        let mut storage = MediaRuntimeStorage::default();
+        storage.verification.verify_on_read = vec![VerifyStrategy::Sample];
+        storage.verification.verify_on_read_sample_denominator = u64::from(u32::MAX);
+
+        let strategies = storage
+            .to_verify_strategies()
+            .expect("u32::MAX is the largest denominator the CAS accepts");
+
+        assert_eq!(strategies, vec![VerifyTriggerStrategy::Sample { denominator: u32::MAX }]);
     }
 }

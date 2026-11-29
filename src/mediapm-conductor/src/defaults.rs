@@ -58,7 +58,10 @@ pub const DEFAULT_VERIFY_ON_READ: [VerifyStrategy; 2] =
     [VerifyStrategy::Modified, VerifyStrategy::Sample];
 
 /// Default denominator for the sampled verify-on-read strategy.
-pub const DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR: u64 = 100;
+///
+/// Typed as the CAS denominator so the default cannot state a rate the CAS
+/// cannot represent.
+pub const DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR: u32 = 100;
 
 /// Default stale timeout, in seconds, for the stale verify-on-read strategy.
 pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
@@ -72,7 +75,7 @@ pub fn default_verify_on_read() -> Vec<VerifyStrategy> {
 /// Serde default for the sampled verify-on-read denominator.
 #[must_use]
 pub fn default_verify_on_read_sample_denominator() -> u64 {
-    DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR
+    u64::from(DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR)
 }
 
 /// Serde default for the stale verify-on-read timeout in seconds.
@@ -90,9 +93,7 @@ pub fn default_verify_strategies() -> Vec<VerifyTriggerStrategy> {
     vec![
         VerifyTriggerStrategy::Modified,
         VerifyTriggerStrategy::Sample {
-            denominator: u32::try_from(DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR)
-                .unwrap_or(u32::MAX)
-                .max(1),
+            denominator: DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR.max(1),
         },
     ]
 }

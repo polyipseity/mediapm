@@ -58,6 +58,17 @@ let VerifyStrategyV6 =
   )
 in
 
+# ||| A verification policy has to name at least one trigger; an empty list
+# ||| would deserialize to the empty strategy vector that disabled checks.
+let NonEmptyVerifyStrategiesV6 =
+  std.contract.from_validator (fun value =>
+    if std.is_array value && std.array.length value > 0 then
+      'Ok
+    else
+      'Error { message = "verify_on_read must be a non-empty array of verify strategies" }
+  )
+in
+
 # ||| Nullable count contract: `null` means "unlimited" or "inherit".
 let NullableCountV6 = std.contract.any_of [
   std.contract.from_predicate (fun value => value == null),
@@ -65,6 +76,14 @@ let NullableCountV6 = std.contract.any_of [
     std.is_number value && value == std.number.floor value && value >= 1
   ),
 ]
+in
+
+# ||| The CAS stores the sample denominator as `u32`. A larger integer would
+# ||| be clamped on the Rust side and silently change the configured rate.
+let SampleDenominatorV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value <= 4294967295
+  )
 in
 
 # ||| Retry count contract: a non-negative integer, `null` meaning "inherit".
@@ -193,8 +212,8 @@ let ConductorRuntimeConfigV6 = {
   instance_key_secret | InstanceKeySecretConfigV6 | optional,
   # ||| CAS integrity verification triggers for cache reads. Absent means
   # ||| `modified` plus a one-in-a-hundred `sample`.
-  verify_on_read | Array VerifyStrategyV6 | optional,
-  verify_on_read_sample_denominator | IntegerNumberV6 | optional,
+  verify_on_read | std.contract.Sequence [Array VerifyStrategyV6, NonEmptyVerifyStrategiesV6] | optional,
+  verify_on_read_sample_denominator | SampleDenominatorV6 | optional,
   verify_on_read_stale_timeout_secs | IntegerNumberV6 | optional,
 }
 in

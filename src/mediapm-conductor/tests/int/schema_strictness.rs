@@ -1679,6 +1679,41 @@ fn strict_v6_verify_on_read_all_four_strategies_round_trip() {
     assert_eq!(again.runtime.to_verify_strategies(), strategies);
 }
 
+/// An empty trigger list says nothing about verification, so loading it would
+/// recreate the empty vector that turned verification off.
+#[test]
+fn strict_v6_rejects_empty_verify_on_read() {
+    let error = decode_error(
+        r"{
+        version = 6,
+        runtime = { verify_on_read = [] },
+    }",
+    );
+    assert!(
+        error.contains("verify_on_read") && error.contains("non-empty"),
+        "the contract must reject an empty trigger list and name the field: {error}"
+    );
+}
+
+/// A denominator too large for the CAS `u32` would be clamped to a different
+/// sampling rate, so the document must be refused rather than silently edited.
+#[test]
+fn strict_v6_rejects_oversized_sample_denominator() {
+    let error = decode_error(
+        r#"{
+        version = 6,
+        runtime = {
+            verify_on_read = ["sample"],
+            verify_on_read_sample_denominator = 4294967296,
+        },
+    }"#,
+    );
+    assert!(
+        error.contains("verify_on_read_sample_denominator"),
+        "the rejection must name the field: {error}"
+    );
+}
+
 /// An unknown strategy name is refused by the v6 contract rather than being
 /// dropped into a config that silently stops verifying.
 #[test]
@@ -1689,7 +1724,10 @@ fn strict_v6_rejects_unknown_verify_strategy() {
         runtime = { verify_on_read = ["sometime"] },
     }"#,
     );
-    assert!(!error.is_empty(), "unknown strategy must be refused");
+    assert!(
+        error.contains("sometime"),
+        "the rejection must name the unknown strategy, not an unrelated error: {error}"
+    );
 }
 
 /// S-D1: `OutputCaptureSpec` and `ToolInputSpec` reject unknown fields.
