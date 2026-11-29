@@ -487,11 +487,11 @@ async fn sync_prints_a_tool_phase_warning_once() {
     );
 }
 
-/// The materialization phase prints the unwritten path when the run ends with
-/// an incomplete library. The final summary's `missing=` count is separate: a
-/// reader watching the phase needs the same finding at the moment it happens.
+/// The materialization phase prints the reason when a folder resolves to no
+/// variants. The result is empty rather than incomplete, so the run exits on
+/// the warning status and the summary carries the same notice.
 #[test]
-fn sync_binary_prints_materialization_phase_missing_path_error() {
+fn sync_binary_prints_materialization_phase_notice() {
     let workspace = workspace_without_content();
     let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
 
@@ -500,13 +500,15 @@ fn sync_binary_prints_materialization_phase_missing_path_error() {
 
     assert_eq!(
         output.status.code(),
-        Some(4),
+        Some(3),
         "{}",
-        describe("the missing path has to be reported by a finished run", &output)
+        describe("an empty result is a warning, not a failed run", &output)
     );
     assert!(
-        stderr.contains("✗ materialization left 1 path(s) missing"),
-        "the phase printer must use the shared error line for the unwritten path; stderr:\n{stderr}"
+        stderr.contains(&format!(
+            "{WARNING_GLYPH} media '{MEDIA_ID}' resolved to no variants, so nothing was written"
+        )),
+        "the summary must carry the materialization notice; stderr:\n{stderr}"
     );
 }
 
@@ -551,17 +553,14 @@ fn sync_exits_one_when_a_variant_names_bytes_the_store_lost() {
     );
 }
 
-/// An entry nothing produces finishes the command on the incomplete-library
-/// status, with the counts behind it.
+/// An entry nothing produces finishes the command on the warning status.
 ///
-/// The document asks for variants no hash and no step supplies, so the entry is a
-/// path no workflow has written: the run finishes, reports it as missing, and
-/// exits `4`. This is the band a lost object must not swallow, because a missing
-/// path is a library a later run may complete while lost bytes are a
-/// disagreement no later run repairs by itself. The two are separate assertions
-/// in this file, and the counters are what tell them apart in a script.
+/// The document asks for variants no hash and no step supplies, so the folder
+/// is empty. That is a notice rather than a missing path: the run finished and
+/// wrote everything it resolved. A lost object stays a separate failure in
+/// this file.
 #[test]
-fn sync_exits_four_when_no_variant_has_a_producer() {
+fn sync_exits_three_when_no_variant_has_a_producer() {
     let workspace = workspace_without_content();
     let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
     let target = materialized(workspace.path());
@@ -571,18 +570,18 @@ fn sync_exits_four_when_no_variant_has_a_producer() {
 
     assert_eq!(
         output.status.code(),
-        Some(4),
+        Some(3),
         "{}",
         describe(
-            "a variant nothing produces leaves the library short, so the run must finish and \
-             report it rather than fail without a summary",
+            "a variant nothing produces is an empty result, so the run finishes with a notice",
             &output
         )
     );
     assert!(
-        stderr.contains("missing=1") && stderr.contains("failed_steps=0"),
-        "the error line has to name the counts behind it, so a reader can tell a missing entry \
-         from a failed step; stderr:\n{stderr}"
+        stderr.contains(&format!(
+            "{WARNING_GLYPH} media '{MEDIA_ID}' resolved to no variants, so nothing was written"
+        )),
+        "the summary has to carry the notice behind the warning status; stderr:\n{stderr}"
     );
     // A folder entry creates its directory even when it writes nothing, so the
     // claim is about files rather than about the path: a missing variant must
@@ -625,11 +624,11 @@ async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
     );
 }
 
-/// A variant no step produced reaches the summary with its media, variant and reason.
+/// A variant no step produced fails the run with its media, variant and reason.
 ///
 /// The failed-step line says which workflow broke, but a reader also needs the
-/// entry the run left unwritten. That detail starts as a materializer warning;
-/// this assertion checks it survives into the `Δ` line.
+/// declared output that could not be written. That detail is now part of the
+/// error, so it reaches stderr even though no summary is printed.
 #[test]
 fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
     let workspace = workspace_with_unproduced_variant();
@@ -637,15 +636,20 @@ fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
 
     let output = sync(workspace.path(), cache_home.path());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = format!(
-        "{WARNING_GLYPH} media '{MEDIA_ID}' variant 'primary' has no content hash, so its \
-         output was not written"
-    );
 
-    assert!(
-        stderr.contains(&expected),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "{}",
-        describe("the unwritten variant has to be named in the warning summary", &output)
+        describe("a declared output with no hash is an error", &output)
+    );
+    assert!(
+        stderr.contains(&format!(
+            "media '{MEDIA_ID}' variant 'primary' has no content hash, so its output cannot be \
+             written"
+        )),
+        "{}",
+        describe("the failed output has to be named in the error", &output)
     );
 }
 

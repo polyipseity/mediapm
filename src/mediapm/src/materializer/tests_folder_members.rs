@@ -217,17 +217,14 @@ async fn a_file_the_document_never_asked_for_does_not_stop_the_folder_being_skip
     );
 }
 
-/// A folder whose variant path is occupied by a directory stays missing over
-/// two runs.
+/// A folder whose variant path is occupied by a directory fails both runs.
 ///
-/// The three earlier commits made this shape land in `missing_paths` and end
-/// the overall row `finish_error`. The folder arm now reads the directory
-/// before it writes anything, which is a second chance to read a folder with
-/// nothing in it as already correct. It must not take it: the variant's path
-/// is a directory where the document asked for a file, so the folder is short
-/// of what it resolved to.
+/// The folder arm reads the directory before it writes anything, so a folder
+/// with nothing in it cannot pass as already correct: the variant's path is a
+/// directory where the document asked for a file, and clearing it would delete
+/// a tree this run does not own.
 #[tokio::test]
-async fn a_folder_whose_variant_path_is_a_directory_stays_missing() {
+async fn a_folder_whose_variant_path_is_a_directory_fails() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -243,7 +240,7 @@ async fn a_folder_whose_variant_path_is_a_directory_stays_missing() {
 
     for run in ["first", "second"] {
         let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
-        let report = sync_hierarchy(
+        let error = sync_hierarchy(
             &paths,
             &document,
             &mut MediaPmState::default(),
@@ -258,18 +255,19 @@ async fn a_folder_whose_variant_path_is_a_directory_stays_missing() {
             crate::child_env::default_host_inherited_env_pairs(),
         )
         .await
-        .expect("one blocked variant leaves a report to read; it is not a failed run");
-        assert_eq!(
-            (report.missing_paths, report.materialized_paths, report.skipped_paths),
-            (1, 0, 0),
-            "the {run} run found the variant's path occupied by a directory, so the library is \
-             short of what the document asked for and nothing was correct: {report:?}"
+        .expect_err("a directory at a declared variant path is an error");
+        assert!(
+            error.to_string().contains("already a directory"),
+            "the {run} error must name the conflict: {error}"
+        );
+        assert!(
+            occupied.is_dir(),
+            "the {run} run must leave the directory it did not create in place"
         );
         assert_eq!(
             overall_finish(&recording, &overall),
             Some(ProgressOp::FinishError),
-            "the {run} run left the library short of the folder, so the overall row must end as \
-             an error; got {ops:?}",
+            "the {run} run failed, so the overall row must end as an error; got {ops:?}",
             ops = recording.recorded()
         );
     }
@@ -306,13 +304,11 @@ const RESIDENT_PAYLOAD: &[u8] = b"put there by something other than this run";
 /// path the document declared, which leaves the arm no claim on what is already
 /// there, and refusing is what the plain variant arm already does one level up.
 ///
-/// The members the arm can write are still written, because one member it
-/// cannot leaves the run as much to do as a blocked plain variant does.
-/// [`folder_and_media_document`] holds a media entry beside the folder so the
-/// counts can be read: a document holding only the folder cannot tell
-/// `materialized_paths == 1` apart from a run that counted the folder wrongly.
+/// The members before the collision are still written, and the directory is
+/// left alone. [`folder_and_media_document`] holds a media entry beside the
+/// folder so the assertions can tell a written member from an untouched one.
 #[tokio::test]
-async fn a_folder_member_whose_path_is_a_directory_is_counted_as_missing() {
+async fn a_folder_member_whose_path_is_a_directory_fails() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -329,7 +325,7 @@ async fn a_folder_member_whose_path_is_a_directory_is_counted_as_missing() {
     std::fs::write(occupied.join(RESIDENT_FILE), RESIDENT_PAYLOAD).unwrap();
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 2);
-    let report = sync_hierarchy(
+    let error = sync_hierarchy(
         &paths,
         &folder_and_media_document(&archive.to_string()),
         &mut MediaPmState::default(),
@@ -344,13 +340,10 @@ async fn a_folder_member_whose_path_is_a_directory_is_counted_as_missing() {
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("one refused member leaves a report to read; it is not a failed run");
-
-    assert_eq!(
-        (report.missing_paths, report.materialized_paths, report.skipped_paths),
-        (1, 1, 0),
-        "the folder is short the member it refused while the media entry beside it wrote, so the \
-         three counters stay disjoint and the run keeps the ones that did land: {report:?}"
+    .expect_err("a directory at a member path is an error");
+    assert!(
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
     );
     assert!(
         occupied.is_dir(),
@@ -403,21 +396,16 @@ const NESTED_PAYLOAD: &[u8] = b"cover art thumbnail";
 const DOWNLOADS_PREFIXED_FILE_MEMBER: &str = "downloads/cover";
 
 /// The file member lands first, the member inside it cannot, and the run
-/// still hands back a report.
+/// hands back a report with a notice.
 ///
 /// The archive asks for `cover` as a file and for `cover/thumb.jpg` inside
 /// it, which the library cannot hold at once. Extraction sorts members by
-/// their declared paths, so `cover` reaches the loop before
-/// `cover/thumb.jpg` whichever order the archive stores them in, and by the
-/// time the nested member asks for its directory the file is already on
-/// disk. The refusal ends that one member: the members written before it
-/// stay, the folder counts as missing, and the run returns its counters
-/// instead of raising.
-///
-/// The media entry [`folder_and_media_document`] declares beside the folder
-/// is what lets the counters be read, for the reason the test above gives.
+/// their declared paths, so `cover` reaches the loop first, and the nested
+/// member's directory cannot be made. The refusal ends that one member: the
+/// members written before it stay, and the reason is reported rather than
+/// raised.
 #[tokio::test]
-async fn a_folder_whose_file_member_lands_first_is_counted_as_missing() {
+async fn a_folder_whose_file_member_lands_first_stays_a_notice() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -450,9 +438,14 @@ async fn a_folder_whose_file_member_lands_first_is_counted_as_missing() {
 
     assert_eq!(
         (report.missing_paths, report.materialized_paths, report.skipped_paths),
-        (1, 1, 0),
-        "the folder is short the member that could not have a directory while the media entry \
-         beside it wrote, and nothing was correct enough to skip: {report:?}"
+        (0, 1, 0),
+        "the refused member is a notice, not a missing path; the media entry beside it wrote: \
+         {report:?}"
+    );
+    assert!(
+        report.notices.iter().any(|notice| notice.contains("is a file")),
+        "the notice must name the file that blocks the member: {:?}",
+        report.notices
     );
     let folder = paths.hierarchy_root_dir.join(FOLDER_PATH);
     assert_eq!(
@@ -473,15 +466,14 @@ async fn a_folder_whose_file_member_lands_first_is_counted_as_missing() {
     );
     assert_eq!(
         overall_finish(&recording, &overall),
-        Some(ProgressOp::FinishError),
-        "a folder left short a member has not materialized the library, so the overall row must \
-         end as an error; got {ops:?}",
+        Some(ProgressOp::FinishSuccess),
+        "a reported notice must not finish the overall row as an error; got {ops:?}",
         ops = recording.recorded()
     );
 }
 
-/// The nested member lands first, the file over it is refused, and the run
-/// hands back the same report the other order gives.
+/// The nested member lands first, so the file member reaches an occupied
+/// directory and fails.
 ///
 /// `cover/thumb.jpg` writes before the file member reaches the loop, so a
 /// directory is standing by the time the file member wants `cover` and the
@@ -489,10 +481,10 @@ async fn a_folder_whose_file_member_lands_first_is_counted_as_missing() {
 /// archive declares the file member `downloads/cover` to get that order,
 /// because sorting alone always puts a file ahead of the member inside it.
 ///
-/// This is the order that already behaved. It keeps a test on both halves of
-/// one collision, so the two refusals cannot drift apart again.
+/// This keeps a test on both halves of one collision, so an occupied target
+/// and a file blocking a parent do not drift apart again.
 #[tokio::test]
-async fn a_folder_whose_nested_member_lands_first_is_counted_as_missing() {
+async fn a_folder_whose_nested_member_lands_first_fails() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -506,7 +498,7 @@ async fn a_folder_whose_nested_member_lands_first_is_counted_as_missing() {
         .unwrap();
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 2);
-    let report = sync_hierarchy(
+    let error = sync_hierarchy(
         &paths,
         &folder_and_media_document(&archive.to_string()),
         &mut MediaPmState::default(),
@@ -521,13 +513,10 @@ async fn a_folder_whose_nested_member_lands_first_is_counted_as_missing() {
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("one member that cannot land leaves a report to read; it is not a failed run");
-
-    assert_eq!(
-        (report.missing_paths, report.materialized_paths, report.skipped_paths),
-        (1, 1, 0),
-        "the folder is short the file member the directory displaced while the media entry \
-         beside it wrote, and nothing was correct enough to skip: {report:?}"
+    .expect_err("a file member reaching an occupied directory is an error");
+    assert!(
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
     );
     let folder = paths.hierarchy_root_dir.join(FOLDER_PATH);
     assert_eq!(
@@ -687,15 +676,14 @@ async fn the_walk_runs_out_of_ancestors_only_for_a_relative_path_no_call_site_pa
     );
 }
 
-/// A folder with one blocked variant and one good variant stays missing over
-/// two runs, though its good variant's file is correct.
+/// A folder with one blocked variant and one good variant fails over two
+/// runs.
 ///
-/// Two variants, one of which cannot be written, is the shape the folder's
-/// per-member check has to survive: the good variant's member verifies, so a
-/// check that read only what verified would decline a folder still short its
-/// blocked member.
+/// Two variants, one of which cannot be written, is the shape that has to
+/// fail even when the other variant is fine: an occupied path is an error
+/// about a file this run was asked to write, not something a rerun repairs.
 #[tokio::test]
-async fn a_folder_with_one_blocked_variant_stays_missing_though_its_good_one_is_correct() {
+async fn a_folder_with_one_blocked_variant_fails_though_its_good_one_is_writable() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -709,7 +697,7 @@ async fn a_folder_with_one_blocked_variant_stays_missing_though_its_good_one_is_
     let mut state = MediaPmState::default();
     for run in ["first", "second"] {
         let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
-        let report = sync_hierarchy(
+        let error = sync_hierarchy(
             &paths,
             &document,
             &mut state,
@@ -724,25 +712,18 @@ async fn a_folder_with_one_blocked_variant_stays_missing_though_its_good_one_is_
             crate::child_env::default_host_inherited_env_pairs(),
         )
         .await
-        .expect("a blocked variant leaves a report to read; it is not a failed run");
-        assert_eq!(
-            (report.missing_paths, report.materialized_paths, report.skipped_paths),
-            (1, 0, 0),
-            "the {run} run wrote the good variant and could not write the blocked one, so the \
-             folder is short a member and must be counted missing: {report:?}"
+        .expect_err("a blocked variant is an error even beside a writable one");
+        assert!(
+            error.to_string().contains("already a directory"),
+            "the {run} error must name the conflict: {error}"
         );
+        assert!(blocked.is_dir(), "the {run} run must leave the occupied path alone");
         assert_eq!(
             overall_finish(&recording, &overall),
             Some(ProgressOp::FinishError),
             "the {run} run left the library short of the blocked member, so the overall row must \
              end as an error; got {ops:?}",
             ops = recording.recorded()
-        );
-        assert_eq!(
-            std::fs::read(paths.hierarchy_root_dir.join(FOLDER_PATH).join(FOLDER_VARIANT)).unwrap(),
-            payload,
-            "the variant that can be written must be there whichever run is being read, so the \
-             counts above are not being satisfied by a folder that wrote nothing at all"
         );
     }
 }

@@ -157,9 +157,9 @@ enum EntryOutcome {
     /// alone. How much that match proved depends on the method that produced
     /// the output, and on the store being intact for the two link methods.
     AlreadyCorrect,
-    /// The entry's output could not be written, so the library is left short
-    /// of an entry the document asked for.
-    Missing,
+    /// The entry resolved to no output, and its notice is in the report.
+    /// Nothing failed, so this is not a missing path.
+    Notice,
 }
 
 /// The result of preparing one flattened hierarchy entry.
@@ -358,7 +358,7 @@ pub async fn sync_hierarchy(
                 match entry_result.outcome {
                     EntryOutcome::Materialized => report.materialized_paths += 1,
                     EntryOutcome::AlreadyCorrect => report.skipped_paths += 1,
-                    EntryOutcome::Missing => report.missing_paths += 1,
+                    EntryOutcome::Notice => {}
                 }
                 desired_managed_paths.extend(entry_result.managed_files.keys().cloned());
                 for (path, record) in entry_result.managed_files {
@@ -707,6 +707,12 @@ async fn prepare_hierarchy_entry(
                 .await
                 .map_err(|error| with_library_target(error, &relative_path))?;
 
+            refuse_occupied_directory(
+                &target_path,
+                format!("media '{media_id}' variant '{effective_variant}'"),
+            )
+            .await?;
+
             if let Some(hash) = hash {
                 // A variant bound to a ZIP member writes one member extracted
                 // out of the pack `hash` names, so the bytes the target has to
@@ -816,20 +822,20 @@ async fn prepare_hierarchy_entry(
                     managed_files: BTreeMap::from([(relative_path.clone(), record)]),
                 })
             } else {
-                shared.missing_reason(format!(
-                    "media '{media_id}' variant '{effective_variant}' has no content hash, so its \
-                     output was not written"
-                ));
+                // The document declared an output and nothing resolved to
+                // write it. A rerun cannot supply the hash, so this is an
+                // error rather than a missing path the caller can ignore.
+                let error = with_library_target(
+                    MediaPmError::Workflow(format!(
+                        "media '{media_id}' variant '{effective_variant}' has no content hash, so \
+                         its output cannot be written"
+                    )),
+                    &relative_path,
+                );
                 entry_bar.advance(1);
-                // There is no hash to commit, so the row ends where it
-                // stands: the marker is what tells the text apart from a row
-                // that wrote its file.
-                entry_bar.finish("W");
-                entry_bar.finish_warning();
-                Ok(PreparedHierarchyEntryResult {
-                    outcome: EntryOutcome::Missing,
-                    managed_files: BTreeMap::new(),
-                })
+                entry_bar.finish("F");
+                entry_bar.finish_error();
+                return Err(error);
             }
         }
         HierarchyEntryKind::MediaFolder => {
@@ -875,22 +881,20 @@ async fn prepare_hierarchy_entry(
 /// Advances and finishes one entry row from what its arm returned.
 ///
 /// The row reports what the entry did, not only whether it raised. An entry
-/// whose output could not be written left the library short of something the
-/// document asked for, so that row warns and the overall row errors. An entry
-/// that raised errors on both. This is the one place that says which finish a
-/// [`EntryOutcome::Missing`] gets.
+/// that resolved to no output warns, because the report carries the reason;
+/// one that raised errors. This is the one place that says which finish an
+/// [`EntryOutcome::Notice`] gets.
 ///
-/// Only the playlist arm reaches here. A media entry finishes its row on each
-/// path its arm returns through, and a folder's rows belong to its variants,
-/// which finish themselves inside the write; a playlist renders to one file,
-/// so one row totals it and this call is its finish.
+/// The folder and playlist arms reach here. A media entry finishes its row on
+/// each path its arm returns through; a folder's variant rows finish inside
+/// the write, and its own row finishes here.
 fn finish_entry_row(
     result: &Result<PreparedHierarchyEntryResult, MediaPmError>,
     row: &EntryRowBar<'_>,
 ) {
     row.advance(1);
     match result {
-        Ok(prepared) if matches!(prepared.outcome, EntryOutcome::Missing) => {
+        Ok(prepared) if matches!(prepared.outcome, EntryOutcome::Notice) => {
             row.finish("W");
             row.finish_warning();
         }
@@ -918,6 +922,22 @@ fn with_library_target(error: MediaPmError, relative_path: &str) -> MediaPmError
         }
         other => other,
     }
+}
+
+/// Refuses an output path a directory already occupies.
+///
+/// Removing that directory would delete a tree this run did not create, and
+/// rerunning the sync cannot make the name available. This is an error at
+/// every path the document declares: a media file, a folder variant, a ZIP
+/// member, and a playlist.
+async fn refuse_occupied_directory(path: &Path, detail: String) -> Result<(), MediaPmError> {
+    if tokio::fs::metadata(path).await.is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(MediaPmError::Workflow(format!(
+            "{detail}: '{}' is already a directory",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Materialises one file entry from CAS directly to the target path.
@@ -1051,8 +1071,8 @@ struct ResolvedFolderVariant {
     source_hash: Option<Hash>,
 }
 
-/// The files `resolved_variants` resolve to, or `None` when one of them cannot
-/// be turned into a member set.
+/// The files `resolved_variants` resolve to, with an error for a member that
+/// cannot be turned into a safe member set.
 ///
 /// This is where a folder's expected shape comes from. It reads the document's
 /// variants and the store, applies the archive-shape normalizer and the folder
@@ -1061,10 +1081,10 @@ struct ResolvedFolderVariant {
 /// back: a member the document dropped is missing here, whereas a listing
 /// would have found the file it used to write and called the folder correct.
 ///
-/// A variant whose extraction fails or yields nothing answers `None`, which
-/// declines the skip rather than raising. The write pass then reports the
-/// condition once, with the variant name in its message, where a check that
-/// raised here would report the same archive twice.
+/// An undecodable member, or one that escapes the folder, raises here: the
+/// archive cannot yield the expected shape and rerunning cannot repair it. An
+/// archive with no extractable file returns no members, which declines the skip
+/// so the write pass can report the notice once.
 ///
 /// The archive is read twice on the path that rewrites: once here to learn
 /// what it holds, and once in the write pass to get the bytes back. Only the
@@ -1077,7 +1097,7 @@ fn expected_folder_members(
     relative_path: &str,
     media_id: &str,
     rename_rules: &[CompiledFolderRenameRule],
-) -> Option<Vec<ExpectedOutput>> {
+) -> Result<Vec<ExpectedOutput>, MediaPmError> {
     let mut members = Vec::new();
     for variant in variants {
         if !is_zip_content(&variant.data) {
@@ -1095,13 +1115,13 @@ fn expected_folder_members(
             });
             continue;
         }
-        let extracted = extract_zip_folder_variant_bytes(&variant.data, rename_rules).ok()?;
+        let extracted = extract_zip_folder_variant_bytes(&variant.data, rename_rules)?;
         if extracted.is_empty() {
-            return None;
+            return Ok(Vec::new());
         }
         for (file_rel_path, content) in extracted {
             let file_rel_path =
-                resolve_extracted_member_path(&file_rel_path, media_id, &variant.name).ok()?;
+                resolve_extracted_member_path(&file_rel_path, media_id, &variant.name)?;
             let target = target_path.join(&file_rel_path);
             let content = rewrite_extracted_member_content(&target, content);
             let hash = Hash::from_content(&content);
@@ -1118,7 +1138,7 @@ fn expected_folder_members(
             });
         }
     }
-    Some(members)
+    Ok(members)
 }
 
 /// Writes one file from bytes this run resolved rather than from the store,
@@ -1193,13 +1213,12 @@ fn rewrite_extracted_member_content(target: &Path, content: Vec<u8>) -> Vec<u8> 
 /// extractable file leaves the variant unwritten, because the folder is then
 /// short of what the document resolved it to.
 ///
-/// A member whose path is a directory is refused, and so is one whose
-/// directory cannot be made because a file sits where it belongs; either way
-/// the rest are still written and the answer is `false` rather than an error.
-/// Raising would give the join loop an `Err` to break on, and the report the
-/// counters live in would go back with it. A failure neither refusal explains
-/// still raises, so a library that cannot be written does not pass for a
-/// member that declined.
+/// A member whose path is a directory raises, because clearing it would
+/// delete a tree this run does not own. A member whose directory cannot be
+/// made because a file sits where it belongs is recorded as a notice and the
+/// other members are still written; a failure neither case explains raises,
+/// so a library that cannot be written does not pass for a member that
+/// declined.
 #[expect(
     clippy::too_many_arguments,
     reason = "the extracted-member loop needs the folder's naming context and the two writers it feeds"
@@ -1240,16 +1259,11 @@ async fn write_zip_folder_variant(
         // declared, so the arm has no claim on what is already there, and the
         // shared writer clearing a directory would delete something the run
         // does not own.
-        if tokio::fs::metadata(&file_target).await.is_ok_and(|metadata| metadata.is_dir()) {
-            shared.missing_reason(format!(
-                "media '{media_id}' variant '{}': not writing '{}' because it is already a \
-                 directory",
-                variant.name,
-                file_target.display()
-            ));
-            wrote_member = false;
-            continue;
-        }
+        refuse_occupied_directory(
+            &file_target,
+            format!("media '{media_id}' variant '{}'", variant.name),
+        )
+        .await?;
         if let Some(parent) = file_target.parent()
             && let Err(source) = tokio::fs::create_dir_all(parent).await
         {
@@ -1329,10 +1343,10 @@ async fn existing_non_directory_ancestor(path: &Path) -> Option<PathBuf> {
 /// Writes one variant whose payload is not an archive, as one file at the
 /// variant's own path. Answers whether the variant produced a file.
 ///
-/// A directory already sitting on that path is left alone and the variant goes
-/// unwritten: a managed output is materialized from the store, so a folder
-/// entry the arm refuses to overwrite leaves the folder short a file, and
-/// counting it as written is what the three earlier folder commits removed.
+/// A directory already sitting on that path is an error: a managed output is
+/// materialized from the store, and clearing the directory would remove a tree
+/// this run does not own. Counting the variant as written would also hide the
+/// conflict from the caller.
 async fn write_plain_folder_variant(
     variant: &ResolvedFolderVariant,
     relative_path: &str,
@@ -1340,14 +1354,11 @@ async fn write_plain_folder_variant(
     shared: &SyncSharedState,
     managed_files: &mut BTreeMap<String, ManagedFileRecord>,
 ) -> Result<bool, MediaPmError> {
-    if tokio::fs::metadata(&variant.variant_path).await.is_ok_and(|metadata| metadata.is_dir()) {
-        shared.missing_reason(format!(
-            "media '{media_id}' variant '{}': not writing '{}' because it is already a directory",
-            variant.name,
-            variant.variant_path.display()
-        ));
-        return Ok(false);
-    }
+    refuse_occupied_directory(
+        &variant.variant_path,
+        format!("media '{media_id}' variant '{}'", variant.name),
+    )
+    .await?;
     write_generated_file(&variant.variant_path, &variant.data).await?;
     commit::ensure_managed_path_readonly(&variant.variant_path)?;
     let hash = variant.source_hash.unwrap_or_else(|| Hash::from_content(&variant.data));
@@ -1459,15 +1470,11 @@ async fn materialize_media_folder_entry(
         .await
         {
             Ok(payload) => payload,
-            // Nothing produced this variant yet: the folder is short a file the
-            // workflow may still write, which is the counted miss this arm has
-            // always reported.
+            // The folder declared this variant and nothing named bytes for
+            // it. Leaving it out would still be a library the document did
+            // not ask for, so the arm fails instead of counting a miss.
             Err(VariantResolveFailure::NotProduced(error)) => {
-                shared.missing_reason(format!(
-                    "media '{media_id}' variant '{variant_name}' resolution failed: {error}"
-                ));
-                unwritten_variant = true;
-                continue;
+                return Err(with_library_target(error, relative_path));
             }
             // Bytes the store lost are not something a later run repairs by
             // itself, and the recording already promised them.
@@ -1496,18 +1503,18 @@ async fn materialize_media_folder_entry(
         relative_path,
         media_id,
         &rename_rules,
-    );
+    )?;
 
     if !unwritten_variant
-        && let Some(members) = &expected_members
-        && shared.every_output_holds(members).await
+        && !expected_members.is_empty()
+        && shared.every_output_holds(&expected_members).await
     {
         // Nothing was written, so no per-variant row was opened; the folder
         // matched what the document resolves and has nothing to commit, the way
         // the media arm declines an entry without advancing a row.
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
-            managed_files: members
+            managed_files: expected_members
                 .iter()
                 .filter_map(|member| Some((member.relative.clone(), member.record.clone()?)))
                 .collect(),
@@ -1542,7 +1549,7 @@ async fn materialize_media_folder_entry(
     }
 
     Ok(PreparedHierarchyEntryResult {
-        outcome: if unwritten_variant { EntryOutcome::Missing } else { EntryOutcome::Materialized },
+        outcome: if unwritten_variant { EntryOutcome::Notice } else { EntryOutcome::Materialized },
         managed_files,
     })
 }
@@ -1637,24 +1644,7 @@ async fn materialize_playlist_entry(
     // entry's own declared path, so removing it would delete a directory
     // something else put there. A folder makes the same refusal for a variant
     // whose path is occupied.
-    //
-    // The refusal leaves the entry missing instead of raising, which is the one
-    // answer here that is not a copy of the folder arm's. A folder has a
-    // variant loop to carry on past a blocked variant in and reaches its end
-    // with a flag set. A playlist renders to one file, so there is nothing
-    // after the refusal to reach and nothing to retry, and raising ended the
-    // worker, broke the join loop on the `Err`, and sent the report back with
-    // it.
-    if tokio::fs::metadata(target_path).await.is_ok_and(|metadata| metadata.is_dir()) {
-        shared.missing_reason(format!(
-            "playlist '{relative_path}' is not written because a directory already sits at '{}'",
-            target_path.display()
-        ));
-        return Ok(PreparedHierarchyEntryResult {
-            outcome: EntryOutcome::Missing,
-            managed_files: BTreeMap::new(),
-        });
-    }
+    refuse_occupied_directory(target_path, format!("playlist '{relative_path}'")).await?;
     write_generated_file(target_path, &bytes).await?;
 
     crate::materializer::commit::ensure_managed_path_readonly(target_path)?;
@@ -2201,6 +2191,8 @@ mod tests_folder_members;
 mod tests_link_strategy;
 #[cfg(test)]
 mod tests_lost_objects;
+#[cfg(test)]
+mod tests_materialization_severity;
 #[cfg(test)]
 mod tests_overall_row_finish;
 #[cfg(test)]

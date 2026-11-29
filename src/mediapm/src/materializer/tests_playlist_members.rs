@@ -196,26 +196,14 @@ async fn a_file_the_document_never_asked_for_does_not_stop_the_playlist_being_sk
     );
 }
 
-/// A playlist whose path is occupied by a directory counts as missing, and the
-/// run still reports what it wrote.
+/// A playlist whose path is occupied by a directory fails the run.
 ///
 /// The shared writer clears whatever is in the way so a body this run marked
 /// read-only can be replaced, and this is the case that must not go through it:
 /// the path is the entry's own, so clearing it would delete a directory
-/// something else put there.
-///
-/// The arm refused the write and raised. A playlist renders to one file, so
-/// there is no variant loop to carry on past the refusal in and nothing later
-/// in the entry to reach, which is the whole difference from the folder arm
-/// that answers the same collision with a missing count. Raising ended the
-/// worker, the join loop broke on the `Err`, and the report the counters live
-/// in went back with it, so a caller saw a run that failed and learned nothing
-/// about the media entry beside the playlist, which did write.
-///
-/// The three counts are read together, and the media entry is read off disk,
-/// because any one of them alone is satisfiable by a run that stopped early.
+/// something else put there. The conflict cannot be fixed by another run.
 #[tokio::test]
-async fn a_playlist_whose_path_is_a_directory_is_counted_as_missing() {
+async fn a_playlist_whose_path_is_a_directory_fails() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -230,7 +218,7 @@ async fn a_playlist_whose_path_is_a_directory_is_counted_as_missing() {
     );
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 2);
-    let report = sync_hierarchy(
+    let error = sync_hierarchy(
         &paths,
         &document,
         &mut MediaPmState::default(),
@@ -245,37 +233,26 @@ async fn a_playlist_whose_path_is_a_directory_is_counted_as_missing() {
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("a playlist that cannot be written leaves a report to read; it is not a failed run");
-
-    assert_eq!(
-        (report.materialized_paths, report.skipped_paths, report.missing_paths),
-        (1, 0, 1),
-        "the document declares two entries: the media entry wrote and the playlist did not, so \
-         the counts have to say one of each rather than failing the run and reporting neither: \
-         {report:?}"
+    .expect_err("a directory at a playlist path is an error");
+    assert!(
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
     );
     assert!(
         occupied.is_dir(),
         "the directory has to survive the run, or the shared writer cleared a path the run does \
          not own"
     );
-    assert!(
-        paths.hierarchy_root_dir.join("song").is_file(),
-        "the media entry the playlist references has to be on disk, or the materialized count \
-         above is what a run that wrote nothing reports"
-    );
     assert_eq!(
         finish_of_bar_opened_as(&recording, PLAYLIST_PATH),
-        Some(ProgressOp::FinishWarning),
-        "an entry left unwritten is the same warning a folder with a blocked variant carries, so \
-         the playlist row must warn rather than error; got {ops:?}",
+        Some(ProgressOp::FinishError),
+        "the playlist row must also report the failure; got {ops:?}",
         ops = recording.recorded()
     );
     assert_eq!(
         overall_finish(&recording, &overall),
         Some(ProgressOp::FinishError),
-        "the run left the library short of the playlist, so the overall row must end as an \
-         error; got {ops:?}",
+        "the run failed, so the overall row must end as an error; got {ops:?}",
         ops = recording.recorded()
     );
 }

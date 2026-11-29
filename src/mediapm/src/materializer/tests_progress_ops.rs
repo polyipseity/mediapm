@@ -60,17 +60,12 @@ async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
     );
 }
 
-/// Single media entry with no CAS content emits the full progress
-/// sequence: overall bar → the entry row's identity installs →
-/// `Advance(1)` + `FinishWarning` (skipped) → overall
-/// `Advance(1)` + `FinishError`.
+/// A single media entry with no CAS content emits the full error sequence:
+/// overall bar, the entry row's identity installs, `Advance(1)` plus the red
+/// `[F]` marker and `FinishError`, then the overall `FinishError`.
 ///
 /// The order is deterministic because the single spawned task completes
-/// (advance + `entry_bar` ops) before the overall bar is finished.
-///
-/// The overall row ends as an error because the entry was skipped, so this
-/// test also pins where that finish falls in the sequence rather than only
-/// that it happens.
+/// (advance and `entry_bar` ops) before the overall bar is finished.
 #[tokio::test]
 async fn sync_hierarchy_with_single_media_produces_progress_ops() {
     let root = mediapm_utils::temp::output_dir().unwrap();
@@ -135,12 +130,11 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
     )
     .await;
 
-    assert!(result.is_ok(), "sync_hierarchy should succeed: {result:?}");
+    assert!(result.is_err(), "no CAS content is an error: {result:?}");
     let ops = recording.ops();
-    // Exact op sequence: overall bar (AddBar from with_overall,
-    // then SetTotal + SetTruncation from sync_hierarchy) → the entry
-    // row's identity installs → `Advance(1)` + `FinishWarning` (skipped, no
-    // CAS content) → overall `Advance(1)` + `FinishError`.
+    // Exact op sequence: overall bar (AddBar from with_overall, then SetTotal
+    // and SetTruncation from sync_hierarchy), the entry row's identity, the
+    // advance and red [F] marker with FinishError, then the overall finish.
     assert_eq!(
         ops,
         vec![
@@ -161,32 +155,31 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
                 prefix: "src1 [default]".into(),
                 suffix: "test_file".into(),
             },
-            // Skipped: advance(1) on entry_bar, the yellow `[W]` marker that
-            // names the skip in the text, then FinishWarning.
+            // Failed: advance(1) on entry_bar, the red `[F]` marker, then
+            // FinishError.
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
+                prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "test_file".into(),
             },
-            ProgressOp::FinishWarning,
-            // Overall bar: advance(1) after entry completes + finish_error,
-            // because a skipped path has not been materialized.
+            ProgressOp::FinishError,
+            // Overall bar: advance(1) after the entry completes, then the
+            // matching error finish.
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishError,
         ],
-        "\nops mismatch — expected the overall bar + the entry's identity installs down the \
-         skip path",
+        "\nops mismatch — expected the overall bar plus the failed entry row",
     );
 }
 
-/// The label installed immediately before a warning finish carries `[W]`.
+/// The label installed immediately before a failed finish carries `[F]`.
 ///
-/// `finish_warning` on its own only changes the bar's colour, and the
-/// materialization label has no marker, so a missing entry and a failed
-/// one used to be indistinguishable in the text. The marker sits on the
-/// row's identity, so it adds a fact to what the row already shows.
+/// `finish_error` on its own only changes the bar's colour, and the
+/// materialization label has no marker, so a failed entry and a notice
+/// used to be indistinguishable in the text. The marker sits on the row's
+/// identity, so it adds a fact to what the row already shows.
 #[tokio::test]
-async fn sync_hierarchy_marks_a_missing_entry_warning() {
+async fn sync_hierarchy_marks_a_failed_entry_error() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -212,20 +205,20 @@ async fn sync_hierarchy_marks_a_missing_entry_warning() {
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("sync_hierarchy should succeed");
+    .expect_err("a media entry with no content hash fails the run");
 
     let ops = recording.ops();
     let finish = ops
         .iter()
-        .position(|op| matches!(op, ProgressOp::FinishWarning))
-        .expect("a media entry with no content hash finishes with a warning");
+        .position(|op| matches!(op, ProgressOp::FinishError))
+        .expect("a media entry with no content hash finishes as an error");
     assert_eq!(
         ops.get(finish.saturating_sub(1)),
         Some(&ProgressOp::SetTruncation {
-            prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
+            prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
             suffix: "test_file".into(),
         }),
-        "the label installed before the warning finish must carry [W]; got {ops:?}",
+        "the label installed before the error finish must carry [F]; got {ops:?}",
     );
 }
 

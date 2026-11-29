@@ -142,7 +142,13 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
     )
     .await;
 
-    assert!(result.is_ok(), "sanitization must not fail the sync: {result:?}");
+    let error = result.expect_err(
+        "the entry still has no content hash, so the sync fails after sanitizing its path",
+    );
+    assert!(
+        error.to_string().contains("library target 'AC_DC'"),
+        "the failure must name the sanitized path: {error}"
+    );
     assert_eq!(
         recording.ops(),
         vec![
@@ -160,16 +166,15 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "\x1b[33m[W]\x1b[0m src1 [default]".into(),
+                prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "AC_DC".into(),
             },
-            ProgressOp::FinishWarning,
+            ProgressOp::FinishError,
             ProgressOp::Advance { delta: 1 },
-            // The entry was skipped, so the overall row ends as an error.
             ProgressOp::FinishError,
         ],
         "the interpolated separator must be sanitized out of the committed path; the \
-             overall row ends as an error because the entry resolved no content hash",
+             failed entry ends both rows as an error because it resolved no content hash",
     );
 }
 

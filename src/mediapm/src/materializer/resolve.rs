@@ -215,22 +215,13 @@ async fn bytes_from_workflow_resolution(
 
     match workflow_hash {
         None => {
-            // A null captured hash resolves to empty bytes (prior allow_empty behavior).
-            let binding = resolve_media_variant_output_binding_with_limits(
-                source,
-                variant,
-                lookup.ffmpeg_slot_limits.max_input_slots,
-                lookup.ffmpeg_slot_limits.max_output_slots,
-            )
-            .map_err(Fatal)?;
-            if binding.as_ref().is_none_or(|binding| binding.zip_member.is_none()) {
-                return Ok(Some(VariantSourceBytes {
-                    bytes: Vec::new(),
-                    notice: fallback_notice,
-                    source_hash: None,
-                }));
-            }
-            Ok(None)
+            // A step may record a null capture under `allow_empty`, but a
+            // variant with no bytes cannot fill a declared output. Answering
+            // with an empty file would call a missing output a success.
+            Err(Fatal(MediaPmError::Workflow(format!(
+                "media '{media_id}' variant '{variant}' resolved to no bytes, so its output \
+                 cannot be written"
+            ))))
         }
         Some(workflow_hash) => match lookup.cas.get(workflow_hash).await {
             // Bytes that are not the archive the caller asked for fall through
@@ -276,12 +267,12 @@ async fn bytes_from_workflow_resolution(
 
 /// Resolves variant bytes with optional fallback notice and source hash.
 ///
-/// Three outcomes are deliberately not failures. A conductor-state lookup that
+/// Two outcomes are deliberately not failures. A conductor-state lookup that
 /// yields nothing falls through to the source's own variant hashes, as do bytes
 /// that are not the ZIP archive the caller asked for. That fallback is why the
-/// conductor-state block falls through instead of returning early. A variant
-/// whose resolved hash cannot be read is *not* one of them: see
-/// [`VariantResolveFailure`].
+/// conductor-state block falls through instead of returning early. A null
+/// capture, a hash whose bytes cannot be read, and an unusable ZIP member are
+/// not among them: see [`VariantResolveFailure`].
 ///
 /// # Errors
 ///
@@ -3875,9 +3866,11 @@ mod tests {
         document
     }
 
-    /// An allowed-empty capture with no hash materializes as empty bytes.
+    /// A capture with no hash resolves to no bytes, which cannot fill a
+    /// declared output. An `allow_empty` step may record that capture, but
+    /// the materializer still refuses to answer it as an empty file.
     #[tokio::test]
-    async fn allow_empty_workflow_output_materializes_as_empty_bytes() {
+    async fn workflow_output_with_no_hash_is_an_error() {
         let cas_root = mediapm_utils::temp::output_dir().expect("temp cas dir");
         let cas = FileSystemCas::open(cas_root.path()).await.expect("open cas");
 
@@ -3900,12 +3893,17 @@ mod tests {
             crate::child_env::default_host_inherited_env_pairs(),
         );
         let source = document.media.get(media_id).expect("source");
-        let resolved = resolve_variant_source_bytes(&lookup, media_id, source, "infojson", false)
-            .await
-            .expect("an allowed-empty workflow output should materialize");
-
-        assert!(resolved.bytes.is_empty(), "allow_empty output should materialize as empty bytes");
-        assert_eq!(resolved.source_hash, None, "empty capture has no stored CAS hash");
+        let error =
+            resolve_variant_source_bytes(&lookup, media_id, source, "infojson", false).await;
+        let error = match error {
+            Err(VariantResolveFailure::Fatal(error)) => error,
+            Err(other) => panic!("a null captured hash must be fatal, not {other:?}"),
+            Ok(_) => panic!("a null captured hash must not resolve to bytes"),
+        };
+        assert!(
+            error.to_string().contains("resolved to no bytes"),
+            "the error must name the condition: {error}"
+        );
     }
     /// A record of the same tool that never served this step is not a candidate.
     ///

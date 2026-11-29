@@ -13,27 +13,19 @@ use super::tests_common::{
 
 use super::*;
 
-/// The overall row finishes `FinishError` when an entry fails and when an
-/// entry's output could not be written.
+/// The overall row finishes `FinishError` when an entry fails.
 ///
-/// The overall handle and the per-entry rows share the op vocabulary, so
-/// an unfiltered search for a finish finds whichever row emitted it first
-/// and a test written that way says nothing about the overall row. Every
-/// finish assertion here is therefore keyed on the [`BarId`] of the
-/// handle [`RecordingProgressTracker::with_overall`] handed back.
+/// The overall handle and the per-entry rows share the op vocabulary, so an
+/// unfiltered search for a finish finds whichever row emitted it first and a
+/// test written that way says nothing about the overall row. Every finish
+/// assertion here is therefore keyed on the [`BarId`] of the handle
+/// [`RecordingProgressTracker::with_overall`] handed back.
 ///
-/// Each half establishes the entry's outcome from the run itself before
-/// reading the overall finish, so the assertion cannot pass against a run
-/// that did the opposite: the failing half checks the returned `Err` and
-/// the entry row's own `FinishError`, the missing-content half checks
-/// `missing_paths` and the entry row's `FinishWarning`.
-///
-/// The missing-content half also pins that the run still returns `Ok`, so the
-/// error row is not bought by throwing the report away. A caller that saw a
-/// missing path as a green screen missed a path it was asked to write; a
-/// caller that saw it as `Err` would lose the tally of what did land.
+/// Both halves establish the failure from the run itself before reading the
+/// overall finish: each checks the returned `Err` and the entry row's own
+/// `FinishError`, so an overall error cannot come from an unrelated row.
 #[tokio::test]
-async fn the_overall_row_finishes_error_on_a_failed_entry_and_on_a_missing_one() {
+async fn the_overall_row_finishes_error_on_a_failed_entry() {
     let failed = {
         let root = mediapm_utils::temp::output_dir().unwrap();
         let paths = MediaPmPaths::from_root(root.path());
@@ -94,28 +86,14 @@ async fn the_overall_row_finishes_error_on_a_failed_entry_and_on_a_missing_one()
         )
         .await;
 
-        let report = result.expect(
-            "an entry with no content hash is a failure to materialize, not a failed run; the \
-                 report must survive so the caller can still read the tallies",
-        );
-        assert_eq!(
-            report.missing_paths, 1,
-            "the run must really have found no content for its one entry before the overall \
-                 finish is read; got {report:?}"
-        );
-        assert_eq!(
-            report.skipped_paths, 0,
-            "an entry with no content is not an already-correct entry, so nothing was skipped; \
-                 got {report:?}"
-        );
-        assert_eq!(
-            report.materialized_paths, 0,
-            "the report must distinguish the missing entry from a written one; got {report:?}"
+        assert!(
+            result.is_err(),
+            "an entry with no content hash is a failure to materialize: {result:?}"
         );
         assert_eq!(
             entry_finishes(&recording),
-            vec![ProgressOp::FinishWarning],
-            "the entry row that found no content must be the one carrying the warning; \
+            vec![ProgressOp::FinishError],
+            "the entry row that found no content must be the one carrying the error; \
              got {ops:?}",
             ops = recording.ops()
         );
@@ -124,26 +102,21 @@ async fn the_overall_row_finishes_error_on_a_failed_entry_and_on_a_missing_one()
     assert_eq!(
         overall_finish(&missing.0, &missing.1),
         Some(ProgressOp::FinishError),
-        "a run whose only entry had no content to write has not materialized the library, so \
-             the overall row must end as an error; got {ops:?}",
+        "a run whose only entry had no content to write has failed, so the overall row must \
+             end as an error; got {ops:?}",
         ops = missing.0.recorded()
     );
 }
 
-/// A media folder whose variant path is already a directory counts as
-/// missing, and ends the overall row as an error.
+/// A media folder whose variant path is already a directory fails the run,
+/// and ends both rows as an error.
 ///
-/// The arm used to record a notice, move on to the next variant and fall
-/// through to the folder's success outcome, so a folder that wrote nothing was
-/// tallied as materialized and the run finished green. Both counters are read
-/// because either one alone is satisfiable by that shape: a missing count
-/// beside a green overall row, or a red row beside a materialized count.
-///
-/// The files a folder's other variants did write are not in question, because
-/// [`folder_only_document`] gives the folder a single variant, so a clean run
-/// over this fixture writes exactly the one file the conflict blocks.
+/// The arm used to record a notice and fall through to the folder's success
+/// outcome, so a folder that wrote nothing was tallied as materialized and the
+/// run finished green. [`folder_only_document`] gives the folder a single
+/// variant, so the conflict is the only reason nothing was written.
 #[tokio::test]
-async fn the_overall_row_finishes_error_when_a_folder_variant_path_is_a_directory() {
+async fn the_overall_row_fails_when_a_folder_variant_path_is_a_directory() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -157,7 +130,7 @@ async fn the_overall_row_finishes_error_when_a_folder_variant_path_is_a_director
     );
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
-    let report = sync_hierarchy(
+    let error = sync_hierarchy(
         &paths,
         &folder_only_document(&hash.to_string()),
         &mut MediaPmState::default(),
@@ -172,28 +145,15 @@ async fn the_overall_row_finishes_error_when_a_folder_variant_path_is_a_director
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("one blocked variant leaves a report to read; it is not a failed run");
-
-    assert_eq!(
-        report.missing_paths, 1,
-        "the folder wrote nothing, so the library is short of the entry the document asked for; \
-         got {report:?}"
-    );
-    assert_eq!(
-        report.materialized_paths, 0,
-        "a folder that wrote nothing is not a materialized path, whatever its other variants did; \
-         got {report:?}"
-    );
-    assert_eq!(
-        report.skipped_paths, 0,
-        "nothing was already correct, so the blocked variant is not a normal skip; got \
-         {report:?}"
+    .expect_err("a directory at a variant path is an error");
+    assert!(
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
     );
     assert_eq!(
         entry_finishes(&recording),
-        vec![ProgressOp::FinishWarning],
-        "the folder row must carry the warning, the way a media entry with no content does; \
-         got {ops:?}",
+        vec![ProgressOp::FinishError],
+        "the folder row must carry the error; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
@@ -264,17 +224,14 @@ async fn the_run_fails_when_a_folder_variant_names_bytes_the_store_lost() {
     );
 }
 
-/// A ZIP variant holding nothing to extract counts as missing, and ends the
-/// overall row as an error.
+/// A ZIP variant holding nothing to extract stays a notice, and the overall
+/// row finishes as a success.
 ///
-/// The archive resolves, so the arm takes the ZIP branch and opens its
-/// member row, then finds no file in it. It used to record a notice and
-/// leave the folder on its success outcome, which counted a folder with an
-/// empty directory in it as a materialized path.
-///
-/// The folder directory is read back as well, because the counters alone
-/// cannot tell an archive that was read and found empty from one the arm
-/// never opened at all.
+/// The archive resolves, so the arm takes the ZIP branch, finds no file in
+/// it, and records why. Nothing failed, so the run returns its report. The
+/// folder directory is read back as well, because the counters alone cannot
+/// tell an archive that was read and found empty from one the arm never
+/// opened at all.
 #[tokio::test]
 async fn the_overall_row_finishes_error_when_a_zip_folder_variant_holds_no_members() {
     let root = mediapm_utils::temp::output_dir().unwrap();
@@ -300,10 +257,13 @@ async fn the_overall_row_finishes_error_when_a_zip_folder_variant_holds_no_membe
     .await
     .expect("one empty archive leaves a report to read; it is not a failed run");
 
+    assert!(
+        report.notices.iter().any(|notice| notice.contains("zero extractable files")),
+        "the empty archive must be reported as a notice: {report:?}"
+    );
     assert_eq!(
-        report.missing_paths, 1,
-        "the archive held no file, so the folder holds nothing the document asked for; got \
-         {report:?}"
+        report.missing_paths, 0,
+        "an empty archive worked and produced nothing, so no path is missing; got {report:?}"
     );
     assert_eq!(
         report.materialized_paths, 0,
@@ -324,35 +284,24 @@ async fn the_overall_row_finishes_error_when_a_zip_folder_variant_holds_no_membe
     assert_eq!(
         finish_of_bar_opened_as(&recording, FOLDER_PATH),
         Some(ProgressOp::FinishWarning),
-        "the folder row must carry the warning, the way a folder with a blocked variant does; \
-         got {ops:?}",
+        "the folder row must carry the warning that names the notice; got {ops:?}",
         ops = recording.recorded()
     );
     assert_eq!(
         overall_finish(&recording, &overall),
-        Some(ProgressOp::FinishError),
-        "a folder left short a variant has not materialized the library, so the overall row must \
-         end as an error; got {ops:?}",
+        Some(ProgressOp::FinishSuccess),
+        "a notice must not finish the overall row as an error; got {ops:?}",
         ops = recording.recorded()
     );
 }
 
-/// A media folder that resolves to no variants at all counts as missing, and
-/// ends the overall row as an error.
+/// A media folder that resolves to no variants at all stays a notice, and
+/// the overall row finishes as a success.
 ///
-/// The other arms in the folder loop each leave the loop by setting the flag
-/// that marks the entry unwritten. An entry with no variants never reaches
-/// them, so the loop runs zero times and the flag was never set, which left
-/// the entry on the success outcome with an empty directory behind it.
-///
-/// The three counts are read together, because any one of them alone is
-/// satisfiable by an edit that only moves the entry between two counters.
-/// Reading the directory back settles what the counts describe: the folder
-/// arm ran and wrote nothing, rather than the entry never having been built.
-///
-/// Whether a real document can produce a source with no variants is not the
-/// question this pins. An entry that wrote nothing is not on disk, whether or
-/// not a config can reach it.
+/// An entry with no variants runs the folder loop zero times, so the folder
+/// arm writes an empty directory and records why. Nothing failed. The
+/// directory is read back because the counters alone cannot tell a folder
+/// that ran and found nothing to write from one never built.
 #[tokio::test]
 async fn the_overall_row_finishes_error_when_a_folder_resolves_to_no_variants() {
     let root = mediapm_utils::temp::output_dir().unwrap();
@@ -385,10 +334,13 @@ async fn the_overall_row_finishes_error_when_a_folder_resolves_to_no_variants() 
          nothing about it; {} is not an empty directory",
         folder.display()
     );
+    assert!(
+        report.notices.iter().any(|notice| notice.contains("resolved to no variants")),
+        "an empty resolution must be reported as a notice: {report:?}"
+    );
     assert_eq!(
-        report.missing_paths, 1,
-        "the folder wrote no variant at all, so the library is short of the entry the document \
-         asked for; got {report:?}"
+        report.missing_paths, 0,
+        "an empty resolution worked and produced nothing, so no path is missing; got {report:?}"
     );
     assert_eq!(
         report.materialized_paths, 0,
@@ -401,30 +353,25 @@ async fn the_overall_row_finishes_error_when_a_folder_resolves_to_no_variants() 
     assert_eq!(
         entry_finishes(&recording),
         vec![ProgressOp::FinishWarning],
-        "the folder row must carry the warning, the way every other unwritten folder variant does; \
-         got {ops:?}",
+        "the folder row must carry the warning that names the notice; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
         overall_finish(&recording, &overall),
-        Some(ProgressOp::FinishError),
-        "a folder left with no variant has not materialized the library, so the overall row must \
-         end as an error; got {ops:?}",
+        Some(ProgressOp::FinishSuccess),
+        "a notice must not finish the overall row as an error; got {ops:?}",
         ops = recording.recorded()
     );
 }
 
-/// A folder holding a blocked variant beside a good one stays missing, and the
-/// file the good variant wrote is still recorded.
+/// A folder holding a blocked variant beside a good one fails the run.
 ///
-/// The single-variant folder the neighbouring tests use cannot answer this.
-/// It has nothing to write past the conflict, so a run that dropped the good
-/// variant's arm entirely would leave the same counts. Here the good variant
-/// is resolvable and the directory read back proves it wrote, while the
-/// blocked one beside it keeps the entry in `missing_paths` rather than
-/// moving it to `materialized_paths` on the strength of the file beside it.
+/// The single-variant folder the neighbouring tests use cannot answer this:
+/// it has nothing to write past the conflict. Here the good variant is
+/// resolvable, so a run that ignored the conflict could pass on its file
+/// alone. The occupied path is still an error.
 #[tokio::test]
-async fn the_overall_row_finishes_error_when_a_folder_mixes_a_blocked_and_a_good_variant() {
+async fn the_overall_row_fails_when_a_folder_mixes_a_blocked_and_a_good_variant() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -434,7 +381,7 @@ async fn the_overall_row_finishes_error_when_a_folder_mixes_a_blocked_and_a_good
     tokio::fs::create_dir_all(&occupied).await.unwrap();
 
     let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
-    let report = sync_hierarchy(
+    let error = sync_hierarchy(
         &paths,
         &folder_with_blocked_and_good_variants_document(&hash.to_string()),
         &mut MediaPmState::default(),
@@ -449,33 +396,15 @@ async fn the_overall_row_finishes_error_when_a_folder_mixes_a_blocked_and_a_good
         crate::child_env::default_host_inherited_env_pairs(),
     )
     .await
-    .expect("one blocked variant among two leaves a report to read; it is not a failed run");
-
-    let written = paths.hierarchy_root_dir.join(FOLDER_PATH).join(FOLDER_VARIANT);
+    .expect_err("a blocked variant among two is still an error");
     assert!(
-        written.is_file(),
-        "the resolvable variant has to have been written, or the missing count below is also what \
-         a run that wrote nothing at all reports"
-    );
-    assert_eq!(
-        report.missing_paths, 1,
-        "the blocked variant left the library short of one file inside a folder it did write, so \
-         the entry is missing; got {report:?}"
-    );
-    assert_eq!(
-        report.materialized_paths, 0,
-        "the file the good variant wrote does not put the folder on disk in full; got {report:?}"
-    );
-    assert_eq!(
-        report.skipped_paths, 0,
-        "a folder that refused one variant never matched what this run resolved, so nothing was \
-         skipped; got {report:?}"
+        error.to_string().contains("already a directory"),
+        "the error must name the conflict: {error}"
     );
     assert_eq!(
         entry_finishes(&recording),
-        vec![ProgressOp::FinishWarning],
-        "the folder row must carry the warning, the way a folder with only a blocked variant does; \
-         got {ops:?}",
+        vec![ProgressOp::FinishError],
+        "the folder row must carry the error; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
