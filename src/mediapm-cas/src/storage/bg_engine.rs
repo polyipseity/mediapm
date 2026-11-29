@@ -851,8 +851,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             if candidates.is_empty() {
                 continue;
             }
-            // An unconstrained target picks from a HashSet iteration, so sort
-            // for a stable base choice across runs.
+            // An unconstrained target arrives in HashSet order; sort it so
+            // ranking breaks score ties by keeping the earlier hash.
             if stored.is_empty() {
                 candidates.sort_unstable();
             }
