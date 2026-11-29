@@ -46,6 +46,7 @@ mod truncation;
 #[cfg(feature = "progress")]
 pub use truncation::{
     BarLabelTruncation, Brackets, Join, Segment, Shrink, fit_segments, front_tail,
+    render_colored_tally,
 };
 
 // Comparing two rendered frames without pinning the spinner's phase (feature-gated)

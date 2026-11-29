@@ -250,10 +250,11 @@ fn keeps_timing(draw_fill: bool, prefix: &str, timingless_suffix: &str) -> bool 
 /// [`ProgressRenderer::settle_layout`] measures through it, so what the
 /// budget reserves and what the row shows are the same string.
 ///
-/// Both branches close their result through [`close_sgr_state`]: a suffix that
-/// contains an escape ends in a reset, so a row can never end in an open
-/// colour state. The reset is zero visible columns, so the measured width
-/// stays equal to the drawn width.
+/// Both branches get the row's `color_code`, so a client that renders its own
+/// `count/total` can colour it like the built-in tally. Both close their
+/// result through [`close_sgr_state`]: a suffix that contains an escape ends
+/// in a reset, so a row can never end in an open colour state. The reset is
+/// zero visible columns, so the measured width stays equal to the drawn width.
 fn render_slot_suffix(
     suffix: &SuffixComponents,
     truncation: Option<&Arc<dyn crate::progress::BarLabelTruncation>>,
@@ -261,7 +262,7 @@ fn render_slot_suffix(
     color_code: &str,
 ) -> String {
     match truncation {
-        Some(t) => close_sgr_state(t.truncate_suffix(suffix_w, suffix)),
+        Some(t) => close_sgr_state(t.truncate_suffix_colored(suffix_w, suffix, color_code)),
         None => close_sgr_state(render_suffix_components(
             &semantic_truncate_suffix(suffix, suffix_w),
             color_code,

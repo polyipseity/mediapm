@@ -604,6 +604,17 @@ impl BarLabelTruncation for WorkerElapsedLabel {
         suffix.elapsed = format_worker_elapsed(self.elapsed());
         self.label.truncate_suffix(max_width, &suffix)
     }
+
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
+        let mut suffix = suffix.clone();
+        suffix.elapsed = format_worker_elapsed(self.elapsed());
+        self.label.truncate_suffix_colored(max_width, &suffix, color_code)
+    }
 }
 
 /// Install a worker label carrying the slot's accumulated active time.

@@ -12,16 +12,33 @@
 
 use crate::progress::SuffixComponents;
 
+/// Render a `{count}/{total}` tally in the colour the renderer chose for the row.
+///
+/// The colour is handed in, not looked up here: the renderer's `bar_color_code`
+/// is the one palette authority for the bar, the built-in tally and the client
+/// tally. An empty code yields plain text, which is what the measurement pass
+/// uses so an escape cannot change a column budget.
+#[cfg(feature = "progress")]
+#[must_use]
+pub fn render_colored_tally(count: &str, total: &str, color_code: &str) -> String {
+    if color_code.is_empty() {
+        format!("{count}/{total}")
+    } else {
+        format!("\x1b[{color_code}m{count}/{total}\x1b[0m")
+    }
+}
+
 /// Client-supplied truncation for a tracked bar's prefix and suffix.
 ///
 /// Implementors receive the maximum visible width budget and return the
 /// final display string (already colored/escaped as the client sees fit).
-/// mediapm-utils never inspects the field layout — it only invokes these
-/// two methods at the single render push point.
+/// mediapm-utils never inspects the field layout — it only invokes the
+/// truncation methods at the render push point.
 ///
 /// `truncate_suffix` (`Self::truncate_suffix`) receives the merged
 /// [`SuffixComponents`] so the client can render auto-derived fields
-/// (count/total, elapsed, rate, eta) alongside its own fields.
+/// (count/total, elapsed, rate, eta) alongside its own fields. Its coloured
+/// counterpart gets the same fields and the row's SGR code.
 ///
 /// # Width budgets
 ///
@@ -47,6 +64,24 @@ pub trait BarLabelTruncation: Send + Sync {
     /// user-set custom text) so the client can render auto-fields
     /// alongside its own fields.
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String;
+
+    /// Return the rendered suffix with the row's SGR colour code.
+    ///
+    /// The renderer calls this on the draw and measurement paths. A label with
+    /// no tally can keep the default, which ignores the code. A label that
+    /// renders `count/total` should override this and pass `color_code` to
+    /// [`render_colored_tally`], so the tally and the bar agree on the row's
+    /// status. Measurement passes an empty code; the helper then renders plain
+    /// text and the visible width is unchanged.
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
+        let _ = color_code;
+        self.truncate_suffix(max_width, suffix)
+    }
 }
 
 /// How a segment yields width when the bar line does not fit.

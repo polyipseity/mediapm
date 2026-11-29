@@ -27,7 +27,7 @@
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, front_tail,
-    render_status_marker,
+    render_colored_tally, render_status_marker,
 };
 
 /// Columns a name is held at before the tool gives any of its own back.
@@ -153,7 +153,8 @@ impl StepBarLabel {
     /// take `4/12` off the row.
     ///
     /// Free-form `custom` text is elastic so a long user string is
-    /// shortened from the front rather than cut at its head.
+    /// shortened from the front rather than cut at its head. The tally uses
+    /// the code the renderer passes, so it shares the row's bar colour.
     ///
     /// `elapsed`, `rate`, and `eta` are auto-derived: they reach this
     /// builder only through the merged [`SuffixComponents`] the renderer
@@ -161,12 +162,20 @@ impl StepBarLabel {
     /// from every step bar. They are `Keep`, so width pressure drops them
     /// whole rather than shortening them, and `eta` is rendered only when
     /// `rate` is present.
-    fn suffix_segments(&self, suffix: &SuffixComponents) -> Vec<Segment> {
+    fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if !self.completed.is_empty() && !self.total.is_empty() {
-            segs.push(Segment::keep(format!("{}/{}", self.completed, self.total)));
+            segs.push(Segment::keep(render_colored_tally(
+                &self.completed,
+                &self.total,
+                color_code,
+            )));
         } else if !suffix.count.is_empty() && !suffix.total.is_empty() {
-            segs.push(Segment::keep(format!("{}/{}", suffix.count, suffix.total)));
+            segs.push(Segment::keep(render_colored_tally(
+                &suffix.count,
+                &suffix.total,
+                color_code,
+            )));
         }
         if !suffix.elapsed.is_empty() {
             segs.push(Segment::keep(suffix.elapsed.clone()));
@@ -200,7 +209,16 @@ impl BarLabelTruncation for StepBarLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
-        fit_segments(&self.suffix_segments(suffix), max_width)
+        self.truncate_suffix_colored(max_width, suffix, "")
+    }
+
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
+        fit_segments(&self.suffix_segments(suffix, color_code), max_width)
     }
 }
 
@@ -294,10 +312,16 @@ impl WorkerBarLabel {
     /// from every worker bar. They are `Segment::keep`, so width pressure
     /// drops them whole rather than shortening them, and `eta` is rendered
     /// only when `rate` is present. Only free-form `custom` text is elastic.
-    fn suffix_segments(&self, suffix: &SuffixComponents) -> Vec<Segment> {
+    /// The tally uses the code the renderer passes, so it shares the row's
+    /// bar colour.
+    fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if !self.completed.is_empty() && !self.total.is_empty() {
-            segs.push(Segment::keep(format!("{}/{}", self.completed, self.total)));
+            segs.push(Segment::keep(render_colored_tally(
+                &self.completed,
+                &self.total,
+                color_code,
+            )));
         }
         if !suffix.elapsed.is_empty() {
             segs.push(Segment::keep(suffix.elapsed.clone()));
@@ -331,7 +355,16 @@ impl BarLabelTruncation for WorkerBarLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
-        fit_segments(&self.suffix_segments(suffix), max_width)
+        self.truncate_suffix_colored(max_width, suffix, "")
+    }
+
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
+        fit_segments(&self.suffix_segments(suffix, color_code), max_width)
     }
 }
 
@@ -780,6 +813,25 @@ mod worker_tally_tests {
         assert_eq!(label.truncate_prefix(60), "default s5 (echo) [active]");
         let suffix = SuffixComponents { elapsed: "2m 05s".into(), ..Default::default() };
         assert_eq!(label.truncate_suffix(80, &suffix), "3/5 2m 05s");
+    }
+
+    /// The tally takes the colour the renderer chose for the row instead of
+    /// staying plain while the bar beside it is coloured.
+    #[test]
+    fn worker_tally_uses_the_renderer_color_code() {
+        let label = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: "default".into(),
+            step_id: "s5".into(),
+            tool: "echo".into(),
+            activity: "active".into(),
+            completed: "3".into(),
+            total: "5".into(),
+        };
+        assert_eq!(
+            label.truncate_suffix_colored(80, &SuffixComponents::default(), "33"),
+            "\x1b[33m3/5\x1b[0m"
+        );
     }
 
     /// An empty `completed` omits the tally segment even when `total` is

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, PrefixComponents, Segment, SuffixComponents, TestDimensionSource,
-    TestTimeSource, fit_segments,
+    TestTimeSource, fit_segments, render_colored_tally,
 };
 
 use super::common::{
@@ -842,9 +842,22 @@ impl BarLabelTruncation for TallyRowLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+        self.truncate_suffix_colored(max_width, suffix, "")
+    }
+
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
         let mut segments = Vec::new();
         if !suffix.count.is_empty() && !suffix.total.is_empty() {
-            segments.push(Segment::keep(format!("{}/{}", suffix.count, suffix.total)));
+            segments.push(Segment::keep(render_colored_tally(
+                &suffix.count,
+                &suffix.total,
+                color_code,
+            )));
         }
         if !suffix.elapsed.is_empty() {
             segments.push(Segment::keep(suffix.elapsed.clone()));
@@ -908,6 +921,37 @@ fn client_suffix_reserves_exactly_what_it_draws_and_the_fill_keeps_the_rest() {
             " 4/12 0s 0/d 8s"
         ),
         "a client label draws a suffix with no leading space, and the fill takes that column"
+    );
+}
+
+/// A client label's tally wears the fill's colour, so `4/4` and the bar
+/// beside it do not disagree about the row's status.
+///
+/// `contents_formatted` keeps cell colours as SGR bytes; `contents` drops
+/// them. The whole row is asserted, so a wrong colour on the spinner, the
+/// fill or the tally cannot hide behind a substring match.
+#[test]
+fn client_suffix_tally_and_fill_share_one_color() {
+    let was_enabled = console::colors_enabled();
+    console::set_colors_enabled(true);
+    let (terminal, term) = mk_with_capacity(1, 40, 1);
+    let screen = terminal.screen().build();
+    let bar = screen.add_bar(4, "default");
+    bar.set_animating(true);
+    bar.set_suppress_rate_eta(true);
+    bar.advance(4);
+    bar.set_truncation(Arc::new(TallyRowLabel));
+    screen.tick();
+    let grid = String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+    console::set_colors_enabled(was_enabled);
+
+    assert_eq!(
+        grid,
+        concat!(
+            "\x1b[32m⠋\x1b[m     default ",
+            "\x1b[33m███████████████████\x1b[m ",
+            "\x1b[33m4/4\x1b[m 0s\x1b[m"
+        )
     );
 }
 

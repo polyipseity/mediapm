@@ -12,7 +12,8 @@
 //! this crate.
 
 use mediapm_utils::progress::{
-    BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, render_status_marker,
+    BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, render_colored_tally,
+    render_status_marker,
 };
 
 /// Name of the overall bar, pinned by `sync_hierarchy` when it opens the bar.
@@ -115,11 +116,15 @@ impl MaterializationBarLabel {
     /// renderer's timing never reaches it. The overall row takes the count,
     /// rate and ETA out of the merged `SuffixComponents`; the rate and ETA
     /// are kept whole rather than clipped into meaningless fragments.
-    fn suffix_segments(&self, suffix: &SuffixComponents) -> Vec<Segment> {
+    fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if self.is_overall() {
             if !suffix.count.is_empty() && !suffix.total.is_empty() {
-                segs.push(Segment::keep(format!("{}/{}", suffix.count, suffix.total)));
+                segs.push(Segment::keep(render_colored_tally(
+                    &suffix.count,
+                    &suffix.total,
+                    color_code,
+                )));
             }
             if let Some(ref rate) = suffix.rate {
                 segs.push(Segment::keep(rate.clone()));
@@ -142,7 +147,16 @@ impl BarLabelTruncation for MaterializationBarLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
-        fit_segments(&self.suffix_segments(suffix), max_width)
+        self.truncate_suffix_colored(max_width, suffix, "")
+    }
+
+    fn truncate_suffix_colored(
+        &self,
+        max_width: usize,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> String {
+        fit_segments(&self.suffix_segments(suffix, color_code), max_width)
     }
 }
 
@@ -213,7 +227,8 @@ mod tests {
     }
 
     /// The overall row keeps the tally and the derived rate and ETA on the
-    /// right, and drops the elapsed seconds.
+    /// right, and drops the elapsed seconds. The tally uses the code the
+    /// renderer passes, so it shares the overall bar's colour.
     ///
     /// A child suffix installed here would hide the count, so this pins the
     /// only row that is allowed to draw those fields.
@@ -231,6 +246,16 @@ mod tests {
         };
         assert_eq!(label.truncate_prefix(80), "materializing");
         assert_eq!(label.truncate_suffix(80, &auto), "2/5 1.2 MiB/s [0m03s]");
+    }
+
+    /// The overall tally wears the colour of the bar next to it. A plain
+    /// count beside a coloured fill is the mismatch this pins.
+    #[test]
+    fn overall_tally_uses_the_renderer_color_code() {
+        let label =
+            MaterializationBarLabel { entry_name: "materializing".into(), ..Default::default() };
+        let auto = SuffixComponents { count: "2".into(), total: "5".into(), ..Default::default() };
+        assert_eq!(label.truncate_suffix_colored(80, &auto, "35"), "\x1b[35m2/5\x1b[0m");
     }
 
     /// The child prefix carries identity only, so a wide terminal never
