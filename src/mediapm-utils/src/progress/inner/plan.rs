@@ -7,21 +7,38 @@
 use super::{FRAME_OVERHEAD_COLUMNS, PARKED_GLYPH, TICK_CHARS, visible_width};
 use console::style;
 
-/// Which color treatment a row renders with. Selected from the frame's
-/// overall/child flag and the row's status, exactly as the old bar path
-/// selected one of its four style templates.
+/// Which color treatment a row renders with. A child row's value comes from
+/// the shared [`super::row_style`] table; the overall and blank rows are the
+/// frame's own shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RenderStyle {
+pub enum RenderStyle {
     /// The pinned aggregate bar (`syncing tools`, `running workflows`).
     Overall,
     /// A child row still working (fill in yellow, spinner in green).
     Active,
-    /// A finished row (fill in green, spinner dimmed white).
+    /// A successful row (fill in green, spinner dimmed white).
     Done,
+    /// A warned row (fill and spinner in yellow).
+    Warning,
     /// A failed row (fill and spinner in red).
     Failed,
     /// A blank row: full-width spaces, no spinner, no fill.
     Blank,
+}
+
+impl RenderStyle {
+    /// ANSI SGR foreground code for the style, matching the built-in palette.
+    /// A blank row writes no color, so it has no code.
+    #[must_use]
+    pub const fn color_code(self) -> &'static str {
+        match self {
+            Self::Overall => "35",
+            Self::Active | Self::Warning => "33",
+            Self::Done => "32",
+            Self::Failed => "31",
+            Self::Blank => "",
+        }
+    }
 }
 
 /// Whether this row's spinner column cycles (spec R3).
@@ -143,6 +160,7 @@ impl FramePlan {
         let glyph = ticks[self.spinner_index % ticks.len()];
         match row.style {
             RenderStyle::Done => style(glyph).white().dim().to_string(),
+            RenderStyle::Warning => style(glyph).yellow().to_string(),
             RenderStyle::Failed => style(glyph).red().to_string(),
             // Unreachable: `render_row` returns full-width spaces for `Blank`.
             RenderStyle::Blank => String::new(),
@@ -157,9 +175,9 @@ impl FramePlan {
     /// Two cases render a full run instead of a ratio, both inherited from
     /// the `{wide_bar}` template this replaces:
     ///
-    /// - `Done` draws a full bar regardless of position — the done style is
-    ///   "full bar, elapsed only" (pinned by `finished_child_stays_visible`,
-    ///   which expects a `0/5` finished row fully filled).
+    /// - `Done` and `Warning` draw a full bar regardless of position — both
+    ///   are terminal states whose bar reports the outcome, not an unfinished
+    ///   ratio (`finished_child_stays_visible` pins the `0/5` full bar).
     /// - `total == 0` draws full rather than empty: indicatif rendered a
     ///   zero/zero bar as complete (pinned by
     ///   `zero_total_fill_depends_on_the_bar_style`, whose default-style
@@ -167,16 +185,17 @@ impl FramePlan {
     ///   this arm — `layout.rs`'s guard pins its total to `1` — so it keeps
     ///   its all-`░` empty bar.
     fn render_fill(&self, row: &PlanRow) -> String {
-        let done_columns = if row.style == RenderStyle::Done || row.total == 0 {
-            self.fill_w
-        } else {
-            // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
-            // the multiply from overflowing for a huge position.
-            let capped = row.position.min(row.total);
-            let scaled = u128::from(capped) * self.fill_w as u128 / u128::from(row.total);
-            // `scaled <= fill_w` by the cap above, so this never truncates.
-            usize::try_from(scaled).unwrap_or(self.fill_w)
-        };
+        let done_columns =
+            if matches!(row.style, RenderStyle::Done | RenderStyle::Warning) || row.total == 0 {
+                self.fill_w
+            } else {
+                // Cap at `total` so the ratio stays within `fill_w`; `u128` keeps
+                // the multiply from overflowing for a huge position.
+                let capped = row.position.min(row.total);
+                let scaled = u128::from(capped) * self.fill_w as u128 / u128::from(row.total);
+                // `scaled <= fill_w` by the cap above, so this never truncates.
+                usize::try_from(scaled).unwrap_or(self.fill_w)
+            };
         let done_str = "█".repeat(done_columns);
         let rest_str = "░".repeat(self.fill_w - done_columns);
         let mut out = String::new();
@@ -191,8 +210,8 @@ impl FramePlan {
 }
 
 /// Style the done run of a fill in its palette color: `magenta` for
-/// `RenderStyle::Overall`, `yellow` for `Active`, `green` for `Done`, `red`
-/// for `Failed` — the four colors a row can wear.
+/// `RenderStyle::Overall`, `yellow` for `Active` and `Warning`, `green` for
+/// `Done`, `red` for `Failed`.
 ///
 /// `RenderStyle::Blank` is unreachable here: `render_row` short-circuits it
 /// to full-width spaces before any fill is built, so its arm returns the run
@@ -200,7 +219,7 @@ impl FramePlan {
 fn done_fill_color(run: &str, render_style: RenderStyle) -> String {
     match render_style {
         RenderStyle::Overall => style(run).magenta().to_string(),
-        RenderStyle::Active => style(run).yellow().to_string(),
+        RenderStyle::Active | RenderStyle::Warning => style(run).yellow().to_string(),
         RenderStyle::Done => style(run).green().to_string(),
         RenderStyle::Failed => style(run).red().to_string(),
         RenderStyle::Blank => run.to_string(),
@@ -297,6 +316,51 @@ mod tests {
         // A cycling row starts on the first tick char of TICK_CHARS.
         let first = super::TICK_CHARS.chars().next().expect("tick chars");
         assert!(line.starts_with(&format!("{} ", style(first).green())), "got {line:?}");
+
+        // A warned row used to wear Done's green. It now takes yellow for both
+        // the glyph and the fill, and no part of the line may still be green.
+        let warning_plan = FramePlan {
+            rows: vec![row(RenderStyle::Warning, RowAnimation::Animate)],
+            ..plan.clone()
+        };
+        let warning_line = &warning_plan.render()[0];
+        assert!(
+            warning_line.contains(&style("██████").yellow().to_string()),
+            "warning fill must be full and yellow; got {warning_line:?}"
+        );
+        assert!(
+            warning_line.starts_with(&format!("{} ", style(first).yellow())),
+            "warning glyph must be yellow; got {warning_line:?}"
+        );
+        assert!(
+            !warning_line.contains("\x1b[32m"),
+            "a warning row must never be green; got {warning_line:?}"
+        );
+    }
+
+    /// A warning keeps the finished row's full bar, so only its colour moves
+    /// when the status stops mapping to `Done`.
+    #[test]
+    fn warning_row_draws_a_full_bar_in_yellow() {
+        use console::style;
+        console::set_colors_enabled(true);
+
+        let plan = FramePlan {
+            rows: vec![PlanRow {
+                prefix: "warn".to_string(),
+                message: "1/4".to_string(),
+                position: 1,
+                total: 4,
+                style: RenderStyle::Warning,
+                animation: RowAnimation::Static("terminal"),
+            }],
+            prefix_w: 4,
+            suffix_w: 3,
+            fill_w: 6,
+            draw_fill: true,
+            spinner_index: 0,
+        };
+        assert_eq!(plan.render()[0], format!("· warn {} 1/4", style("██████").yellow()));
     }
 
     /// A parked row renders a fixed dot and never the cycle (spec R3/D4).

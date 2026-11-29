@@ -27,8 +27,9 @@ mod inner;
 pub use inner::{
     DebugSlotState, DebugTickSnapshot, DimensionSource, HasOverall, NoOverall, PrefixComponents,
     ProgressBarHandle, ProgressDebugSink, ProgressRenderer, ProgressScreen, ProgressTerminal,
-    ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, StatusCount, SuffixComponents,
-    TestDimensionSource, TestTimeSource, TimeSource, TrackSnapshot, TrackStatus,
+    ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle, RowStyle,
+    StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource, TrackSnapshot,
+    TrackStatus, row_style,
 };
 
 // Shared API traits for dependency injection (feature-gated)

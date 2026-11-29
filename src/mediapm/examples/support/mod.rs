@@ -234,6 +234,19 @@ pub(super) fn capture_terminal(
     (terminal, grid, clock)
 }
 
+/// Capture a grid with cell colours still written as escape sequences.
+///
+/// `InMemoryTerm::contents` returns text with colours kept as cell attributes,
+/// so it cannot show whether a row was green or yellow. `contents_formatted`
+/// writes those attributes back out as SGR sequences, which is what the exact
+/// colour tests read. `vt100` emits an SGR reset at the end of each row, so the
+/// result has trailing spaces before that reset; tests that compare layout use
+/// the plain `contents` path instead.
+#[cfg(test)]
+pub(super) fn formatted_grid(grid: InMemoryTerm) -> String {
+    String::from_utf8(grid.contents_formatted()).expect("formatted terminal grid is UTF-8")
+}
+
 /// Remove ANSI SGR escape sequences from a rendered grid.
 ///
 /// [`indicatif::InMemoryTerm::contents`] reassembles the drawn cells, and each

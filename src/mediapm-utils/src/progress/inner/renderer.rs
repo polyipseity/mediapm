@@ -27,6 +27,7 @@ use super::{
     DimensionSource, FRAME_OVERHEAD_COLUMNS, MAX_SLOTS, MIN_PREFIX_WIDTH, MIN_SUFFIX_WIDTH,
     ProgressDebugSink, TimeSource, WriteGate,
 };
+use crate::progress::inner::row_style::row_style;
 use layout::timing_strings;
 
 // The three themed modules below are declared by path so they stay flat
@@ -666,22 +667,19 @@ impl ProgressRenderer {
                 };
                 (RenderStyle::Overall, animation)
             } else {
-                match snap.status {
-                    // `Active` alone does not animate (Task 6, spec R3/AC2):
-                    // the frame's counter cycles the glyph only for a row
-                    // whose source opted in with `set_animating(true)`, so a
-                    // forgotten declaration parks the row instead of spinning
-                    // it. The frame's own counter replaces the per-bar tick
-                    // loop this swap removes.
-                    TrackStatus::Active if snap.animating => {
-                        (RenderStyle::Active, RowAnimation::Animate)
-                    }
-                    TrackStatus::Active => (RenderStyle::Active, RowAnimation::Static("idle")),
-                    TrackStatus::Success | TrackStatus::Warning => {
-                        (RenderStyle::Done, RowAnimation::Static("terminal"))
-                    }
-                    TrackStatus::Failed => (RenderStyle::Failed, RowAnimation::Static("terminal")),
-                }
+                // The table owns the status-to-style choice. The renderer only
+                // decides whether an active row cycles: `Active` alone does
+                // not animate (Task 6, spec R3/AC2), so a forgotten
+                // `set_animating(true)` parks the row instead of spinning it.
+                let style = row_style(snap.status);
+                let animation = if snap.status != TrackStatus::Active {
+                    RowAnimation::Static("terminal")
+                } else if snap.animating {
+                    RowAnimation::Animate
+                } else {
+                    RowAnimation::Static("idle")
+                };
+                (style.glyph, animation)
             };
             rows.push(PlanRow {
                 prefix: strings.prefix,
@@ -708,13 +706,7 @@ impl ProgressRenderer {
         let style = if key.is_overall {
             RenderStyle::Overall
         } else {
-            match key.status_code {
-                0 => RenderStyle::Active,
-                2 => RenderStyle::Failed,
-                // Success (1), Warning (3) and the unknown key both wore the
-                // done style at their last push.
-                _ => RenderStyle::Done,
-            }
+            row_style(TrackStatus::from_code(key.status_code)).glyph
         };
         PlanRow {
             prefix: slot.cache.prefix.borrow().clone(),

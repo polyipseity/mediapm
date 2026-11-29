@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use super::super::{PrefixComponents, RealTimeSource, SuffixComponents, TimeSource};
 use super::super::{prefix_components_from_str, render_prefix_components};
 use crate::progress::BarStyle;
+use crate::progress::inner::row_style::row_style;
 
 // ---- SharedState (pure tracking, no indicatif dependency) -------------
 
@@ -49,6 +50,18 @@ impl TrackStatus {
             Self::Success => 1,
             Self::Failed => 2,
             Self::Warning => 3,
+        }
+    }
+
+    /// Read a status back from the code a [`TrackSnapshot`] carried into a
+    /// slot's style key. Unknown codes keep the forward-compatible Success
+    /// reading used by [`Self::code`]'s other readers.
+    pub(super) const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Active,
+            2 => Self::Failed,
+            3 => Self::Warning,
+            _ => Self::Success,
         }
     }
 }
@@ -198,11 +211,7 @@ impl SharedState {
         // is truncatable data rather than fixed overhead, then render the
         // full display string (reset + colored marker + components).
         let mut pc = pc.clone();
-        pc.marker = match status {
-            TrackStatus::Failed => "F".to_string(),
-            TrackStatus::Warning => "W".to_string(),
-            _ => String::new(),
-        };
+        pc.marker = row_style(status).marker.to_string();
         TrackSnapshot {
             position: self.position.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),

@@ -145,7 +145,7 @@ mod tests {
         assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
         parse_screen_config, strip_ansi_escapes,
     };
-    use super::workflow::{SCENARIOS, scenario};
+    use super::workflow::{SCENARIOS, render_states_formatted, scenario};
     use super::{height_was_asked_for, main, with_scenario_height};
 
     /// The workflow screen at every scenario and width a transcript names.
@@ -352,6 +352,32 @@ mod tests {
             },
             Err(error) => error.to_string(),
         }
+    }
+
+    /// A warned worker row wore the done style's green fill even though its
+    /// marker was yellow or red. These two rows pin the palette on screen B.
+    #[test]
+    fn states_warning_and_failure_rows_have_their_palette() {
+        let was_enabled = console::colors_enabled();
+        console::set_colors_enabled(true);
+        let scenario = scenario(ScenarioName::States);
+        let grid = render_states_formatted(ScreenConfig { width: 100, height: scenario.height() });
+        console::set_colors_enabled(was_enabled);
+        let rows: Vec<&str> = grid.lines().collect();
+        assert_eq!(
+            rows[1],
+            concat!(
+                "·                               \x1b[33m[W]\x1b[m [idle] ",
+                "\x1b[33m████████████████████████████████████████\x1b[m 2s              \x1b[m"
+            )
+        );
+        assert_eq!(
+            rows[2],
+            concat!(
+                "·                               \x1b[31m[F]\x1b[m [idle] ",
+                "\x1b[33m████████████████████████████████████████\x1b[m 2s              \x1b[m"
+            )
+        );
     }
 
     /// `examples-and-demos.instructions.md` requires this test to call

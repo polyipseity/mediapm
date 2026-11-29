@@ -9,6 +9,7 @@ mod debug;
 mod gate;
 mod plan;
 mod renderer;
+mod row_style;
 mod screen;
 mod sources;
 mod terminal;
@@ -24,7 +25,9 @@ pub use debug::{
     DimensionSource, RealTerminalSource, RealTimeSource, TestDimensionSource, TestTimeSource,
     TimeSource,
 };
+pub use plan::RenderStyle;
 pub use renderer::{ProgressBarHandle, ProgressRenderer, TrackSnapshot, TrackStatus};
+pub use row_style::{RowStyle, row_style};
 pub use screen::{HasOverall, NoOverall};
 pub use terminal::{ProgressScreen, ProgressTerminal, ProgressTerminalBuilder};
 

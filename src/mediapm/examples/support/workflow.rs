@@ -64,6 +64,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use indicatif::InMemoryTerm;
 use mediapm_conductor::orchestration::progress_labels::{StepBarLabel, WorkerBarLabel};
 use mediapm_utils::progress::{BarStyle, ProgressBarHandle};
 
@@ -468,6 +469,22 @@ fn render_dense(config: ScreenConfig) -> String {
 /// name.
 #[must_use]
 fn render_states(config: ScreenConfig) -> String {
+    render_states_with(config, |grid| grid.contents())
+}
+
+/// Draw the states scenario with cell colours left in the returned text.
+///
+/// The transcript path reads `contents`, which drops colours. Tests that pin a
+/// warning row's palette read this path instead, so both come from one renderer
+/// and cannot disagree about which row they drew.
+#[cfg(test)]
+#[must_use]
+pub fn render_states_formatted(config: ScreenConfig) -> String {
+    render_states_with(config, crate::support::formatted_grid)
+}
+
+/// Draw the states grid, leaving the final read to `finish`.
+fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) -> String) -> String {
     /// Slots the pool holds.
     const POOL_SIZE: usize = 4;
     /// Steps in the workflow, which is what the overall bar totals.
@@ -579,5 +596,5 @@ fn render_states(config: ScreenConfig) -> String {
     overall.finish_warning();
     screen.join();
     drop(terminal);
-    grid.contents()
+    finish(grid)
 }

@@ -872,6 +872,37 @@ fn bar_color_code_success() {
     );
 }
 
+/// The shared row table and the older built-in colour helper must agree for
+/// every child status. The helper is still the palette authority for existing
+/// suffix rendering; a disagreement would put a row and its count in
+/// different colours.
+#[test]
+fn row_style_palette_matches_bar_color_code() {
+    use super::super::{TrackStatus, row_style};
+
+    for status in
+        [TrackStatus::Active, TrackStatus::Success, TrackStatus::Failed, TrackStatus::Warning]
+    {
+        assert_eq!(
+            row_style(status).color_code(),
+            super::super::inner::bar_color_code(status, false),
+            "{status:?} palette"
+        );
+    }
+}
+
+/// Only terminal states that need a marker carry one, and the letters are the
+/// ones the built-in prefix has always drawn.
+#[test]
+fn row_style_marks_only_failure_and_warning() {
+    use super::super::{TrackStatus, row_style};
+
+    assert_eq!(row_style(TrackStatus::Active).marker, "");
+    assert_eq!(row_style(TrackStatus::Success).marker, "");
+    assert_eq!(row_style(TrackStatus::Failed).marker, "F");
+    assert_eq!(row_style(TrackStatus::Warning).marker, "W");
+}
+
 // ---- restart tests ---------------------------------------------------
 
 #[test]

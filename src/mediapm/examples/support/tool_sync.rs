@@ -58,6 +58,7 @@
 
 use std::time::Duration;
 
+use indicatif::InMemoryTerm;
 use mediapm_utils::progress::{PrefixComponents, ProgressBarApi, StatusCount, SuffixComponents};
 
 use crate::scenarios::{Scenario, ScenarioName};
@@ -316,6 +317,22 @@ fn render_dense(config: ScreenConfig) -> String {
 /// version.
 #[must_use]
 fn render_states(config: ScreenConfig) -> String {
+    render_states_with(config, |grid| grid.contents())
+}
+
+/// Draw the states scenario with cell colours left in the returned text.
+///
+/// The transcript path reads `contents`, which drops colours. Tests that pin a
+/// warning row's palette read this path instead, so both come from one renderer
+/// and cannot disagree about which row they drew.
+#[cfg(test)]
+#[must_use]
+pub fn render_states_formatted(config: ScreenConfig) -> String {
+    render_states_with(config, crate::support::formatted_grid)
+}
+
+/// Draw the states grid, leaving the final read to `finish`.
+fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) -> String) -> String {
     /// The resolve bar's item total in this scenario: two of ffmpeg's six
     /// lookups, the `FFmpeg-Builds` autobuild tag and the martin-riedl build id.
     const FFMPEG_LOOKUPS: u64 = 2;
@@ -448,7 +465,7 @@ fn render_states(config: ScreenConfig) -> String {
     overall.finish_warning();
     screen.join();
     drop(terminal);
-    grid.contents()
+    finish(grid)
 }
 
 /// Seed for media-tagger's resolve bar in the `states` scenario.

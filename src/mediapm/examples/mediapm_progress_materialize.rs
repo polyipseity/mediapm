@@ -132,7 +132,9 @@ fn height_was_asked_for(args: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::materialization::{SCENARIOS, render_materialization_screen_for_folder, scenario};
+    use super::materialization::{
+        SCENARIOS, render_materialization_screen_for_folder, render_states_formatted, scenario,
+    };
     use super::scenarios::ScenarioName;
     use super::scenarios::{assert_every_scenario_transcript_matches, split_scenario_flag};
     use super::support::ScreenConfig;
@@ -377,6 +379,33 @@ mod tests {
             },
             Err(error) => error.to_string(),
         }
+    }
+
+    /// A warned entry row wore the done style's green fill. These two rows pin
+    /// the palette on screen C: warning yellow, failure red. Their markers stay
+    /// uncoloured here; the shared marker renderer is a separate step.
+    #[test]
+    fn states_warning_and_failure_rows_have_their_palette() {
+        let was_enabled = console::colors_enabled();
+        console::set_colors_enabled(true);
+        let scenario = scenario(ScenarioName::States);
+        let grid = render_states_formatted(ScreenConfig { width: 100, height: scenario.height() });
+        console::set_colors_enabled(was_enabled);
+        let rows: Vec<&str> = grid.lines().collect();
+        assert_eq!(
+            rows[0],
+            concat!(
+                "·               [W] \x1b[33m██████████████████████████████████\x1b[m ",
+                "02 - The Thin Ice.m4a                        \x1b[m"
+            )
+        );
+        assert_eq!(
+            rows[6],
+            concat!(
+                "·               [F] \x1b[31m██████████████████████████████████\x1b[m ",
+                "rickroll.m3u8                                \x1b[m"
+            )
+        );
     }
 
     /// `examples-and-demos.instructions.md` requires this test to call

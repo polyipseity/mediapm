@@ -96,6 +96,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use indicatif::InMemoryTerm;
 use mediapm::{MaterializationBarLabel, split_entry_path};
 use mediapm_utils::progress::{ProgressBarHandle, ProgressScreen, TestTimeSource};
 
@@ -584,6 +585,22 @@ fn render_dense(config: ScreenConfig) -> String {
 /// overall bar, so this scenario leaves the overall bar on the error the failed
 /// entry causes. The module doc above names the call sites.
 fn render_states(config: ScreenConfig) -> String {
+    render_states_with(config, |grid| grid.contents())
+}
+
+/// Draw the states scenario with cell colours left in the returned text.
+///
+/// The transcript path reads `contents`, which drops colours. Tests that pin a
+/// warning row's palette read this path instead, so both come from one renderer
+/// and cannot disagree about which row they drew.
+#[cfg(test)]
+#[must_use]
+pub fn render_states_formatted(config: ScreenConfig) -> String {
+    render_states_with(config, crate::support::formatted_grid)
+}
+
+/// Draw the states grid, leaving the final read to `finish`.
+fn render_states_with(config: ScreenConfig, finish: impl FnOnce(InMemoryTerm) -> String) -> String {
     /// Entries in the synthetic library, which is what the overall bar totals.
     const ENTRY_COUNT: u64 = 7;
     /// Seed the overall bar carries, from
@@ -672,5 +689,5 @@ fn render_states(config: ScreenConfig) -> String {
     frames.finish(&screen);
     screen.join();
     drop(terminal);
-    grid.contents()
+    finish(grid)
 }
