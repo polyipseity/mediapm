@@ -32,6 +32,15 @@ pub struct ExampleRoots {
 }
 
 impl ExampleRoots {
+    /// Whether the workspace root was created by this invocation and may be removed.
+    ///
+    /// An explicit flag or `MEDIAPM_EXAMPLE_OUTPUT_ROOT` belongs to the caller:
+    /// examples may write their generated files there but must never delete it.
+    #[must_use]
+    pub fn owns_workspace(&self) -> bool {
+        self.workspace_dir.is_some()
+    }
+
     /// Resolves roots from flags, env overrides, and the example's manifest dir.
     ///
     /// `example_manifest_dir` must come from the calling example's

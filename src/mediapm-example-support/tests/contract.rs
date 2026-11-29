@@ -182,6 +182,57 @@ fn environment_roots_are_used_when_flags_are_absent() {
 }
 
 #[test]
+fn resolver_created_workspace_root_is_owned() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let manifest_dir = example_dir_without_repo();
+    let parsed = try_parse_common(&["example", "--auth-file", "/fixtures/auth.json"])
+        .expect("auth flag avoids the repo default");
+    let roots = ExampleRoots::resolve(&parsed.common, manifest_dir.path()).expect("resolve roots");
+
+    assert!(
+        roots.owns_workspace(),
+        "a resolver-created workspace is disposable and owned by this invocation"
+    );
+}
+
+#[test]
+fn explicit_workspace_root_is_not_owned() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let fixture = output_dir().expect("fixture");
+    let explicit = fixture.path().join("explicit-workspace");
+    let parsed = try_parse_common(&[
+        "example",
+        "--workspace-root",
+        explicit.to_str().expect("utf8 workspace"),
+        "--auth-file",
+        "/fixtures/auth.json",
+    ])
+    .expect("explicit workspace flag");
+    let roots = ExampleRoots::resolve(&parsed.common, fixture.path()).expect("resolve roots");
+
+    assert!(
+        !roots.owns_workspace(),
+        "--workspace-root belongs to the caller and must never be removed by an example"
+    );
+}
+
+#[test]
+fn environment_workspace_root_is_not_owned() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let fixture = output_dir().expect("fixture");
+    let env_workspace = fixture.path().join("env-workspace");
+    EnvGuard::set(OUTPUT_ENV, &env_workspace);
+    EnvGuard::set(AUTH_ENV, &fixture.path().join("env-auth.json"));
+    let parsed = try_parse_common(&["example"]).expect("no flags");
+    let roots = ExampleRoots::resolve(&parsed.common, fixture.path()).expect("resolve roots");
+
+    assert!(
+        !roots.owns_workspace(),
+        "MEDIAPM_EXAMPLE_OUTPUT_ROOT belongs to the caller and must never be removed"
+    );
+}
+
+#[test]
 fn created_roots_use_role_prefixes_and_are_removed_on_drop() {
     let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
     let manifest_dir = example_dir_without_repo();

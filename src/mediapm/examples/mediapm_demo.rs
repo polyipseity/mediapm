@@ -192,10 +192,14 @@ fn display_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
+/// Wipes only a workspace this invocation created. A caller-supplied root is
+/// created when missing but is otherwise left intact.
 fn reset_output_root(
-    root: &Path,
+    roots: &ExampleRoots,
 ) -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
-    if root.exists()
+    let root = &roots.workspace_root;
+    if roots.owns_workspace()
+        && root.exists()
         && let Err(error) = example_isolation::remove_dir_all_with_retry(root)
     {
         if is_share_violation_remove_error(&error) {
@@ -211,7 +215,7 @@ fn reset_output_root(
         return Err(error.into());
     }
     fs::create_dir_all(root)?;
-    Ok((root.to_path_buf(), None))
+    Ok((root.clone(), None))
 }
 
 fn is_share_violation_remove_error(error: &(dyn Error + 'static)) -> bool {
@@ -862,7 +866,7 @@ async fn generate_demo_outputs(
     run_sync: bool,
     roots: &ExampleRoots,
 ) -> ExampleResult<DemoRunPaths> {
-    let (root, _fallback_output) = reset_output_root(&roots.workspace_root)?;
+    let (root, _fallback_output) = reset_output_root(roots)?;
     let workspace_root = root.clone();
 
     let source_path = workspace_root.join("input").join("sample-av.mp4");
@@ -1057,6 +1061,24 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")),
         )
         .expect("resolve test roots")
+    }
+
+    /// A caller-supplied env root must keep files the demo did not generate:
+    /// embedded tests use that same route, and caller roots are never removed.
+    #[test]
+    fn caller_supplied_workspace_root_keeps_unrelated_files_on_reset() {
+        let isolated = IsolatedExampleRoots::with_cache();
+        let sentinel = isolated.output_root_path().join("caller-sentinel.txt");
+        std::fs::write(&sentinel, b"caller data").expect("seed caller sentinel");
+        let roots = test_roots();
+
+        super::reset_output_root(&roots).expect("reset caller-owned workspace root");
+
+        assert_eq!(
+            std::fs::read(&sentinel).expect("caller sentinel must survive reset"),
+            b"caller data",
+            "reset_output_root must not delete a caller-supplied root"
+        );
     }
 
     /// Executes the documented example entry point via `main()` in full-sync mode.

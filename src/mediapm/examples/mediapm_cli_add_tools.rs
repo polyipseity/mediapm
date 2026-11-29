@@ -46,8 +46,11 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
 
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
 
-fn reset_output_root(root: &Path) -> ExampleResult<()> {
-    if root.exists() {
+/// Wipes only a workspace this invocation created. A caller-supplied root is
+/// created when missing but is otherwise left intact.
+fn reset_output_root(roots: &ExampleRoots) -> ExampleResult<()> {
+    let root = &roots.workspace_root;
+    if roots.owns_workspace() && root.exists() {
         example_isolation::remove_dir_all_with_retry(root)?;
     }
     fs::create_dir_all(root)?;
@@ -97,8 +100,8 @@ fn tool_requirement_for(logical_tool_name: &str) -> ToolRequirement {
 /// quiesces the conductor's background pass, which would otherwise write into
 /// the caller's removed directory.
 async fn run_add_tools_example(roots: &ExampleRoots) -> ExampleResult<()> {
+    reset_output_root(roots)?;
     let root = &roots.workspace_root;
-    reset_output_root(root)?;
 
     let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         root,
@@ -213,6 +216,24 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")),
         )
         .expect("resolve test roots")
+    }
+
+    /// A caller-supplied env root must keep files the example did not generate:
+    /// embedded tests use that same route, and caller roots are never removed.
+    #[test]
+    fn caller_supplied_workspace_root_keeps_unrelated_files_on_reset() {
+        let isolated = IsolatedExampleRoots::with_cache();
+        let sentinel = isolated.output_root_path().join("caller-sentinel.txt");
+        fs::write(&sentinel, b"caller data").expect("seed caller sentinel");
+        let roots = test_roots();
+
+        super::reset_output_root(&roots).expect("reset caller-owned workspace root");
+
+        assert_eq!(
+            fs::read(&sentinel).expect("caller sentinel must survive reset"),
+            b"caller data",
+            "reset_output_root must not delete a caller-supplied root"
+        );
     }
 
     #[tokio::test]
