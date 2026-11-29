@@ -17,8 +17,6 @@ use mediapm::MediaPmService;
 #[cfg(feature = "cli")]
 use mediapm::ToolRecheck;
 #[cfg(feature = "cli")]
-use mediapm::auth::service::{AuthAction, AuthServiceId};
-#[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
     StatusIcon, print_error, print_hint, print_result, print_status_report,
@@ -38,9 +36,8 @@ use mediapm_cli::BuiltinCommand;
 use mediapm_cli::InternalMediaTaggerArgs;
 #[cfg(feature = "cli")]
 use mediapm_cli::{
-    AcoustidAuthCommand, AuthCommand, Cli, Command, GlobalCommand, GlobalToolCacheCommand,
-    HierarchyCommand, HierarchyPresetArg, MediaAddPreset, MediaCommand, MusicbrainzAuthCommand,
-    RecheckPolicyArgs, SyncArgs, ToolCommand,
+    Cli, Command, GlobalCommand, GlobalToolCacheCommand, HierarchyCommand, HierarchyPresetArg,
+    MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
@@ -714,15 +711,12 @@ async fn main_cli() -> anyhow::Result<()> {
             passthrough_conductor(&args.args, &effective_paths).await
         }
         Command::Auth { offline, command } => {
-            use mediapm::auth::service::{AuthOptions, AuthRuntime, run_auth_action};
-
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            let (service, action) = auth_service_and_action(command);
+            let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
             let prompt = mediapm::auth::prompt::ConsoleSecretPrompt::new();
-            let runtime = AuthRuntime { auth_file: &paths.auth_file, prompt: &prompt };
-            let outcome = run_auth_action(service, action, AuthOptions { offline }, &runtime)
+            let outcome = mediapm::auth::cli::run(invocation, &paths.auth_file, &prompt)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             println!("{}", outcome.message);
@@ -732,33 +726,6 @@ async fn main_cli() -> anyhow::Result<()> {
             clap_complete::generate(shell, &mut Cli::command(), "mediapm", &mut std::io::stdout());
             Ok(())
         }
-    }
-}
-
-/// Maps each parsed auth subcommand to the service and action the API runs.
-///
-/// Kept separate from the command arm so the six pairs are asserted by the
-/// parse test instead of only by a live invocation.
-#[cfg(feature = "cli")]
-#[must_use]
-fn auth_service_and_action(command: AuthCommand) -> (AuthServiceId, AuthAction) {
-    match command {
-        AuthCommand::Musicbrainz { command } => (
-            AuthServiceId::Musicbrainz,
-            match command {
-                MusicbrainzAuthCommand::Login => AuthAction::Login,
-                MusicbrainzAuthCommand::Status => AuthAction::Status,
-                MusicbrainzAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
-        AuthCommand::Acoustid { command } => (
-            AuthServiceId::Acoustid,
-            match command {
-                AcoustidAuthCommand::Login => AuthAction::Login,
-                AcoustidAuthCommand::Status => AuthAction::Status,
-                AcoustidAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
     }
 }
 
@@ -1066,13 +1033,14 @@ fn passthrough_requests_help_or_version(args: &[String]) -> bool {
 mod tests {
     use clap::{CommandFactory, Parser};
     use mediapm::MediaPmPaths;
+    use mediapm_cli::AuthCommand;
     use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
     use super::{
-        AuthCommand, Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
+        Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
         early_dotenv_paths_for_load, inject_cas_passthrough_defaults,
         inject_conductor_passthrough_defaults, load_runtime_dotenv, secret_policy_from_cli,
         sync_exit_status, tool_sync_exit_status,
@@ -1178,7 +1146,7 @@ mod tests {
             };
             assert_eq!(offline, expected_offline, "argv: {argv:?}");
             assert_eq!(
-                super::auth_service_and_action(command),
+                mediapm::auth::cli::service_and_action(command),
                 (expected_service, expected_action),
                 "argv: {argv:?}"
             );

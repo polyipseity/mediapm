@@ -9,6 +9,8 @@
 //! to point both services at a local mock.
 
 pub mod acoustid;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod error;
 pub mod musicbrainz;
 pub mod prompt;
