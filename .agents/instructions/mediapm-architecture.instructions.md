@@ -48,7 +48,7 @@ Deterministic JSON for stable diffs; atomic temp-write/sync/rename; stable `plan
 ## Output save policy
 
 - `save` = `"auto"` (default), boolean, `"full"`; `tools/workflows/mod.rs::resolve_variant_save` -> conductor `SaveMode`.
-- `auto` -> `"full"` hierarchy-materialized, `true` final/impure step, else `false`; materialized wins. `AutoSaveContext` from `hierarchy_consumed_variants`; materialized `false` refused as `MPM-E010` (media, step, variant, hierarchy entry).
+- `auto` -> `"full"` hierarchy-materialized, `true` final/impure step, else `false`; materialized wins. `AutoSaveContext` from `hierarchy_consumed_variants`; materialized `false` refused at plan build as `MPM-E010` (media, step, variant, hierarchy entry).
 - Mode = retention, not production. `"full"` records empty object as only permitted CAS base (may still be base); missing bytes fatal exit-1, unproduced variants counted misses; conductor `true` default only for non-synthesized docs.
 
 ## Cache policy and downloads
