@@ -5891,8 +5891,12 @@ mod tests {
         let roots =
             ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))
                 .expect("resolve explicit roots");
-        assert_eq!(roots.workspace_root, PathBuf::from("/tmp/online-workspace"));
-        assert_eq!(roots.cache_root, PathBuf::from("/tmp/online-cache"));
+        let expected_workspace =
+            std::path::absolute(Path::new("/tmp/online-workspace")).expect("absolute fixture");
+        let expected_cache =
+            std::path::absolute(Path::new("/tmp/online-cache")).expect("absolute fixture");
+        assert_eq!(roots.workspace_root, expected_workspace);
+        assert_eq!(roots.cache_root, expected_cache);
     }
 
     /// Ensures cleanup helpers can remove readonly-marked trees created by

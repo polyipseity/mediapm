@@ -245,9 +245,15 @@ mod tests {
         .expect("explicit common flags");
         let roots = ExampleRoots::resolve(&parsed.common, Path::new("/fixtures/conductor-crate"))
             .expect("explicit roots resolve without env or repo");
-        assert_eq!(roots.workspace_root, PathBuf::from("/fixtures/workspace"));
-        assert_eq!(roots.cache_root, PathBuf::from("/fixtures/cache"));
-        assert_eq!(roots.auth_file, PathBuf::from("/fixtures/auth.json"));
+        let expected_workspace =
+            std::path::absolute(Path::new("/fixtures/workspace")).expect("absolute fixture");
+        let expected_cache =
+            std::path::absolute(Path::new("/fixtures/cache")).expect("absolute fixture");
+        let expected_auth =
+            std::path::absolute(Path::new("/fixtures/auth.json")).expect("absolute fixture");
+        assert_eq!(roots.workspace_root, expected_workspace);
+        assert_eq!(roots.cache_root, expected_cache);
+        assert_eq!(roots.auth_file, expected_auth);
     }
 
     /// Ensures the documented example entry point runs end to end via `main()`.

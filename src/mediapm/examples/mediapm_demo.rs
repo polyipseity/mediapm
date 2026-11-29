@@ -1584,8 +1584,12 @@ mod tests {
         let roots =
             ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))
                 .expect("resolve explicit roots");
-        assert_eq!(roots.workspace_root, PathBuf::from("/tmp/demo-workspace"));
-        assert_eq!(roots.cache_root, PathBuf::from("/tmp/demo-cache"));
+        let expected_workspace =
+            std::path::absolute(Path::new("/tmp/demo-workspace")).expect("absolute fixture");
+        let expected_cache =
+            std::path::absolute(Path::new("/tmp/demo-cache")).expect("absolute fixture");
+        assert_eq!(roots.workspace_root, expected_workspace);
+        assert_eq!(roots.cache_root, expected_cache);
     }
 
     /// Ensures cleanup retries can remove readonly-marked demo output trees
