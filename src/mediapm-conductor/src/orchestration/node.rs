@@ -13,6 +13,7 @@ use ractor::rpc::CallResult;
 use ractor::{Actor, ActorProcessingErr, ActorRef, RpcReplyPort, SupervisionEvent};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi};
+use mediapm_utils::dir_gate::DirGate;
 
 use crate::api::{RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
 use crate::error::ConductorError;
@@ -374,11 +375,12 @@ impl ConductorActorClient {
 pub(crate) async fn spawn_conductor_actor<C>(
     cas: Arc<C>,
     conductor_tmp_dir: PathBuf,
+    runtime_gate: Arc<DirGate>,
 ) -> Result<ConductorActorClient, ConductorError>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
 {
-    let coordinator = WorkflowCoordinator::new(cas, conductor_tmp_dir);
+    let coordinator = WorkflowCoordinator::new(cas, conductor_tmp_dir, runtime_gate);
     // Use anonymous spawn to avoid ractor global name registry conflicts
     // when multiple Conductor instances coexist (e.g. in tests).
     let (actor_ref, _handle) = ractor::spawn::<ConductorActor<C>>(coordinator)

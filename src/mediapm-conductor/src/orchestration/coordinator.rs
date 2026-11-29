@@ -17,6 +17,7 @@ use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi};
 
 use crate::api::{FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
 use mediapm_utils::Timestamp;
+use mediapm_utils::dir_gate::DirGate;
 
 #[cfg(feature = "progress")]
 use mediapm_utils::progress::{BarLabelTruncation, BarStyle, ProgressBarApi, SuffixComponents};
@@ -370,6 +371,8 @@ where
     cas: Arc<C>,
     /// Root directory for per-step sandbox trees (`{dir}/sandbox/<instance_key>`).
     conductor_tmp_dir: PathBuf,
+    /// Facade's runtime gate, handed to every step request for leased creation.
+    runtime_gate: Arc<DirGate>,
     /// Pool of step-worker actors for concurrent step execution.
     workers: Vec<ractor::ActorRef<StepWorkerMessage>>,
     /// Supervisor cell (the conductor actor itself) that linked step workers
@@ -637,8 +640,8 @@ where
 {
     /// Creates a coordinator bound to one CAS implementation.
     #[must_use]
-    pub(crate) fn new(cas: Arc<C>, conductor_tmp_dir: PathBuf) -> Self {
-        Self { cas, conductor_tmp_dir, workers: Vec::new(), supervisor: None }
+    pub(crate) fn new(cas: Arc<C>, conductor_tmp_dir: PathBuf, runtime_gate: Arc<DirGate>) -> Self {
+        Self { cas, conductor_tmp_dir, runtime_gate, workers: Vec::new(), supervisor: None }
     }
 
     /// Attaches the supervisor cell (the conductor actor itself) so step
@@ -919,6 +922,7 @@ where
                         state_snapshot: current_state_snapshot,
                         outermost_config_dir: outermost_config_dir.to_path_buf(),
                         conductor_tmp_dir: self.conductor_tmp_dir.clone(),
+                        runtime_gate: Arc::clone(&self.runtime_gate),
                         host_builtins: host_builtins.clone(),
                         step_outputs: current_step_outputs,
                         required_output_names,

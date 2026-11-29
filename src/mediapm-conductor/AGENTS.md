@@ -37,7 +37,7 @@ Scrub ambient env; pass only declared names from platform defaults (`runtime.env
 
 ## Locking and workspace safety
 
-Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. CAS store locking advisory/cooperative. Pointers `conductor_impl.rs`, `orchestration/coordinator.rs`, `gc.rs`, CAS lock behavior in `mediapm-cas`.
+Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. CAS store locking advisory/cooperative. `Conductor` owns `runtime_gate: Arc<DirGate>` for state-root directory-entry mutations (root creation, state temp-file write and rename); `shutdown().await` closes it after the background pass settles and `Drop` closes it best effort, so a refused mutation surfaces as `ConductorError::Io` naming the operation rather than success. Pointers `conductor_impl.rs`, `orchestration/coordinator.rs`, `gc.rs`, CAS lock behavior in `mediapm-cas`.
 
 ## Work materialization and CAS IO
 

@@ -396,8 +396,9 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     // the key's rendered form keeps the path name in CAS-hash shape for both
     // modes while distinguishing a keyed key from an unkeyed one.
     let sandbox_name = Hash::from_content(k_latest.to_string().as_bytes());
-    let sandbox_dir = create_sandbox(&request.conductor_tmp_dir, &sandbox_name).await?;
-    prepare_tool_payload(cas, tool_spec, &sandbox_dir).await?;
+    let sandbox_dir =
+        create_sandbox(&request.conductor_tmp_dir, &sandbox_name, &request.runtime_gate).await?;
+    prepare_tool_payload(cas, tool_spec, &sandbox_dir, &request.runtime_gate).await?;
 
     let dispatched = dispatch_tool_execution(
         cas,
@@ -690,6 +691,7 @@ mod tests {
             state_snapshot: Arc::new(state),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),
             required_output_names: required,
@@ -1559,6 +1561,7 @@ mod tests {
             state_snapshot: Arc::new(ConductorState::new_empty()),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),
             required_output_names: BTreeSet::from(["sidecar".to_string()]),

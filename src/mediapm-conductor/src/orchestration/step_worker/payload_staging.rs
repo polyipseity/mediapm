@@ -268,6 +268,7 @@ async fn run_step(
         state_snapshot: Arc::new(ConductorState::new_empty()),
         outermost_config_dir: fixture.runtime_root.clone(),
         conductor_tmp_dir: fixture.runtime_root.clone(),
+        runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
         host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
         step_outputs: Arc::new(BTreeMap::new()),
         required_output_names: BTreeSet::from(["out".to_string()]),
@@ -858,7 +859,8 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
         let tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
         let sandbox = fixture.tmp.path().join(format!("sandbox-{}", staging.as_str()));
         std::fs::create_dir_all(&sandbox).expect("create the sandbox");
-        prepare_tool_payload(&fixture.cas, &tool, &sandbox)
+        let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
+        prepare_tool_payload(&fixture.cas, &tool, &sandbox, &gate)
             .await
             .expect("staging a payload root this fixture holds succeeds");
         let staged = sandbox.join(script_key());

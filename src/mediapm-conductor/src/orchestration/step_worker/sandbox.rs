@@ -22,9 +22,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use mediapm_cas::{CasApi, Hash};
 use mediapm_conductor_builtin_archive;
+use mediapm_utils::dir_gate::DirGate;
 
 use crate::config::PayloadStaging;
 use crate::error::ConductorError;
@@ -32,12 +34,17 @@ use crate::orchestration::protocol::UnifiedToolSpec;
 use crate::provision::link_to_sandbox;
 
 /// Creates a temporary sandbox directory for step execution.
+///
+/// The `create_dir_all` runs under `gate` so a shut-down facade cannot
+/// recreate a sandbox under a runtime tmp tree its owner already removed.
 pub(super) async fn create_sandbox(
     base_tmp_dir: &Path,
     instance_key: &Hash,
+    gate: &Arc<DirGate>,
 ) -> Result<PathBuf, ConductorError> {
     let sandbox_root = base_tmp_dir.join("sandbox").join(sanitize_for_path(&instance_key.to_hex()));
-    tokio::fs::create_dir_all(&sandbox_root)
+    let target = sandbox_root.clone();
+    gate.run(move || std::fs::create_dir_all(&target))
         .await
         .map_err(|source| ConductorError::io("create sandbox directory", &sandbox_root, source))?;
     Ok(sandbox_root)
@@ -68,6 +75,7 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
     cas: &C,
     content_map: &BTreeMap<String, String>,
     sandbox_dir: &Path,
+    gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
     for (relative_path, value) in content_map {
         // Try to parse as hash; if it fails, treat as inline bytes.
@@ -79,27 +87,16 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
                 // Trailing-slash key → hash is an uncompressed ZIP blob; unpack it.
                 let data_for_zip = data.clone();
                 let dest_dir = target_path.clone();
-                tokio::task::spawn_blocking(move || {
+                let error_path = dest_dir.clone();
+                gate.run(move || {
                     mediapm_conductor_builtin_archive::unpack_zip_bytes_to_directory(
                         &data_for_zip,
                         &dest_dir,
                     )
-                    .map_err(|e| {
-                        ConductorError::io(
-                            "unpack zip content",
-                            &dest_dir,
-                            std::io::Error::other(e),
-                        )
-                    })
+                    .map_err(std::io::Error::other)
                 })
                 .await
-                .map_err(|e| {
-                    ConductorError::io(
-                        "join spawn_blocking",
-                        &target_path,
-                        std::io::Error::other(e),
-                    )
-                })??;
+                .map_err(|source| ConductorError::io("unpack zip content", error_path, source))?;
             } else {
                 // File-level entry: write bytes verbatim.
                 crate::config::validate_sandbox_relative_path(
@@ -109,13 +106,18 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
                 .map_err(ConductorError::Workflow)?;
 
                 if let Some(parent) = target_path.parent() {
-                    tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                        ConductorError::io("create content parent directory", parent, source)
-                    })?;
+                    let parent_dir = parent.to_path_buf();
+                    gate.run(move || std::fs::create_dir_all(&parent_dir)).await.map_err(
+                        |source| {
+                            ConductorError::io("create content parent directory", parent, source)
+                        },
+                    )?;
                 }
-                tokio::fs::write(&target_path, &data).await.map_err(|source| {
-                    ConductorError::io("write tool content", &target_path, source)
-                })?;
+                let content_path = target_path.clone();
+                let bytes = data.clone();
+                gate.run(move || std::fs::write(&content_path, &bytes)).await.map_err(
+                    |source| ConductorError::io("write tool content", &target_path, source),
+                )?;
             }
         }
         // Non-hash values are skipped (inline descriptions).
@@ -147,10 +149,11 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
     cas: &C,
     tool_spec: &UnifiedToolSpec,
     sandbox_dir: &Path,
+    gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
     match tool_spec.payload_staging {
         PayloadStaging::Copy => {
-            materialize_content_map(cas, &tool_spec.tool_content_map, sandbox_dir).await
+            materialize_content_map(cas, &tool_spec.tool_content_map, sandbox_dir, gate).await
         }
         PayloadStaging::InPlace => {
             require_usable_payload_root(tool_spec)?;
@@ -510,7 +513,8 @@ mod tests {
         cmap.insert("linux/".to_string(), hash.to_hex());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        materialize_content_map(&cas, &cmap, sandbox_dir.path()).await.unwrap();
+        let gate = Arc::new(DirGate::new());
+        materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate).await.unwrap();
 
         let unpacked = sandbox_dir.path().join("linux/foo.txt");
         let content = std::fs::read(&unpacked).unwrap();
@@ -527,7 +531,8 @@ mod tests {
         cmap.insert("linux/sd".to_string(), hash.to_hex());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        materialize_content_map(&cas, &cmap, sandbox_dir.path()).await.unwrap();
+        let gate = Arc::new(DirGate::new());
+        materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate).await.unwrap();
 
         let file_path = sandbox_dir.path().join("linux/sd");
         let written = std::fs::read(&file_path).unwrap();
@@ -551,7 +556,8 @@ mod tests {
         cmap.insert("./cfg".to_string(), file_hash.to_hex());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        materialize_content_map(&cas, &cmap, sandbox_dir.path()).await.unwrap();
+        let gate = Arc::new(DirGate::new());
+        materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate).await.unwrap();
 
         // ZIP-unpacked file
         let tool_path = sandbox_dir.path().join("linux/bin/tool");
@@ -571,7 +577,8 @@ mod tests {
         cmap.insert("linux/".to_string(), "not-a-hash".to_string());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        materialize_content_map(&cas, &cmap, sandbox_dir.path()).await.unwrap();
+        let gate = Arc::new(DirGate::new());
+        materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate).await.unwrap();
 
         // No file should be created (the invalid hash is skipped).
         let path = sandbox_dir.path().join("linux/");
@@ -588,7 +595,8 @@ mod tests {
         cmap.insert("linux/".to_string(), hash.to_hex());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        materialize_content_map(&cas, &cmap, sandbox_dir.path()).await.unwrap();
+        let gate = Arc::new(DirGate::new());
+        materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate).await.unwrap();
 
         // The directory entry was created (empty).
         let dir = sandbox_dir.path().join("linux/");
@@ -608,11 +616,57 @@ mod tests {
         cmap.insert("../escape".to_string(), hash.to_hex());
 
         let sandbox_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let err = materialize_content_map(&cas, &cmap, sandbox_dir.path())
+        let gate = Arc::new(DirGate::new());
+        let err = materialize_content_map(&cas, &cmap, sandbox_dir.path(), &gate)
             .await
             .expect_err("escaping content map key must be refused");
         let msg = err.to_string();
         assert!(msg.contains("content map key '../escape'"), "key named in: {msg}");
         assert!(msg.contains("must not contain a '..' component"), "rule named in: {msg}");
+    }
+
+    /// A closed runtime gate must refuse sandbox creation, not create a tree.
+    ///
+    /// A facade that was shut down must not leave a `{tmp}/sandbox/<key>` tree
+    /// behind after its owner removed the runtime tmp directory.
+    #[tokio::test]
+    async fn closed_gate_refuses_sandbox_creation() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let base_tmp_dir = dir.path().join("runtime");
+        let gate = std::sync::Arc::new(mediapm_utils::dir_gate::DirGate::new());
+        gate.close();
+
+        let error = create_sandbox(&base_tmp_dir, &Hash::from_content(b"key"), &gate)
+            .await
+            .expect_err("a closed gate must refuse sandbox creation");
+        assert!(matches!(error, ConductorError::Io { .. }), "unexpected error: {error}");
+        assert!(error.to_string().contains("create sandbox directory"), "operation in: {error}");
+        assert!(!base_tmp_dir.exists(), "a refused sandbox creation made a directory");
+    }
+
+    /// A closed runtime gate must refuse content-map parent creation.
+    ///
+    /// Writing a file-level content entry creates its parent under the step
+    /// sandbox; that creation must be leased so a shut-down facade cannot
+    /// resurrect the sandbox tree.
+    #[tokio::test]
+    async fn closed_gate_refuses_materialized_content_parent_creation() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let sandbox_dir = dir.path().join("sandbox");
+        let cas = InMemoryCas::default();
+        let hash = cas.put(bytes::Bytes::from(b"payload".to_vec())).await.expect("store content");
+        let cmap = BTreeMap::from([("nested/tool".to_string(), hash.to_hex())]);
+        let gate = std::sync::Arc::new(mediapm_utils::dir_gate::DirGate::new());
+        gate.close();
+
+        let error = materialize_content_map(&cas, &cmap, &sandbox_dir, &gate)
+            .await
+            .expect_err("a closed gate must refuse content materialization");
+        assert!(matches!(error, ConductorError::Io { .. }), "unexpected error: {error}");
+        assert!(
+            error.to_string().contains("create content parent directory"),
+            "operation in: {error}"
+        );
+        assert!(!sandbox_dir.exists(), "a refused materialization made a directory");
     }
 }

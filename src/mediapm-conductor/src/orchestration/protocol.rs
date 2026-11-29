@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mediapm_cas::Hash;
 use mediapm_utils::Timestamp;
+use mediapm_utils::dir_gate::DirGate;
 use serde::Serialize;
 
 use crate::config::{
@@ -169,6 +170,8 @@ pub(crate) struct StepExecutionRequest {
     pub outermost_config_dir: PathBuf,
     /// Root path for per-step temporary directories.
     pub conductor_tmp_dir: PathBuf,
+    /// Facade's runtime gate, leased by sandbox and content creators.
+    pub(crate) runtime_gate: Arc<DirGate>,
     /// Builtin runners the host supplies for this run, shared by every step.
     ///
     /// The coordinator hands each request the run's one registry, so the

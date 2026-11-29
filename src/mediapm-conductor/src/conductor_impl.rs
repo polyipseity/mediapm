@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mediapm_cas::{BackgroundMaintenanceGuard, CasApi, CasMaintenanceApi, ConstraintApi, Hash};
+use mediapm_utils::dir_gate::DirGate;
 use tokio::sync::OnceCell;
 
 use crate::api::{
@@ -53,6 +54,11 @@ where
     /// later write erases the earlier one's records. Holding this for the whole
     /// operation makes the last write the current one.
     state_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Lease-counting gate for directory entries this facade creates under the
+    /// state root. Closing it on shutdown or drop stops a foreground pass from
+    /// recreating a tree its owner has already removed; it is independent of
+    /// the CAS store's own gate.
+    runtime_gate: Arc<DirGate>,
     /// Cancellation guard for the background maintenance task, if it was
     /// started. Dropping the facade drops the guard, which aborts the task.
     background_maintenance: std::sync::Mutex<Option<BackgroundMaintenanceGuard>>,
@@ -100,6 +106,7 @@ where
             storage_paths,
             state: Arc::new(std::sync::Mutex::new(initial_state)),
             state_gate: Arc::new(tokio::sync::Mutex::new(())),
+            runtime_gate: Arc::new(DirGate::new()),
             background_maintenance: std::sync::Mutex::new(None),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
@@ -151,13 +158,14 @@ where
     /// that never runs a workflow holds nothing worth collecting, and one that
     /// does gets its collection for as long as it lives.
     async fn ensure_actor_client(&self) -> Result<&ConductorActorClient, ConductorError> {
-        ensure_runtime_root(&self.storage_paths)?;
+        ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
         let client = self
             .actor_client
             .get_or_try_init(|| async {
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
+                    Arc::clone(&self.runtime_gate),
                 )
                 .await
             })
@@ -194,6 +202,7 @@ where
         let cancelled_flag = cancelled.clone();
         let state = self.state.clone();
         let gate = self.state_gate.clone();
+        let runtime_gate = Arc::clone(&self.runtime_gate);
         let cas = self.cas.clone();
         let paths = self.storage_paths.clone();
         let interval = self.background_gc_interval_secs;
@@ -206,7 +215,9 @@ where
                 if runtime_root_is_gone(&paths) {
                     break;
                 }
-                if let Err(error) = maintenance_pass(&*cas, &paths, &state, &gate, ttl).await {
+                if let Err(error) =
+                    maintenance_pass(&*cas, &paths, &state, &gate, &runtime_gate, ttl).await
+                {
                     tracing::warn!("conductor background maintenance failed: {error}");
                 }
                 if cancelled_flag.load(Ordering::Relaxed) {
@@ -257,9 +268,13 @@ where
         // run's outermost directory are derived from that one list, so the
         // directory cannot disagree with what was loaded.
         let config_paths = discover_config_paths(self.storage_paths());
-        let (unified, fresh_state) =
-            load_unified_config_and_state_async(&*self.cas, self.storage_paths(), &config_paths)
-                .await?;
+        let (unified, fresh_state) = load_unified_config_and_state_async(
+            &*self.cas,
+            self.storage_paths(),
+            &config_paths,
+            &self.runtime_gate,
+        )
+        .await?;
         // Apply conductor runtime config defaults to options.
         let options = options;
         // Seed the in-memory state from the freshly loaded file state when no
@@ -306,7 +321,7 @@ where
         updated_state.instance_key_secret_verifier = self.boot_verifier;
         *self.state.lock().expect("state lock") = updated_state.clone();
         // Persist state after each run so later sessions resume from disk.
-        save_state_file(self.storage_paths(), &updated_state)?;
+        save_state_file_gated(self.storage_paths(), &updated_state, &self.runtime_gate).await?;
         Ok(summary)
     }
 
@@ -332,7 +347,9 @@ where
     /// Panics if the in-memory orchestration state mutex is poisoned.
     pub async fn ensure_persisted_state_loaded(&self) -> Result<(), ConductorError> {
         if self.state.lock().expect("state lock").tool_call_instances.is_empty()
-            && let Some(state) = load_state_file_async(&*self.cas, self.storage_paths()).await?
+            && let Some(state) =
+                load_state_file_async(&*self.cas, self.storage_paths(), Some(&self.runtime_gate))
+                    .await?
         {
             *self.state.lock().expect("state lock") = state;
         }
@@ -493,7 +510,7 @@ where
         self.ensure_persisted_state_loaded().await?;
         let mut state = self.get_state()?;
         let outcome = edit(&mut state)?;
-        self.save_state(&state)?;
+        self.save_state(&state).await?;
         self.replace_resolved_state(state)?;
         Ok(outcome)
     }
@@ -770,7 +787,7 @@ where
     ///
     /// Panics if the in-memory orchestration state mutex is poisoned.
     pub async fn run_gc(&self) -> Result<crate::gc::ConductorGcReport, ConductorError> {
-        ensure_runtime_root(&self.storage_paths)?;
+        ensure_runtime_root(&self.storage_paths, &self.runtime_gate).await?;
         let client = self.ensure_actor_client().await?;
         let unified = load_unified_config(self.storage_paths())?;
         let _gate = self.state_gate.lock().await;
@@ -781,7 +798,7 @@ where
         // boot that resolved this facade's key mode is the one whose verifier
         // matches the keys this pass and the next run write.
         new_state.instance_key_secret_verifier = self.boot_verifier;
-        self.save_state(&new_state)?;
+        self.save_state(&new_state).await?;
         *self.state.lock().expect("state lock") = new_state;
         Ok(report)
     }
@@ -795,9 +812,9 @@ where
     /// # Errors
     ///
     /// Returns an error when the state cannot be encoded or written.
-    pub(crate) fn save_state(&self, state: &ConductorState) -> Result<(), ConductorError> {
-        ensure_runtime_root(self.storage_paths())?;
-        save_state_file(self.storage_paths(), state)
+    pub(crate) async fn save_state(&self, state: &ConductorState) -> Result<(), ConductorError> {
+        ensure_runtime_root(self.storage_paths(), &self.runtime_gate).await?;
+        save_state_file_gated(self.storage_paths(), state, &self.runtime_gate).await
     }
 
     /// Returns the merged unified configuration (compiled view).
@@ -822,8 +839,11 @@ where
     ///
     /// Awaited, this guarantees no background pass is running and the
     /// underlying CAS handle is no longer referenced by the actor, so a
-    /// filesystem-backed CAS can be reopened by a later instance. It is safe to
-    /// call when neither was started (for example, config-only usage).
+    /// filesystem-backed CAS can be reopened by a later instance. The runtime
+    /// gate closes last, even when the actor stop fails: a foreground entry
+    /// point reached through this facade can no longer create a directory
+    /// entry after shutdown returns. It is safe to call when neither was
+    /// started (for example, config-only usage).
     ///
     /// # Errors
     ///
@@ -838,10 +858,12 @@ where
         if let Some(guard) = guard {
             guard.shutdown().await;
         }
-        if let Some(client) = self.actor_client.get() {
-            client.shutdown().await?;
-        }
-        Ok(())
+        let shutdown_result = match self.actor_client.get() {
+            Some(client) => client.shutdown().await,
+            None => Ok(()),
+        };
+        self.runtime_gate.close();
+        shutdown_result
     }
 }
 
@@ -916,6 +938,7 @@ async fn maintenance_pass<C>(
     paths: &RuntimeStoragePaths,
     state: &std::sync::Mutex<ConductorState>,
     gate: &tokio::sync::Mutex<()>,
+    runtime_gate: &Arc<DirGate>,
     ttl_seconds: u64,
 ) -> Result<(), ConductorError>
 where
@@ -925,12 +948,12 @@ where
     let unified = load_unified_config(paths)?;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
-        && let Some(persisted) = load_state_file_async(cas, paths).await?
+        && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
     {
         snapshot = persisted;
     }
     crate::gc::run_conductor_gc(cas, &mut snapshot, &unified, ttl_seconds).await?;
-    save_state_file(paths, &snapshot)?;
+    save_state_file_gated(paths, &snapshot, runtime_gate).await?;
     *state.lock().expect("state lock") = snapshot;
     Ok(())
 }
@@ -962,16 +985,21 @@ async fn load_unified_config_and_state_async<C: CasApi>(
     cas: &C,
     storage_paths: &RuntimeStoragePaths,
     config_paths: &[PathBuf],
+    runtime_gate: &Arc<DirGate>,
 ) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
     let unified = load_unified_config_from_paths(config_paths)?;
-    let state = load_state_file_async(cas, storage_paths).await?.unwrap_or_default();
+    let state =
+        load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default();
     Ok((unified, state))
 }
 
 /// Loads the persisted conductor state from the state file, if present.
+/// `runtime_gate` gates the v1 migration's write when a facade is already
+/// alive; boot-time callers pass `None` because no facade gate exists yet.
 pub(crate) async fn load_state_file_async<C: CasApi>(
     cas: &C,
     storage_paths: &RuntimeStoragePaths,
+    runtime_gate: Option<&Arc<DirGate>>,
 ) -> Result<Option<ConductorState>, ConductorError> {
     let path = &storage_paths.state_file_path;
     if !path.exists() {
@@ -982,7 +1010,11 @@ pub(crate) async fn load_state_file_async<C: CasApi>(
     let version = crate::state::versions::peek_version_marker(&bytes)?;
     let state = crate::state::versions::decode_state_json_with_cas(cas, &bytes).await?;
     if crate::state::versions::is_orchestration_state_version_v1(version) {
-        save_state_file(storage_paths, &state)?;
+        if let Some(gate) = runtime_gate {
+            save_state_file_gated(storage_paths, &state, gate).await?;
+        } else {
+            save_state_file(storage_paths, &state)?;
+        }
     }
     Ok(Some(state))
 }
@@ -1020,6 +1052,30 @@ fn save_state_file(
     write_bytes_atomically(&storage_paths.state_file_path, &bytes)
 }
 
+/// Publishes one state snapshot under a lease from the facade's runtime gate.
+///
+/// Encoding stays outside the lease; the temp-file write and rename that
+/// publish the document are the directory-entry mutations the gate protects. A
+/// closed gate surfaces as [`ConductorError::Io`] naming the write instead of a
+/// silent success.
+///
+/// # Errors
+///
+/// Returns an encoding or I/O error, including a refused mutation after close.
+async fn save_state_file_gated(
+    storage_paths: &RuntimeStoragePaths,
+    state: &ConductorState,
+    gate: &Arc<DirGate>,
+) -> Result<(), ConductorError> {
+    let bytes = crate::state::versions::encode_state_json(state)?;
+    let target = storage_paths.state_file_path.clone();
+    let error_path = target.clone();
+    gate.run(move || mediapm_utils::fs::write_bytes_atomically(&target, &bytes))
+        .await
+        .map_err(|source| ConductorError::io("writing state file", error_path, source))?;
+    Ok(())
+}
+
 /// Publishes `bytes` at `path` by writing a sibling file and renaming it over
 /// the target.
 ///
@@ -1044,14 +1100,22 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<(), ConductorErro
 /// its owner had already removed, which is how a background pass used to leave an
 /// orphan holding one state file.
 ///
+/// The creation runs under `gate` so a facade that has been shut down cannot
+/// recreate a root its owner already removed.
+///
 /// # Errors
 ///
-/// Returns an I/O error when the directory cannot be created, and a workflow
-/// error when the state file path names no parent to create.
-fn ensure_runtime_root(paths: &RuntimeStoragePaths) -> Result<(), ConductorError> {
+/// Returns an I/O error when the directory cannot be created or the gate is
+/// closed, and a workflow error when the state file path names no parent.
+async fn ensure_runtime_root(
+    paths: &RuntimeStoragePaths,
+    gate: &Arc<DirGate>,
+) -> Result<(), ConductorError> {
     let parent = state_file_parent(paths)?;
-    std::fs::create_dir_all(&parent)
-        .map_err(|source| ConductorError::io("creating the conductor runtime root", parent, source))
+    let error_path = parent.clone();
+    gate.run(move || std::fs::create_dir_all(&parent)).await.map_err(|source| {
+        ConductorError::io("creating the conductor runtime root", error_path, source)
+    })
 }
 
 /// The directory the state file lives in.
@@ -1173,7 +1237,7 @@ pub async fn boot_secret_mode<C: CasApi>(
 ) -> Result<SecretBoot, ConductorError> {
     let config = versions::merged_instance_key_secret_config(config_paths)?;
     let merged_policy = merge_secret_policy(policy, config);
-    let stored_verifier = load_state_file_async(cas, storage_paths)
+    let stored_verifier = load_state_file_async(cas, storage_paths, None)
         .await?
         .and_then(|state| state.instance_key_secret_verifier);
     let (mode, verifier) =
@@ -1256,15 +1320,21 @@ impl<C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Drop
     ///
     /// Sends a fire-and-forget stop signal so the actor (and its linked step
     /// workers) begin shutting down even when the caller never awaited
-    /// [`Conductor::shutdown`]. This cannot deterministically wait for
-    /// teardown — blocking from inside an async runtime context is
-    /// forbidden — so callers that need deterministic release (for example,
-    /// tests reopening a filesystem CAS) must await
-    /// [`Conductor::shutdown`] first.
+    /// [`Conductor::shutdown`]. The runtime gate is then closed: `DirGate::close`
+    /// is idempotent, so a facade that was shut down cleanly closes no second
+    /// time, and one dropped early refuses every later mutation. Leases are
+    /// released from blocking-pool threads, so waiting here cannot strand a
+    /// tokio worker.
+    ///
+    /// This cannot deterministically wait for actor teardown — blocking from
+    /// inside an async runtime context is forbidden — so callers that need
+    /// deterministic release (for example, tests reopening a filesystem CAS)
+    /// must await [`Conductor::shutdown`] first.
     fn drop(&mut self) {
         if let Some(client) = self.actor_client.get() {
             client.stop();
         }
+        self.runtime_gate.close();
     }
 }
 
@@ -1453,11 +1523,12 @@ mod tests {
     /// The root is created the way a foreground entry point creates it: a save
     /// requires the directory to exist rather than creating it, so that a pass
     /// running past its owner's teardown fails instead of resurrecting the tree.
-    #[test]
-    fn state_file_roundtrip() {
+    #[tokio::test]
+    async fn state_file_roundtrip() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let paths = RuntimeStoragePaths::new(&tmp.path().join("conductor_dir"));
-        ensure_runtime_root(&paths).expect("create runtime root");
+        let gate = Arc::new(DirGate::new());
+        ensure_runtime_root(&paths, &gate).await.expect("create runtime root");
 
         let state = ConductorState::new_empty();
         save_state_file(&paths, &state).expect("save state file");
@@ -1889,6 +1960,177 @@ mod tests {
         assert!(!root.exists(), "the save recreated the removed runtime root: {error}");
     }
 
+    /// A lease taken before close must not recreate a root the owner removed.
+    ///
+    /// This is the Windows teardown shape: the lease creates the root, the
+    /// owner removes the tree, then close waits for the already-running lease
+    /// before it returns. The lease does no further creating after the release,
+    /// so the removed root stays removed. A gate that let close return while a
+    /// lease was still running would allow the reverse order and leave an
+    /// orphan behind.
+    #[tokio::test]
+    async fn a_removed_runtime_root_is_not_recreated_by_a_lease_taken_before_close() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let root = paths.state_file_path.parent().expect("state parent").to_path_buf();
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let (created_tx, created_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let gate = Arc::clone(&conductor.runtime_gate);
+        let leased_root = root.clone();
+        let lease = tokio::spawn(async move {
+            gate.run(move || {
+                std::fs::create_dir_all(&leased_root).expect("leased root creation");
+                created_tx.send(()).expect("announce creation");
+                release_rx.recv().expect("release lease");
+                Ok(())
+            })
+            .await
+        });
+
+        tokio::task::spawn_blocking(move || created_rx.recv())
+            .await
+            .expect("creation waiter")
+            .expect("lease created the root");
+        assert!(root.is_dir(), "the lease must have created the root");
+
+        drop(dir);
+        assert!(!root.exists(), "the owner removed the runtime root");
+
+        let closer = Arc::clone(&conductor.runtime_gate);
+        let close = tokio::task::spawn_blocking(move || closer.close());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !conductor.runtime_gate.is_closed() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("close flips its flag before waiting for the lease");
+        assert!(!close.is_finished(), "close must wait for the pre-close lease");
+        release_tx.send(()).expect("release lease");
+        close.await.expect("close task");
+        lease.await.expect("lease task").expect("leased operation");
+
+        assert!(!root.exists(), "the removed runtime root was recreated");
+    }
+
+    /// Shutdown must refuse a later runtime-root creation, and name it.
+    ///
+    /// A facade that is shut down must not be able to recreate its tree: the
+    /// gate is closed once the background pass settles, and a foreground entry
+    /// point reached through that facade reports an `Io` error rather than
+    /// silently making the directory again.
+    #[tokio::test]
+    async fn shutdown_refuses_further_runtime_root_creation() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = RuntimeStoragePaths::new(&dir.path().join("not-created"));
+        let root = paths.state_file_path.parent().expect("state parent").to_path_buf();
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.shutdown().await.expect("shutdown");
+
+        let error = ensure_runtime_root(conductor.storage_paths(), &conductor.runtime_gate)
+            .await
+            .expect_err("a shut-down conductor must refuse a new runtime root");
+        assert!(matches!(error, ConductorError::Io { .. }), "unexpected error: {error}");
+        assert!(
+            error.to_string().contains("creating the conductor runtime root"),
+            "operation named in: {error}"
+        );
+        assert!(!root.exists(), "a refused mutation recreated the runtime root");
+    }
+
+    /// Nested gate closes settle: a conductor lease may reach CAS code.
+    ///
+    /// The conductor's gate and the CAS store's gate are separate. A conductor
+    /// lease runs on a blocking-pool thread, so closing the CAS gate from
+    /// inside it must not wait on tokio progress; closing the conductor gate
+    /// then waits for that lease, which waits for the CAS lease. The second
+    /// `DirGate` stands in for the CAS-side gate (the type the CAS store uses
+    /// for its own mutations); the store's own gate is private to that crate.
+    /// The CAS lease is released from an OS thread so no lease waits on tokio
+    /// progress: `DirGate::close` may block a runtime worker by contract.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nested_runtime_and_cas_gates_settle_without_deadlock() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let cas_gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_runtime_gate = Arc::clone(&conductor.runtime_gate);
+        let release_cas_gate = Arc::clone(&cas_gate);
+        let releaser = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !(release_runtime_gate.is_closed() && release_cas_gate.is_closed())
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = release_tx.send(());
+        });
+        let cas_run = Arc::clone(&cas_gate);
+        let cas_operation = tokio::spawn(async move {
+            cas_run
+                .run(move || {
+                    started_tx.send(()).expect("announce CAS lease");
+                    release_rx.recv().expect("release CAS lease");
+                    Ok(())
+                })
+                .await
+        });
+        tokio::task::spawn_blocking(move || started_rx.recv())
+            .await
+            .expect("CAS lease waiter")
+            .expect("CAS lease started");
+
+        let runtime_gate = Arc::clone(&conductor.runtime_gate);
+        let cas_close = Arc::clone(&cas_gate);
+        let nested = tokio::spawn(async move {
+            runtime_gate
+                .run(move || {
+                    cas_close.close();
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cas_gate.is_closed() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the conductor lease must reach the CAS gate");
+        assert!(!cas_operation.is_finished(), "the CAS close waits for its lease");
+
+        let shutdown = tokio::spawn(async move { conductor.shutdown().await });
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            cas_operation.await.expect("CAS operation task").expect("CAS operation");
+            nested.await.expect("nested task").expect("nested operation");
+            shutdown.await.expect("shutdown task").expect("shutdown");
+        })
+        .await
+        .expect("nested gate closes deadlocked");
+        releaser.join().expect("release thread");
+    }
+
     /// The loop stops when its root is removed, and stays stopped.
     ///
     /// Mirrors `the_background_loop_runs_a_pass_and_stops_on_shutdown`, which
@@ -2009,12 +2251,13 @@ mod tests {
     }
 
     /// A foreground entry point creates the root it is about to write into.
-    #[test]
-    fn ensure_runtime_root_creates_the_state_directory() {
+    #[tokio::test]
+    async fn ensure_runtime_root_creates_the_state_directory() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let paths = RuntimeStoragePaths::new(&dir.path().join("nested").join("runtime"));
+        let gate = Arc::new(DirGate::new());
 
-        ensure_runtime_root(&paths).expect("create root");
+        ensure_runtime_root(&paths, &gate).await.expect("create root");
 
         assert!(paths.state_file_path.parent().expect("state parent").is_dir());
     }
@@ -2174,13 +2417,14 @@ mod tests {
     ///
     /// The custom path's directory is the root, so it is created the way a
     /// foreground entry point creates it before the save that needs it.
-    #[test]
-    fn state_file_path_is_configurable() {
+    #[tokio::test]
+    async fn state_file_path_is_configurable() {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let custom = tmp.path().join("custom").join("state.json");
         let paths = RuntimeStoragePaths::new(&tmp.path().join("conductor_dir"))
             .with_config_paths(Vec::new(), custom.clone());
-        ensure_runtime_root(&paths).expect("create runtime root");
+        let gate = Arc::new(DirGate::new());
+        ensure_runtime_root(&paths, &gate).await.expect("create runtime root");
 
         let state = ConductorState::new_empty();
         save_state_file(&paths, &state).expect("save state file");
