@@ -53,81 +53,53 @@ mod scenarios;
 #[path = "support/tool_sync.rs"]
 mod tool_sync;
 
-use scenarios::{Scenario, ScenarioName};
-use support::ScreenConfig;
+use std::path::Path;
+
+use mediapm_example_support::ExampleRoots;
+use scenarios::ScenarioName;
 
 /// Print the tool-sync screen in the scenario and at the size the arguments
 /// select.
 ///
-/// `--scenario` comes off first and the size flags are read after it, so each
-/// half of the command line is reported by the parser that owns it: a mistyped
-/// scenario names the scenarios that exist, a mistyped width names the range.
-///
+/// One clap parser reads the shared example flags alongside `--scenario`,
+/// `--width`, and `--height`, so a capture can name all of them in any order.
 /// The height comes from the scenario's own bar count unless `--height` is
-/// given. That is what makes a capture reproducible: the height a transcript
-/// needs is a property of the scenario rather than a number somebody has to
-/// remember per width.
+/// given, which is what makes a capture reproducible.
 ///
-/// Under a test runner the argument list belongs to the runner, not to this
-/// example, so a rejected argument is reported and the baseline scenario is
-/// drawn at [`DEFAULT_WIDTH`] by [`DEFAULT_HEIGHT`] anyway. That keeps
-/// `super::main()` callable from a test, which
-/// `examples-and-demos.instructions.md` requires.
+/// Under a test runner the argument list belongs to the runner, so the parser
+/// is tested directly and `main` uses its defaults. That keeps `main()`
+/// callable from a test, which `examples-and-demos.instructions.md` requires.
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let explicit_height = height_was_asked_for(&args);
-    let (name, size_args) = match scenarios::split_scenario_flag(args) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            eprintln!("{error}");
-            (ScenarioName::Baseline, Vec::new())
-        }
+    let args = if cfg!(test) {
+        support::cli::ProgressArgs::default()
+    } else {
+        support::cli::parse_process_args()
     };
-    let scenario = tool_sync::scenario(name);
-    let config = match support::parse_screen_config(size_args) {
-        Ok(config) => with_scenario_height(config, explicit_height, &scenario),
-        Err(error) => {
-            eprintln!("{error}");
-            ScreenConfig { width: support::DEFAULT_WIDTH, height: support::DEFAULT_HEIGHT }
-        }
-    };
+    let roots =
+        ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("resolve example roots");
+    // stdout is the transcript; root information belongs on stderr so a
+    // redirected capture stays byte-for-byte comparable.
+    eprintln!("workspace root: {}", roots.workspace_root.display());
+
+    let scenario = tool_sync::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
+    let config = support::cli::screen_config(&args, &scenario);
     // Without an explicit height this is the same call a transcript is captured
     // through, so a capture and the test that compares it cannot disagree about
     // which frame was meant.
-    let grid =
-        if explicit_height { scenario.render(config) } else { scenario.render_at(config.width) };
+    let grid = if support::cli::height_was_asked_for(&args) {
+        scenario.render(config)
+    } else {
+        scenario.render_at(config.width)
+    };
     println!("{}", support::strip_ansi_escapes(&grid));
-}
-
-/// The size to draw at, with the scenario's own height filling in for an absent
-/// `--height`.
-///
-/// The size parser reports an absent height as
-/// [`DEFAULT_HEIGHT`](support::DEFAULT_HEIGHT), which is the right answer for the
-/// two screens still on the fixed-height shape and the wrong one here: an absent
-/// height means whatever the scenario needs, so a capture never has to name one.
-fn with_scenario_height(
-    config: ScreenConfig,
-    explicit_height: bool,
-    scenario: &Scenario,
-) -> ScreenConfig {
-    if explicit_height {
-        return config;
-    }
-    ScreenConfig { height: scenario.height(), ..config }
-}
-
-/// Whether the command line asked for a height of its own.
-///
-/// Kept apart from the size parser because that one cannot tell an absent
-/// `--height` from an explicit one: it has a single default to report either way,
-/// and on this screen the two answers differ.
-fn height_was_asked_for(args: &[String]) -> bool {
-    args.windows(2).any(|pair| pair[0] == "--height")
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
+    use super::main;
     use super::scenarios::ScenarioName;
     use super::scenarios::assert_every_scenario_transcript_matches;
     use super::scenarios::split_scenario_flag;
@@ -138,7 +110,6 @@ mod tests {
         parse_screen_config, strip_ansi_escapes,
     };
     use super::tool_sync::{SCENARIOS, render_states_formatted, scenario};
-    use super::{height_was_asked_for, main, with_scenario_height};
 
     /// The tool-sync screen at every scenario and width a transcript names.
     ///
@@ -228,28 +199,33 @@ mod tests {
     /// An absent `--height` means the scenario's own height, and an explicit one
     /// is the caller's to choose.
     ///
-    /// The default the size parser reports is the suite's, which would pin every
-    /// scenario to the same capacity and take the derivation away from them.
+    /// The shared parser derives the height from the selected scenario rather
+    /// than pinning every screen to the suite default.
     #[test]
     fn only_an_explicit_height_overrides_the_derived_one() {
         let dense = scenario(ScenarioName::Dense);
-        let without: Vec<String> =
-            ["--scenario", "dense", "--width", "50"].map(str::to_string).into();
-        let parsed = parse_screen_config(
-            split_scenario_flag(without.clone()).unwrap_or_else(|e| panic!("{e}")).1,
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
-        let sized = with_scenario_height(parsed, height_was_asked_for(&without), &dense);
+        let without = super::support::cli::ProgressArgs::try_parse_from([
+            "mediapm_progress_tool_sync",
+            "--scenario",
+            "dense",
+            "--width",
+            "50",
+        ])
+        .expect("screen flags must parse");
+        let sized = super::support::cli::screen_config(&without, &dense);
         assert_eq!(sized.height, dense.height());
         assert_eq!(sized.width, 50);
+        assert!(!super::support::cli::height_was_asked_for(&without));
 
-        let with: Vec<String> = ["--height", "40"].map(str::to_string).into();
-        let parsed = parse_screen_config(
-            split_scenario_flag(with.clone()).unwrap_or_else(|e| panic!("{e}")).1,
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
-        let sized = with_scenario_height(parsed, height_was_asked_for(&with), &dense);
+        let with = super::support::cli::ProgressArgs::try_parse_from([
+            "mediapm_progress_tool_sync",
+            "--height",
+            "40",
+        ])
+        .expect("an explicit height must parse");
+        let sized = super::support::cli::screen_config(&with, &dense);
         assert_eq!(sized.height, 40);
+        assert!(super::support::cli::height_was_asked_for(&with));
     }
 
     /// The flags that pick the size have to reach the terminal, and an absent
@@ -351,5 +327,41 @@ mod tests {
     #[test]
     fn main_is_exercised() {
         main();
+    }
+
+    /// One parser must accept the shared flags and the screen flags together,
+    /// whatever their order, so a capture names every knob in one command.
+    #[test]
+    fn progress_parser_reads_shared_and_screen_flags() {
+        let args = super::support::cli::ProgressArgs::try_parse_from([
+            "mediapm_progress_tool_sync",
+            "--keep",
+            "--workspace-root",
+            "/tmp/tool-sync-workspace",
+            "--cache-root",
+            "/tmp/tool-sync-cache",
+            "--auth-file",
+            "/tmp/tool-sync-auth.json",
+            "--scenario",
+            "dense",
+            "--width",
+            "50",
+            "--height",
+            "40",
+        ])
+        .expect("shared and screen flags must parse in one parser");
+        assert_eq!(args.scenario, Some(ScenarioName::Dense));
+        assert_eq!(args.width, Some(50));
+        assert_eq!(args.height, Some(40));
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(
+            args.example.workspace_root,
+            Some(std::path::PathBuf::from("/tmp/tool-sync-workspace"))
+        );
+        assert_eq!(args.example.cache_root, Some(std::path::PathBuf::from("/tmp/tool-sync-cache")));
+        assert_eq!(
+            args.example.auth_file,
+            Some(std::path::PathBuf::from("/tmp/tool-sync-auth.json"))
+        );
     }
 }

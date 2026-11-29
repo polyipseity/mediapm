@@ -30,6 +30,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+#[path = "cli.rs"]
+pub mod cli;
+
 #[cfg(test)]
 use std::ops::RangeInclusive;
 #[cfg(test)]

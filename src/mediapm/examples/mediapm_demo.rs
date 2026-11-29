@@ -58,10 +58,9 @@
 //! cargo run -p mediapm --example mediapm_demo
 //! ```
 //!
-//! The explicit `cargo run --example` run reuses the real user-level tool
-//! download cache (`<os-cache-dir>/mediapm/cache`), persisting downloaded
-//! tools across runs; embedded tests stay isolated via
-//! `MEDIAPM_EXAMPLE_CACHE_ROOT`.
+//! The explicit `cargo run --example` run resolves its workspace and user-level
+//! tool cache through the shared example roots; embedded tests stay isolated
+//! via `MEDIAPM_EXAMPLE_OUTPUT_ROOT` and `MEDIAPM_EXAMPLE_CACHE_ROOT`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -70,6 +69,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clap::Parser;
 use mediapm::config::versions::{RuntimeBoundaryDeviations, runtime_boundary};
 use mediapm::{
     AddInsertPosition, ConfigPayloadStaging, ConfigVersionSpec, HierarchyNode, HierarchyNodeKind,
@@ -81,6 +81,7 @@ use mediapm::{
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, decode_document, encode_document};
+use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use same_file::is_same_file;
 use serde::Serialize;
 
@@ -157,23 +158,22 @@ impl StoreSizeStats {
     }
 }
 
-/// Runtime storage for demo runs; the user-level tool cache resolves to a
-/// hermetic tempdir when [`example_isolation::CACHE_ROOT_ENV`] is set
-/// (examples-as-tests) and to the real OS user-level cache otherwise
-/// (explicit `cargo run --example` runs).
-fn example_runtime_storage() -> MediaRuntimeStorage {
-    MediaRuntimeStorage {
-        cache_root_override: Some(example_cache_root()),
-        ..MediaRuntimeStorage::default()
-    }
+/// This example's whole command line: the shared invocation flags and no
+/// route of its own.
+#[derive(Debug, Default, Parser)]
+#[command(name = "mediapm_demo", about = "Generate a complete mediapm demo workspace")]
+struct DemoCli {
+    /// Roots and retention, shared by every example.
+    #[command(flatten)]
+    example: ExampleArgs,
 }
 
-/// Example user-level tool download cache root, honoring
-/// [`example_isolation::CACHE_ROOT_ENV`] (hermetic examples-as-test runs) and
-/// otherwise the real persistent OS user-level cache, so explicit runs
-/// persist downloaded tools across runs.
-fn example_cache_root() -> PathBuf {
-    example_isolation::user_level_cache_root()
+/// Runtime storage for demo runs, using the resolved user-level cache root.
+fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
+    MediaRuntimeStorage {
+        cache_root_override: Some(roots.cache_root.clone()),
+        ..MediaRuntimeStorage::default()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -184,13 +184,6 @@ struct DemoRunPaths {
     library_root: PathBuf,
 }
 
-fn output_root() -> PathBuf {
-    if let Some(root) = std::env::var_os(example_isolation::OUTPUT_ROOT_ENV) {
-        return PathBuf::from(root);
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join("outputs").join("demo")
-}
-
 fn unix_timestamp_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
 }
@@ -199,10 +192,11 @@ fn display_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn reset_output_root() -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
-    let root = output_root();
+fn reset_output_root(
+    root: &Path,
+) -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
     if root.exists()
-        && let Err(error) = example_isolation::remove_dir_all_with_retry(&root)
+        && let Err(error) = example_isolation::remove_dir_all_with_retry(root)
     {
         if is_share_violation_remove_error(&error) {
             let (fallback_dir, fallback_path) = example_isolation::isolated_output_dir()?;
@@ -216,8 +210,8 @@ fn reset_output_root() -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::Ma
 
         return Err(error.into());
     }
-    fs::create_dir_all(&root)?;
-    Ok((root, None))
+    fs::create_dir_all(root)?;
+    Ok((root.to_path_buf(), None))
 }
 
 fn is_share_violation_remove_error(error: &(dyn Error + 'static)) -> bool {
@@ -735,7 +729,7 @@ fn configure_document_for_tools_only_precheck(workspace_root: &Path) -> ExampleR
 /// Pre-seeds GitHub metadata cache entries so tool-update precheck does not
 /// depend on live API responses during hermetic demo test runs. Callers must
 /// gate this behind [`example_isolation::uses_isolated_cache_root`]; the
-/// hardcoded entries must never be written into the real user-level cache.
+/// hardcoded entries must never be written into an explicit run's cache.
 async fn seed_tool_metadata_cache_for_demo_precheck(cache_root: &Path) -> ExampleResult<()> {
     use mediapm_conductor::cache::{Cache, CacheDomainConfig};
     use mediapm_conductor::cache_user_level::UserLevelCache;
@@ -814,12 +808,12 @@ async fn seed_tool_metadata_cache_for_demo_precheck(cache_root: &Path) -> Exampl
 async fn run_tools_update_precheck(
     service: &mut MediaPmService<mediapm_cas::FileSystemCas>,
     workspace_root: &Path,
+    roots: &ExampleRoots,
 ) -> ExampleResult<(usize, usize)> {
     // Seed hardcoded metadata only for hermetic test runs; explicit runs
-    // (env unset) use the real user-level cache and fetch live metadata.
+    // (env unset) use their resolved cache and fetch live metadata.
     if example_isolation::uses_isolated_cache_root() {
-        let cache_root = example_cache_root();
-        seed_tool_metadata_cache_for_demo_precheck(&cache_root).await?;
+        seed_tool_metadata_cache_for_demo_precheck(&roots.cache_root).await?;
     }
 
     let expected_declared_tools = configure_document_for_tools_only_precheck(workspace_root)?;
@@ -864,8 +858,11 @@ fn clear_machine_workflows(machine_path: &Path) -> ExampleResult<()> {
     clippy::too_many_lines,
     reason = "this demo keeps end-to-end orchestration and manifest wiring in one place for maintainability"
 )]
-async fn generate_demo_outputs(run_sync: bool) -> ExampleResult<DemoRunPaths> {
-    let (root, _fallback_output) = reset_output_root()?;
+async fn generate_demo_outputs(
+    run_sync: bool,
+    roots: &ExampleRoots,
+) -> ExampleResult<DemoRunPaths> {
+    let (root, _fallback_output) = reset_output_root(&roots.workspace_root)?;
     let workspace_root = root.clone();
 
     let source_path = workspace_root.join("input").join("sample-av.mp4");
@@ -873,13 +870,13 @@ async fn generate_demo_outputs(run_sync: bool) -> ExampleResult<DemoRunPaths> {
 
     let mut ingest_service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
         &workspace_root,
-        example_runtime_storage(),
+        example_runtime_storage(roots),
     )
     .await?;
     let paths = ingest_service.paths().clone();
 
     let (_precheck_updated_tools, _precheck_added_tools) = if run_sync {
-        run_tools_update_precheck(&mut ingest_service, &workspace_root).await?
+        run_tools_update_precheck(&mut ingest_service, &workspace_root, roots).await?
     } else {
         (0, 0)
     };
@@ -1020,7 +1017,14 @@ async fn generate_demo_outputs(run_sync: bool) -> ExampleResult<DemoRunPaths> {
 
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
-    let paths = generate_demo_outputs(true).await?;
+    // Under `cargo test` argv belongs to the harness; the parser is tested
+    // directly and the embedded test passes defaults through the env roots.
+    let cli = if cfg!(test) { DemoCli::default() } else { DemoCli::parse() };
+    let roots =
+        ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    println!("workspace root: {}", roots.workspace_root.display());
+
+    let paths = generate_demo_outputs(true, &roots).await?;
     println!("generated outputs root: {}", paths.output_root.display());
     println!("generated workspace root: {}", paths.workspace_root.display());
     println!("generated library root: {}", paths.library_root.display());
@@ -1031,15 +1035,29 @@ async fn main() -> ExampleResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use bytes::Bytes;
+    use clap::Parser;
     use mediapm::example_isolation::{self, IsolatedExampleRoots};
     use mediapm::{ManagedFileRecord, MediaPmState};
     use mediapm_cas::{CasApi, FileSystemCas};
+    use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
     use super::{
         DEMO_LIBRARY_ROOT, DEMO_MEDIA_ID, DEMO_METADATA_ARTIST, DEMO_METADATA_TITLE,
         SAMPLE_AV_MP4_BYTES, is_same_file,
     };
+
+    /// Roots for a test: the env overrides installed by `IsolatedExampleRoots`
+    /// are read by the shared resolver, so no test argv is parsed.
+    fn test_roots() -> ExampleRoots {
+        ExampleRoots::resolve_without_auth(
+            &ExampleArgs::default(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve test roots")
+    }
 
     /// Executes the documented example entry point via `main()` in full-sync mode.
     #[test]
@@ -1054,7 +1072,8 @@ mod tests {
     #[tokio::test]
     async fn offline_manifest_keeps_summary_and_one_anchor() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let run = super::generate_demo_outputs(true).await.expect("demo output generation");
+        let roots = test_roots();
+        let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
         let manifest_text = std::fs::read_to_string(&run.manifest_path).expect("read manifest");
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("manifest JSON");
@@ -1106,7 +1125,9 @@ mod tests {
     #[tokio::test]
     async fn mediapm_ncl_records_inherited_env_vars_for_all_platforms() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let run = super::generate_demo_outputs(false).await.expect("configure demo outputs");
+        let roots = test_roots();
+        let run =
+            super::generate_demo_outputs(false, &roots).await.expect("configure demo outputs");
         let doc = mediapm::load_mediapm_document(&run.workspace_root.join("mediapm.ncl"))
             .expect("load mediapm.ncl");
         let envs = doc.runtime.environment.inherited_env_vars.as_ref().expect("inherited env vars");
@@ -1139,7 +1160,8 @@ mod tests {
             .with_max_level(tracing::Level::ERROR)
             .with_test_writer()
             .try_init();
-        let run = super::generate_demo_outputs(true).await.expect("demo output generation");
+        let roots = test_roots();
+        let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
 
         assert!(run.manifest_path.exists(), "manifest should be written");
         assert!(run.workspace_root.exists(), "workspace root should exist");
@@ -1252,7 +1274,8 @@ mod tests {
     #[test]
     fn the_offline_demo_saves_what_the_hierarchy_materializes() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let workspace_root = super::output_root();
+        let roots = test_roots();
+        let workspace_root = roots.workspace_root.clone();
         std::fs::create_dir_all(&workspace_root).expect("create demo output root");
         super::save_mediapm_document(
             &workspace_root.join("mediapm.ncl"),
@@ -1304,7 +1327,8 @@ mod tests {
             .with_test_writer()
             .try_init();
 
-        let run = super::generate_demo_outputs(true).await.expect("first demo sync");
+        let roots = test_roots();
+        let run = super::generate_demo_outputs(true, &roots).await.expect("first demo sync");
 
         let manifest_text = std::fs::read_to_string(&run.manifest_path).expect("read manifest");
         let manifest_json: serde_json::Value =
@@ -1325,7 +1349,7 @@ mod tests {
         // second open does not hit store-lock contention.
         let mut second_service = mediapm::MediaPmService::new_fs_at_with_runtime_storage_overrides(
             &run.workspace_root,
-            super::example_runtime_storage(),
+            super::example_runtime_storage(&test_roots()),
         )
         .await
         .expect("reopen demo workspace");
@@ -1526,27 +1550,20 @@ mod tests {
         });
     }
 
-    /// Ensures artifact root stays stable for docs and scripts.
+    /// Explicit roots must bypass env lookup and land on the flags' paths.
     #[test]
-    fn output_root_is_stable() {
-        let _env_lock = example_isolation::lock_process_env();
-        let previous_output_root = std::env::var_os(example_isolation::OUTPUT_ROOT_ENV);
-        // SAFETY: test clears one process env key in a controlled scope and
-        // restores the previous value before exit.
-        unsafe {
-            std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV);
-        }
-
-        let text = super::display_path(&super::output_root());
-        assert!(text.ends_with("src/mediapm/examples/outputs/demo"));
-
-        // SAFETY: restore previous env var value for test isolation.
-        unsafe {
-            match &previous_output_root {
-                Some(value) => std::env::set_var(example_isolation::OUTPUT_ROOT_ENV, value),
-                None => std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV),
-            }
-        }
+    fn shared_flags_direct_the_workspace_and_cache_roots() {
+        let args = ExampleArgs {
+            workspace_root: Some(PathBuf::from("/tmp/demo-workspace")),
+            cache_root: Some(PathBuf::from("/tmp/demo-cache")),
+            keep: false,
+            auth_file: None,
+        };
+        let roots =
+            ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))
+                .expect("resolve explicit roots");
+        assert_eq!(roots.workspace_root, PathBuf::from("/tmp/demo-workspace"));
+        assert_eq!(roots.cache_root, PathBuf::from("/tmp/demo-cache"));
     }
 
     /// Ensures cleanup retries can remove readonly-marked demo output trees
@@ -1575,5 +1592,29 @@ mod tests {
     fn store_size_ratio_uses_neutral_value_for_zero_denominator() {
         let stats = super::StoreSizeStats { without_delta_bytes: 0, with_delta_bytes: 0 };
         assert_eq!(stats.ratio_with_delta_over_without(), 1.0);
+    }
+
+    /// The shared flags must be parsed by this example's own clap parser, in
+    /// any order, so the roots helper can see them.
+    #[test]
+    fn example_parser_reads_shared_flags() {
+        let args = super::DemoCli::try_parse_from([
+            "mediapm_demo",
+            "--keep",
+            "--workspace-root",
+            "/tmp/demo-workspace",
+            "--cache-root",
+            "/tmp/demo-cache",
+            "--auth-file",
+            "/tmp/demo-auth.json",
+        ])
+        .expect("shared flags must parse");
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(
+            args.example.workspace_root,
+            Some(std::path::PathBuf::from("/tmp/demo-workspace"))
+        );
+        assert_eq!(args.example.cache_root, Some(std::path::PathBuf::from("/tmp/demo-cache")));
+        assert_eq!(args.example.auth_file, Some(std::path::PathBuf::from("/tmp/demo-auth.json")));
     }
 }

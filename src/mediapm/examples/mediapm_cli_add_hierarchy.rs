@@ -8,14 +8,15 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use clap::Parser;
 use mediapm::{
     AddInsertPosition, MediaHierarchyPreset, MediaPmService, MediaRuntimeStorage, MediaSourceSpec,
     example_isolation, load_mediapm_document,
 };
+use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-const EXAMPLE_OUTPUT_FOLDER: &str = "cli-add-hierarchy";
 const DUMMY_LOCAL_SOURCE_FILE: &str = "dummy-local-video.mp4";
 const DUMMY_YOUTUBE_URL: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 
@@ -29,42 +30,24 @@ struct AddHierarchyManifest {
     hierarchy_node_count: usize,
 }
 
-fn workspace_root() -> PathBuf {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    crate_root
-        .parent()
-        .and_then(Path::parent)
-        .expect("mediapm crate should live under <workspace>/src/mediapm")
-        .to_path_buf()
+/// This example's whole command line: the shared invocation flags and no
+/// route of its own.
+#[derive(Debug, Default, Parser)]
+#[command(
+    name = "mediapm_cli_add_hierarchy",
+    about = "Add hierarchy presets in a mediapm example workspace"
+)]
+struct AddHierarchyCli {
+    /// Roots and retention, shared by every example.
+    #[command(flatten)]
+    example: ExampleArgs,
 }
 
-/// Runtime storage for example runs; the user-level tool cache resolves to a
-/// hermetic tempdir when [`example_isolation::CACHE_ROOT_ENV`] is set
-/// (examples-as-tests) and to the real OS user-level cache otherwise
-/// (explicit `cargo run --example` runs).
-fn example_runtime_storage() -> MediaRuntimeStorage {
+/// Runtime storage for example runs, using the resolved user-level cache root.
+fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        cache_root_override: Some(example_cache_root()),
+        cache_root_override: Some(roots.cache_root.clone()),
         ..MediaRuntimeStorage::default()
-    }
-}
-
-/// Example user-level tool download cache root, honoring
-/// [`example_isolation::CACHE_ROOT_ENV`] (hermetic examples-as-test runs) and
-/// otherwise the real persistent OS user-level cache, so explicit runs
-/// persist downloaded tools across runs.
-fn example_cache_root() -> PathBuf {
-    example_isolation::user_level_cache_root()
-}
-
-/// Canonical example artifact root, honoring
-/// [`example_isolation::OUTPUT_ROOT_ENV`] and otherwise a stable
-/// `examples/outputs/<example>` folder (no per-run stamp), so repeated runs
-/// reuse the same workspace instead of accumulating `{pid}-{nanos}` orphans.
-fn output_root() -> PathBuf {
-    match std::env::var_os(example_isolation::OUTPUT_ROOT_ENV) {
-        Some(root) => PathBuf::from(root),
-        None => workspace_root().join("src/mediapm/examples/outputs").join(EXAMPLE_OUTPUT_FOLDER),
     }
 }
 
@@ -88,15 +71,17 @@ fn write_dummy_local_source(root: &Path) -> ExampleResult<PathBuf> {
 /// Shuts the service down before returning: `MediaPmService::shutdown`
 /// quiesces the conductor's background pass, which would otherwise write into
 /// the caller's removed directory.
-async fn run_add_hierarchy_example() -> ExampleResult<AddHierarchyManifest> {
-    let root = output_root();
-    reset_output_root(&root)?;
+async fn run_add_hierarchy_example(roots: &ExampleRoots) -> ExampleResult<AddHierarchyManifest> {
+    let root = &roots.workspace_root;
+    reset_output_root(root)?;
 
-    let mut service =
-        MediaPmService::new_fs_at_with_runtime_storage_overrides(&root, example_runtime_storage())
-            .await?;
+    let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+        root,
+        example_runtime_storage(roots),
+    )
+    .await?;
 
-    let local_source_path = write_dummy_local_source(&root)?;
+    let local_source_path = write_dummy_local_source(root)?;
     service.add_local_source(&local_source_path, "ffprobe", None, AddInsertPosition::End).await?;
     let remote_uri = Url::parse(DUMMY_YOUTUBE_URL)?;
     let remote_media_id = "youtube-dQw4w9WgXcQ".to_string();
@@ -125,10 +110,16 @@ async fn run_add_hierarchy_example() -> ExampleResult<AddHierarchyManifest> {
 
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
-    let manifest = run_add_hierarchy_example().await?;
-    let root = output_root();
+    // Under `cargo test` argv belongs to the harness; the parser is tested
+    // directly and the embedded test passes defaults through the env roots.
+    let cli = if cfg!(test) { AddHierarchyCli::default() } else { AddHierarchyCli::parse() };
+    let roots =
+        ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    println!("workspace root: {}", roots.workspace_root.display());
 
-    println!("manifest: {}", root.join("manifest.json").display());
+    let manifest = run_add_hierarchy_example(&roots).await?;
+
+    println!("manifest: {}", roots.workspace_root.join("manifest.json").display());
     println!("hierarchy node count: {}", manifest.hierarchy_node_count);
 
     Ok(())
@@ -136,18 +127,32 @@ async fn main() -> ExampleResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use mediapm::{
-        HierarchyNodeKind, example_isolation, example_isolation::IsolatedExampleRoots,
-        load_mediapm_document,
-    };
+    use std::path::{Path, PathBuf};
 
-    use super::{EXAMPLE_OUTPUT_FOLDER, run_add_hierarchy_example};
+    use clap::Parser;
+    use mediapm::{
+        HierarchyNodeKind, example_isolation::IsolatedExampleRoots, load_mediapm_document,
+    };
+    use mediapm_example_support::{ExampleArgs, ExampleRoots};
+
+    use super::run_add_hierarchy_example;
+
+    /// Roots for a test: the env overrides installed by `IsolatedExampleRoots`
+    /// are read by the shared resolver, so no test argv is parsed.
+    fn test_roots() -> ExampleRoots {
+        ExampleRoots::resolve_without_auth(
+            &ExampleArgs::default(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve test roots")
+    }
 
     #[tokio::test]
     async fn add_hierarchy_writes_expected_hierarchy_nodes() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let manifest = run_add_hierarchy_example().await.expect("run add-hierarchy example");
-        let mediapm_ncl = super::output_root().join("mediapm.ncl");
+        let roots = test_roots();
+        let manifest = run_add_hierarchy_example(&roots).await.expect("run add-hierarchy example");
+        let mediapm_ncl = roots.workspace_root.join("mediapm.ncl");
 
         assert!(mediapm_ncl.exists(), "mediapm config should exist");
 
@@ -239,33 +244,40 @@ mod tests {
         super::main().expect("example main should run to completion");
     }
 
-    /// Ensures the artifact root is canonical (no per-run `{pid}-{nanos}` stamp)
-    /// so repeated runs do not accumulate stamped folders under `examples/outputs/`.
+    /// Explicit roots must bypass env lookup and land on the flags' paths.
     #[test]
-    fn output_root_is_stable() {
-        let _env_lock = example_isolation::lock_process_env();
-        let previous_output_root = std::env::var_os(example_isolation::OUTPUT_ROOT_ENV);
-        // SAFETY: test clears one process env key in a controlled scope and
-        // restores the previous value before exit.
-        unsafe {
-            std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV);
-        }
+    fn shared_flags_direct_the_workspace_and_cache_roots() {
+        let args = ExampleArgs {
+            workspace_root: Some(PathBuf::from("/tmp/hierarchy-workspace")),
+            cache_root: Some(PathBuf::from("/tmp/hierarchy-cache")),
+            keep: false,
+            auth_file: None,
+        };
+        let roots =
+            ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))
+                .expect("resolve explicit roots");
+        assert_eq!(roots.workspace_root, PathBuf::from("/tmp/hierarchy-workspace"));
+        assert_eq!(roots.cache_root, PathBuf::from("/tmp/hierarchy-cache"));
+    }
 
-        let first = super::output_root();
-        let second = super::output_root();
-        assert_eq!(first, second, "artifact root must be stable across runs");
-        let name = first.file_name().and_then(|n| n.to_str()).expect("file name");
-        assert_eq!(
-            name, EXAMPLE_OUTPUT_FOLDER,
-            "no per-run stamped suffix allowed in the artifact folder name"
-        );
-
-        // SAFETY: restore previous env var value for test isolation.
-        unsafe {
-            match &previous_output_root {
-                Some(value) => std::env::set_var(example_isolation::OUTPUT_ROOT_ENV, value),
-                None => std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV),
-            }
-        }
+    /// The shared flags must be parsed by this example's own clap parser, in
+    /// any order, so the roots helper can see them.
+    #[test]
+    fn example_parser_reads_shared_flags() {
+        let args = super::AddHierarchyCli::try_parse_from([
+            "mediapm_cli_add_hierarchy",
+            "--keep",
+            "--workspace-root",
+            "/tmp/hierarchy-workspace",
+            "--cache-root",
+            "/tmp/hierarchy-cache",
+            "--auth-file",
+            "/tmp/hierarchy-auth.json",
+        ])
+        .expect("shared flags must parse");
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/hierarchy-workspace")));
+        assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/hierarchy-cache")));
+        assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/hierarchy-auth.json")));
     }
 }

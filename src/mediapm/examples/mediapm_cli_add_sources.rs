@@ -1,17 +1,18 @@
 //! Example for inspecting default `media add` source outputs via the library API.
 //!
 //! Uses `MediaPmService::add_local_source` and `add_media_source` directly
-//! instead of spawning the CLI. Writes generated documents under
-//! `src/mediapm/examples/outputs/cli-add-sources/`.
+//! instead of spawning the CLI. Writes generated documents into the
+//! resolved example workspace root.
 
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use clap::Parser;
 use mediapm::{AddInsertPosition, MediaPmService, MediaSourceSpec, example_isolation};
+use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use url::Url;
 
-const EXAMPLE_OUTPUT_FOLDER: &str = "cli-add-sources";
 const DUMMY_LOCAL_SOURCE_FILE: &str = "dummy-local-video.mp4";
 const DUMMY_YOUTUBE_URL: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 
@@ -20,20 +21,17 @@ const SAMPLE_AV_MP4_BYTES: &[u8] = include_bytes!("../tests/fixtures/media/sampl
 
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
 
-fn workspace_root() -> PathBuf {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    crate_root
-        .parent()
-        .and_then(Path::parent)
-        .expect("mediapm crate should live under <workspace>/src/mediapm")
-        .to_path_buf()
-}
-
-fn output_root() -> PathBuf {
-    match std::env::var_os(example_isolation::OUTPUT_ROOT_ENV) {
-        Some(root) => PathBuf::from(root),
-        None => workspace_root().join("src/mediapm/examples/outputs").join(EXAMPLE_OUTPUT_FOLDER),
-    }
+/// This example's whole command line: the shared invocation flags and no
+/// route of its own.
+#[derive(Debug, Default, Parser)]
+#[command(
+    name = "mediapm_cli_add_sources",
+    about = "Add local and remote sources in a mediapm example workspace"
+)]
+struct AddSourcesCli {
+    /// Roots and retention, shared by every example.
+    #[command(flatten)]
+    example: ExampleArgs,
 }
 
 fn reset_output_root(root: &Path) -> ExampleResult<()> {
@@ -56,13 +54,13 @@ fn write_dummy_local_source(root: &Path) -> ExampleResult<PathBuf> {
 /// Shuts the service down before returning: `MediaPmService::shutdown`
 /// quiesces the conductor's background pass, which would otherwise write into
 /// the caller's removed directory.
-async fn run_add_sources_example() -> ExampleResult<()> {
-    let root = output_root();
-    reset_output_root(&root)?;
+async fn run_add_sources_example(roots: &ExampleRoots) -> ExampleResult<()> {
+    let root = &roots.workspace_root;
+    reset_output_root(root)?;
 
     let mut service = MediaPmService::new_fs_at(&root).await?;
 
-    let local_source_path = write_dummy_local_source(&root)?;
+    let local_source_path = write_dummy_local_source(root)?;
     service.add_local_source(&local_source_path, "ffprobe", None, AddInsertPosition::End).await?;
 
     let remote_uri = Url::parse(DUMMY_YOUTUBE_URL)?;
@@ -82,28 +80,49 @@ async fn run_add_sources_example() -> ExampleResult<()> {
 
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
-    run_add_sources_example().await?;
-    let root = output_root();
+    // Under `cargo test` argv belongs to the harness; the parser is tested
+    // directly and the embedded test passes defaults through the env roots.
+    let cli = if cfg!(test) { AddSourcesCli::default() } else { AddSourcesCli::parse() };
+    let roots =
+        ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    println!("workspace root: {}", roots.workspace_root.display());
 
-    println!("mediapm config: {}", root.join("mediapm.ncl").display());
+    run_add_sources_example(&roots).await?;
+
+    println!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display());
 
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use clap::Parser;
     use mediapm::{
         MediaStepTool, TransformInputValue, example_isolation::IsolatedExampleRoots,
         load_mediapm_document,
     };
+    use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
     use super::run_add_sources_example;
+
+    /// Roots for a test: the env overrides installed by `IsolatedExampleRoots`
+    /// are read by the shared resolver, so no test argv is parsed.
+    fn test_roots() -> ExampleRoots {
+        ExampleRoots::resolve_without_auth(
+            &ExampleArgs::default(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve test roots")
+    }
 
     #[tokio::test]
     async fn cli_add_sources_writes_expected_config_documents() {
         let _isolated = IsolatedExampleRoots::output_only();
-        run_add_sources_example().await.expect("run add-sources example");
-        let root = super::output_root();
+        let roots = test_roots();
+        run_add_sources_example(&roots).await.expect("run add-sources example");
+        let root = &roots.workspace_root;
         let mediapm_ncl = root.join("mediapm.ncl");
 
         assert!(
@@ -169,5 +188,26 @@ mod tests {
     fn main_is_exercised() {
         let _isolated = IsolatedExampleRoots::output_only();
         super::main().expect("example main should run to completion");
+    }
+
+    /// The shared flags must be parsed by this example's own clap parser, in
+    /// any order, so the roots helper can see them.
+    #[test]
+    fn example_parser_reads_shared_flags() {
+        let args = super::AddSourcesCli::try_parse_from([
+            "mediapm_cli_add_sources",
+            "--keep",
+            "--workspace-root",
+            "/tmp/sources-workspace",
+            "--cache-root",
+            "/tmp/sources-cache",
+            "--auth-file",
+            "/tmp/sources-auth.json",
+        ])
+        .expect("shared flags must parse");
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/sources-workspace")));
+        assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/sources-cache")));
+        assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/sources-auth.json")));
     }
 }

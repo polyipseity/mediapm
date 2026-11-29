@@ -9,6 +9,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use clap::Parser;
 use mediapm::{
     ConfigVersionSpec, MediaPmService, MediaRuntimeStorage, ToolRequirement, example_isolation,
     load_mediapm_document, save_mediapm_document,
@@ -18,46 +19,32 @@ use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, OutputSaveMode, ToolKindSpec, ToolRuntime, ToolSpec,
     config::ExternalDataEntry, decode_document, encode_document,
 };
+use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
-const EXAMPLE_OUTPUT_FOLDER: &str = "cli-add-tools";
 const TOOL_NAMES: [&str; 6] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd", "media-tagger"];
 
-/// Runtime storage for example runs; the user-level tool cache resolves to a
-/// hermetic tempdir when [`example_isolation::CACHE_ROOT_ENV`] is set
-/// (examples-as-tests) and to the real OS user-level cache otherwise
-/// (explicit `cargo run --example` runs).
-fn example_runtime_storage() -> MediaRuntimeStorage {
+/// This example's whole command line: the shared invocation flags and no
+/// route of its own.
+#[derive(Debug, Default, Parser)]
+#[command(
+    name = "mediapm_cli_add_tools",
+    about = "Add managed tool requirements in a mediapm example workspace"
+)]
+struct AddToolsCli {
+    /// Roots and retention, shared by every example.
+    #[command(flatten)]
+    example: ExampleArgs,
+}
+
+/// Runtime storage for example runs, using the resolved user-level cache root.
+fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        cache_root_override: Some(example_cache_root()),
+        cache_root_override: Some(roots.cache_root.clone()),
         ..MediaRuntimeStorage::default()
     }
 }
 
-/// Example user-level tool download cache root, honoring
-/// [`example_isolation::CACHE_ROOT_ENV`] (hermetic examples-as-test runs) and
-/// otherwise the real persistent OS user-level cache, so explicit runs
-/// persist downloaded tools across runs.
-fn example_cache_root() -> PathBuf {
-    example_isolation::user_level_cache_root()
-}
-
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
-
-fn workspace_root() -> PathBuf {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    crate_root
-        .parent()
-        .and_then(Path::parent)
-        .expect("mediapm crate should live under <workspace>/src/mediapm")
-        .to_path_buf()
-}
-
-fn output_root() -> PathBuf {
-    match std::env::var_os(example_isolation::OUTPUT_ROOT_ENV) {
-        Some(root) => PathBuf::from(root),
-        None => workspace_root().join("src/mediapm/examples/outputs").join(EXAMPLE_OUTPUT_FOLDER),
-    }
-}
 
 fn reset_output_root(root: &Path) -> ExampleResult<()> {
     if root.exists() {
@@ -109,13 +96,15 @@ fn tool_requirement_for(logical_tool_name: &str) -> ToolRequirement {
 /// Shuts the service down before returning: `MediaPmService::shutdown`
 /// quiesces the conductor's background pass, which would otherwise write into
 /// the caller's removed directory.
-async fn run_add_tools_example() -> ExampleResult<()> {
-    let root = output_root();
-    reset_output_root(&root)?;
+async fn run_add_tools_example(roots: &ExampleRoots) -> ExampleResult<()> {
+    let root = &roots.workspace_root;
+    reset_output_root(root)?;
 
-    let mut service =
-        MediaPmService::new_fs_at_with_runtime_storage_overrides(&root, example_runtime_storage())
-            .await?;
+    let mut service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+        root,
+        example_runtime_storage(roots),
+    )
+    .await?;
     let _ = service.sync_tools().await?;
 
     let paths = service.paths();
@@ -135,9 +124,9 @@ async fn run_add_tools_example() -> ExampleResult<()> {
         let tool_id = tool_id_for(logical_tool_name);
         tool_ids.push(tool_id.clone());
 
-        let (payload_path, payload_hash) = write_dummy_tool_payload(&root, logical_tool_name)?;
+        let (payload_path, payload_hash) = write_dummy_tool_payload(root, logical_tool_name)?;
         let relative_payload_path = payload_path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .expect("dummy tool path should stay under artifact root")
             .to_string_lossy()
             .replace('\\', "/");
@@ -187,11 +176,17 @@ async fn run_add_tools_example() -> ExampleResult<()> {
 
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
-    run_add_tools_example().await?;
-    let root = output_root();
+    // Under `cargo test` argv belongs to the harness; the parser is tested
+    // directly and the embedded test passes defaults through the env roots.
+    let cli = if cfg!(test) { AddToolsCli::default() } else { AddToolsCli::parse() };
+    let roots =
+        ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    println!("workspace root: {}", roots.workspace_root.display());
+
+    run_add_tools_example(&roots).await?;
     let tool_ids = TOOL_NAMES.iter().map(|name| tool_id_for(name)).collect::<Vec<_>>();
 
-    println!("mediapm config: {}", root.join("mediapm.ncl").display());
+    println!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display());
     println!("logical tools: {}", TOOL_NAMES.join(", "));
     println!("tool ids: {}", tool_ids.join(", "));
 
@@ -201,25 +196,39 @@ async fn main() -> ExampleResult<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::{Path, PathBuf};
 
+    use clap::Parser;
     use mediapm::{example_isolation::IsolatedExampleRoots, load_mediapm_document};
     use mediapm_conductor::{NickelDocument, decode_document};
+    use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
     use super::run_add_tools_example;
 
+    /// Roots for a test: the env overrides installed by `IsolatedExampleRoots`
+    /// are read by the shared resolver, so no test argv is parsed.
+    fn test_roots() -> ExampleRoots {
+        ExampleRoots::resolve_without_auth(
+            &ExampleArgs::default(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve test roots")
+    }
+
     #[tokio::test]
     async fn add_tools_writes_expected_config_documents() {
-        let isolated = IsolatedExampleRoots::with_cache();
-        run_add_tools_example().await.expect("run add-tools example");
-        let root = super::output_root();
+        let _isolated = IsolatedExampleRoots::with_cache();
+        let roots = test_roots();
+        run_add_tools_example(&roots).await.expect("run add-tools example");
+        let root = &roots.workspace_root;
 
         assert!(
             !root.join("manifest.json").exists(),
             "add-tools manifest is redundant; the config documents already record the tools"
         );
         assert!(
-            isolated.cache_root_path().expect("cache root").join("store").exists(),
-            "tool sync should have used the isolated user cache root"
+            roots.cache_root.join("store").exists(),
+            "tool sync should have used the resolved user cache root"
         );
 
         let mediapm_ncl = root.join("mediapm.ncl");
@@ -253,5 +262,26 @@ mod tests {
     fn main_is_exercised() {
         let _isolated = IsolatedExampleRoots::with_cache();
         super::main().expect("example main should run to completion");
+    }
+
+    /// The shared flags must be parsed by this example's own clap parser, in
+    /// any order, so the roots helper can see them.
+    #[test]
+    fn example_parser_reads_shared_flags() {
+        let args = super::AddToolsCli::try_parse_from([
+            "mediapm_cli_add_tools",
+            "--keep",
+            "--workspace-root",
+            "/tmp/tools-workspace",
+            "--cache-root",
+            "/tmp/tools-cache",
+            "--auth-file",
+            "/tmp/tools-auth.json",
+        ])
+        .expect("shared flags must parse");
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/tools-workspace")));
+        assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/tools-cache")));
+        assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/tools-auth.json")));
     }
 }

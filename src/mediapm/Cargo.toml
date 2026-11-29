@@ -99,6 +99,9 @@ mediapm-cli = { path = "../mediapm-cli" }
 
 [dev-dependencies]
 build-utils = { path = "../../scripts/build-utils" }
+# Examples flatten the shared `ExampleArgs` into their own parsers even when
+# the `cli` feature (and its optional normal dependency) is disabled.
+clap = { workspace = true, features = ["derive"] }
 indicatif = { workspace = true, features = ["in_memory"] }
 mediapm-cas-cli = { path = "../mediapm-cas-cli" }
 mediapm-example-support = { path = "../mediapm-example-support", default-features = false }

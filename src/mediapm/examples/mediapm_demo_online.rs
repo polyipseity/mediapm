@@ -12,8 +12,8 @@
 //!   of provisioning from the real upstream.
 //! - **Online (opt-in).** `cargo run --package mediapm --example mediapm_demo_online -- --online` selects the real providers,
 //!   the real tool binaries and the real `MusicBrainz`, and only an explicit run
-//!   reaches it. Such a run reuses the real user-level tool download cache
-//!   (`<os-cache-dir>/mediapm/cache`) and persists downloaded tools across runs.
+//!   reaches it. Such a run uses the resolved user-level tool cache, shared
+//!   with the other examples through `--cache-root` / `MEDIAPM_EXAMPLE_CACHE_ROOT`.
 //!   Before provisioning it checks the credentials at the resolved auth file:
 //!   `--auth-file <path>`, then `MEDIAPM_AUTH_FILE`, then the repo-local
 //!   `<repo>/.mediapm/auth.json` written by `mediapm auth musicbrainz login` and
@@ -138,8 +138,8 @@
 //! # The offline path, which the embedded test runs: the full pipeline against the
 //! # stub chain, no network.
 //! cargo test-pkg mediapm --example mediapm_demo_online main_is_exercised
-//! # The same path as a binary; reuses the real user-level tool download cache
-//! # (`<os-cache-dir>/mediapm/cache`), so provisioned tools persist across runs.
+//! # The same path as a binary; the shared example roots resolve the workspace
+//! # and user-level tool cache unless `--workspace-root`/`--cache-root` are given.
 //! cargo run -p mediapm --example mediapm_demo_online
 //! # The online path: real providers, real binaries, real MusicBrainz. Nothing in a
 //! # gate reaches it; it downloads from YouTube and takes minutes.
@@ -150,6 +150,9 @@
 //! cargo run --package mediapm --example mediapm_demo_online -- --online
 //! # Explicit credentials path, read by both preflight and the service:
 //! cargo run -p mediapm --example mediapm_demo_online -- --online --auth-file <path>
+//! # One auth command writes to that same resolved path:
+//! cargo run -p mediapm --example mediapm_demo_online -- --auth-file <path> \
+//!     auth --offline acoustid login
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,6 +166,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "cli")]
+use clap::Parser;
 use mediapm::config::versions::{RuntimeBoundaryDeviations, runtime_boundary};
 use mediapm::demo_hierarchy_spec::{
     ONLINE_DEMO_YOUTUBE_URL, ONLINE_DEMO_YT_DLP_VIDEO_ID, assert_valid_image_magic_bytes,
@@ -179,7 +184,7 @@ use mediapm::{
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolSpec, decode_document};
-use mediapm_example_support::resolve_example_auth_file;
+use mediapm_example_support::{ExampleArgs, ExampleRoots, resolve_example_auth_file};
 use mediapm_test_support::MockUpstream;
 use mediapm_test_support::media_fixture::{
     MEDIA_FIXTURE_AUDIO_CODEC_ID, MEDIA_FIXTURE_DURATION_SECONDS, MEDIA_FIXTURE_HEIGHT,
@@ -505,23 +510,12 @@ struct DemoManifest {
     media_folder: String,
 }
 
-/// Runtime storage for demo runs; the user-level tool cache resolves to a
-/// hermetic tempdir when [`example_isolation::CACHE_ROOT_ENV`] is set
-/// (examples-as-tests) and to the real OS user-level cache otherwise
-/// (explicit `cargo run --example` runs).
-fn example_runtime_storage() -> MediaRuntimeStorage {
+/// Runtime storage for demo runs, using the resolved user-level cache root.
+fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
-        cache_root_override: Some(example_cache_root()),
+        cache_root_override: Some(roots.cache_root.clone()),
         ..MediaRuntimeStorage::default()
     }
-}
-
-/// Example user-level tool download cache root, honoring
-/// [`example_isolation::CACHE_ROOT_ENV`] (hermetic examples-as-test runs) and
-/// otherwise the real persistent OS user-level cache, so explicit runs
-/// persist downloaded tools across runs.
-fn example_cache_root() -> PathBuf {
-    example_isolation::user_level_cache_root()
 }
 
 /// Runtime storage for an online run whose preflight read `auth_file`.
@@ -530,8 +524,8 @@ fn example_cache_root() -> PathBuf {
 /// default in `MediaPmService::resolve_effective_paths`, so the tagger gates
 /// read the same credentials the preflight did. An offline run passes `None`
 /// and keeps the unsubstituted storage.
-fn demo_runtime_storage(auth_file: Option<&Path>) -> MediaRuntimeStorage {
-    let mut storage = example_runtime_storage();
+fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> MediaRuntimeStorage {
+    let mut storage = example_runtime_storage(roots);
     if let Some(path) = auth_file {
         storage.paths.auth_file = path.to_path_buf();
     }
@@ -543,13 +537,6 @@ struct DemoRunPaths {
     output_root: PathBuf,
     workspace_root: PathBuf,
     manifest_path: PathBuf,
-}
-
-fn output_root() -> PathBuf {
-    if let Some(root) = std::env::var_os(example_isolation::OUTPUT_ROOT_ENV) {
-        return PathBuf::from(root);
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join("outputs").join("demo-online")
 }
 
 fn unix_timestamp_seconds() -> u64 {
@@ -763,10 +750,11 @@ fn display_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn reset_output_root() -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
-    let root = output_root();
+fn reset_output_root(
+    root: &Path,
+) -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
     if root.exists()
-        && let Err(error) = example_isolation::remove_dir_all_with_retry(&root)
+        && let Err(error) = example_isolation::remove_dir_all_with_retry(root)
     {
         if is_share_violation_remove_error(&error) {
             let (fallback_dir, fallback_path) = example_isolation::isolated_output_dir()?;
@@ -780,8 +768,8 @@ fn reset_output_root() -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::Ma
 
         return Err(error.into());
     }
-    fs::create_dir_all(&root)?;
-    Ok((root, None))
+    fs::create_dir_all(root)?;
+    Ok((root.to_path_buf(), None))
 }
 
 fn is_share_violation_remove_error(error: &(dyn Error + 'static)) -> bool {
@@ -3861,6 +3849,7 @@ where
 async fn run_online_demo(
     route: ToolRoute,
     offline: Option<&OfflineRun<'_>>,
+    roots: &ExampleRoots,
     sync_timeout: Duration,
     skip_auth_preflight: bool,
     auth_file_flag: Option<&Path>,
@@ -3882,10 +3871,10 @@ async fn run_online_demo(
             .with_writer(std::io::stderr)
             .try_init();
 
-        let (root, _fallback_output) = reset_output_root()?;
+        let (root, _fallback_output) = reset_output_root(&roots.workspace_root)?;
         let workspace_root = root.clone();
         let auth_file = online_auth_file(route, skip_auth_preflight, auth_file_flag)?;
-        let runtime_storage = demo_runtime_storage(auth_file.as_deref());
+        let runtime_storage = demo_runtime_storage(roots, auth_file.as_deref());
 
         let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
         let logical_tool_ids =
@@ -4114,33 +4103,33 @@ fn resolve_managed_tool_id(machine: &NickelDocument, logical_name: &str) -> Exam
 }
 
 /// The controls the demo accepts on its command line.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct DemoArgs {
+    /// Shared roots, retention, and credentials path.
+    example: ExampleArgs,
     /// `--online`: run against the real upstream instead of the stub chain.
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
-    /// `--auth-file <FILE>`: credentials path for the online route; `None` uses
-    /// `MEDIAPM_AUTH_FILE` or the repo-local `<repo>/.mediapm/auth.json`.
-    auth_file: Option<PathBuf>,
     /// `--timeout-secs <N>`: the graceful sync budget; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
-/// The demo's entire grammar: `--online`, `--skip-auth-preflight`,
-/// `--auth-file <path>`, `--timeout-secs <positive seconds>`, and nothing else.
+/// The demo's entire route grammar: the shared example flags plus `--online`,
+/// `--skip-auth-preflight`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
 /// offending token and the form that would have worked, because a stray
 /// argument historically meant something dispatched into this binary in place
-/// of the mediapm CLI.
+/// of the mediapm CLI. The `auth` subcommand is parsed separately by the shared
+/// `AuthArgs` parser before this grammar is consulted.
 ///
 /// # Errors
 ///
 /// Returns an error when a token is not a known flag (naming the token and
-/// listing all four flags), when `--auth-file` or `--timeout-secs` has no
-/// value, or when the timeout value is not a positive integer.
+/// listing the flags), when a value-taking flag has no value, or when the
+/// timeout value is not a positive integer.
 fn parse_demo_args<I>(args: I) -> ExampleResult<DemoArgs>
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -4151,20 +4140,21 @@ where
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
             "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
+            "--keep" => parsed.example.keep = true,
+            "--workspace-root" => {
+                let value = flag_value(&mut iter, "--workspace-root", "<dir>")?;
+                parsed.example.workspace_root = Some(PathBuf::from(value));
+            }
+            "--cache-root" => {
+                let value = flag_value(&mut iter, "--cache-root", "<dir>")?;
+                parsed.example.cache_root = Some(PathBuf::from(value));
+            }
             "--auth-file" => {
-                let Some(value) = iter.next() else {
-                    return Err(
-                        "`--auth-file` needs a value, for example `--auth-file <path>`".into()
-                    );
-                };
-                parsed.auth_file = Some(PathBuf::from(value));
+                let value = flag_value(&mut iter, "--auth-file", "<path>")?;
+                parsed.example.auth_file = Some(PathBuf::from(value));
             }
             "--timeout-secs" => {
-                let Some(value) = iter.next() else {
-                    return Err(
-                        "`--timeout-secs` needs a value, for example `--timeout-secs 600`".into()
-                    );
-                };
+                let value = flag_value(&mut iter, "--timeout-secs", "600")?;
                 let text = value.to_string_lossy();
                 let seconds = text.parse::<u64>().map_err(|error| {
                     format!(
@@ -4178,13 +4168,49 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
         }
     }
     Ok(parsed)
+}
+
+/// Reads a flag's value, naming the flag and the form that would have worked.
+fn flag_value<I>(iter: &mut I, flag: &str, example: &str) -> ExampleResult<std::ffi::OsString>
+where
+    I: Iterator<Item = std::ffi::OsString>,
+{
+    iter.next()
+        .ok_or_else(|| format!("`{flag}` needs a value, for example `{flag} {example}`").into())
+}
+
+/// Parses the `auth` subcommand with the same grammar as the mediapm binary.
+#[cfg(feature = "cli")]
+fn parse_auth_args<I>(args: I) -> ExampleResult<mediapm_example_support::auth::AuthArgs>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    mediapm_example_support::auth::AuthArgs::try_parse_from(args)
+        .map_err(|error| format!("mediapm_demo_online auth: {error}").into())
+}
+
+/// Dispatches one parsed `auth` command through the shared auth API.
+///
+/// The caller supplies the resolved auth file, so a login made here writes to
+/// the exact path the online route's preflight and service will read.
+#[cfg(feature = "cli")]
+async fn run_auth_command(
+    args: mediapm_example_support::auth::AuthArgs,
+    auth_file: &Path,
+    prompt: &dyn mediapm::auth::prompt::SecretPrompt,
+) -> ExampleResult<()> {
+    let (offline, command) = args.into_parts();
+    let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
+    let outcome = mediapm::auth::cli::run(invocation, auth_file, prompt).await?;
+    println!("{}", outcome.message);
+    Ok(())
 }
 
 /// The one line every offline run opens with, naming the flag that leaves it.
@@ -4269,14 +4295,35 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
     // Under `cargo test` the harness owns argv and the embedded test calls
-    // this function, so the parse would run on the harness's own flags. The
-    // parser is unit-tested directly instead, and a test's `main` gets the
-    // default (offline) route.
-    let args = if cfg!(test) {
-        DemoArgs::default()
-    } else {
-        parse_demo_args(std::env::args_os().skip(1))?
-    };
+    // this function, so neither parser may read the harness's own flags. Both
+    // parsers are unit-tested directly, and a test's `main` gets the default
+    // (offline) route.
+    let tokens: Vec<std::ffi::OsString> =
+        if cfg!(test) { Vec::new() } else { std::env::args_os().skip(1).collect() };
+
+    // `auth` is the one subcommand of the demo entry point. Flags before it
+    // select the auth file, so the shared auth command and the online route
+    // resolve the same path. It is gated because the API it dispatches into
+    // lives behind the `cli` feature.
+    #[cfg(feature = "cli")]
+    if let Some(auth_index) = tokens.iter().position(|arg| arg.to_string_lossy() == "auth") {
+        let (global, auth_argv) = tokens.split_at(auth_index);
+        let global_args = parse_demo_args(global.iter().cloned())?;
+        let auth_file = resolve_example_auth_file(
+            global_args.example.auth_file.as_deref(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )?;
+        let auth = parse_auth_args(
+            std::iter::once(std::ffi::OsString::from("auth")).chain(auth_argv[1..].iter().cloned()),
+        )?;
+        let prompt = mediapm::auth::prompt::ConsoleSecretPrompt::new();
+        return run_auth_command(auth, &auth_file, &prompt).await;
+    }
+
+    let args = parse_demo_args(tokens)?;
+    let roots =
+        ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    println!("workspace root: {}", roots.workspace_root.display());
 
     // The route has exactly one selector now: `--online`. A bare invocation is
     // the stub chain, so a run has to ask for the real upstream by name
@@ -4323,9 +4370,10 @@ async fn main() -> ExampleResult<()> {
             run_online_demo(
                 route,
                 None,
+                &roots,
                 sync_timeout,
                 args.skip_auth_preflight,
-                args.auth_file.as_deref(),
+                args.example.auth_file.as_deref(),
             )
             .await
         }
@@ -4343,9 +4391,10 @@ async fn main() -> ExampleResult<()> {
                     run_online_demo(
                         route,
                         Some(&offline),
+                        &roots,
                         sync_timeout,
                         args.skip_auth_preflight,
-                        args.auth_file.as_deref(),
+                        args.example.auth_file.as_deref(),
                     )
                     .await
                 }
@@ -4377,14 +4426,31 @@ async fn main() -> ExampleResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "cli")]
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use mediapm::ConfigPayloadStaging;
+    #[cfg(feature = "cli")]
+    use mediapm::auth::prompt::SecretPrompt;
     use mediapm::example_isolation::{self, IsolatedExampleRoots};
+    #[cfg(feature = "cli")]
+    use mediapm_cli::{AcoustidAuthCommand, AuthCommand};
     use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec};
+    use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
     use super::{CasApi, FileSystemCas};
+
+    /// Roots for a test: the env overrides installed by the isolation helpers
+    /// are read by the shared resolver, so no test argv is parsed.
+    fn test_roots() -> ExampleRoots {
+        ExampleRoots::resolve_without_auth(
+            &ExampleArgs::default(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve test roots")
+    }
 
     /// Stands in for the live yt-dlp provider title, which the run reads from `sidecars/info.json`.
     ///
@@ -4746,7 +4812,10 @@ mod tests {
     fn parse_demo_args_accepts_no_arguments() {
         let args = super::parse_demo_args(std::iter::empty::<std::ffi::OsString>())
             .expect("the documented bare invocation must parse");
-        assert_eq!(args, super::DemoArgs::default(), "bare means offline with the default timeout");
+        assert!(!args.online, "bare means offline");
+        assert!(!args.skip_auth_preflight, "bare means the preflight stays on");
+        assert_eq!(args.timeout_secs, None, "bare means the default timeout");
+        assert_eq!(args.example.auth_file, None, "bare means no explicit credentials");
     }
 
     /// `--online` is the one token that selects the real upstream.
@@ -4775,11 +4844,34 @@ mod tests {
         )
         .expect("a credentials path must parse");
         assert_eq!(
-            args.auth_file,
+            args.example.auth_file,
             Some(PathBuf::from("/fixtures/auth.json")),
             "the parsed path must reach the online resolver"
         );
         assert!(!args.online, "the flag says nothing about the route");
+    }
+
+    /// The shared invocation flags must reach the same parsed structure as
+    /// the existing demo flags, whatever their order.
+    #[test]
+    fn parse_demo_args_reads_the_shared_example_flags() {
+        let args = super::parse_demo_args(
+            [
+                "--keep",
+                "--workspace-root",
+                "/tmp/online-workspace",
+                "--cache-root",
+                "/tmp/online-cache",
+                "--auth-file",
+                "/fixtures/auth.json",
+            ]
+            .map(std::ffi::OsString::from),
+        )
+        .expect("the shared flags must reach the example roots");
+        assert!(args.example.keep, "--keep must reach the roots helper");
+        assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/online-workspace")));
+        assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/online-cache")));
+        assert_eq!(args.example.auth_file, Some(PathBuf::from("/fixtures/auth.json")));
     }
 
     /// A path-taking flag with no value is a usage error, not a default repo file.
@@ -4855,6 +4947,74 @@ mod tests {
             "the message must list the credentials flag: {text}"
         );
         assert!(text.contains("dispatch"), "the message must still explain what happened: {text}");
+    }
+
+    /// The shared auth parser must select the same service and action the
+    /// binary's own auth command uses.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn auth_args_select_the_offline_acoustid_login() {
+        let args = super::parse_auth_args(
+            ["auth", "--offline", "acoustid", "login"].map(std::ffi::OsString::from),
+        )
+        .expect("the shared auth grammar must parse");
+        let (offline, command) = args.into_parts();
+        assert!(offline, "--offline must reach the auth service");
+        assert!(
+            matches!(command, AuthCommand::Acoustid { command: AcoustidAuthCommand::Login }),
+            "the subcommand must be the binary's own AcoustID login"
+        );
+    }
+
+    /// Test prompt that supplies one queued secret through the public seam.
+    #[cfg(feature = "cli")]
+    struct FixedSecretPrompt(RefCell<Vec<String>>);
+
+    #[cfg(feature = "cli")]
+    impl SecretPrompt for FixedSecretPrompt {
+        fn read_secret(
+            &self,
+            _label: &'static str,
+        ) -> Result<String, mediapm::auth::error::AuthError> {
+            let mut secrets = self.0.borrow_mut();
+            let secret = secrets.remove(0);
+            if secret.is_empty() {
+                return Err(mediapm::auth::error::AuthError::EmptySecret);
+            }
+            Ok(secret)
+        }
+    }
+
+    /// The demo's auth command must write to the exact path the online route
+    /// resolves, so a login made here is seen by the preflight and the service.
+    #[cfg(feature = "cli")]
+    #[tokio::test]
+    async fn auth_command_writes_the_resolved_example_auth_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let requested = dir.path().join("auth.json");
+        let resolved = mediapm_example_support::resolve_example_auth_file(
+            Some(&requested),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve the example auth file");
+        assert_eq!(resolved, requested, "an explicit flag must name the shared path");
+
+        let args = super::parse_auth_args(
+            ["auth", "--offline", "acoustid", "login"].map(std::ffi::OsString::from),
+        )
+        .expect("the auth command must parse");
+        let prompt = FixedSecretPrompt(RefCell::new(vec!["demo-offline-key".to_owned()]));
+        super::run_auth_command(args, &resolved, &prompt)
+            .await
+            .expect("the auth command must dispatch through the shared API");
+
+        let stored = mediapm::auth::store::load_auth_file(&requested)
+            .expect("load the shared auth file")
+            .expect("auth file must exist");
+        assert_eq!(
+            stored.services.acoustid.expect("acoustid credentials").api_key,
+            "demo-offline-key"
+        );
     }
 
     /// Even a flag-shaped stray argument is a dispatch: the demo has no help mode.
@@ -5014,7 +5174,7 @@ mod tests {
             super::online_auth_file(super::ToolRoute::RealUpstream, false, Some(&seeded_path))
                 .expect("preflight must succeed from the seeded credentials")
                 .expect("the online route must return the preflighted path");
-        let runtime_storage = super::demo_runtime_storage(Some(&auth_file));
+        let runtime_storage = super::demo_runtime_storage(&test_roots(), Some(&auth_file));
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5103,7 +5263,7 @@ mod tests {
     #[test]
     fn the_online_demo_saves_what_the_hierarchy_materializes() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let workspace_root = super::output_root();
+        let workspace_root = test_roots().workspace_root.clone();
         let tool_ids = super::configure_document_for_online_demo(&workspace_root, None)
             .expect("configure the online demo document");
         assert_eq!(tool_ids.len(), 6, "the online demo configures six tool requirements");
@@ -5193,8 +5353,9 @@ mod tests {
     #[test]
     fn resolve_tool_binaries_skips_a_payload_free_builtin() {
         let _isolated = IsolatedExampleRoots::with_cache();
-        let configured_ids = super::configure_document_for_online_demo(&super::output_root(), None)
-            .expect("configure the online demo document");
+        let configured_ids =
+            super::configure_document_for_online_demo(&test_roots().workspace_root, None)
+                .expect("configure the online demo document");
         assert_eq!(
             configured_ids.iter().map(String::as_str).collect::<Vec<_>>(),
             DEMO_CONFIGURED_TOOL_IDS.to_vec(),
@@ -5626,27 +5787,20 @@ mod tests {
         assert_eq!(keys, expected, "second_run manifest block must keep its documented key set");
     }
 
-    /// Ensures artifact root remains stable for docs/scripts that reference it.
+    /// Explicit roots must bypass env lookup and land on the flags' paths.
     #[test]
-    fn output_root_is_stable() {
-        let _env_lock = example_isolation::lock_process_env();
-        let previous_output_root = std::env::var_os(example_isolation::OUTPUT_ROOT_ENV);
-        // SAFETY: test clears one process env key in a controlled scope and
-        // restores the previous value before exit.
-        unsafe {
-            std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV);
-        }
-
-        let text = super::display_path(&super::output_root());
-        assert!(text.ends_with("src/mediapm/examples/outputs/demo-online"));
-
-        // SAFETY: restore previous env var value for test isolation.
-        unsafe {
-            match &previous_output_root {
-                Some(value) => std::env::set_var(example_isolation::OUTPUT_ROOT_ENV, value),
-                None => std::env::remove_var(example_isolation::OUTPUT_ROOT_ENV),
-            }
-        }
+    fn shared_flags_direct_the_workspace_and_cache_roots() {
+        let args = ExampleArgs {
+            workspace_root: Some(PathBuf::from("/tmp/online-workspace")),
+            cache_root: Some(PathBuf::from("/tmp/online-cache")),
+            keep: false,
+            auth_file: None,
+        };
+        let roots =
+            ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))
+                .expect("resolve explicit roots");
+        assert_eq!(roots.workspace_root, PathBuf::from("/tmp/online-workspace"));
+        assert_eq!(roots.cache_root, PathBuf::from("/tmp/online-cache"));
     }
 
     /// Ensures cleanup helpers can remove readonly-marked trees created by
