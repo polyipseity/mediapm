@@ -17,7 +17,7 @@ Source `src/mediapm-cas/src/api.rs`, `error.rs`, `hash.rs`.
 - Per async task: write-then-read, delete-then-read, idempotent put/delete, crash-safe after `Ok`. `flush()` materializes write-back WAL, returns consumed entries; write-through may 0.
 - `CasError`: `NotFound`, `InvalidArgument`, `Internal`, `Io`, `CorruptObject { hash, details }`, `TooLarge { hash, size, limit }`, `LockContention { path }`; `TooLarge` for delta depth, normal `get` via `get_to_writer`.
 - `ConstraintApi`: `set_constraint`, `set_constraint_with`, `get_constraint`, `patch_constraint`. Constraint = allowed bases + full storage; non-empty bases restrict, empty/absent open; full = `set_constraint(target, {empty})`. `set_constraint_with` takes `CasDurability`; `{empty}` hard, `STORE`/`METADATA` add fsyncs. Target held, bases distinct and not target.
-- `CasMaintenanceApi`: `run_maintenance_cycle() -> OptimizeReport`, `prune_constraints() -> PruneReport`, `list_hashes() -> Vec<Hash>`, `list_corrupted_objects() -> Vec<Hash>`; `OptimizeReport.corrupted_objects` (`OptimizeReport`, `corrupted_objects`); `PruneReport` separates target removals; `mediapm-cas corrupted` lists records.
+- `CasMaintenanceApi`: `run_maintenance_cycle() -> OptimizeReport`, `prune_constraints() -> PruneReport`, `list_hashes() -> Vec<Hash>`, `list_corrupted_objects() -> Vec<Hash>`. `OptimizeReport` reports `corrupted_objects`; `PruneReport` counts target removals and dead bases removed from live constraints separately. Corruption records come from the collapse pass and read-time detection; `mediapm-cas corrupted` lists them.
 
 ## Backend, config, structure
 

@@ -178,7 +178,7 @@ pub(crate) fn display_version(version: &str) -> &str {
 /// all metadata lookups were cache
 /// hits, the bar shows `"N cached"` where N = `metadata_fetch_count` (e.g.
 /// `6 cached`). When the tool is already up-to-date (Skip), the bar shows
-/// `"skipped, N cached"` (with the count when cached, e.g. `skipped, 6 cached`)
+/// `"skipped N cached"` (with the count when cached, e.g. `skipped 6 cached`)
 /// or `"skipped"` otherwise. Fetch bar shows
 /// `sources.len()` items (one per source).  Process bar shows the sum
 /// of per-source items: archive sources contribute 2 items (decompress +
@@ -1169,9 +1169,9 @@ mod tests {
             ops.iter().any(|op| matches!(
                 op,
                 ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped, 1 cached"
+                    if components.custom == "skipped 1 cached"
             )),
-            "expected SetSuffixComponents(custom=skipped, 1 cached) in ops\ngot: {ops:#?}",
+            "expected SetSuffixComponents(custom=skipped 1 cached) in ops\ngot: {ops:#?}",
         );
         assert!(
             ops.contains(&ProgressOp::FinishSuccess),
@@ -1376,7 +1376,7 @@ mod tests {
     #[tokio::test]
     async fn skip_bar_shows_skipped_cached_two() {
         // Regression: skip bar with metadata_cached=true and
-        // metadata_fetch_count=2 must show "skipped, 2 cached" and fill the
+        // metadata_fetch_count=2 must show "skipped 2 cached" and fill the
         // bar to position = total.
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
@@ -1422,9 +1422,9 @@ mod tests {
             ops.iter().any(|op| matches!(
                 op,
                 ProgressOp::SetSuffixComponents { components }
-                    if components.custom == "skipped, 2 cached"
+                    if components.custom == "skipped 2 cached"
             )),
-            "expected SetSuffixComponents(custom=skipped, 2 cached) in ops\ngot: {ops:#?}",
+            "expected SetSuffixComponents(custom=skipped 2 cached) in ops\ngot: {ops:#?}",
         );
         assert!(
             ops.contains(&ProgressOp::FinishSuccess),

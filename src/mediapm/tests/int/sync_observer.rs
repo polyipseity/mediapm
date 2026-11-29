@@ -3,20 +3,27 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     use mediapm::output::observer::{materialization_icon, workflow_icon};
     use mediapm::output::{
-        SyncOutcome, ToolSyncOutcome, sync_outcome, sync_summary_icon, sync_summary_is_incomplete,
-        tool_sync_icon, tool_sync_outcome,
+        SyncOutcome, ToolSyncOutcome, render_summary_diagnostics, render_sync_summary,
+        sync_outcome, sync_summary_icon, sync_summary_is_incomplete, tool_sync_icon,
+        tool_sync_outcome,
     };
     use mediapm::{
-        MaterializationSyncSummary, MediaRuntimeStorage, SyncLibraryOptions, SyncPhaseObserver,
-        SyncPhaseReport, SyncSummary, ToolsSyncSummary, WorkflowSyncSummary,
+        MaterializationSyncSummary, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
+        OutputVariantValue, SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport,
+        SyncProgressOverrides, SyncSummary, ToolsSyncSummary, TransformInputValue,
+        WorkflowSyncSummary, YtDlpOutputVariantConfig, media_id_from_uri,
     };
     use mediapm_utils::report::{StatusIcon, format_duration, format_result_line};
+    use url::Url;
 
-    use crate::common::{service_with_cache, sync_library_with_test_terminal};
+    use crate::common::{
+        service_with_cache, sync_library_with_test_terminal, test_progress_terminal,
+    };
 
     /// Observer that records every phase report it receives, for assertion.
     struct RecordingObserver {
@@ -84,19 +91,55 @@ mod tests {
         assert!(line.contains("updated=1"));
     }
 
+    /// The workflow phase printer writes warnings and errors through the one
+    /// diagnostics renderer. An aggregate warning and a failed-step error must
+    /// keep their distinct line shapes.
+    #[test]
+    fn workflow_phase_printer_renders_shared_diagnostics() {
+        let summary = WorkflowSyncSummary {
+            warnings: vec!["workflow 'w' had 2 failed step(s)".to_string()],
+            errors: vec!["workflow 'w' step 'step-1' failed: boom".to_string()],
+            ..WorkflowSyncSummary::default()
+        };
+
+        assert_eq!(
+            render_summary_diagnostics(&summary.warnings, &summary.errors),
+            concat!(
+                "  Δ workflow 'w' had 2 failed step(s)\n",
+                "✗ workflow 'w' step 'step-1' failed: boom\n"
+            ),
+            "both phase lines must use the shared renderer's shapes: {summary:?}"
+        );
+    }
+
     /// A failed workflow step makes the workflow phase line an error.
     ///
     /// The icon comes from `workflow_icon`, the function the observer calls.
     #[test]
     fn workflow_phase_line_is_an_error_when_a_step_failed() {
-        let s = WorkflowSyncSummary { executed_steps: 3, cached_steps: 0, failed_steps: 1 };
+        let s = WorkflowSyncSummary {
+            executed_steps: 3,
+            cached_steps: 0,
+            failed_steps: 1,
+            ..WorkflowSyncSummary::default()
+        };
         let icon = workflow_icon(&s);
         assert_eq!(icon, StatusIcon::Error, "summary: {s:?}");
 
-        let idle = WorkflowSyncSummary { executed_steps: 0, cached_steps: 0, failed_steps: 0 };
+        let idle = WorkflowSyncSummary {
+            executed_steps: 0,
+            cached_steps: 0,
+            failed_steps: 0,
+            ..WorkflowSyncSummary::default()
+        };
         assert_eq!(workflow_icon(&idle), StatusIcon::NoChange, "summary: {idle:?}");
 
-        let ran = WorkflowSyncSummary { executed_steps: 2, cached_steps: 1, failed_steps: 0 };
+        let ran = WorkflowSyncSummary {
+            executed_steps: 2,
+            cached_steps: 1,
+            failed_steps: 0,
+            ..WorkflowSyncSummary::default()
+        };
         assert_eq!(workflow_icon(&ran), StatusIcon::Success, "summary: {ran:?}");
     }
 
@@ -184,6 +227,23 @@ mod tests {
         }
     }
 
+    /// The materialization phase printer writes its notices and its unwritten
+    /// path count through the one diagnostics renderer.
+    #[test]
+    fn materialization_phase_printer_renders_shared_diagnostics() {
+        let summary = MaterializationSyncSummary {
+            warnings: vec!["entry fell back to copy".to_string()],
+            errors: vec!["materialization left 1 path(s) missing".to_string()],
+            ..MaterializationSyncSummary::default()
+        };
+
+        assert_eq!(
+            render_summary_diagnostics(&summary.warnings, &summary.errors),
+            concat!("  Δ entry fell back to copy\n", "✗ materialization left 1 path(s) missing\n"),
+            "both phase lines must use the shared renderer's shapes: {summary:?}"
+        );
+    }
+
     /// A path the run could not produce makes the materialization line an error.
     ///
     /// The icon comes from `materialization_icon`, the function the observer
@@ -197,6 +257,7 @@ mod tests {
             missing_paths: 3,
             removed_paths: 1,
             removed_empty_dirs: 0,
+            ..MaterializationSyncSummary::default()
         };
         let icon = materialization_icon(&s);
         assert_eq!(
@@ -232,6 +293,7 @@ mod tests {
             missing_paths: 0,
             removed_paths: 1,
             removed_empty_dirs: 0,
+            ..MaterializationSyncSummary::default()
         };
         assert_eq!(materialization_icon(&s), StatusIcon::Success, "summary: {s:?}");
 
@@ -253,6 +315,7 @@ mod tests {
             missing_paths: 0,
             removed_paths: 0,
             removed_empty_dirs: 0,
+            ..MaterializationSyncSummary::default()
         };
         assert_eq!(
             materialization_icon(&s),
@@ -266,6 +329,7 @@ mod tests {
             missing_paths: 0,
             removed_paths: 0,
             removed_empty_dirs: 0,
+            ..MaterializationSyncSummary::default()
         };
         assert_eq!(
             materialization_icon(&all_skipped),
@@ -334,6 +398,134 @@ mod tests {
             sync_summary_is_incomplete(&summary),
             "the same rule feeds the exit status, so a failed step must set it; \
              summary: {summary:?}"
+        );
+    }
+
+    /// Builds a service whose one import step names a blob the store cannot
+    /// answer for. Both the summary-warning and phase-error tests read it, so
+    /// the failing setup has one definition.
+    async fn service_with_failed_import() -> (
+        mediapm::MediaPmService<mediapm_cas::FileSystemCas>,
+        mediapm_utils::temp::ManagedTempDir,
+        mediapm_utils::temp::ManagedTempDir,
+    ) {
+        let (mut service, root, cache) = service_with_cache(MediaRuntimeStorage::default())
+            .await
+            .expect("a service with a hermetic cache root");
+        let uri = Url::parse("local:failed-step-diagnostics").expect("a local media uri");
+        let media_id = media_id_from_uri(&uri);
+        let source = MediaSourceSpec {
+            steps: vec![MediaStep {
+                tool: MediaStepTool::Import,
+                input_variants: Vec::new(),
+                output_variants: BTreeMap::from([(
+                    "primary".to_string(),
+                    OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
+                )]),
+                options: BTreeMap::from([
+                    ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
+                    ("hash".to_string(), TransformInputValue::String("x".to_string())),
+                ]),
+            }],
+            ..MediaSourceSpec::default()
+        };
+        service
+            .add_media_source(&source, media_id, &uri, None, None)
+            .expect("the failing source is saved");
+        (service, root, cache)
+    }
+
+    /// A failed step reaches the summary with its workflow, step id and error.
+    ///
+    /// The old warning named only the workflow and the count. The source below
+    /// fails its one import step with a hash the store cannot answer for, so a
+    /// summary that drops either the step id or the error fails this assertion.
+    #[tokio::test]
+    async fn failed_steps_are_reported_with_workflow_step_and_error() {
+        let (mut service, _root, _cache) = service_with_failed_import().await;
+
+        let summary = sync_library_with_test_terminal(&mut service, false)
+            .await
+            .expect("a sync over a workspace with one failing import step");
+
+        assert_eq!(summary.workflow_failed_steps, 1, "summary: {summary:?}");
+        assert_eq!(summary.warnings.len(), 1, "warnings: {:?}", summary.warnings);
+        let media_id = media_id_from_uri(
+            &Url::parse("local:failed-step-diagnostics").expect("a local media uri"),
+        );
+        let prefix = format!(
+            "workflow 'mediapm.media.{media_id}' step \
+             'step-0-0-import-primary-to-primary' failed: "
+        );
+        let warning = &summary.warnings[0];
+        assert!(
+            warning.starts_with(&prefix),
+            "the warning must carry the workflow and step that failed: {warning}"
+        );
+        assert!(
+            warning[prefix.len()..].contains('x'),
+            "the warning must carry the error from the failed attempt: {warning}"
+        );
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// The workflow phase carries the same failed-step detail the final
+    /// summary prints, so its printer can show the step and error when the
+    /// phase ends rather than only at the end of the run.
+    #[tokio::test]
+    async fn workflow_phase_carries_failed_step_details() {
+        let (mut service, _root, _cache) = service_with_failed_import().await;
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let options = SyncLibraryOptions {
+            observer: Some(Arc::new(RecordingObserver::new(reports.clone()))),
+            ..SyncLibraryOptions::default()
+        };
+        let overrides =
+            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false };
+
+        let summary = service
+            .sync_library_with_progress_overrides(options, overrides)
+            .await
+            .expect("a sync over a workspace with one failing import step");
+
+        let phase_errors = {
+            let collected = reports.lock().unwrap();
+            let workflow = collected
+                .iter()
+                .find_map(|report| match report {
+                    SyncPhaseReport::Workflow(s) => Some(s),
+                    _ => None,
+                })
+                .expect("the sync must report its workflow phase");
+            assert_eq!(workflow.errors.len(), 1, "phase: {workflow:?}");
+            assert!(
+                workflow.errors[0].contains("step 'step-0-0-import-primary-to-primary' failed:"),
+                "the phase error must name the step: {:?}",
+                workflow.errors
+            );
+            workflow.errors.clone()
+        };
+        assert_eq!(summary.warnings, phase_errors, "the final summary keeps the detail lines");
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// The summary renders each failed-step warning on its own line.
+    ///
+    /// The detail is already structured by the time it reaches the summary, so
+    /// the renderer has to keep the workflow, step id and error together
+    /// instead of replacing them with a count.
+    #[test]
+    fn sync_summary_prints_each_failed_step_detail() {
+        let detail = "workflow 'mediapm.media.youtube.dQw4w9WgXcQ' step 'step-2-ffmpeg' \
+                      failed: executable exited with status 1";
+        let summary =
+            SyncSummary { warnings: vec![detail.to_owned()], ..sync_summary(1, 0, 0, 0, 1) };
+
+        let rendered = render_sync_summary(&summary);
+
+        assert!(
+            rendered.contains(&format!("Δ {detail}")),
+            "the renderer must keep one warning per failed step: {rendered}"
         );
     }
 
@@ -449,6 +641,7 @@ mod tests {
             executed_steps: 2,
             cached_steps: 0,
             failed_steps: 0,
+            ..WorkflowSyncSummary::default()
         }));
         obs.on_phase(SyncPhaseReport::Materialization(MaterializationSyncSummary {
             materialized_paths: 3,
@@ -456,6 +649,7 @@ mod tests {
             missing_paths: 0,
             removed_paths: 0,
             removed_empty_dirs: 0,
+            ..MaterializationSyncSummary::default()
         }));
 
         let collected = reports.lock().unwrap();

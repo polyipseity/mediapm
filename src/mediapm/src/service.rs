@@ -13,18 +13,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
 use mediapm_conductor::cache::{Cache, CacheDomainConfig, ENTRY_TTL_SECONDS};
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
-use mediapm_conductor::instance_key_secret::ResolvedSecretMode;
+use mediapm_conductor::conductor_impl::boot_secret_mode;
+use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
+use mediapm_conductor::keyed_hash::KeyedHash;
 use mediapm_conductor::provision::ProvisionedTool;
 use mediapm_conductor::runtime_env::{ensure_runtime_env_files, extend_runtime_gitignore};
+use mediapm_conductor::state::versions::decode_state_json_with_cas;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
-use mediapm_conductor::{Conductor, RuntimeStoragePaths, StepRef};
+use mediapm_conductor::{
+    Conductor, ConductorState, RuntimeStoragePaths, StepRef, encode_state_json,
+};
 use url::Url;
 
 use crate::conductor_bridge::documents::{
     load_conductor_generated_document, load_conductor_user_document,
 };
 use crate::conductor_bridge::sync::{
-    ToolDeployments, apply_resolved_field_backfills, open_workspace_cas_store,
+    MediapmSecretPolicy, ToolDeployments, apply_resolved_field_backfills,
+    mirror_secret_policy_into_generated_document, open_workspace_cas_store,
     reconcile_desired_tools,
 };
 use crate::config::ToolRecheck;
@@ -79,8 +85,81 @@ fn sync_progress_terminal(overrides: SyncProgressOverrides, no_progress: bool) -
 /// Mediapm-specific entries appended to the conductor-managed `.gitignore`
 /// at service construction time. Keeps generated, machine-managed, and
 /// local credential files out of version control.
-const MEDIAPM_EXTRA_GITIGNORE: &str =
-    concat!("/cache/\n", "/tools/\n", "/.env.example\n", "/auth.json\n");
+const MEDIAPM_EXTRA_GITIGNORE: &str = concat!(
+    "/cache/\n",
+    "/tools/\n",
+    "/.env.example\n",
+    "/auth.json\n",
+    "/instance-key-secret.hex\n"
+);
+
+/// The operator policy used by library callers that do not name one: keyed
+/// mode with the generated-format check on and no forced transition.
+#[must_use]
+pub(crate) fn default_secret_policy() -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy {
+        use_secret: true,
+        require_generated_format: true,
+        force_generate: false,
+        force_disable: false,
+    }
+}
+
+/// Narrows an operator policy with the two booleans `mediapm.ncl` owns.
+///
+/// A false on either side wins. Force flags are not config fields, so they
+/// pass through unchanged.
+#[must_use]
+pub(crate) fn restrict_secret_policy(
+    operator: InstanceKeySecretPolicy,
+    config: MediapmSecretPolicy,
+) -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy {
+        use_secret: operator.use_secret && config.use_secret,
+        require_generated_format: operator.require_generated_format
+            && config.require_generated_format,
+        force_generate: operator.force_generate,
+        force_disable: operator.force_disable,
+    }
+}
+
+/// Records the boot's non-secret verifier in the conductor state file.
+///
+/// An existing state keeps its recorded instances; only the verifier is
+/// replaced. A fresh state is created with that verifier so the first later
+/// save cannot silently drop it. Older state versions need the CAS-aware
+/// decoder; the direct JSON reader rejects V1 by design.
+///
+/// # Errors
+///
+/// Returns an I/O or decode error when the state file cannot be read or
+/// written, or a conductor error when its bytes cannot be encoded or migrated.
+async fn persist_boot_verifier<C: CasApi>(
+    path: &std::path::Path,
+    cas: &C,
+    verifier: Option<KeyedHash>,
+) -> Result<(), MediaPmError> {
+    let mut state = match std::fs::read(path) {
+        Ok(bytes) => {
+            decode_state_json_with_cas(cas, &bytes).await.map_err(MediaPmError::Conductor)?
+        }
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => ConductorState::new_empty(),
+        Err(source) => {
+            return Err(MediaPmError::Io {
+                operation: "reading conductor state at boot".to_string(),
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    state.instance_key_secret_verifier = verifier;
+    let bytes = encode_state_json(&state).map_err(MediaPmError::Conductor)?;
+    mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|source| MediaPmError::Io {
+        operation: "persisting the boot verifier".to_string(),
+        path: path.to_path_buf(),
+        source,
+    })
+}
 
 /// Resolves the workspace CAS store used for tool payload import and materialization.
 pub(crate) trait WorkspaceProvisioningCas:
@@ -1141,9 +1220,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let workspace_cas =
             Cas::workspace_provisioning_cas(self.conductor(), effective_paths).await?;
 
+        // The merged document is the single authority for these two booleans;
+        // handing them in avoids rereading `mediapm.ncl` inside the phase.
+        let secret_policy = MediapmSecretPolicy {
+            use_secret: runtime_storage.instance_key_secret.use_secret,
+            require_generated_format: runtime_storage.instance_key_secret.require_generated_format,
+        };
         let outcome = reconcile_desired_tools(
             workspace_cas,
             effective_paths,
+            secret_policy,
             &desired_tools,
             &inherited_env_vars,
             runtime_storage.materialization.payload_staging,
@@ -1236,6 +1322,29 @@ impl MediaPmService<FileSystemCas> {
             .await
     }
 
+    /// Opens a filesystem service with an explicit operator secret policy.
+    ///
+    /// This is the internal constructor used by parity tests that need to
+    /// drive the CLI's five switches through the same boot path as the
+    /// binary. The policy is still narrowed by `mediapm.ncl` and by the
+    /// conductor documents before the mode is resolved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as
+    /// [`Self::new_fs_at_with_runtime_storage_overrides_and_policy`].
+    pub async fn open_with_policy(
+        paths: &MediaPmPaths,
+        policy: &InstanceKeySecretPolicy,
+    ) -> Result<Self, MediaPmError> {
+        Self::new_fs_at_with_runtime_storage_overrides_and_policy(
+            paths.root_dir.clone(),
+            MediaRuntimeStorage::default(),
+            policy,
+        )
+        .await
+    }
+
     /// Creates a new filesystem-backed service at the given workspace root
     /// with explicit runtime storage overrides.
     ///
@@ -1246,6 +1355,28 @@ impl MediaPmService<FileSystemCas> {
     pub async fn new_fs_at_with_runtime_storage_overrides(
         root_dir: impl Into<std::path::PathBuf>,
         runtime_storage_overrides: MediaRuntimeStorage,
+    ) -> Result<Self, MediaPmError> {
+        Self::new_fs_at_with_runtime_storage_overrides_and_policy(
+            root_dir,
+            runtime_storage_overrides,
+            &default_secret_policy(),
+        )
+        .await
+    }
+
+    /// Creates a filesystem-backed service with the operator's secret policy.
+    ///
+    /// The CLI passes the policy it parsed before clap built the service, so
+    /// the flag, env, config, and force decisions resolve in one place.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the CAS or state cannot be prepared, or a
+    /// conductor error when the policy cannot be satisfied.
+    pub async fn new_fs_at_with_runtime_storage_overrides_and_policy(
+        root_dir: impl Into<std::path::PathBuf>,
+        runtime_storage_overrides: MediaRuntimeStorage,
+        operator_policy: &InstanceKeySecretPolicy,
     ) -> Result<Self, MediaPmError> {
         let root_dir = root_dir.into();
         let effective_paths =
@@ -1296,6 +1427,21 @@ impl MediaPmService<FileSystemCas> {
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
+        // The generated conductor document is machine-owned and optional until
+        // sync applies it. Refresh its two policy booleans from the merged
+        // runtime storage only when the file exists, so a stale generated false
+        // cannot outrank either the user document or a library override. Boot
+        // uses those same merged booleans, which keeps provisioning and the
+        // running conductor on one policy.
+        let config_policy = MediapmSecretPolicy {
+            use_secret: merged_runtime.instance_key_secret.use_secret,
+            require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
+        };
+        if effective_paths.conductor_generated_ncl.exists() {
+            mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
+        }
+        let policy = restrict_secret_policy(*operator_policy, config_policy);
+
         // Open the filesystem CAS.
         let conductor_cas_root = resolve_conductor_cas_root(&effective_paths);
         std::fs::create_dir_all(&conductor_cas_root).map_err(|e| MediaPmError::Io {
@@ -1319,7 +1465,18 @@ impl MediaPmService<FileSystemCas> {
                 ],
                 effective_paths.conductor_state_config.clone(),
             );
-        let conductor = Conductor::new(runtime_storage, cas, ResolvedSecretMode::Unkeyed, None)
+        // The conductor's own discovery skips missing optional user docs, so
+        // the boot does the same here instead of failing a fresh workspace.
+        let config_paths = [
+            effective_paths.conductor_user_ncl.clone(),
+            effective_paths.conductor_generated_ncl.clone(),
+        ]
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect::<Vec<_>>();
+        let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
+        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+        let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
             .with_gc_settings(
                 merged_runtime.lifecycle.instance_ttl_seconds,
                 merged_runtime.lifecycle.background_gc_interval_seconds,
@@ -1544,6 +1701,8 @@ impl MediaPmService<FileSystemCas> {
             Some(Arc::new(workflow_group));
         let workflow_overall: Option<Arc<dyn ProgressBarApi>> =
             Some(Arc::new(workflow_overall_handle));
+        let mut workflow_warnings = Vec::new();
+        let mut workflow_errors = Vec::new();
         for workflow_name in workflow_names {
             let mut run_options = conductor_run_workflow_options(
                 &merged,
@@ -1566,10 +1725,20 @@ impl MediaPmService<FileSystemCas> {
             cached_steps += summary.cached_steps;
             if summary.failed_steps > 0 {
                 workflow_failed_steps += summary.failed_steps;
-                warnings.push(format!(
-                    "workflow '{workflow_name}' had {} failed step(s)",
-                    summary.failed_steps
-                ));
+                if summary.failed_step_details.is_empty() {
+                    let warning = format!(
+                        "workflow '{workflow_name}' had {} failed step(s)",
+                        summary.failed_steps
+                    );
+                    warnings.push(warning.clone());
+                    workflow_warnings.push(warning);
+                } else {
+                    for detail in &summary.failed_step_details {
+                        let detail = detail.to_string();
+                        warnings.push(detail.clone());
+                        workflow_errors.push(detail);
+                    }
+                }
             }
         }
         // Block until the conductor-owned workflow screen has flushed its
@@ -1585,6 +1754,8 @@ impl MediaPmService<FileSystemCas> {
                 executed_steps,
                 cached_steps,
                 failed_steps: workflow_failed_steps,
+                warnings: workflow_warnings,
+                errors: workflow_errors,
             }));
         }
 
@@ -1651,6 +1822,15 @@ impl MediaPmService<FileSystemCas> {
                     missing_paths: materialize_report.missing_paths,
                     removed_paths: materialize_report.removed_paths,
                     removed_empty_dirs: materialize_report.removed_empty_dirs,
+                    warnings: materialize_report.notices.clone(),
+                    errors: if materialize_report.missing_paths > 0 {
+                        vec![format!(
+                            "materialization left {} path(s) missing",
+                            materialize_report.missing_paths
+                        )]
+                    } else {
+                        Vec::new()
+                    },
                 },
             ));
         }
@@ -1682,26 +1862,52 @@ impl MediaPmService<FileSystemCas> {
 impl MediaPmService<InMemoryCas> {
     /// Creates a new in-memory service at a temporary root.
     ///
-    /// Useful for testing and short-lived operations.
-    #[must_use]
-    pub fn new_in_memory() -> Self {
+    /// Useful for testing and short-lived operations. The boot resolves the
+    /// same default policy as a fresh `mediapm.ncl`, through the conductor's
+    /// public helper, so both service constructors agree on keyed mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the runtime root cannot be prepared, or a
+    /// conductor error when the default policy cannot be satisfied.
+    pub async fn new_in_memory() -> Result<Self, MediaPmError> {
         let root_dir = mediapm_utils::temp::runtime_dir_for_workspace(Path::new("in-memory"));
         let paths = MediaPmPaths::from_root(&root_dir);
+        std::fs::create_dir_all(&paths.runtime_root).map_err(|source| MediaPmError::Io {
+            operation: "create in-memory runtime root".to_string(),
+            path: paths.runtime_root.clone(),
+            source,
+        })?;
+        let config_policy = MediapmSecretPolicy {
+            use_secret: crate::config::defaults::default_instance_key_secret_use(),
+            require_generated_format:
+                crate::config::defaults::default_instance_key_secret_require_generated_format(),
+        };
+        if paths.conductor_generated_ncl.exists() {
+            mirror_secret_policy_into_generated_document(&paths, config_policy)?;
+        }
+        let policy = restrict_secret_policy(default_secret_policy(), config_policy);
+
         let cas = InMemoryCas::new();
-        let runtime_storage = RuntimeStoragePaths::new(&paths.runtime_root).with_config_paths(
-            vec![paths.conductor_user_ncl.clone(), paths.conductor_generated_ncl.clone()],
-            paths.conductor_state_config.clone(),
-        );
-        // This path provisions a fresh runtime root with no document on disk,
-        // so the built-in defaults are the correct lifecycle input (there is
-        // no `mediapm.ncl` value to consult yet).
+        let config_paths =
+            [paths.conductor_user_ncl.clone(), paths.conductor_generated_ncl.clone()]
+                .into_iter()
+                .filter(|path| path.exists())
+                .collect::<Vec<_>>();
+        let runtime_storage = RuntimeStoragePaths::new(&paths.runtime_root)
+            .with_config_paths(config_paths.clone(), paths.conductor_state_config.clone());
+        let boot = boot_secret_mode(&config_paths, &runtime_storage, &cas, policy).await?;
+        persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
+
+        // No document exists at this root, so the built-in lifecycle defaults
+        // are the only input for the sweep.
         let lifecycle = MediaRuntimeStorage::default().lifecycle;
-        let conductor = Conductor::new(runtime_storage, cas, ResolvedSecretMode::Unkeyed, None)
+        let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
             .with_gc_settings(
                 lifecycle.instance_ttl_seconds,
                 lifecycle.background_gc_interval_seconds,
             );
-        Self::new(conductor, paths)
+        Ok(Self::new(conductor, paths))
     }
 }
 
@@ -1731,10 +1937,57 @@ impl<Cas: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Dr
 #[cfg(test)]
 mod tests {
     use indicatif::InMemoryTerm;
+    use mediapm_conductor::decode_state_json;
+    use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 
     use super::*;
     #[cfg(feature = "media-tagger")]
     use crate::config::ToolRegistryEntry;
+
+    /// A false on either side narrows the policy; force switches remain an
+    /// operator decision and a config document cannot turn them on.
+    #[test]
+    fn secret_policy_merge_is_restrictive_for_both_booleans() {
+        let operator = InstanceKeySecretPolicy {
+            use_secret: false,
+            require_generated_format: true,
+            force_generate: true,
+            force_disable: false,
+        };
+        let config = MediapmSecretPolicy { use_secret: true, require_generated_format: false };
+        assert_eq!(
+            restrict_secret_policy(operator, config),
+            InstanceKeySecretPolicy {
+                use_secret: false,
+                require_generated_format: false,
+                force_generate: true,
+                force_disable: false,
+            }
+        );
+    }
+
+    /// A V1 state envelope reaches the verifier write without being rejected
+    /// by the direct JSON decoder. The CAS-aware migration is the only reader
+    /// that understands version 1.
+    #[tokio::test]
+    async fn persist_boot_verifier_migrates_v1_state() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("conductor-state.json");
+        std::fs::write(&path, r#"{"version":1,"instances":{},"aux":{}}"#)
+            .expect("write V1 state envelope");
+        let verifier: KeyedHash =
+            format!("blake3-keyed:{}", "0".repeat(64)).parse().expect("verifier");
+
+        let cas = InMemoryCas::new();
+        persist_boot_verifier(&path, &cas, Some(verifier))
+            .await
+            .expect("the boot verifier write must migrate V1 state");
+        let bytes = std::fs::read(&path).expect("read state");
+        assert_eq!(
+            decode_state_json(&bytes).expect("decode migrated state").instance_key_secret_verifier,
+            Some(verifier)
+        );
+    }
 
     /// An awaited shutdown is safe to repeat: the second call observes the
     /// completion recorded by the first instead of quiescing the conductor
@@ -2027,7 +2280,9 @@ mod tests {
     /// files out of version control, including the auth token file.
     #[test]
     fn mediapm_runtime_gitignore_covers_env_and_auth_paths() {
-        for required in ["/.env", "/.env.generated", "/.env.example", "/auth.json"] {
+        for required in
+            ["/.env", "/.env.generated", "/.env.example", "/auth.json", "/instance-key-secret.hex"]
+        {
             assert!(
                 MEDIAPM_EXTRA_GITIGNORE.contains(required)
                     || mediapm_conductor::runtime_env::CONDUCTOR_GITIGNORE_CONTENT
@@ -2047,7 +2302,9 @@ mod tests {
 
         let content =
             std::fs::read_to_string(runtime_root.join(".gitignore")).expect("read .gitignore");
-        for required in ["/.env", "/.env.generated", "/.env.example", "/auth.json"] {
+        for required in
+            ["/.env", "/.env.generated", "/.env.example", "/auth.json", "/instance-key-secret.hex"]
+        {
             assert!(
                 content.contains(required),
                 "written runtime .gitignore must contain {required}\ncontent:\n{content}"

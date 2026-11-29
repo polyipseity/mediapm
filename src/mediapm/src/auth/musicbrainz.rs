@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use super::error::AuthError;
 use super::prompt::SecretPrompt;
-use super::service::{AuthOutcome, AuthServiceId};
+use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{
     MusicBrainzCredential, MusicBrainzToken, load_auth_file, remove_service, save_auth_file,
 };
@@ -373,6 +373,19 @@ pub async fn ensure_access_token(auth_file: &Path) -> Result<String, AuthError> 
     ensure_access_token_with_base(auth_file, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL).await
 }
 
+/// Same as [`ensure_access_token`] against a local OAuth endpoint.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when no token is stored or the mock rejects the
+/// refresh request.
+pub async fn ensure_access_token_with_endpoints(
+    auth_file: &Path,
+    endpoints: &AuthEndpoints,
+) -> Result<String, AuthError> {
+    ensure_access_token_with_base(auth_file, endpoints.musicbrainz_base.as_str()).await
+}
+
 async fn ensure_access_token_with_base(
     auth_file: &Path,
     base_url: &str,
@@ -451,6 +464,28 @@ pub async fn login(
         .await
 }
 
+/// Same as [`login`] against a local OAuth endpoint and injected opener.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when prompting, storage, or the mocked flow fails.
+pub async fn login_with_endpoints(
+    auth_file: &Path,
+    prompt: &dyn SecretPrompt,
+    offline: bool,
+    endpoints: &AuthEndpoints,
+    open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
+) -> Result<AuthOutcome, AuthError> {
+    login_with_base(
+        auth_file,
+        prompt,
+        offline,
+        endpoints.musicbrainz_base.as_str(),
+        open_browser_fn,
+    )
+    .await
+}
+
 async fn login_with_base(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
@@ -507,6 +542,20 @@ async fn login_with_base(
 /// or saved.
 pub async fn logout(auth_file: &Path, offline: bool) -> Result<AuthOutcome, AuthError> {
     logout_with_base(auth_file, offline, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL).await
+}
+
+/// Same as [`logout`] against a local revocation endpoint.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when revocation is impossible, fails, or storage
+/// fails.
+pub async fn logout_with_endpoints(
+    auth_file: &Path,
+    offline: bool,
+    endpoints: &AuthEndpoints,
+) -> Result<AuthOutcome, AuthError> {
+    logout_with_base(auth_file, offline, endpoints.musicbrainz_base.as_str()).await
 }
 
 async fn logout_with_base(

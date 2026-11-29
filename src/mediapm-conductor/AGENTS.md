@@ -19,9 +19,9 @@
 
 ## Core invariants
 
-- Pure planner/imperative shell, deterministic ids/serialization/content-addressed work, atomic writes; Tokio + `ractor` typed-message actors, step workers as actors. Steps reference `ToolSpec.name` (`find_tool_by_name`) by `tool_id`, not map keys; staging resolved at read (`NickelDocument::effective_payload_staging`).
+- Pure planner/imperative shell, deterministic ids/serialization/content-addressed work, atomic writes; Tokio + `ractor` typed-message actors, step workers as actors. A step's `tool` value matches `ToolSpec.name` through `find_tool_by_name`, not the tools map key; staging resolved at read (`NickelDocument::effective_payload_staging`).
 - GC roots = surviving outputs + `external_data` keys + tool hashes (`gc.rs`/`conductor_impl.rs`); never disable GC as workaround. 3-phase provider (`ToolProvider`/`ToolRequirements`), conductor cache `<conductor_tools_dir>` (default `<conductor_dir>/tools`) keyed by conductor id with metadata/lock/payload guards (`tool-provisioning.instructions.md`, `tools/provider/`, `tools/preset/`, `provision/`).
-- Host builtins `HostBuiltin`/`HostBuiltins`/`HostBuiltinRequest` (`tools/host_builtin.rs`) via `RunWorkflowOptions::host_builtins`; static dispatch first, no shadowing, doc ids checked at run start; logic in `src/mediapm-conductor-builtins/*`, gating in `tools/mod.rs`. Fail fast on invalid docs, merge conflicts, undeclared hashes, missing inputs/captures, un-dispatchable builtins (`sdd-tdd.instructions.md`).
+- Host builtins `HostBuiltin`/`HostBuiltins`/`HostBuiltinRequest` (`tools/host_builtin.rs`) via `RunWorkflowOptions::host_builtins`; static dispatch first, no shadowing, doc ids checked at run start; logic in `src/mediapm-conductor-builtins/*`, gating in `tools/mod.rs`. Fail fast on invalid docs, merge conflicts, undeclared hashes, missing inputs/captures, un-dispatchable builtins (`sdd-tdd.instructions.md`); preserve useful context for process and CAS failures.
 
 ## Environment model
 

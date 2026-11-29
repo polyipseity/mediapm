@@ -6,12 +6,71 @@ use std::collections::BTreeMap;
 use crate::common::{seed_cas, service_at, sync_library_with_test_terminal};
 use bytes::Bytes;
 use mediapm::{
-    HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmService, MediaSourceSpec, MediaStep,
-    MediaStepTool, OutputVariantValue, PlaylistFormat, SanitizeNamesConfig, TransformInputValue,
-    YtDlpOutputVariantConfig, load_mediapm_document, load_mediapm_state_document,
-    media_id_from_uri, save_mediapm_document,
+    HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmPaths, MediaPmService, MediaSourceSpec,
+    MediaStep, MediaStepTool, OutputVariantValue, PlaylistFormat, SanitizeNamesConfig,
+    TransformInputValue, YtDlpOutputVariantConfig, load_mediapm_document,
+    load_mediapm_state_document, media_id_from_uri, save_mediapm_document,
+};
+use mediapm_conductor::instance_key_secret::{
+    InstanceKeySecret, InstanceKeySecretPolicy, ResolvedSecretMode,
 };
 use url::Url;
+
+/// One policy for the API half of a CLI/API parity pair.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the helper mirrors the four-field conductor policy struct directly"
+)]
+fn secret_policy(
+    use_secret: bool,
+    require_generated_format: bool,
+    force_generate: bool,
+    force_disable: bool,
+) -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy { use_secret, require_generated_format, force_generate, force_disable }
+}
+
+/// Returns the secret file's lowercase hex text, which is the byte sequence
+/// no other artifact is allowed to carry.
+fn secret_text(path: &std::path::Path) -> String {
+    let bytes = std::fs::read(path).expect("read secret file");
+    std::str::from_utf8(&bytes).expect("generated secret is UTF-8").trim().to_owned()
+}
+
+/// Asserts the generated secret stays in its own file: not in state, config,
+/// generated Nickel, dotenv files, process arguments, environment values, or
+/// the conductor's debug rendering.
+fn assert_secret_stays_private(
+    paths: &MediaPmPaths,
+    service: &MediaPmService<mediapm_cas::FileSystemCas>,
+    secret: &str,
+) {
+    assert_eq!(secret.len(), 64, "the secret fixture must be 64 hex characters");
+    for path in [
+        &paths.mediapm_ncl,
+        &paths.conductor_user_ncl,
+        &paths.conductor_generated_ncl,
+        &paths.conductor_state_config,
+        &paths.mediapm_state_json,
+        &paths.env_file,
+        &paths.env_generated_file,
+        &paths.runtime_root.join(".gitignore"),
+    ] {
+        if !path.exists() {
+            continue;
+        }
+        let content = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(!content.contains(secret), "secret bytes leaked into {}", path.display());
+    }
+    let debug = format!("{:?}", service.conductor().instance_key_mode());
+    assert!(!debug.contains(secret), "secret bytes leaked into Debug output: {debug}");
+    for argument in std::env::args() {
+        assert!(!argument.contains(secret), "secret bytes leaked into argv");
+    }
+    for (name, value) in std::env::vars() {
+        assert!(!value.contains(secret), "secret bytes leaked into the value of {name}");
+    }
+}
 
 /// Builds a single-step `import` source spec that ingests one CAS payload
 /// hash (`kind=cas_hash`, mirroring `local_source_default_steps`).
@@ -205,7 +264,10 @@ async fn sync_with_failed_step_then_shutdown_succeeds() -> Result<(), mediapm::M
 
         let summary = sync_library_with_test_terminal(&mut service, false).await?;
         assert!(
-            summary.warnings.iter().any(|warning| warning.contains("failed step")),
+            summary
+                .warnings
+                .iter()
+                .any(|warning| { warning.contains("step '") && warning.contains("failed:") }),
             "the invalid-hash import step should produce a failed-step warning, got: {:?}",
             summary.warnings
         );
@@ -288,5 +350,409 @@ async fn sync_populates_managed_files_from_conductor_state() -> Result<(), media
 
     service.shutdown().await.expect("service shutdown");
     drop(service);
+    Ok(())
+}
+
+/// The generated conductor document mirrors `mediapm.ncl`'s policy after a
+/// tool sync, so a stale generated value cannot outrank the user document on
+/// the next boot.
+#[tokio::test]
+async fn generated_conductor_document_mirrors_mediapm_secret_policy()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let mut service = service_at(root.path(), None).await?;
+    let ncl = root.path().join("mediapm.ncl");
+    let mut document = load_mediapm_document(&ncl)?;
+    document.runtime.instance_key_secret.require_generated_format = false;
+    document.runtime.instance_key_secret.use_secret = false;
+    save_mediapm_document(&ncl, &document)?;
+
+    service.sync_tools().await?;
+
+    let generated_bytes = std::fs::read(&service.paths().conductor_generated_ncl).map_err(|e| {
+        mediapm::MediaPmError::Io {
+            operation: "read generated conductor doc".to_string(),
+            path: service.paths().conductor_generated_ncl.clone(),
+            source: e,
+        }
+    })?;
+    let generated = mediapm_conductor::decode_document(&generated_bytes)
+        .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
+    assert!(
+        !generated.runtime.instance_key_secret.use_secret,
+        "the generated document must mirror mediapm.ncl's false"
+    );
+    assert!(
+        !generated.runtime.instance_key_secret.require_generated_format,
+        "the generated document must mirror the relaxed format check"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
+/// The generated conductor document is optional until sync applies it. Boot
+/// passes the config policy directly, so a fresh workspace stays free of a
+/// generated document it has not earned.
+#[tokio::test]
+async fn boot_leaves_a_missing_generated_document_absent() -> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+
+    let service = service_at(root.path(), None).await?;
+    assert!(
+        !paths.conductor_generated_ncl.exists(),
+        "boot must not create the optional generated document"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
+/// A generated document that already exists is still refreshed from
+/// `mediapm.ncl` on boot. A stale true must not outrank the user's false.
+#[tokio::test]
+async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+
+    let mut config = mediapm::MediaPmDocument::default();
+    config.runtime.instance_key_secret.use_secret = false;
+    config.runtime.instance_key_secret.require_generated_format = false;
+    save_mediapm_document(&paths.mediapm_ncl, &config)?;
+
+    let mut stale = mediapm_conductor::NickelDocument::default();
+    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: true,
+        require_generated_format: true,
+    };
+    let encoded =
+        mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
+    std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "seed stale generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+
+    let service = service_at(root.path(), None).await?;
+    let bytes = std::fs::read(&paths.conductor_generated_ncl).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "read refreshed generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let generated = mediapm_conductor::decode_document(&bytes)
+        .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
+    assert!(
+        !generated.runtime.instance_key_secret.use_secret,
+        "boot must refresh a stale generated use_secret"
+    );
+    assert!(
+        !generated.runtime.instance_key_secret.require_generated_format,
+        "boot must refresh a stale generated format requirement"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
+/// A library override that disables the secret also disables it at boot.
+///
+/// Tool provisioning already reads the merged runtime storage, so a boot that
+/// reads only `mediapm.ncl` would provision one policy and then run under
+/// another.
+#[tokio::test]
+async fn boot_uses_merged_secret_policy_for_keyed_mode() -> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let runtime = mediapm::MediaRuntimeStorage {
+        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: true,
+        },
+        ..mediapm::MediaRuntimeStorage::default()
+    };
+
+    let service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
+    let secret_path = paths.conductor_state_config.with_file_name("instance-key-secret.hex");
+
+    assert_eq!(
+        service.conductor().instance_key_mode(),
+        ResolvedSecretMode::Unkeyed,
+        "the merged false must reach boot, not just provisioning"
+    );
+    assert!(!secret_path.exists(), "an unkeyed boot must not write a secret");
+    assert_eq!(
+        read_conductor_state(&paths.conductor_state_config)?.instance_key_secret_verifier,
+        None,
+        "an unkeyed boot must not record a secret verifier"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// The generated document mirror uses the same merged policy as boot.
+///
+/// A stale generated `true` would otherwise survive an override that turns the
+/// secret off, leaving the machine-owned document out of step with the policy
+/// the service actually runs.
+#[tokio::test]
+async fn boot_mirrors_merged_secret_policy_into_generated_document()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let mut stale = mediapm_conductor::NickelDocument::default();
+    stale.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: true,
+        require_generated_format: true,
+    };
+    let encoded =
+        mediapm_conductor::encode_document(stale).expect("stale generated document encodes");
+    std::fs::write(&paths.conductor_generated_ncl, encoded).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "seed stale generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let runtime = mediapm::MediaRuntimeStorage {
+        instance_key_secret: mediapm::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: true,
+        },
+        ..mediapm::MediaRuntimeStorage::default()
+    };
+
+    let service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
+    let bytes = std::fs::read(&paths.conductor_generated_ncl).map_err(|source| {
+        mediapm::MediaPmError::Io {
+            operation: "read refreshed generated document".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            source,
+        }
+    })?;
+    let generated = mediapm_conductor::decode_document(&bytes)
+        .map_err(|e| mediapm::MediaPmError::Workflow(format!("decode generated doc: {e}")))?;
+
+    assert!(
+        !generated.runtime.instance_key_secret.use_secret,
+        "boot must mirror the merged use_secret into the generated document"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// A persisted state with a null verifier needs force generation. The boot
+/// replaces the verifier and keeps the secret out of every other artifact.
+#[tokio::test]
+async fn force_generation_replaces_a_null_verifier_without_leaking_bytes() {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    std::fs::create_dir_all(&paths.runtime_root).expect("create runtime root");
+    let empty_state =
+        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty())
+            .expect("encode empty state");
+    std::fs::write(&paths.conductor_state_config, empty_state).expect("write empty state");
+
+    let service = MediaPmService::open_with_policy(&paths, &secret_policy(true, true, true, false))
+        .await
+        .expect("force-generated keyed boot");
+    let secret_path = paths.conductor_state_config.with_file_name("instance-key-secret.hex");
+    let secret = secret_text(&secret_path);
+    let secret_bytes = std::fs::read(&secret_path).expect("read generated secret bytes");
+    let parsed = InstanceKeySecret::parse_generated(&secret_bytes).expect("strict secret parses");
+    assert_eq!(
+        service.conductor().instance_key_mode(),
+        ResolvedSecretMode::Keyed(parsed.clone()),
+        "force generation must leave the service keyed"
+    );
+    assert_eq!(
+        read_conductor_state(&paths.conductor_state_config)
+            .expect("decode persisted state")
+            .instance_key_secret_verifier,
+        Some(parsed.verifier()),
+        "the replaced verifier must be persisted"
+    );
+    assert_secret_stays_private(&paths, &service, &secret);
+
+    service.shutdown().await.expect("service shutdown");
+}
+
+/// Force-disable may drop a stored verifier, but only after the secret file is
+/// gone; the resulting state carries no verifier.
+#[tokio::test]
+async fn force_disable_drops_a_stored_verifier_when_the_secret_is_removed() {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let keyed = MediaPmService::open_with_policy(&paths, &secret_policy(true, true, false, false))
+        .await
+        .expect("keyed boot");
+    keyed.shutdown().await.expect("keyed shutdown");
+    drop(keyed);
+
+    assert!(
+        read_conductor_state(&paths.conductor_state_config)
+            .expect("decode keyed state")
+            .instance_key_secret_verifier
+            .is_some(),
+        "the keyed boot must persist its verifier"
+    );
+    let secret_path = paths.conductor_state_config.with_file_name("instance-key-secret.hex");
+    std::fs::remove_file(&secret_path).expect("remove the secret before disabling");
+
+    let unkeyed =
+        MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, true))
+            .await
+            .expect("force-disabled boot");
+    assert_eq!(
+        unkeyed.conductor().instance_key_mode(),
+        ResolvedSecretMode::Unkeyed,
+        "force disable must proceed without a secret"
+    );
+    assert_eq!(
+        read_conductor_state(&paths.conductor_state_config)
+            .expect("decode disabled state")
+            .instance_key_secret_verifier,
+        None,
+        "the stored verifier must be cleared"
+    );
+
+    unkeyed.shutdown().await.expect("unkeyed shutdown");
+}
+
+/// A secret that fails the generated format names every lever that can relax
+/// it, so an operator is not left guessing at the config key or env name.
+#[tokio::test]
+async fn strict_secret_rejection_names_the_config_flag_and_env_relief() {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let keyed = MediaPmService::open_with_policy(&paths, &secret_policy(true, true, false, false))
+        .await
+        .expect("keyed boot");
+    keyed.shutdown().await.expect("keyed shutdown");
+    drop(keyed);
+
+    let secret_path = paths.conductor_state_config.with_file_name("instance-key-secret.hex");
+    std::fs::write(&secret_path, "A".repeat(64)).expect("replace with an uppercase secret");
+
+    let error =
+        match MediaPmService::open_with_policy(&paths, &secret_policy(true, true, false, false))
+            .await
+        {
+            Ok(service) => {
+                service.shutdown().await.expect("unexpected boot still shuts down");
+                panic!("strict format must reject uppercase hex");
+            }
+            Err(error) => error,
+        };
+    let message = error.to_string();
+    assert!(
+        message.contains("runtime.instance_key_secret.require_generated_format = false"),
+        "the error must name the config key under runtime: {message}"
+    );
+    assert!(
+        message.contains("--require-generated-instance-key-secret-format false"),
+        "the error must name the flag: {message}"
+    );
+    assert!(
+        message.contains("MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=false"),
+        "the error must name the environment switch: {message}"
+    );
+}
+
+/// The binary's force flag reaches the same boot path the API test uses: a
+/// state with no verifier stays unkeyed until the CLI asks for generation,
+/// then the command writes the secret and its verifier.
+#[test]
+fn cli_force_generate_executes_the_keyed_service_boot() {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let run = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mediapm"));
+        command.arg("--root").arg(root.path()).args(args);
+        for name in [
+            "MEDIAPM_ENV_GENERATED_FILE",
+            "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+        ] {
+            command.env_remove(name);
+        }
+        command.output().expect("run mediapm binary")
+    };
+
+    let unkeyed = run(&["--no-use-instance-key-secret", "tool", "refresh-runtime"]);
+    assert!(
+        unkeyed.status.success(),
+        "unkeyed CLI boot failed: {}",
+        String::from_utf8_lossy(&unkeyed.stderr)
+    );
+    let paths = MediaPmPaths::from_root(root.path());
+    let empty_state =
+        mediapm_conductor::encode_state_json(&mediapm_conductor::ConductorState::new_empty())
+            .expect("encode empty state");
+    std::fs::write(&paths.conductor_state_config, empty_state).expect("write null-verifier state");
+
+    let keyed = run(&["--force-generate-instance-key-secret", "tool", "refresh-runtime"]);
+    assert!(
+        keyed.status.success(),
+        "keyed CLI boot failed: {}",
+        String::from_utf8_lossy(&keyed.stderr)
+    );
+    let secret =
+        secret_text(&paths.conductor_state_config.with_file_name("instance-key-secret.hex"));
+    assert_eq!(secret.len(), 64, "the command must publish a generated secret");
+    assert!(
+        read_conductor_state(&paths.conductor_state_config)
+            .expect("decode CLI-written state")
+            .instance_key_secret_verifier
+            .is_some(),
+        "the command must persist the verifier"
+    );
+    for stream in [&keyed.stdout, &keyed.stderr] {
+        let output = String::from_utf8_lossy(stream);
+        assert!(!output.contains(&secret), "the command printed secret bytes: {output}");
+    }
+}
+
+/// Instances recorded by an unkeyed run remain a miss after force generation:
+/// a keyed v9 derivation never adopts older unkeyed material.
+#[tokio::test]
+async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let uri = Url::parse("local:keyed-cache-miss").expect("url must parse");
+
+    let mut unkeyed =
+        MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, false)).await?;
+    seed_and_add_import_source(&mut unkeyed, &uri, b"unkeyed instance fixture").await?;
+    let first = sync_library_with_test_terminal(&mut unkeyed, false).await?;
+    assert!(first.executed_steps >= 1, "the unkeyed run must record instances");
+    unkeyed.shutdown().await.expect("unkeyed shutdown");
+    drop(unkeyed);
+
+    let mut keyed =
+        MediaPmService::open_with_policy(&paths, &secret_policy(true, true, true, false)).await?;
+    assert!(
+        matches!(keyed.conductor().instance_key_mode(), ResolvedSecretMode::Keyed(_)),
+        "force generation must produce a keyed boot"
+    );
+    let second = sync_library_with_test_terminal(&mut keyed, false).await?;
+    assert!(second.executed_steps >= 1, "keyed mode must miss the unkeyed instances: {second:?}");
+
+    keyed.shutdown().await.expect("keyed shutdown");
+    drop(keyed);
     Ok(())
 }

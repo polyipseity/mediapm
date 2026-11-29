@@ -189,6 +189,24 @@ pub(crate) fn merge_document_sources(
     merge::merge_documents(&sources)
 }
 
+/// Loads the restrictive instance-key policy from the given documents.
+///
+/// An empty document list means the built-in policy. Merging goes through
+/// [`merge_document_sources`], so two documents that state different policy
+/// booleans are resolved by the same rule as every other runtime field.
+///
+/// # Errors
+///
+/// Returns the same errors as [`merge_document_sources`].
+pub(crate) fn merged_instance_key_secret_config(
+    paths: &[PathBuf],
+) -> Result<crate::config::InstanceKeySecretConfig, ConductorError> {
+    if paths.is_empty() {
+        return Ok(crate::config::InstanceKeySecretConfig::default());
+    }
+    Ok(merge_document_sources(paths)?.runtime.instance_key_secret)
+}
+
 /// Restores human-readable fields from the document previously written at
 /// `previous_path` onto `outgoing`.
 ///

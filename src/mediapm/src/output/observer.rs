@@ -11,7 +11,7 @@ use mediapm_utils::report::{StatusIcon, print_result};
 
 use crate::{
     MaterializationSyncSummary, SyncPhaseObserver, SyncPhaseReport, ToolsSyncSummary,
-    WorkflowSyncSummary,
+    WorkflowSyncSummary, output::print_summary_diagnostics,
 };
 
 /// Renders [`SyncPhaseReport`]s as structured result lines.
@@ -100,6 +100,7 @@ impl SyncPhaseObserver for CliSyncObserver {
                     ],
                     None,
                 );
+                print_summary_diagnostics(&s.warnings, &s.errors);
             }
             SyncPhaseReport::Materialization(s) => {
                 // `missing` is named only when it is above zero, which keeps a
@@ -113,6 +114,7 @@ impl SyncPhaseObserver for CliSyncObserver {
                     fields.push(("missing", &s.missing_paths));
                 }
                 print_result(materialization_icon(&s), "materialized", &fields, None);
+                print_summary_diagnostics(&s.warnings, &s.errors);
             }
         }
     }

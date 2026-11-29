@@ -3,7 +3,8 @@
 # This module provides the versioned registry surface: the supported-version
 # set, the current version, the `migrate_to` edge, and unversioned aliases
 # into the current version's module.  Version-local contracts and migration
-# edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl` and `v5.ncl` (each
+# edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`, `v5.ncl` and
+# `v6.ncl` (each
 # version file owns the migration into that version; this module only
 # dispatches).
 #
@@ -17,6 +18,7 @@ let v2_migration = import "v2.ncl" in
 let v3_migration = import "v3.ncl" in
 let v4_migration = import "v4.ncl" in
 let v5_migration = import "v5.ncl" in
+let v6_migration = import "v6.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
@@ -36,12 +38,12 @@ let DocumentEnvelopeContract = {
 in
 
 # ||| Numeric predicate accepting exactly the currently supported document
-# versions (1, 2, 3, 4 and 5).  Built with `std.contract.from_predicate` so it can
+# versions (1 through 6).  Built with `std.contract.from_predicate` so it can
 # be applied with `|` (a plain function used as a contract would receive the
 # contract label instead of the value).
 let SupportedVersion_pred =
   std.contract.from_predicate (
-    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5
+    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6
   )
 in
 
@@ -102,6 +104,26 @@ let migrate_to_fn = fun target_version data =>
     v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)
   else if version == 5 && target == 3 then
     v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 data)
+  else if version == 5 && target == 6 then
+    v6_migration.migrate_v5_to_v6 data
+  else if version == 6 && target == 5 then
+    v5_migration.migrate_v6_to_v5 data
+  else if version == 4 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)
+  else if version == 6 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)
+  else if version == 3 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))
+  else if version == 6 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))
+  else if version == 2 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))
+  else if version == 6 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)))
+  else if version == 1 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))
+  else if version == 6 && target == 1 then
+    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))))
   else
     data | UnreachableMigrationPair
 in
@@ -118,12 +140,12 @@ let _document_envelope_contract = DocumentEnvelopeContract in
   DocumentEnvelopeContract = _document_envelope_contract,
 
   SupportedVersion = SupportedVersion_pred,
-  current_version = (5 | SupportedVersion_pred),
-  supported_versions = [1, 2, 3, 4, 5],
+  current_version = (6 | SupportedVersion_pred),
+  supported_versions = [1, 2, 3, 4, 5, 6],
 
   migrate_to = migrate_to_fn,
 
-  # ||| Unversioned aliases resolve to the active (V5) module.
-  validate_document = v5_migration.validate_document_v5,
-  envelope_contract = v5_migration.envelope_contract_v5,
+  # ||| Unversioned aliases resolve to the active (V6) module.
+  validate_document = v6_migration.validate_document_v6,
+  envelope_contract = v6_migration.envelope_contract_v6,
 }

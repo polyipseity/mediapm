@@ -44,6 +44,7 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -142,6 +143,7 @@ async fn prune_bar_reaches_the_display() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -283,6 +285,7 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,

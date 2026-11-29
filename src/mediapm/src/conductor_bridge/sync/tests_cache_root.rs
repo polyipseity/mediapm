@@ -21,6 +21,7 @@ async fn reconcile_desired_tools_with_override_does_not_touch_real_cache() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -70,6 +71,7 @@ async fn reconcile_desired_tools_cache_override_supports_explicit_paths() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,

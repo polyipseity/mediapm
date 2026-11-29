@@ -21,7 +21,8 @@ use mediapm::auth::service::{AuthAction, AuthServiceId};
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
-    StatusIcon, print_error, print_hint, print_result, print_status_report, print_warning,
+    StatusIcon, print_error, print_hint, print_result, print_status_report,
+    print_summary_diagnostics,
 };
 #[cfg(feature = "cli")]
 use mediapm::{
@@ -41,6 +42,8 @@ use mediapm_cli::{
     HierarchyCommand, HierarchyPresetArg, MediaAddPreset, MediaCommand, MusicbrainzAuthCommand,
     RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
+#[cfg(feature = "cli")]
+use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 #[cfg(feature = "cli")]
 use url::Url;
 
@@ -101,6 +104,25 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
     }
 }
 
+/// Prints the `mediapm tool sync` result line and its diagnostics.
+///
+/// The warnings go through the same renderer as the other summaries, so one
+/// notice has one line shape across every command.
+fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
+    print_result(
+        mediapm::output::tool_sync_icon(summary),
+        "tools synced",
+        &[
+            ("added", &summary.added_tools as &dyn std::fmt::Display),
+            ("updated", &summary.updated_tools),
+            ("pruned", &summary.pruned_tools),
+            ("removed", &summary.removed_tools),
+        ],
+        None,
+    );
+    print_summary_diagnostics(&summary.warnings, &[]);
+}
+
 fn main() -> anyhow::Result<()> {
     let worker = std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(run)?;
     worker.join().expect("the worker thread panicked")
@@ -131,6 +153,89 @@ async fn async_main() -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "cli")]
+/// The two dotenv files a raw invocation will load before clap parses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EarlyDotenvPaths {
+    /// User-authored dotenv, resolved from `runtime.env_file`.
+    env_file: PathBuf,
+    /// Machine-generated dotenv, resolved from `runtime.env_generated_file`.
+    env_generated_file: PathBuf,
+}
+
+#[cfg(feature = "cli")]
+/// Resolves both dotenv paths from raw invocation arguments.
+///
+/// A dotenv value can supply the very flags clap is about to read, so both
+/// files are resolved before parsing. `--root`, `--mediapm-dir`, `--env-file`,
+/// and `--env-generated-file` are inspected in `--flag value` and `--flag=value`
+/// forms; a later occurrence wins, as it does in clap. Environment overrides
+/// are passed in so the resolver needs no process globals.
+fn early_dotenv_paths_for_load<I>(
+    args: I,
+    env_root: Option<std::ffi::OsString>,
+    env_mediapm_dir: Option<std::ffi::OsString>,
+    env_file: Option<std::ffi::OsString>,
+    env_generated: Option<std::ffi::OsString>,
+) -> EarlyDotenvPaths
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut root = env_root;
+    let mut mediapm_dir = env_mediapm_dir;
+    let mut user_file = env_file;
+    let mut generated = env_generated;
+    let mut args = args.into_iter().peekable();
+    while let Some(argument) = args.next() {
+        let text = argument.to_string_lossy();
+        for (flag, target) in [
+            ("--root", &mut root),
+            ("--mediapm-dir", &mut mediapm_dir),
+            ("--env-file", &mut user_file),
+            ("--env-generated-file", &mut generated),
+        ] {
+            let with_equals = format!("{flag}=");
+            if let Some(value) = text.strip_prefix(&with_equals) {
+                *target = Some(std::ffi::OsString::from(value));
+            } else if text == flag {
+                if let Some(value) = args.next() {
+                    *target = Some(value);
+                }
+                break;
+            }
+        }
+    }
+
+    let root = PathBuf::from(root.unwrap_or_else(|| std::ffi::OsString::from(".")));
+    // `MediaPmPaths::with_overrides` resolves relative overrides against the
+    // directory holding `mediapm.ncl`, which is the workspace root here.
+    let relative_to_root = |value: std::ffi::OsString| {
+        let path = PathBuf::from(value);
+        if path.is_absolute() { path } else { root.join(path) }
+    };
+    let runtime_root =
+        mediapm_dir.map_or_else(|| MediaPmPaths::from_root(&root).runtime_root, &relative_to_root);
+
+    EarlyDotenvPaths {
+        env_file: user_file.map_or_else(|| runtime_root.join(".env"), &relative_to_root),
+        env_generated_file: generated
+            .map_or_else(|| runtime_root.join(".env.generated"), &relative_to_root),
+    }
+}
+
+/// Maps conductor's five operator switches onto the policy the service boot
+/// resolves. The pair is `use && !no`; the force flags stay CLI-only.
+#[cfg(feature = "cli")]
+#[must_use]
+fn secret_policy_from_cli(cli: &Cli) -> InstanceKeySecretPolicy {
+    InstanceKeySecretPolicy {
+        use_secret: cli.use_instance_key_secret && !cli.no_use_instance_key_secret,
+        require_generated_format: cli.require_generated_instance_key_secret_format,
+        force_generate: cli.force_generate_instance_key_secret,
+        force_disable: cli.force_disable_instance_key_secret,
+    }
+}
+
+#[cfg(feature = "cli")]
 /// Runs one service-backed CLI body, then awaits shutdown before the drop.
 ///
 /// The body's `?` exits are captured as a result value, so even a failed
@@ -139,9 +244,14 @@ async fn async_main() -> anyhow::Result<()> {
 /// original error. `std::process::exit` ends the process without running drops
 /// and is outside this contract.
 macro_rules! with_cli_service {
-    ($root:expr, $rt:expr, mut $service:ident, $body:block) => {{
+    ($root:expr, $rt:expr, $policy:expr, mut $service:ident, $body:block) => {{
         let mut $service =
-            MediaPmService::new_fs_at_with_runtime_storage_overrides($root, $rt).await?;
+            MediaPmService::new_fs_at_with_runtime_storage_overrides_and_policy(
+                $root,
+                $rt,
+                $policy,
+            )
+            .await?;
         let result = async $body.await;
         let shutdown = $service.shutdown().await;
         if shutdown.is_err() {
@@ -152,9 +262,14 @@ macro_rules! with_cli_service {
         shutdown?;
         result
     }};
-    ($root:expr, $rt:expr, $service:ident, $body:block) => {{
+    ($root:expr, $rt:expr, $policy:expr, $service:ident, $body:block) => {{
         let $service =
-            MediaPmService::new_fs_at_with_runtime_storage_overrides($root, $rt).await?;
+            MediaPmService::new_fs_at_with_runtime_storage_overrides_and_policy(
+                $root,
+                $rt,
+                $policy,
+            )
+            .await?;
         let result = async $body.await;
         let shutdown = $service.shutdown().await;
         if shutdown.is_err() {
@@ -179,7 +294,21 @@ async fn main_cli() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
+
+    // Both dotenv files can supply the values of the switches clap is about
+    // to parse, so they are resolved and loaded from raw arguments first. The
+    // resolved paths reload them below, before any service is constructed.
+    let early_env = early_dotenv_paths_for_load(
+        std::env::args_os().skip(1),
+        std::env::var_os("MEDIAPM_ROOT"),
+        std::env::var_os("MEDIAPM_DIR"),
+        std::env::var_os("MEDIAPM_ENV_FILE"),
+        std::env::var_os("MEDIAPM_ENV_GENERATED_FILE"),
+    );
+    load_runtime_dotenv(&early_env.env_file, &early_env.env_generated_file);
+
     let cli = Cli::parse();
+    let secret_policy = secret_policy_from_cli(&cli);
 
     let cli_mediapm_dir = cli.mediapm_dir.clone();
     // Bound once here because every `global` arm honours the same root: the
@@ -211,12 +340,17 @@ async fn main_cli() -> anyhow::Result<()> {
     };
     let _passthrough_rt = rt.clone();
 
+    // The CLI's env overrides are now resolved against the same paths the
+    // service will use, so the generated values are in effect before boot.
+    let pre_service_paths = resolve_effective_paths_for_root(&cli.root, &rt);
+    load_runtime_dotenv(&pre_service_paths.env_file, &pre_service_paths.env_generated_file);
+
     match cli.command {
         Command::Sync(args) => {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            with_cli_service!(root, rt, mut service, {
+            with_cli_service!(root, rt, &secret_policy, mut service, {
                 let options = sync_library_options(args);
                 let summary = service.sync_library_with_options(options).await?;
                 mediapm::output::print_sync_summary(&summary);
@@ -250,7 +384,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                with_cli_service!(root, rt, mut service, {
+                with_cli_service!(root, rt, &secret_policy, mut service, {
                     service.add_tool_requirement(&name, None)?;
                     print_result(
                         StatusIcon::Success,
@@ -266,26 +400,13 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                with_cli_service!(root, rt, mut service, {
+                with_cli_service!(root, rt, &secret_policy, mut service, {
                     let recheck_override = resolve_recheck_override(args.recheck_policy);
                     let no_progress = args.no_progress;
                     let summary = service
                         .sync_tools_with_tag_update_checks(recheck_override, no_progress)
                         .await?;
-                    print_result(
-                        mediapm::output::tool_sync_icon(&summary),
-                        "tools synced",
-                        &[
-                            ("added", &summary.added_tools as &dyn std::fmt::Display),
-                            ("updated", &summary.updated_tools),
-                            ("pruned", &summary.pruned_tools),
-                            ("removed", &summary.removed_tools),
-                        ],
-                        None,
-                    );
-                    for warning in &summary.warnings {
-                        print_warning(warning);
-                    }
+                    print_tool_sync_summary(&summary);
                     // The `Δ` lines above carry which tool failed and why, so the
                     // status only has to add that the run was not clean.
                     if let Some(status) = tool_sync_exit_status(&summary) {
@@ -303,7 +424,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                with_cli_service!(root, rt, mut service, {
+                with_cli_service!(root, rt, &secret_policy, mut service, {
                     service.remove_tool_requirement(&name)?;
                     print_result(
                         StatusIcon::Success,
@@ -327,7 +448,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                with_cli_service!(root, rt, service, {
+                with_cli_service!(root, rt, &secret_policy, service, {
                     service.refresh_runtime_configuration()?;
                     print_result(StatusIcon::Success, "runtime refreshed", &[], None);
                     Ok(())
@@ -338,7 +459,7 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            with_cli_service!(root, rt, mut service, {
+            with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
                     MediaCommand::Add(args) => {
                         let media_id = match args.preset {
@@ -467,7 +588,7 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            with_cli_service!(root, rt, mut service, {
+            with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
                     HierarchyCommand::Add(args) => {
                         if args.overwrite {
@@ -945,13 +1066,68 @@ fn passthrough_requests_help_or_version(args: &[String]) -> bool {
 mod tests {
     use clap::{CommandFactory, Parser};
     use mediapm::MediaPmPaths;
+    use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
+    use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use super::{
         AuthCommand, Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
-        inject_cas_passthrough_defaults, inject_conductor_passthrough_defaults, sync_exit_status,
-        tool_sync_exit_status,
+        early_dotenv_paths_for_load, inject_cas_passthrough_defaults,
+        inject_conductor_passthrough_defaults, load_runtime_dotenv, secret_policy_from_cli,
+        sync_exit_status, tool_sync_exit_status,
     };
+
+    static SECRET_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Restores one environment variable when a parse test drops it.
+    struct SecretEnvGuard {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl SecretEnvGuard {
+        /// Sets a variable only while the caller holds `SECRET_ENV_LOCK`.
+        ///
+        /// # Safety
+        ///
+        /// The caller holds the process-wide lock for the guard's whole life,
+        /// and drops the guard before releasing that lock.
+        unsafe fn set(name: &'static str, value: &'static str) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the caller holds SECRET_ENV_LOCK across this mutation.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+
+        /// Removes a variable only while the caller holds `SECRET_ENV_LOCK`.
+        ///
+        /// # Safety
+        ///
+        /// The caller holds the process-wide lock for the guard's whole life,
+        /// and drops the guard before releasing that lock.
+        unsafe fn removed(name: &'static str) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the caller holds SECRET_ENV_LOCK across this mutation.
+            unsafe { std::env::remove_var(name) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for SecretEnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => {
+                    // SAFETY: the caller holds SECRET_ENV_LOCK until after this drop.
+                    unsafe { std::env::set_var(self.name, value) };
+                }
+                None => {
+                    // SAFETY: the caller holds SECRET_ENV_LOCK until after this drop.
+                    unsafe { std::env::remove_var(self.name) };
+                }
+            }
+        }
+    }
 
     /// Every supported service/action pair parses, carries its own offline
     /// flag, and maps to the auth API pair the CLI dispatches to.
@@ -1600,6 +1776,45 @@ mod tests {
         }
     }
 
+    /// The tool-sync printer sends its warnings through the shared renderer.
+    ///
+    /// The line shape alone cannot prove the route: the old `print_warning`
+    /// loop wrote the same `Δ` line. The call site and the helper that owns
+    /// the printing are pinned here, and the rendered line is asserted from
+    /// the one renderer both use.
+    #[test]
+    fn tool_sync_printer_uses_the_shared_diagnostics_renderer() {
+        let source = include_str!("main.rs");
+        let arm_start =
+            source.find("ToolCommand::Sync(args) =>").expect("the tool sync arm is present");
+        let arm_end = source.find("ToolCommand::List =>").expect("the next arm follows");
+        let arm = &source[arm_start..arm_end];
+        assert!(
+            arm.contains("print_tool_sync_summary(&summary)"),
+            "the tool sync arm must call the one printer: {arm}"
+        );
+        assert!(!arm.contains("print_warning("), "the old warning loop must be gone: {arm}");
+
+        let helper_start =
+            source.find("fn print_tool_sync_summary(").expect("the tool sync printer is defined");
+        let helper_end = source[helper_start..].find("\n}\n").expect("the helper's end");
+        let helper = &source[helper_start..helper_start + helper_end + 2];
+        assert!(
+            helper.contains("print_summary_diagnostics(&summary.warnings, &[])"),
+            "the printer must use the shared renderer: {helper}"
+        );
+
+        let summary = mediapm::ToolsSyncSummary {
+            warnings: vec!["backfilled resolved fields for 3 tool(s)".to_string()],
+            ..tools_sync_summary()
+        };
+        assert_eq!(
+            mediapm::output::render_summary_diagnostics(&summary.warnings, &[]),
+            "  Δ backfilled resolved fields for 3 tool(s)\n",
+            "the shared renderer keeps the tool warning line shape"
+        );
+    }
+
     /// A run that registered every desired tool exits as it always did.
     ///
     /// The control the warning tests below read against. A rule that warned on
@@ -1685,6 +1900,297 @@ mod tests {
             Some(std::path::Path::new("/tmp/mediapm-tool-cache")),
             "the parsed value must be the directory the caller named"
         );
+    }
+
+    /// The generated dotenv must be loadable before clap parses the command:
+    /// a `--root` that moves the workspace changes which `.env.generated`
+    /// supplies the switch values, and an explicit path overrides both.
+    #[test]
+    fn early_generated_env_path_follows_root_and_explicit_option() {
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let args = vec![
+            OsString::from("--root"),
+            root.path().as_os_str().to_os_string(),
+            OsString::from("sync"),
+        ];
+        assert_eq!(
+            early_dotenv_paths_for_load(args, None, None, None, None).env_generated_file,
+            MediaPmPaths::from_root(root.path()).env_generated_file
+        );
+
+        let explicit = vec![OsString::from(format!(
+            "--env-generated-file={}",
+            root.path().join("custom.env").display()
+        ))];
+        assert_eq!(
+            early_dotenv_paths_for_load(explicit, None, None, None, None).env_generated_file,
+            root.path().join("custom.env")
+        );
+    }
+
+    /// A relative explicit dotenv path belongs to the stated root, while an
+    /// absolute one is already complete and must stay untouched.
+    #[test]
+    fn relative_explicit_generated_env_path_resolves_against_root() {
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let root_arg = root.path().as_os_str().to_os_string();
+        let relative = vec![
+            OsString::from("--root"),
+            root_arg.clone(),
+            OsString::from("--env-generated-file=custom.env"),
+        ];
+        assert_eq!(
+            early_dotenv_paths_for_load(relative, None, None, None, None).env_generated_file,
+            root.path().join("custom.env")
+        );
+
+        let absolute = root.path().join("absolute.env");
+        let explicit = vec![
+            OsString::from("--root"),
+            root_arg,
+            OsString::from(format!("--env-generated-file={}", absolute.display())),
+        ];
+        assert_eq!(
+            early_dotenv_paths_for_load(explicit, None, None, None, None).env_generated_file,
+            absolute
+        );
+    }
+
+    /// Both dotenv files are resolved from raw arguments before clap runs.
+    ///
+    /// The four path switches accept either `--flag value` or `--flag=value`,
+    /// and a later occurrence wins. Relative paths belong to the workspace
+    /// root; `--mediapm-dir` moves the runtime root both files default to.
+    #[test]
+    fn early_dotenv_paths_follow_all_four_flag_forms_and_env_overrides() {
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let later_root = mediapm_utils::temp::output_dir().expect("later tempdir");
+        let args = vec![
+            OsString::from(format!("--root={}", root.path().display())),
+            OsString::from("--mediapm-dir=runtime-a"),
+            OsString::from("--env-file=user.env"),
+            OsString::from("--env-generated-file=generated.env"),
+            OsString::from("--root"),
+            later_root.path().as_os_str().to_os_string(),
+            OsString::from("--mediapm-dir"),
+            OsString::from("runtime-b"),
+            OsString::from("--env-file"),
+            OsString::from("second.env"),
+            OsString::from("--env-generated-file"),
+            OsString::from("second-generated.env"),
+            OsString::from("completions"),
+        ];
+        let paths = early_dotenv_paths_for_load(args, None, None, None, None);
+        assert_eq!(
+            paths.env_file,
+            later_root.path().join("second.env"),
+            "the last space-form path wins"
+        );
+        assert_eq!(
+            paths.env_generated_file,
+            later_root.path().join("second-generated.env"),
+            "the last space-form path wins"
+        );
+
+        let from_env = early_dotenv_paths_for_load(
+            vec![OsString::from("completions")],
+            Some(later_root.path().as_os_str().to_os_string()),
+            Some(OsString::from("runtime-c")),
+            Some(OsString::from("env-user")),
+            Some(OsString::from("env-generated")),
+        );
+        assert_eq!(from_env.env_file, later_root.path().join("env-user"));
+        assert_eq!(from_env.env_generated_file, later_root.path().join("env-generated"));
+    }
+
+    /// User and generated dotenv values reach clap before it parses.
+    ///
+    /// The user file sets one operator switch and the generated file both
+    /// overrides it and sets another. Without the early two-file load, clap
+    /// would see the compiled defaults instead of either value.
+    #[test]
+    fn generated_env_is_loaded_before_cli_parse() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+        let _force_clear = unsafe {
+            SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")
+        };
+        let _require_clear = unsafe {
+            SecretEnvGuard::removed(
+                "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            )
+        };
+
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let runtime = root.path().join("runtime");
+        std::fs::create_dir(&runtime).expect("create runtime dir");
+        std::fs::write(
+            runtime.join(".env"),
+            "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET=true\n\
+             MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=true\n",
+        )
+        .expect("write user dotenv");
+        std::fs::write(
+            runtime.join(".env.generated"),
+            "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT=false\n",
+        )
+        .expect("write generated dotenv");
+
+        let args = vec![
+            OsString::from("--root"),
+            root.path().as_os_str().to_os_string(),
+            OsString::from("--mediapm-dir"),
+            OsString::from("runtime"),
+            OsString::from("sync"),
+        ];
+        let paths = early_dotenv_paths_for_load(args, None, None, None, None);
+        assert_eq!(paths.env_file, runtime.join(".env"));
+        assert_eq!(paths.env_generated_file, runtime.join(".env.generated"));
+        load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
+
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "--root",
+            &root.path().to_string_lossy(),
+            "--mediapm-dir",
+            "runtime",
+            "sync",
+        ])
+        .expect("the dotenv values must still form a valid command");
+        assert!(
+            cli.force_generate_instance_key_secret,
+            "the user dotenv value must reach the parsed flag"
+        );
+        assert!(
+            !cli.require_generated_instance_key_secret_format,
+            "the generated dotenv value must override the user value before parse"
+        );
+    }
+
+    /// The mediapm binary accepts conductor's five instance-key switches with
+    /// the same names and the same restrictive pair semantics.
+    #[test]
+    fn mediapm_secret_flags_match_conductor_semantics() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+        let _clear = [
+            unsafe { SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET") },
+            unsafe { SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET") },
+            unsafe {
+                SecretEnvGuard::removed(
+                    "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+                )
+            },
+            unsafe {
+                SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")
+            },
+            unsafe {
+                SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")
+            },
+        ];
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "--no-use-instance-key-secret",
+            "--force-generate-instance-key-secret",
+            "sync",
+        ])
+        .expect("the conductor switches parse on mediapm");
+        assert!(cli.no_use_instance_key_secret);
+        assert!(!secret_policy_from_cli(&cli).use_secret);
+        assert!(cli.force_generate_instance_key_secret);
+
+        let both = Cli::try_parse_from([
+            "mediapm",
+            "--use-instance-key-secret",
+            "--no-use-instance-key-secret",
+            "sync",
+        ]);
+        assert!(both.is_err(), "the positive and negative switches must conflict");
+    }
+
+    /// The five switches map to one policy with conductor's restrictive
+    /// rules: `use && !no`, `require_generated_format` as stated, and both
+    /// force flags available only from the invocation.
+    #[test]
+    fn mediapm_secret_policy_keeps_the_conductor_mapping() {
+        let _lock = SECRET_ENV_LOCK.lock().expect("secret env test lock");
+        let _clear = [
+            unsafe { SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET") },
+            unsafe { SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET") },
+            unsafe {
+                SecretEnvGuard::removed(
+                    "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+                )
+            },
+            unsafe {
+                SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET")
+            },
+            unsafe {
+                SecretEnvGuard::removed("MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET")
+            },
+        ];
+        let cli = Cli::try_parse_from([
+            "mediapm",
+            "--use-instance-key-secret=false",
+            "--require-generated-instance-key-secret-format",
+            "false",
+            "--force-disable-instance-key-secret",
+            "sync",
+        ])
+        .expect("all five switches parse");
+        assert_eq!(
+            secret_policy_from_cli(&cli),
+            InstanceKeySecretPolicy {
+                use_secret: false,
+                require_generated_format: false,
+                force_generate: false,
+                force_disable: true,
+            }
+        );
+    }
+
+    /// A script can disable secrets through the conductor-owned env name, and
+    /// the negative spelling is the equivalent lever.
+    #[test]
+    fn mediapm_secret_env_false_disables_the_policy() {
+        let lock = SECRET_ENV_LOCK.lock().expect("secret env lock");
+        let value =
+            unsafe { SecretEnvGuard::set("MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET", "false") };
+        let parsed = Cli::try_parse_from(["mediapm", "sync"]).expect("sync parses under env false");
+        drop(value);
+        drop(lock);
+        assert!(!secret_policy_from_cli(&parsed).use_secret);
+    }
+
+    /// Every argument definition reads the exact conductor env name, so the
+    /// two binaries treat the same switch as the same lever.
+    #[test]
+    fn mediapm_secret_flags_read_the_conductor_env_names() {
+        for (flag, variable) in [
+            ("use_instance_key_secret", "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET"),
+            ("no_use_instance_key_secret", "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET"),
+            (
+                "require_generated_instance_key_secret_format",
+                "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            ),
+            (
+                "force_generate_instance_key_secret",
+                "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            ),
+            (
+                "force_disable_instance_key_secret",
+                "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+            ),
+        ] {
+            let command = Cli::command();
+            let arg = command
+                .get_arguments()
+                .find(|candidate| candidate.get_id().as_str() == flag)
+                .unwrap_or_else(|| panic!("the mediapm CLI declares no {flag}"));
+            assert_eq!(
+                arg.get_env().and_then(|env| env.to_str()),
+                Some(variable),
+                "{flag} must read {variable}"
+            );
+        }
     }
 
     /// The env form is the same lever as the flag, so a scripted run can

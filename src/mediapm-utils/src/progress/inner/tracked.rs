@@ -237,10 +237,24 @@ impl SharedState {
         *self.start_time.write().expect("shared_state start_time lock") = self.time_source.now();
     }
 
+    /// Capture the elapsed duration once, at the first terminal transition.
+    ///
+    /// A later finish call leaves the stored [`Duration`] alone: the renderer
+    /// may have already drawn that boundary, and moving it would hide work
+    /// done after the first finish. Recording handles follow the same rule.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an elapsed-time lock is poisoned.
     pub(crate) fn mark_finished(&self) {
+        let mut finished =
+            self.finished_elapsed.write().expect("shared_state finished_elapsed lock");
+        if finished.is_some() {
+            return;
+        }
         let elapsed =
             self.time_source.now() - *self.start_time.read().expect("shared_state start_time lock");
-        *self.finished_elapsed.write().expect("shared_state finished_elapsed lock") = Some(elapsed);
+        *finished = Some(elapsed);
     }
 
     /// Whether this handle has reached a terminal state (`Success`,

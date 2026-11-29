@@ -1,6 +1,6 @@
 ·   1/1
 ·   2/2 2 cached
-·   1/1 skipped, 1
+·   1/1 skipped 1 c
 ·   0/1
 ·   31M/31M
 ·   2/2

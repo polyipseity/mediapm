@@ -32,12 +32,12 @@ flate2.workspace = true
 # which would close the dev-dependency cycle.
 mediapm-utils.workspace = true
 parking_lot.workspace = true
+# `MockAuthServer` returns `reqwest::Url`, and its request helpers run in
+# consumers' test binaries, so reqwest belongs in dependencies here.
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 tokio.workspace = true
 xz2.workspace = true
 zip.workspace = true
-
-[dev-dependencies]
-reqwest.workspace = true

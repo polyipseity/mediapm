@@ -7,17 +7,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "progress")]
+use std::time::Duration;
 
 use futures_util::StreamExt;
 #[cfg(test)]
 use mediapm_cas::Hash;
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi};
 
-use crate::api::{RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
+use crate::api::{FailedStepDetail, RunSummary, RunWorkflowOptions, RuntimeDiagnostics};
 use mediapm_utils::Timestamp;
 
 #[cfg(feature = "progress")]
-use mediapm_utils::progress::{BarStyle, ProgressBarApi};
+use mediapm_utils::progress::{BarLabelTruncation, BarStyle, ProgressBarApi, SuffixComponents};
 
 #[cfg(feature = "progress")]
 use super::progress_labels::WorkerBarLabel;
@@ -409,6 +411,8 @@ where
 /// that reached a terminal outcome, so the fraction never exceeds 1. A slot
 /// nothing has been assigned to yet (`total == 0`) leaves both fields empty
 /// and renders timing only; truncation never special-cases by bar kind.
+/// Cached hits, terminal failures and queued retries ride in the bar's
+/// `custom` suffix as a status list; the label renders that field last.
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerSlotState {
@@ -488,6 +492,132 @@ fn worker_slot_label(
             total: total_str,
         },
     }
+}
+
+/// Publish one worker slot's three status counts through the shared suffix
+/// formatter.
+///
+/// Only a counter that changed calls this, so a slot keeps its last status
+/// list until a new cache hit, terminal failure, or queued retry changes it.
+#[cfg(feature = "progress")]
+fn set_worker_status_suffix(
+    bar: &Arc<dyn ProgressBarApi>,
+    cached: usize,
+    failed: usize,
+    pending_retry: usize,
+) {
+    let to_u32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    bar.set_suffix_components(mediapm_utils::progress::SuffixComponents::status_list(&[
+        mediapm_utils::progress::StatusCount { word: "cached", count: Some(to_u32(cached)) },
+        mediapm_utils::progress::StatusCount { word: "failed", count: Some(to_u32(failed)) },
+        mediapm_utils::progress::StatusCount {
+            word: "to retry",
+            count: Some(to_u32(pending_retry)),
+        },
+    ]));
+}
+
+/// Render a worker's accumulated active time in the compact shape the
+/// renderer uses for every other elapsed column.
+///
+/// The renderer's formatter is private to `mediapm-utils`, while a worker
+/// label has to supply a total its bar's own clock cannot hold: `restart()`
+/// clears that clock when the next attempt begins. Keeping the same shape
+/// here stops a worker row from switching formats halfway down the screen.
+#[cfg(feature = "progress")]
+fn format_worker_elapsed(elapsed: Duration) -> String {
+    let total_secs = elapsed.as_secs();
+    if total_secs == 0 {
+        return "0s".into();
+    }
+    let secs = total_secs % 60;
+    let total_mins = total_secs / 60;
+    if total_mins == 0 {
+        return format!("{secs}s");
+    }
+    let mins = total_mins % 60;
+    let total_hours = total_mins / 60;
+    if total_hours == 0 {
+        return if secs > 0 { format!("{total_mins}m{secs}s") } else { format!("{total_mins}m") };
+    }
+    let hours = total_hours % 24;
+    let days = total_hours / 24;
+    if days == 0 {
+        return if mins > 0 { format!("{total_hours}h{mins}m") } else { format!("{total_hours}h") };
+    }
+    if hours > 0 {
+        return format!("{days}d{hours}h");
+    }
+    format!("{days}d")
+}
+
+/// Worker-slot label that adds settled attempts to the slot's live clock.
+///
+/// `restart()` is still what clears a finished slot's marker, but it also
+/// resets the bar's clock. The label keeps the sum of settled attempts and
+/// reads the bar's clock only while an attempt is in flight, so the elapsed
+/// column carries neither the reset nor the idle gap between dispatches.
+#[cfg(feature = "progress")]
+struct WorkerElapsedLabel {
+    /// State marker and tally drawn by the coordinator's worker label.
+    label: WorkerBarLabel,
+    /// The bar owns this label through its truncation slot; a weak reference
+    /// back lets the label read the live clock without forming a cycle.
+    bar: std::sync::Weak<dyn ProgressBarApi>,
+    /// Sum of attempts that have already settled on this slot.
+    accumulated: Duration,
+    /// Whether the bar's clock is a running attempt or a frozen terminal one.
+    live_attempt: bool,
+}
+
+#[cfg(feature = "progress")]
+impl WorkerElapsedLabel {
+    /// Bind a label to the bar that owns it.
+    fn new(
+        bar: &Arc<dyn ProgressBarApi>,
+        label: WorkerBarLabel,
+        accumulated: Duration,
+        live_attempt: bool,
+    ) -> Self {
+        Self { label, bar: Arc::downgrade(bar), accumulated, live_attempt }
+    }
+
+    /// Total active time to display, excluding any idle gap.
+    fn elapsed(&self) -> Duration {
+        let live = if self.live_attempt {
+            self.bar.upgrade().map_or(Duration::ZERO, |bar| bar.snapshot().elapsed)
+        } else {
+            Duration::ZERO
+        };
+        self.accumulated + live
+    }
+}
+
+#[cfg(feature = "progress")]
+impl BarLabelTruncation for WorkerElapsedLabel {
+    fn truncate_prefix(&self, max_width: usize) -> String {
+        self.label.truncate_prefix(max_width)
+    }
+
+    fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+        let mut suffix = suffix.clone();
+        suffix.elapsed = format_worker_elapsed(self.elapsed());
+        self.label.truncate_suffix(max_width, &suffix)
+    }
+}
+
+/// Install a worker label carrying the slot's accumulated active time.
+///
+/// The initial idle label is installed directly: no attempt has settled on
+/// that slot, so it has nothing to accumulate yet.
+#[cfg(feature = "progress")]
+fn set_worker_elapsed_label(
+    bar: &Arc<dyn ProgressBarApi>,
+    label: WorkerBarLabel,
+    accumulated: Duration,
+    live_attempt: bool,
+) {
+    bar.set_truncation(Arc::new(WorkerElapsedLabel::new(bar, label, accumulated, live_attempt)));
 }
 
 impl<C> WorkflowCoordinator<C>
@@ -576,7 +706,12 @@ where
             let mut executed_steps = 0usize;
             let mut cached_steps = 0usize;
             let mut failed_steps = 0usize;
+            let mut failed_step_details = Vec::new();
             let mut retried_steps = 0usize;
+            // Retries waiting in `ready`, not attempts that have already
+            // settled. A re-dispatch removes one from this count.
+            #[cfg(feature = "progress")]
+            let mut queued_retries = 0usize;
 
             // Compose the conductor-owned workflow progress screen: one overall
             // bar plus a fixed grid of `pool_size` worker-slot spinner bars
@@ -600,9 +735,9 @@ where
 
             // Pre-create one fixed worker-slot bar per pool member.  Each bar
             // starts idle and is reused (never recreated) on every dispatch to
-            // that worker.  Per-worker counters track assigned/succeeded/
-            // failed step counts so the slot can render an honest
-            // `succeeded/assigned` ratio when it returns to idle.
+            // that worker. The assignment tally lives in the label; the three
+            // status counts below live in the bar's suffix and change only
+            // when the underlying event does.
             #[cfg(feature = "progress")]
             let pool_size = self.workers.len();
             #[cfg(feature = "progress")]
@@ -612,9 +747,16 @@ where
             #[cfg(feature = "progress")]
             let mut worker_steps_succeeded: Vec<usize> = vec![0; pool_size];
             #[cfg(feature = "progress")]
-            let mut worker_failures: Vec<usize> = vec![0; pool_size];
+            let mut worker_cached: Vec<usize> = vec![0; pool_size];
             #[cfg(feature = "progress")]
-            let mut worker_pending_retries: Vec<usize> = vec![0; pool_size];
+            let mut worker_terminal_failed: Vec<usize> = vec![0; pool_size];
+            #[cfg(feature = "progress")]
+            let mut worker_pending_retry: Vec<usize> = vec![0; pool_size];
+            // Settled attempt time per worker slot. The bar's own clock is
+            // restarted for each attempt; this total survives the restart and
+            // leaves the gap between two dispatches out of the elapsed column.
+            #[cfg(feature = "progress")]
+            let mut worker_active_elapsed: Vec<Duration> = vec![Duration::ZERO; pool_size];
 
             #[cfg(feature = "progress")]
             if let Some(ref pg) = options.progress_group {
@@ -667,10 +809,13 @@ where
             // at spawn, so what a step sees never depends on which
             // unrelated branches happened to settle earlier.
             let mut in_degree = dependency_graph.in_degree;
-            let mut ready: VecDeque<(String, u32)> = in_degree
+            // The third field remembers which worker queued a retry, so the
+            // live to-retry count is cleared on that slot when a worker takes
+            // the attempt, even when a different worker runs it.
+            let mut ready: VecDeque<(String, u32, Option<usize>)> = in_degree
                 .iter()
                 .filter(|(_, deg)| **deg == 0)
-                .map(|(id, _)| (id.clone(), 1u32))
+                .map(|(id, _)| (id.clone(), 1u32, None))
                 .collect();
             let mut free_workers: VecDeque<usize> = (0..self.workers.len()).collect();
             let mut in_flight = futures_util::stream::FuturesUnordered::new();
@@ -680,14 +825,14 @@ where
             let mut in_flight_by_tool: BTreeMap<String, usize> = BTreeMap::new();
             // Steps whose dependencies settled but whose tool is at its cap. Kept
             // out of `ready` so a saturated tool never blocks unrelated steps.
-            let mut parked: Vec<(String, u32)> = Vec::new();
+            let mut parked: Vec<(String, u32, Option<usize>)> = Vec::new();
 
             while settled_steps < total_steps {
                 // Dispatch every ready step onto a free worker; when no
                 // worker is free, park the step and wait for a completion.
-                'dispatch: while let Some((step_id, attempt)) = ready.pop_front() {
+                'dispatch: while let Some((step_id, attempt, retry_origin)) = ready.pop_front() {
                     let Some(worker_idx) = free_workers.pop_front() else {
-                        ready.push_back((step_id, attempt));
+                        ready.push_back((step_id, attempt, retry_origin));
                         break 'dispatch;
                     };
 
@@ -715,7 +860,7 @@ where
                         && running >= cap
                     {
                         free_workers.push_back(worker_idx);
-                        parked.push((step_id.clone(), attempt));
+                        parked.push((step_id.clone(), attempt, retry_origin));
                         continue;
                     }
 
@@ -770,7 +915,31 @@ where
                         instance_key_mode: instance_key_mode.clone(),
                     };
 
+                    // The retry is no longer queued on the slot that
+                    // produced it. Its next attempt may run on another
+                    // worker, so clear the origin's count here.
+                    #[cfg(feature = "progress")]
+                    if let Some(origin) = retry_origin
+                        && options.progress_group.is_some()
+                    {
+                        worker_pending_retry[origin] =
+                            worker_pending_retry[origin].saturating_sub(1);
+                        set_worker_status_suffix(
+                            &worker_bars[origin],
+                            worker_cached[origin],
+                            worker_terminal_failed[origin],
+                            worker_pending_retry[origin],
+                        );
+                    }
+
                     let worker = self.workers[worker_idx].clone();
+
+                    // A retry stops waiting as soon as a worker takes it.
+                    // Initial attempts never enter this count.
+                    #[cfg(feature = "progress")]
+                    if attempt > 1 {
+                        queued_retries = queued_retries.saturating_sub(1);
+                    }
 
                     // Update the fixed worker-slot bar before dispatch so it
                     // appears immediately.  The slot is reused (never
@@ -780,21 +949,28 @@ where
                         worker_steps_assigned[worker_idx] += 1;
                         let bar = worker_bars[worker_idx].clone();
                         // Re-activate the worker bar from finished-idle
-                        // to active — restart() clears the terminal state
-                        // marker and resets elapsed tracking.
+                        // to active. restart() clears the terminal marker and
+                        // starts this attempt's clock from zero; the label
+                        // adds the settled attempts back on top of it.
                         bar.restart();
                         let assigned = worker_steps_assigned[worker_idx];
-                        bar.set_truncation(Arc::new(worker_slot_label(
-                            WorkerSlotState::Active,
-                            workflow_name,
-                            &step_id,
-                            &step.tool,
-                            // Terminal outcomes so far; the step just
-                            // dispatched is in flight, so it counts toward
-                            // the total only.
-                            worker_steps_succeeded[worker_idx] + worker_failures[worker_idx],
-                            assigned,
-                        )));
+                        set_worker_elapsed_label(
+                            &bar,
+                            worker_slot_label(
+                                WorkerSlotState::Active,
+                                workflow_name,
+                                &step_id,
+                                &step.tool,
+                                // Terminal outcomes so far; the step just
+                                // dispatched is in flight, so it counts toward
+                                // the total only.
+                                worker_steps_succeeded[worker_idx]
+                                    + worker_terminal_failed[worker_idx],
+                                assigned,
+                            ),
+                            worker_active_elapsed[worker_idx],
+                            true,
+                        );
                         bar.set_total(assigned as u64);
                         // Dispatch declares in-flight work (Task 6):
                         // the bar spins until its settlement finishes
@@ -849,7 +1025,8 @@ where
                 // flight. Fail loudly with the parked ids instead of falling
                 // through to the opaque stall error below.
                 if in_flight.is_empty() && ready.is_empty() && !parked.is_empty() {
-                    let ids: Vec<&str> = parked.iter().map(|(id, _)| id.as_str()).collect();
+                    let ids: Vec<&str> =
+                        parked.iter().map(|(id, _, _)| id.as_str()).collect();
                     return Err(ConductorError::Internal(format!(
                         "scheduler stalled: {} step(s) parked on capped tools with nothing in flight: {:?}",
                         parked.len(),
@@ -864,6 +1041,16 @@ where
                     ))
                 })?;
                 let StepCompletion { step_id, attempt, worker_idx, step, result } = completion;
+
+                // The bar's clock still measures only the attempt that just
+                // settled. Move that duration into the slot's total before
+                // the terminal label is installed, so the label does not add
+                // a frozen clock a second time.
+                #[cfg(feature = "progress")]
+                if options.progress_group.is_some() {
+                    let attempt_elapsed = worker_bars[worker_idx].snapshot().elapsed;
+                    worker_active_elapsed[worker_idx] += attempt_elapsed;
+                }
 
                 // Retries resolve once, here: a step may lower or raise its
                 // tool's count, and an absent override means the tool's value
@@ -1039,16 +1226,31 @@ where
                             worker_steps_succeeded[worker_idx] += 1;
                             let bar = &worker_bars[worker_idx];
                             let assigned = worker_steps_assigned[worker_idx];
-                            bar.set_truncation(Arc::new(worker_slot_label(
-                                WorkerSlotState::Idle,
-                                "",
-                                "",
-                                "",
-                                // This settlement is terminal, so it moves
-                                // the completed count.
-                                worker_steps_succeeded[worker_idx] + worker_failures[worker_idx],
-                                assigned,
-                            )));
+                            set_worker_elapsed_label(
+                                bar,
+                                worker_slot_label(
+                                    WorkerSlotState::Idle,
+                                    "",
+                                    "",
+                                    "",
+                                    // This settlement is terminal, so it moves
+                                    // the completed count.
+                                    worker_steps_succeeded[worker_idx]
+                                        + worker_terminal_failed[worker_idx],
+                                    assigned,
+                                ),
+                                worker_active_elapsed[worker_idx],
+                                false,
+                            );
+                            if cache_hit {
+                                worker_cached[worker_idx] += 1;
+                                set_worker_status_suffix(
+                                    bar,
+                                    worker_cached[worker_idx],
+                                    worker_terminal_failed[worker_idx],
+                                    worker_pending_retry[worker_idx],
+                                );
+                            }
                             bar.set_total(assigned as u64);
                             bar.advance(1);
                             bar.finish_success();
@@ -1059,69 +1261,93 @@ where
                         }
                     }
                     Err((kind, e)) => {
+                        let kind_label = match kind {
+                            StepFailureKind::Step => "failed",
+                            StepFailureKind::Rpc => "RPC failed",
+                        };
+                        let detail = FailedStepDetail {
+                            workflow_name: workflow_name.to_owned(),
+                            step_id: step_id.clone(),
+                            error: e.to_string(),
+                        };
                         if may_retry {
                             settled = false;
-                            match kind {
-                                StepFailureKind::Step => tracing::warn!(
-                                    "step '{step_id}' failed (attempt {attempt}), retrying: {e}"
-                                ),
-                                StepFailureKind::Rpc => tracing::warn!(
-                                    "step '{step_id}' RPC failed (attempt {attempt}), retrying: {e}"
-                                ),
-                            }
+                            tracing::warn!(
+                                "{kind_label}: {detail} (attempt {attempt}), retrying"
+                            );
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
-                                worker_pending_retries[worker_idx] += 1;
+                                worker_pending_retry[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
-                                bar.set_truncation(Arc::new(worker_slot_label(
-                                    WorkerSlotState::PendingRetry,
-                                    "",
-                                    "",
-                                    "",
-                                    // A retryable failure is not terminal:
-                                    // the assignment stays in the total but
-                                    // the completed count does not move.
-                                    worker_steps_succeeded[worker_idx]
-                                        + worker_failures[worker_idx],
-                                    assigned,
-                                )));
+                                set_worker_elapsed_label(
+                                    bar,
+                                    worker_slot_label(
+                                        WorkerSlotState::PendingRetry,
+                                        "",
+                                        "",
+                                        "",
+                                        // A retryable failure is not terminal:
+                                        // the assignment stays in the total but
+                                        // the completed count does not move.
+                                        worker_steps_succeeded[worker_idx]
+                                            + worker_terminal_failed[worker_idx],
+                                        assigned,
+                                    ),
+                                    worker_active_elapsed[worker_idx],
+                                    false,
+                                );
+                                set_worker_status_suffix(
+                                    bar,
+                                    worker_cached[worker_idx],
+                                    worker_terminal_failed[worker_idx],
+                                    worker_pending_retry[worker_idx],
+                                );
                                 bar.set_total(assigned as u64);
                                 bar.advance(1);
                                 bar.finish_warning();
                             }
                             // The step re-enters the queue; the worker it just
                             // used is freed below like any other settlement.
-                            ready.push_back((step_id.clone(), attempt + 1));
+                            #[cfg(feature = "progress")]
+                            {
+                                queued_retries += 1;
+                            }
+                            ready.push_back((step_id.clone(), attempt + 1, Some(worker_idx)));
                         } else {
                             failed_steps += 1;
-                            match kind {
-                                StepFailureKind::Step => {
-                                    tracing::error!("step '{step_id}' failed: {e}");
-                                }
-                                StepFailureKind::Rpc => {
-                                    tracing::error!("step '{step_id}' RPC failed: {e}");
-                                }
-                            }
+                            failed_step_details.push(detail.clone());
+                            tracing::error!("{kind_label}: {detail}");
                             #[cfg(feature = "progress")]
                             if options.progress_group.is_some() {
-                                worker_failures[worker_idx] += 1;
+                                worker_terminal_failed[worker_idx] += 1;
                                 let bar = &worker_bars[worker_idx];
                                 let assigned = worker_steps_assigned[worker_idx];
-                                bar.set_truncation(Arc::new(worker_slot_label(
-                                    WorkerSlotState::Failed,
-                                    "",
-                                    "",
-                                    "",
-                                    // A final failure is terminal, so it
-                                    // moves the completed count.
-                                    worker_steps_succeeded[worker_idx]
-                                        + worker_failures[worker_idx],
-                                    assigned,
-                                )));
+                                set_worker_elapsed_label(
+                                    bar,
+                                    worker_slot_label(
+                                        WorkerSlotState::Failed,
+                                        "",
+                                        "",
+                                        "",
+                                        // A final failure is terminal, so it
+                                        // moves the completed count.
+                                        worker_steps_succeeded[worker_idx]
+                                            + worker_terminal_failed[worker_idx],
+                                        assigned,
+                                    ),
+                                    worker_active_elapsed[worker_idx],
+                                    false,
+                                );
+                                set_worker_status_suffix(
+                                    bar,
+                                    worker_cached[worker_idx],
+                                    worker_terminal_failed[worker_idx],
+                                    worker_pending_retry[worker_idx],
+                                );
                                 bar.set_total(assigned as u64);
                                 bar.advance(1);
-                                bar.finish_warning();
+                                bar.finish_error();
                             }
                             #[cfg(feature = "progress")]
                             if let Some(ref ob) = overall_bar {
@@ -1144,7 +1370,7 @@ where
                     *count = count.saturating_sub(1);
                 }
                 let mut still_parked = Vec::new();
-                for (parked_id, parked_attempt) in parked.drain(..) {
+                for (parked_id, parked_attempt, parked_origin) in parked.drain(..) {
                     let parked_tool = workflow
                         .steps
                         .iter()
@@ -1157,9 +1383,9 @@ where
                         .and_then(|t| t.max_concurrent_calls)
                         .is_some_and(|cap| running >= cap);
                     if capped {
-                        still_parked.push((parked_id, parked_attempt));
+                        still_parked.push((parked_id, parked_attempt, parked_origin));
                     } else {
-                        ready.push_back((parked_id, parked_attempt));
+                        ready.push_back((parked_id, parked_attempt, parked_origin));
                     }
                 }
                 parked = still_parked;
@@ -1174,7 +1400,7 @@ where
                             if let Some(deg) = in_degree.get_mut(dependent) {
                                 *deg -= 1;
                                 if *deg == 0 {
-                                    ready.push_back((dependent.clone(), 1));
+                                    ready.push_back((dependent.clone(), 1, None));
                                 }
                             }
                         }
@@ -1182,27 +1408,22 @@ where
                 }
             }
 
-            // Finish the overall workflow bar: a non-fatal warning (yellow
-            // `[W]`) when any step failed, otherwise success. Failed steps
-            // are recorded in `RunSummary.failed_steps` and surfaced to the
-            // caller, so the bar must not claim unconditional success.
+            // Finish the overall workflow bar as an error when a step ran
+            // out of attempts, otherwise as a success. Failed steps are also
+            // recorded in `RunSummary` and surfaced to the caller.
             //
-            // The status list always reports the run's executed count so a
-            // clean run no longer renders an empty suffix; zero-count
-            // entries (including `executed` on a fully-cached or zero-step
-            // run) are dropped by the status-list builder.
+            // The suffix reports only the counts a reader can act on: reused
+            // instances, terminal failures, and retries still waiting in the
+            // ready queue. Executed steps and retries that already settled
+            // stay in `RunSummary` but never appear on this row. Zero counts
+            // are dropped by the status-list builder.
             #[cfg(feature = "progress")]
             if let Some(ref bar) = overall_bar {
-                let executed_count = u32::try_from(executed_steps).unwrap_or(u32::MAX);
                 let cached_count = u32::try_from(cached_steps).unwrap_or(u32::MAX);
                 let failed_count = u32::try_from(failed_steps).unwrap_or(u32::MAX);
-                let retried_count = u32::try_from(retried_steps).unwrap_or(u32::MAX);
+                let retry_count = u32::try_from(queued_retries).unwrap_or(u32::MAX);
                 bar.set_suffix_components(mediapm_utils::progress::SuffixComponents::status_list(
                     &[
-                        mediapm_utils::progress::StatusCount {
-                            word: "executed",
-                            count: Some(executed_count),
-                        },
                         mediapm_utils::progress::StatusCount {
                             word: "cached",
                             count: Some(cached_count),
@@ -1212,8 +1433,8 @@ where
                             count: Some(failed_count),
                         },
                         mediapm_utils::progress::StatusCount {
-                            word: "retried",
-                            count: Some(retried_count),
+                            word: "to retry",
+                            count: Some(retry_count),
                         },
                     ],
                 ));
@@ -1262,6 +1483,7 @@ where
                 cached_steps,
                 failed_steps,
                 retried_steps,
+                failed_step_details,
             })
         }
         .await;

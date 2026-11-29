@@ -7,14 +7,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{TestConductor, doc_with_workflows, echo_tool};
 use mediapm_conductor::api::RunWorkflowOptions;
+use mediapm_conductor::orchestration::progress_labels::WorkerBarLabel;
 use mediapm_conductor::{ToolKindSpec, ToolRuntime, WorkflowSpec, WorkflowStepSpec};
-use mediapm_utils::progress::BarLabelTruncation;
-use mediapm_utils::progress::SuffixComponents;
 use mediapm_utils::progress::recording::{
     BarId, ProgressOp, RecordedProgressOp, RecordingProgressTracker,
+};
+use mediapm_utils::progress::{
+    BarLabelTruncation, PrefixComponents, ProgressBarApi, ProgressScreenApi, SuffixComponents,
+    TrackSnapshot,
 };
 
 // ---------------------------------------------------------------------------
@@ -104,14 +108,44 @@ fn broken_tool(name: &str) -> mediapm_conductor::ToolSpec {
     }
 }
 
-/// Builds the `SetTruncation` op a worker-slot bar records, with the slot's
-/// live tally filled in.
+/// Build the worker label a truncation op renders.
 ///
-/// Mirrors `worker_slot_label` in the coordinator: the tally renders in the
-/// suffix only when `total` is above zero (a slot nothing has been assigned
-/// to yet renders timing only), and the suffix is measured through the
-/// label's own `truncate_suffix` so the assertion follows the same rendering
-/// path the coordinator's label goes through.
+/// Mirrors `worker_slot_label` in the coordinator: the tally renders only
+/// when `total` is above zero, so a slot nothing has been assigned to yet
+/// renders timing alone.
+fn worker_label(
+    status_marker: &str,
+    workflow_id: &str,
+    step_id: &str,
+    tool: &str,
+    activity: &str,
+    completed: usize,
+    total: usize,
+) -> WorkerBarLabel {
+    WorkerBarLabel {
+        status_marker: status_marker.into(),
+        workflow_id: workflow_id.into(),
+        step_id: step_id.into(),
+        tool: tool.into(),
+        activity: activity.into(),
+        completed: if total == 0 { String::new() } else { completed.to_string() },
+        total: if total == 0 { String::new() } else { total.to_string() },
+    }
+}
+
+/// Builds the `SetTruncation` op a worker-slot bar records.
+///
+/// The suffix is measured through the label's own `truncate_suffix`, so the
+/// assertion follows the same rendering path the coordinator's label uses.
+fn label_pc(label: &WorkerBarLabel, elapsed: &str) -> ProgressOp {
+    let suffix = SuffixComponents { elapsed: elapsed.into(), ..Default::default() };
+    ProgressOp::SetTruncation {
+        prefix: label.truncate_prefix(usize::MAX),
+        suffix: label.truncate_suffix(usize::MAX, &suffix),
+    }
+}
+
+/// Worker truncation op with no elapsed field (the initial idle slot).
 fn slot_pc(
     status_marker: &str,
     workflow_id: &str,
@@ -121,20 +155,10 @@ fn slot_pc(
     completed: usize,
     total: usize,
 ) -> ProgressOp {
-    use mediapm_conductor::orchestration::progress_labels::WorkerBarLabel;
-    let label = WorkerBarLabel {
-        status_marker: status_marker.into(),
-        workflow_id: workflow_id.into(),
-        step_id: step_id.into(),
-        tool: tool.into(),
-        activity: activity.into(),
-        completed: if total == 0 { String::new() } else { completed.to_string() },
-        total: if total == 0 { String::new() } else { total.to_string() },
-    };
-    ProgressOp::SetTruncation {
-        prefix: label.truncate_prefix(usize::MAX),
-        suffix: label.truncate_suffix(usize::MAX, &SuffixComponents::default()),
-    }
+    label_pc(
+        &worker_label(status_marker, workflow_id, step_id, tool, activity, completed, total),
+        "",
+    )
 }
 
 /// Idle worker-slot label for a slot that has not been assigned any work yet
@@ -146,7 +170,7 @@ fn idle_pc() -> ProgressOp {
 /// Idle worker-slot label after `completed` terminal outcomes on `total`
 /// assignments.
 fn idle_pc_count(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Dispatch label for a step assigned to a worker slot, carrying the slot's
@@ -159,20 +183,20 @@ fn dispatch_pc(
     completed: usize,
     total: usize,
 ) -> ProgressOp {
-    slot_pc("", workflow_id, step_id, tool, "active", completed, total)
+    label_pc(&worker_label("", workflow_id, step_id, tool, "active", completed, total), "0s")
 }
 
 /// Pending-retry worker-slot label: the failed attempt counts toward `total`
 /// (it consumed an assignment) but not toward `completed` — a retryable
 /// failure is not a terminal outcome.
 fn pending_retry_pc(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("W", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("W", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Final-failure worker-slot label: the step reached its terminal outcome,
 /// so it counts toward both `completed` and `total`.
 fn final_failure_pc(completed: usize, total: usize) -> ProgressOp {
-    slot_pc("F", "", "", "", "idle", completed, total)
+    label_pc(&worker_label("F", "", "", "", "idle", completed, total), "0s")
 }
 
 /// Counts dispatch operations (truncation prefixes whose activity marker
@@ -243,6 +267,32 @@ fn count_advances(ops: &[ProgressOp]) -> usize {
     ops.iter().filter(|op| matches!(op, ProgressOp::Advance { .. })).count()
 }
 
+/// The last status-list suffix the overall bar recorded.
+fn overall_status_suffix(tracker: &RecordingProgressTracker) -> Option<String> {
+    ops_on_overall(&tracker.recorded()).into_iter().rev().find_map(|op| match op {
+        ProgressOp::SetSuffixComponents { components } => Some(components.custom),
+        _ => None,
+    })
+}
+
+/// A `SetSuffixComponents` op carrying one worker status list.
+fn worker_status_op(custom: &str) -> ProgressOp {
+    ProgressOp::SetSuffixComponents {
+        components: SuffixComponents { custom: custom.into(), ..Default::default() },
+    }
+}
+
+/// Every status-list suffix recorded on a worker slot, in op order.
+fn worker_status_suffixes(tracker: &RecordingProgressTracker) -> Vec<String> {
+    ops_on_worker_slots(&tracker.recorded())
+        .into_iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetSuffixComponents { components } => Some(components.custom),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Runs `workflow_name` with a recording progress group and custom options.
 async fn run_with_progress_opts(
     tc: &TestConductor,
@@ -263,6 +313,119 @@ async fn run_with_progress_opts(
         .await
         .expect("workflow");
     (tracker, summary)
+}
+
+/// A recorded bar whose snapshot reports one fixed attempt duration.
+///
+/// The recording harness runs each attempt far faster than a whole display
+/// second. Scripted time is the only way to pin the boundary where two
+/// short attempts cross one second without pinning the machine's speed.
+struct FixedElapsedBar {
+    /// Recording handle that still receives every progress operation.
+    inner: Arc<dyn ProgressBarApi>,
+    /// Duration reported by `snapshot`, standing in for one attempt's work.
+    attempt_elapsed: Duration,
+}
+
+impl ProgressBarApi for FixedElapsedBar {
+    fn advance(&self, delta: u64) {
+        self.inner.advance(delta);
+    }
+    fn finish_success(&self) {
+        self.inner.finish_success();
+    }
+    fn finish_error(&self) {
+        self.inner.finish_error();
+    }
+    fn finish_warning(&self) {
+        self.inner.finish_warning();
+    }
+    fn snapshot(&self) -> TrackSnapshot {
+        let mut snap = self.inner.snapshot();
+        snap.elapsed = self.attempt_elapsed;
+        snap
+    }
+    fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+    fn set_position(&self, pos: u64) {
+        self.inner.set_position(pos);
+    }
+    fn set_total(&self, total: u64) {
+        self.inner.set_total(total);
+    }
+    fn set_prefix_components(&self, components: PrefixComponents) {
+        self.inner.set_prefix_components(components);
+    }
+    fn set_suffix_components(&self, components: SuffixComponents) {
+        self.inner.set_suffix_components(components);
+    }
+    fn set_truncation(&self, truncation: Arc<dyn BarLabelTruncation>) {
+        self.inner.set_truncation(truncation);
+    }
+    fn restart(&self) {
+        self.inner.restart();
+    }
+    fn set_style(&self, style: mediapm_utils::progress::BarStyle) {
+        self.inner.set_style(style);
+    }
+    fn set_animating(&self, animating: bool) {
+        self.inner.set_animating(animating);
+    }
+    fn set_suppress_rate_eta(&self, suppress: bool) {
+        self.inner.set_suppress_rate_eta(suppress);
+    }
+}
+
+/// Recording group that hands out [`FixedElapsedBar`] handles.
+struct FixedElapsedGroup {
+    /// Tracker that owns the shared operation log.
+    tracker: RecordingProgressTracker,
+    /// Duration every bar reports as its current attempt's elapsed.
+    attempt_elapsed: Duration,
+}
+
+impl ProgressScreenApi for FixedElapsedGroup {
+    fn add_bar(&self, total: u64, label: &str) -> Arc<dyn ProgressBarApi> {
+        let inner = Arc::new(self.tracker.add_bar(total, label));
+        Arc::new(FixedElapsedBar { inner, attempt_elapsed: self.attempt_elapsed })
+    }
+    fn add_bar_with_prefix(
+        &self,
+        total: u64,
+        prefix: &PrefixComponents,
+    ) -> Arc<dyn ProgressBarApi> {
+        let inner = Arc::new(self.tracker.add_bar_with_prefix(total, prefix));
+        Arc::new(FixedElapsedBar { inner, attempt_elapsed: self.attempt_elapsed })
+    }
+    fn join(&self) {
+        self.tracker.join();
+    }
+}
+
+/// Elapsed token of every truncation recorded on one bar, in op order.
+///
+/// The worker label renders `count/total elapsed`, so the elapsed is the
+/// first duration-shaped token in the suffix. An empty token is an idle bar
+/// installed before any elapsed is displayed.
+fn elapsed_tokens_on_bar(recorded: &[RecordedProgressOp], bar: BarId) -> Vec<String> {
+    recorded
+        .iter()
+        .filter(|entry| entry.bar == bar)
+        .filter_map(|entry| match &entry.op {
+            ProgressOp::SetTruncation { suffix, .. } => Some(
+                suffix
+                    .split_whitespace()
+                    .find(|token| {
+                        token.ends_with('s')
+                            && token.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                    })
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Runs `workflow_name` with a recording progress group and returns the
@@ -405,10 +568,10 @@ async fn single_step_success_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: one executed
-            // step, everything else zero-count and dropped.
+            // No status word is displayed: nothing was cached or failed and
+            // no retry is waiting in the queue.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "1 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -480,10 +643,10 @@ async fn two_step_same_level_success_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: two executed
-            // steps.
+            // No status word is displayed: executed steps and settled work
+            // have no place on the overall row.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "2 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -585,10 +748,10 @@ async fn three_step_same_level_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: three
-            // executed steps.
+            // No status word is displayed: all three steps executed, and
+            // executed is not part of the overall status list.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "3 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -636,7 +799,11 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
     }
     assert_eq!(
         idle,
-        BTreeSet::from(["[idle]".to_string(), "[W] [idle]".to_string(), "[F] [idle]".to_string()]),
+        BTreeSet::from([
+            "[idle]".to_string(),
+            "\x1b[33m[W]\x1b[0m [idle]".to_string(),
+            "\x1b[31m[F]\x1b[0m [idle]".to_string(),
+        ]),
         "a slot with no step running names no tool"
     );
     assert_eq!(
@@ -740,10 +907,10 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // Overall bar finished with the run's status list: two
-            // executed steps.
+            // Overall bar finishes with an empty status list: both steps
+            // executed, and executed has no word on the final row.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: "2 executed".into(), ..Default::default() },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
@@ -1063,6 +1230,40 @@ async fn no_retry_when_max_retries_zero() {
     tc.shutdown().await;
 }
 
+/// A terminal step failure reports its workflow, step id and error.
+///
+/// The count alone leaves a reader with eight or nine failures and no way to
+/// tell which step broke or why. This assertion reads the detail the summary
+/// carries, so a coordinator that keeps only the count fails here.
+#[tokio::test]
+async fn failed_step_details_name_workflow_step_and_error() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "diagnostics".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("step-2-ffmpeg", "broken", "")],
+        }],
+    ));
+
+    let (_tracker, summary) = run_with_progress(&tc, "diagnostics").await;
+
+    assert_eq!(summary.failed_steps, 1);
+    assert_eq!(summary.failed_step_details.len(), 1, "summary: {summary:?}");
+    let detail = &summary.failed_step_details[0];
+    assert_eq!(detail.workflow_name, "diagnostics");
+    assert_eq!(detail.step_id, "step-2-ffmpeg");
+    assert!(
+        detail.error.contains("mediapm-tool-that-does-not-exist"),
+        "the error has to name the executable that could not be launched: {detail:?}"
+    );
+    tc.shutdown().await;
+}
+
 /// D4a: impurity no longer gates retries. An impure tool with two retries is
 /// dispatched three times, and the pending-retry marker that the old flag
 /// suppressed now appears exactly as it does for a pure tool.
@@ -1097,10 +1298,9 @@ async fn impure_retries_like_any_other_tool() {
     tc.shutdown().await;
 }
 
-/// The overall workflow bar's suffix is a comma-joined status list of
-/// `cached`/`failed`/`retried` counts. When a step fails, the rendered
-/// suffix contains the `failed` word; when all steps succeed, the `failed`
-/// word is absent (zero-count entries are dropped).
+/// The overall workflow bar's suffix is a space-separated status list of
+/// `cached`/`failed`/`to retry` counts. When a step fails, the rendered
+/// suffix contains the `failed` word; zero-count entries are dropped.
 #[tokio::test]
 async fn overall_bar_suffix_status_list() {
     fix_worker_pool_size();
@@ -1136,10 +1336,9 @@ async fn overall_bar_suffix_status_list() {
     tc.shutdown().await;
 }
 
-/// When all steps succeed, the overall bar's status-list suffix contains no
-/// `failed` word (the zero-count entry is dropped) and no `cached`/`retried`
-/// words either — and it carries the executed count, so a clean run no
-/// longer renders an empty suffix.
+/// When all steps execute successfully, the overall bar's status-list suffix
+/// is empty: executed steps have no word on this row, and the other three
+/// counts are zero.
 #[tokio::test]
 async fn overall_bar_suffix_no_failed_on_success() {
     fix_worker_pool_size();
@@ -1165,10 +1364,62 @@ async fn overall_bar_suffix_no_failed_on_success() {
     assert!(!suffix.contains("failed"), "no failed word on success: {suffix:?}");
     assert!(!suffix.contains("cached"), "zero-count cached dropped: {suffix:?}");
     assert!(!suffix.contains("retried"), "zero-count retried dropped: {suffix:?}");
-    assert_eq!(
-        suffix, "1 executed",
-        "a clean run reports its executed count instead of an empty suffix: {suffix:?}"
-    );
+    assert_eq!(suffix, "", "a clean run has no status word to report: {suffix:?}");
+    tc.shutdown().await;
+}
+
+/// The overall status list names only cached work, terminal failures and
+/// retries still waiting in the ready queue. Steps that merely executed and
+/// retries that already settled have no word on this row.
+#[tokio::test]
+async fn overall_bar_shows_only_cached_failed_and_to_retry() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    // Seed one instance with a clean run, then replace the second step with a
+    // broken tool so the measured run has one cache hit and one terminal
+    // failure without changing the first step's instance key.
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([
+            ("echo@v1".into(), echo_tool("echo@v1")),
+            ("flaky@v1".into(), crate::flaky_tool("flaky@v1")),
+        ]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("s1", "echo@v1", "hello"), flaky_step("s2", "flaky@v1", 1, 1, "seed")],
+        }],
+    ));
+    tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await.expect("seed run");
+
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([
+            ("echo@v1".into(), echo_tool("echo@v1")),
+            ("echo-new@v1".into(), echo_tool("echo-new@v1")),
+            ("broken".into(), broken_tool("broken")),
+        ]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![
+                step("s1", "echo@v1", "hello"),
+                step("s2", "broken", ""),
+                step("s3", "echo-new@v1", "fresh"),
+            ],
+        }],
+    ));
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.executed_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.cached_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.failed_steps, 1, "summary: {summary:?}");
+
+    let suffix = overall_status_suffix(&tracker).expect("overall bar sets a status-list suffix");
+    assert_eq!(suffix, "1 cached 1 failed");
+    assert!(!suffix.contains("executed"), "executed is not displayed: {suffix:?}");
+    assert!(!suffix.contains("retried"), "cumulative retries are not displayed: {suffix:?}");
     tc.shutdown().await;
 }
 
@@ -1337,9 +1588,13 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             // Attempt 1 fails retryably: the assignment stays in total, and
             // completed does not move — a retryable failure is not terminal.
             pending_retry_pc(0, 1),
+            worker_status_op("1 to retry"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishWarning,
+            // The retry stops being queued when worker-1 takes it, so
+            // worker-0's status list is cleared.
+            worker_status_op(""),
             // Attempt 2 re-dispatches to worker-1 (FIFO): 0/1 there.
             ProgressOp::Restart,
             dispatch_pc("default", "s1", "flaky@v1", 0, 1),
@@ -1352,15 +1607,152 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishSuccess,
             ProgressOp::Advance { delta: 1 },
-            // The status list reports the executed step and the retry.
+            // The retry has been dispatched, so no status word remains.
             ProgressOp::SetSuffixComponents {
-                components: SuffixComponents {
-                    custom: "1 executed, 1 retried".into(),
-                    ..Default::default()
-                },
+                components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
             ProgressOp::FinishSuccess,
         ],
+    );
+    tc.shutdown().await;
+}
+
+/// A terminal failure parks the worker in the red `Failed` style and its
+/// client label carries a red `[F]` marker. A warning finish would leave the
+/// bar green while claiming a terminal failure.
+#[tokio::test]
+async fn terminal_failure_finishes_error_with_a_red_marker() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![step("s1", "broken", "")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.failed_steps, 1);
+    let ops = ops_on_worker_slots(&tracker.recorded());
+    assert!(ops.contains(&ProgressOp::FinishError), "worker ops: {ops:?}");
+    assert!(!ops.contains(&ProgressOp::FinishWarning), "worker ops: {ops:?}");
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, .. }
+                if prefix == "\x1b[31m[F]\x1b[0m [idle]"
+        )),
+        "the terminal worker marker must be red: {ops:?}"
+    );
+    tc.shutdown().await;
+}
+
+/// A retryable failure keeps the yellow warning style and a yellow `[W]`
+/// marker until the retry is dispatched.
+#[tokio::test]
+async fn pending_retry_finishes_warning_with_a_yellow_marker() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "yellow_retry")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.retried_steps, 1);
+    let ops = ops_on_worker_slots(&tracker.recorded());
+    assert!(ops.contains(&ProgressOp::FinishWarning), "worker ops: {ops:?}");
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::SetTruncation { prefix, .. }
+                if prefix == "\x1b[33m[W]\x1b[0m [idle]"
+        )),
+        "the pending-retry worker marker must be yellow: {ops:?}"
+    );
+    tc.shutdown().await;
+}
+
+/// A worker's cached count comes from successful attempts that hit the
+/// cache, not from the run-wide executed count.
+#[tokio::test]
+async fn worker_bar_counts_a_cache_hit_on_its_slot() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(crate::single_echo_doc("echo@v1", "default"));
+    tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await.expect("seed run");
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.cached_steps, 1, "summary: {summary:?}");
+    assert_eq!(worker_status_suffixes(&tracker), vec!["1 cached".to_string()]);
+    tc.shutdown().await;
+}
+
+/// A retryable failure and a terminal failure are different states on the
+/// worker row: the first shows a live to-retry count, the second a failed
+/// count. Neither is an executed step.
+#[tokio::test]
+async fn worker_bar_counts_a_retry_and_a_terminal_failure() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("broken".into(), broken_tool("broken"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![WorkflowStepSpec {
+                runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(1) }),
+                ..step("s1", "broken", "")
+            }],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.failed_steps, 1, "summary: {summary:?}");
+    let suffixes = worker_status_suffixes(&tracker);
+    assert!(suffixes.contains(&"1 to retry".to_string()), "suffixes: {suffixes:?}");
+    assert!(suffixes.contains(&"1 failed".to_string()), "suffixes: {suffixes:?}");
+    assert!(!suffixes.iter().any(|s| s.contains("executed")), "suffixes: {suffixes:?}");
+    tc.shutdown().await;
+}
+
+/// A to-retry count lives only while the retry waits in the queue. Once the
+/// retry is dispatched, the slot that failed clears its count even when the
+/// retry runs on a different worker.
+#[tokio::test]
+async fn worker_bar_drops_live_retry_when_it_is_dispatched() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("flaky@v1".into(), crate::flaky_tool("flaky@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![flaky_step("s1", "flaky@v1", 1, 1, "live_retry")],
+        }],
+    ));
+
+    let (tracker, summary) = run_with_progress(&tc, "default").await;
+    assert_eq!(summary.executed_steps, 1, "summary: {summary:?}");
+    assert_eq!(summary.retried_steps, 1, "summary: {summary:?}");
+    assert_eq!(
+        worker_status_suffixes(&tracker),
+        vec!["1 to retry".to_string(), String::new()],
+        "the retry is counted until a worker takes it, then cleared on the slot that queued it"
     );
     tc.shutdown().await;
 }
@@ -1412,9 +1804,11 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetAnimating { animating: true },
             pending_retry_pc(0, 1),
+            worker_status_op("1 to retry"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishWarning,
+            worker_status_op(""),
             // Attempt 2 re-dispatches to worker-1 and fails for good: the
             // terminal failure moves completed, closing the tally at 1/1.
             ProgressOp::Restart,
@@ -1422,17 +1816,84 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetAnimating { animating: true },
             final_failure_pc(1, 1),
+            worker_status_op("1 failed"),
             ProgressOp::SetTotal { total: 1 },
             ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishWarning,
+            ProgressOp::FinishError,
             ProgressOp::Advance { delta: 1 },
-            // The status list reports the failed step; the executed count is
-            // zero and is dropped by the builder.
+            // The terminal failure is the only status word left.
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },
             ProgressOp::FinishError,
         ],
     );
+    tc.shutdown().await;
+}
+
+/// Each worker's displayed elapsed keeps the sum of its finished attempts
+/// across later dispatches, and drops the wall-clock gap between them.
+///
+/// Six chained steps hand three attempts to each of the two workers. Every
+/// attempt reports 400 ms, so the third dispatch crosses the whole-second
+/// boundary at 1.2 s. The recorded frames have to show `1s` from that
+/// dispatch onward: a timer restarted on each attempt would leave every
+/// frame at `0s`, and a timer left running through the idle gaps would
+/// report far more.
+#[tokio::test]
+async fn worker_elapsed_accumulates_across_short_tasks() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![
+                step("s1", "echo@v1", "a"),
+                step_depends("s2", "echo@v1", "b", &["s1"]),
+                step_depends("s3", "echo@v1", "c", &["s2"]),
+                step_depends("s4", "echo@v1", "d", &["s3"]),
+                step_depends("s5", "echo@v1", "e", &["s4"]),
+                step_depends("s6", "echo@v1", "f", &["s5"]),
+            ],
+        }],
+    ));
+
+    let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
+    let group =
+        FixedElapsedGroup { tracker: tracker.clone(), attempt_elapsed: Duration::from_millis(400) };
+    let summary = tc
+        .conductor()
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                progress_group: Some(Arc::new(group)),
+                overall_bar: Some(Arc::new(overall)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("workflow");
+    assert_eq!(summary.executed_steps, 6);
+
+    let recorded = tracker.recorded();
+    let workers: Vec<BarId> = recorded
+        .iter()
+        .filter_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label == "idle" => Some(entry.bar),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(workers.len(), 2, "pool size is pinned to two: {recorded:?}");
+    for worker in workers {
+        assert_eq!(
+            elapsed_tokens_on_bar(&recorded, worker),
+            vec!["", "0s", "0s", "0s", "0s", "1s", "1s"],
+            "worker {worker:?} shows accumulated active time"
+        );
+    }
     tc.shutdown().await;
 }

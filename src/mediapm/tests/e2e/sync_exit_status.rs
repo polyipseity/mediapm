@@ -33,12 +33,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::subprocess::run_sync;
-use crate::common::seed_cas;
+use crate::common::{seed_cas, service_at};
 use bytes::Bytes;
 use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmDocument, MediaPmPaths, MediaPmService,
-    MediaRuntimeStorage, MediaSourceSpec, PlaylistFormat, save_mediapm_document,
+    MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool, OutputVariantValue,
+    PlaylistFormat, TransformInputValue, YtDlpOutputVariantConfig, media_id_from_uri,
+    save_mediapm_document,
 };
+use url::Url;
 
 /// Bytes stored in the CAS and then materialized.
 const PAYLOAD: &[u8] = b"mediapm exit-status subprocess payload\n";
@@ -203,6 +206,34 @@ fn workspace_missing_content() -> mediapm_utils::temp::ManagedTempDir {
     workspace
 }
 
+/// Creates a workspace whose one media entry selects a declared, unproduced variant.
+///
+/// The step declares `primary` as an output but fails before it supplies bytes,
+/// so the hierarchy still has a media entry to materialize and the variant
+/// resolves to no hash. That is the arm which needs to name the media and the
+/// variant in the summary.
+fn workspace_with_unproduced_variant() -> mediapm_utils::temp::ManagedTempDir {
+    let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let mut document =
+        document_naming(HierarchyNodeKind::Media, BTreeMap::new(), Some("primary".to_string()));
+    let source = document.media.get_mut(MEDIA_ID).expect("the single media source is present");
+    source.steps.push(MediaStep {
+        tool: MediaStepTool::Import,
+        input_variants: Vec::new(),
+        output_variants: BTreeMap::from([(
+            "primary".to_string(),
+            OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
+        )]),
+        options: BTreeMap::from([
+            ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
+            ("hash".to_string(), TransformInputValue::String("x".to_string())),
+        ]),
+    });
+    save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)
+        .expect("the document is written into the workspace");
+    workspace
+}
+
 /// Creates a workspace whose config asks for variants nothing produces.
 ///
 /// Nothing is seeded and the document declares no hash and no step, so the entry
@@ -226,6 +257,39 @@ async fn workspace_with_one_tool_phase_notice() -> mediapm_utils::temp::ManagedT
     let workspace = workspace_holding_payload().await;
     let stale = MediaPmPaths::from_root(workspace.path()).tools_dir.join(STALE_TOOL_PAYLOAD_DIR);
     std::fs::create_dir_all(&stale).expect("an entry directory without its lock file");
+    workspace
+}
+
+/// Creates a workspace whose one import step fails on an invalid CAS hash.
+///
+/// The source is saved through the service, so the child process reaches the
+/// same workflow the in-process sync tests use. No tool download or network is
+/// involved: the import builtin rejects the hash before it reads the store.
+async fn workspace_with_failed_import_step() -> mediapm_utils::temp::ManagedTempDir {
+    let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let mut service = service_at(workspace.path(), None).await.expect("service opens");
+    let uri = Url::parse("local:failed-import-step").expect("a local media uri");
+    let media_id = media_id_from_uri(&uri);
+    let source = MediaSourceSpec {
+        steps: vec![MediaStep {
+            tool: MediaStepTool::Import,
+            input_variants: Vec::new(),
+            output_variants: BTreeMap::from([(
+                "primary".to_string(),
+                OutputVariantValue::YtDlp(YtDlpOutputVariantConfig::default()),
+            )]),
+            options: BTreeMap::from([
+                ("kind".to_string(), TransformInputValue::String("cas_hash".to_string())),
+                ("hash".to_string(), TransformInputValue::String("x".to_string())),
+            ]),
+        }],
+        ..MediaSourceSpec::default()
+    };
+    service
+        .add_media_source(&source, media_id, &uri, None, None)
+        .expect("the failing source is saved");
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
     workspace
 }
 
@@ -423,6 +487,29 @@ async fn sync_prints_a_tool_phase_warning_once() {
     );
 }
 
+/// The materialization phase prints the unwritten path when the run ends with
+/// an incomplete library. The final summary's `missing=` count is separate: a
+/// reader watching the phase needs the same finding at the moment it happens.
+#[test]
+fn sync_binary_prints_materialization_phase_missing_path_error() {
+    let workspace = workspace_without_content();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        describe("the missing path has to be reported by a finished run", &output)
+    );
+    assert!(
+        stderr.contains("✗ materialization left 1 path(s) missing"),
+        "the phase printer must use the shared error line for the unwritten path; stderr:\n{stderr}"
+    );
+}
+
 /// A variant whose declared hash names a blob the library never received ends
 /// the command on the failure status.
 ///
@@ -506,6 +593,82 @@ fn sync_exits_four_when_no_variant_has_a_producer() {
         0,
         "no variant resolved, so the folder must hold no file: {}",
         target.display()
+    );
+}
+
+/// A failed step reaches the process summary with its workflow, step and error.
+///
+/// The in-process test checks the summary the service built. This one checks
+/// the line a person actually sees, and that the detailed line did not move
+/// the run out of the incomplete-library status.
+#[tokio::test]
+async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
+    let workspace = workspace_with_failed_import_step().await;
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        describe("a failed step remains an error summary, not a lost-object failure", &output)
+    );
+    let expected = format!(
+        "{WARNING_GLYPH} workflow 'mediapm.media.failed-import-step' step \
+         'step-0-0-import-primary-to-primary' failed: import kind='cas_hash' invalid hash 'x'"
+    );
+    assert!(
+        stderr.contains(&expected),
+        "the summary must print the workflow, step id and error together: {stderr}"
+    );
+}
+
+/// A variant no step produced reaches the summary with its media, variant and reason.
+///
+/// The failed-step line says which workflow broke, but a reader also needs the
+/// entry the run left unwritten. That detail starts as a materializer warning;
+/// this assertion checks it survives into the `Δ` line.
+#[test]
+fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
+    let workspace = workspace_with_unproduced_variant();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!(
+        "{WARNING_GLYPH} media '{MEDIA_ID}' variant 'primary' has no content hash, so its \
+         output was not written"
+    );
+
+    assert!(
+        stderr.contains(&expected),
+        "{}",
+        describe("the unwritten variant has to be named in the warning summary", &output)
+    );
+}
+
+/// A failed step's tracing line names the workflow as well as the step.
+///
+/// The summary line already carries all three parts. The log written while the
+/// step fails is the other place a reader looks, and it should not leave them
+/// guessing which workflow the step belonged to.
+#[test]
+fn sync_tracing_names_the_workflow_of_a_failed_step() {
+    let workspace = workspace_with_unproduced_variant();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        stdout.contains(
+            "workflow 'mediapm.media.exit-status-media' step \
+             'step-0-0-import-primary-to-primary' failed"
+        ),
+        "{}",
+        describe("the failed-step log has to name its workflow", &output)
     );
 }
 

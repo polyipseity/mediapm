@@ -165,6 +165,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -301,6 +302,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -431,6 +433,7 @@ async fn sync_parallel_fetch_is_deterministic() {
     reconcile_desired_tools(
         cas1,
         &paths1,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -449,6 +452,7 @@ async fn sync_parallel_fetch_is_deterministic() {
     reconcile_desired_tools(
         cas2,
         &paths2,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,

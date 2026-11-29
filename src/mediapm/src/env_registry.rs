@@ -23,7 +23,8 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry
 /// `MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN` (`builtins/media_tagger/mod.rs`),
 /// `MEDIAPM_UPDATE_FIXTURES`
 /// (`materializer/resolve.rs`, cfg(test)) and the example-isolation roots
-/// (`example_isolation.rs`) are read under `src/mediapm/src`, while
+/// (`example_isolation.rs`) and the five conductor-owned instance-key
+/// switches are read under `src/mediapm/src`, while
 /// `MEDIAPM_SOURCE_FETCH_CONCURRENCY` is read only by `mediapm-conductor`'s
 /// provider (`tools/provider/mod.rs`) and `MEDIAPM_PROGRESS_DEBUG` only by
 /// `mediapm-utils` (`progress/inner/debug.rs`). Names shared with
@@ -31,6 +32,10 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry
 /// what makes the composer's first-wins dedup render either copy
 /// identically.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table is a declarative list of clap env readers; splitting it would obscure the parity contract"
+)]
 pub fn env_registry() -> &'static [EnvVarEntry] {
     &[
         EnvVarEntry {
@@ -104,6 +109,36 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "",
             doc: "test-only: isolated download cache root for examples-as-tests.",
             group: EnvVarGroup::TestOnly,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+            default: "true",
+            doc: "Use a conductor-owned secret for instance-key derivation.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Disable conductor-owned secret use for instance-key derivation.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            default: "true",
+            doc: "Require the generated secret format and entropy sanity check.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Generate a secret when state says no secret was used.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Continue without a secret when state says one was used.",
+            group: EnvVarGroup::Core,
         },
     ]
 }
@@ -218,6 +253,36 @@ mod tests {
     /// every table the workspace ships — conductor's, this crate's,
     /// test-support's, `mediapm-cli`'s and `mediapm-conductor-cli`'s — so
     /// that drift is a suite failure instead of a render surprise.
+    /// The five instance-key switches are conductor-owned names: mediapm
+    /// repeats the conductor CLI's entries verbatim, so the composed root
+    /// registry cannot render a second spelling of a switch a caller already
+    /// knows from `conductor`.
+    #[test]
+    fn mediapm_secret_env_names_match_the_conductor_cli_table() {
+        let conductor = mediapm_conductor_cli::env_registry::env_registry();
+        let mediapm_cli_table = mediapm_cli::env_registry::env_registry();
+        for name in [
+            "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+        ] {
+            let expected = conductor
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("conductor CLI does not catalogue {name}"));
+            let actual = mediapm_cli_table
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("mediapm CLI does not catalogue {name}"));
+            assert_eq!(
+                actual, expected,
+                "{name} must be byte-identical to the conductor CLI entry"
+            );
+        }
+    }
+
     #[test]
     fn shared_names_carry_identical_entries_across_tables() {
         let tables = {

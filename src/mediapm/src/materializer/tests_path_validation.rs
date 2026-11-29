@@ -154,17 +154,14 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             ProgressOp::AddBar { total: 1, label: "AC_DC".into() },
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
-            ProgressOp::SetTruncation { prefix: "[src1] AC_DC".into(), suffix: String::new() },
-            // The resolved variant joins the identity. The label no longer
-            // carries the phase, so there is no later phase re-install.
-            ProgressOp::SetTruncation {
-                prefix: "[src1] [default] AC_DC".into(),
-                suffix: String::new(),
-            },
+            ProgressOp::SetTruncation { prefix: "src1".into(), suffix: "AC_DC".into() },
+            // The resolved variant joins the left side. The entry name stays
+            // on the right, and the label carries no phase.
+            ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
-                prefix: "[W] [src1] [default] AC_DC".into(),
-                suffix: String::new(),
+                prefix: "[W] src1 [default]".into(),
+                suffix: "AC_DC".into(),
             },
             ProgressOp::FinishWarning,
             ProgressOp::Advance { delta: 1 },

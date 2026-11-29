@@ -294,10 +294,6 @@ fn pack_directory_entries_recursively(
     Ok(())
 }
 
-/// Unpacks ZIP payload bytes into one destination directory.
-///
-/// The implementation rejects escaping ZIP entries (`../`) through
-/// `enclosed_name` checks.
 /// Lists all file member paths inside one ZIP payload.
 ///
 /// Only file entries are returned; directory entries are skipped.  Each
@@ -332,6 +328,10 @@ pub fn list_zip_member_file_paths(zip_bytes: &[u8]) -> Result<Vec<String>, Strin
     Ok(paths)
 }
 
+/// Unpacks ZIP payload bytes into one destination directory.
+///
+/// The implementation rejects escaping ZIP entries (`../`) through
+/// `enclosed_name` checks before writing any member.
 ///
 /// # Errors
 ///
@@ -1023,6 +1023,83 @@ mod tests {
         let bytes = zip_with_entry("downloads/inside/", b"");
         let paths = crate::list_zip_member_file_paths(&bytes).expect("directory entry is safe");
         assert!(paths.is_empty(), "directory entries are not files: {paths:?}");
+    }
+
+    /// The unpack loop rejects an escaping member before writing it.
+    #[test]
+    fn unpack_rejects_escaping_member() {
+        let bytes = zip_with_entry("../escape.txt", b"secret");
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let destination = root.path().join("destination");
+
+        let error = unpack_zip_bytes_to_directory(&bytes, &destination)
+            .expect_err("escape must be rejected");
+
+        assert!(error.contains("unsafe zip entry name"), "{error}");
+        assert!(!root.path().join("escape.txt").exists(), "the escaped path must not be written");
+    }
+
+    /// The normalize loop rejects an escaping member instead of repacking it.
+    #[test]
+    fn normalize_rejects_escaping_member() {
+        let bytes = zip_with_entry("../escape.txt", b"secret");
+
+        let error = super::normalize_archive_zip_bytes_to_folder_zip_bytes(&bytes)
+            .expect_err("escape must be rejected");
+
+        assert!(error.contains("unsafe zip entry name"), "{error}");
+    }
+
+    /// The transform loop rejects an escaping member instead of copying it.
+    #[test]
+    fn transform_rejects_escaping_member() {
+        let bytes = zip_with_entry("../escape.txt", b"secret");
+
+        let error = super::transform_zip_bytes(&bytes, &BTreeMap::new())
+            .expect_err("escape must be rejected");
+
+        assert!(error.contains("unsafe zip entry name"), "{error}");
+    }
+
+    /// A NUL byte makes `enclosed_name()` return `None` in zip 9.5.1
+    /// (`zip-9.5.1/src/types.rs:381`), so every name-result loop must reject
+    /// the fixture rather than treat the raw name as a path.
+    #[test]
+    fn every_zip_name_loop_rejects_an_undecodable_member() {
+        let bytes = zip_with_raw_name(b"bad\0name.txt");
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let destination = root.path().join("destination");
+
+        let errors = [
+            crate::list_zip_member_file_paths(&bytes).expect_err("list must reject"),
+            unpack_zip_bytes_to_directory(&bytes, &destination).expect_err("unpack must reject"),
+            super::normalize_archive_zip_bytes_to_folder_zip_bytes(&bytes)
+                .expect_err("normalize must reject"),
+            super::transform_zip_bytes(&bytes, &BTreeMap::new())
+                .expect_err("transform must reject"),
+        ];
+        for error in errors {
+            assert!(error.contains("unsafe zip entry name"), "{error}");
+        }
+        assert!(
+            !destination.join("bad\0name.txt").exists(),
+            "no loop may create the undecodable member"
+        );
+    }
+
+    /// Builds a stored ZIP payload with raw name bytes, patched in both headers.
+    fn zip_with_raw_name(raw_name: &[u8]) -> Vec<u8> {
+        let placeholder = "x".repeat(raw_name.len());
+        let mut bytes = zip_with_entry(&placeholder, b"secret");
+        let mut patched = 0;
+        for start in 0..=bytes.len() - raw_name.len() {
+            if &bytes[start..start + raw_name.len()] == placeholder.as_bytes() {
+                bytes[start..start + raw_name.len()].copy_from_slice(raw_name);
+                patched += 1;
+            }
+        }
+        assert_eq!(patched, 2, "the name sits in the local and central headers");
+        bytes
     }
 
     /// Builds a stored ZIP payload containing one entry with the given name and content.

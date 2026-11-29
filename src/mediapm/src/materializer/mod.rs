@@ -23,7 +23,7 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
-use self::progress_labels::{MaterializationBarLabel, split_entry_path};
+use self::progress_labels::{MaterializationBarLabel, OVERALL_LABEL, split_entry_path};
 use crate::conductor_bridge::sync::ToolDeployments;
 use crate::config::hierarchy_types::{
     FlattenedHierarchyEntry, HierarchyEntryKind, PlaylistItemRef, PlaylistOutputMode,
@@ -300,14 +300,14 @@ pub async fn sync_hierarchy(
         // Caller owns the overall bar — set the real entry count.
         bar.set_total(validated.len() as u64);
         bar.set_truncation(Arc::new(MaterializationBarLabel {
-            entry_name: "materializing".to_string(),
+            entry_name: OVERALL_LABEL.to_string(),
             ..Default::default()
         }));
         bar
     } else if let Some(ref pg) = progress_group {
-        let bar = pg.add_bar(validated.len() as u64, "materializing");
+        let bar = pg.add_bar(validated.len() as u64, OVERALL_LABEL);
         bar.set_truncation(Arc::new(MaterializationBarLabel {
-            entry_name: "materializing".to_string(),
+            entry_name: OVERALL_LABEL.to_string(),
             ..Default::default()
         }));
         bar
@@ -500,9 +500,9 @@ fn sanitize_and_validate_hierarchy_paths(
 /// Drives one hierarchy row: its label, its identity, and the files it has
 /// written out of the files it totals.
 ///
-/// The label carries the row's identity — media id, effective variant and
-/// basename — and no phase tag; the fraction, the outcome colour and the
-/// finish marker say what the row is doing. A media or playlist entry gets
+/// The child label puts the status, media id and effective variant on the
+/// left and the basename on the right. No phase tag or timing rides on it;
+/// the fraction and the outcome colour say what the row is doing. A media or playlist entry gets
 /// one row, totalling the one file that entry writes. A folder entry opens
 /// one of these per variant from inside the write, and the total is the
 /// files that variant writes — the archive's member count for a ZIP
@@ -1916,14 +1916,15 @@ impl SyncSharedState {
         std::mem::take(&mut *self.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// Warns that an arm of the run produced nothing. Every caller accompanies such an arm, so
-    /// these messages stay out of `MaterializeReport.notices`, which collects non-fatal findings.
-    #[expect(
-        clippy::unused_self,
-        reason = "method-shaped failure-path helper; self kept for caller symmetry"
-    )]
+    /// Records why an arm of the run left a path unwritten.
+    ///
+    /// The warning keeps the existing tracing output. The notice puts the same
+    /// text in `MaterializeReport.notices`, so the summary can name the media,
+    /// variant and cause instead of only counting the missing path.
     fn missing_reason(&self, message: impl Into<String>) {
-        warn!("{}", message.into());
+        let message = message.into();
+        warn!("{message}");
+        self.record_notices(vec![message]);
     }
 
     /// Whether `target_path` still holds what `hash` names, closely enough

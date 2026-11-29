@@ -139,8 +139,33 @@ pub struct PathOverrides {
     pub state_file: Option<PathBuf>,
 }
 
+/// One step that failed after its last allowed attempt.
+///
+/// The coordinator keeps a record per terminal failure, including failures
+/// that arrived as RPC errors rather than step execution errors. Callers use
+/// these records to name the work that broke instead of reporting only a count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedStepDetail {
+    /// Workflow whose step failed.
+    pub workflow_name: String,
+    /// Id of the step that failed.
+    pub step_id: String,
+    /// Error from the final attempt.
+    pub error: String,
+}
+
+impl std::fmt::Display for FailedStepDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "workflow '{}' step '{}' failed: {}",
+            self.workflow_name, self.step_id, self.error
+        )
+    }
+}
+
 /// Aggregated counters for one workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunSummary {
     /// Total number of steps in the workflow.
     pub total_steps: usize,
@@ -152,6 +177,8 @@ pub struct RunSummary {
     pub failed_steps: usize,
     /// Number of steps that succeeded only after one or more retries.
     pub retried_steps: usize,
+    /// Terminal failures, one per step that exhausted its attempts.
+    pub failed_step_details: Vec<FailedStepDetail>,
 }
 
 /// Counts of recorded instances one marker request touched.

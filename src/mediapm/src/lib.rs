@@ -56,8 +56,8 @@ pub use conductor_bridge::sync::{ToolDeployments, content_map_hash, find_active_
 pub use config::ToolRecheck;
 pub use config::versions::{
     apply_v1_contract, apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v5_contract,
-    evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document, validate_v3_document,
-    validate_v4_document, validate_v5_document,
+    apply_v6_contract, evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document,
+    validate_v3_document, validate_v4_document, validate_v5_document, validate_v6_document,
 };
 pub use config::{
     ConfigPayloadStaging, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
@@ -173,6 +173,11 @@ pub struct WorkflowSyncSummary {
     pub cached_steps: usize,
     /// Steps that failed after exhausting retries across all workflows.
     pub failed_steps: usize,
+    /// Non-fatal workflow findings, one `Δ` line each at the phase printer.
+    pub warnings: Vec<String>,
+    /// Terminal step failures, one `✗` line each at the phase printer. A
+    /// detail here also reaches the final [`SyncSummary::warnings`].
+    pub errors: Vec<String>,
 }
 
 /// Aggregate result of the materialization phase.
@@ -196,6 +201,10 @@ pub struct MaterializationSyncSummary {
     pub removed_paths: usize,
     /// Empty parent directories removed after stale-path cleanup.
     pub removed_empty_dirs: usize,
+    /// Findings from the write path, one `Δ` line each at the phase printer.
+    pub warnings: Vec<String>,
+    /// Paths the phase could not write, one `✗` line at the phase printer.
+    pub errors: Vec<String>,
 }
 
 /// Summary of tool sync operations.
@@ -414,6 +423,10 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// service override (a non-default value) > `mediapm.ncl` > built-in
 /// default. The one expression this cannot make is forcing exactly the
 /// built-in default over a document that states something else.
+///
+/// The `instance_key_secret` booleans are the exception to override precedence.
+/// They combine with AND, so a false on either side turns that flag off. An
+/// override can narrow the policy but cannot turn a disabled flag back on.
 #[must_use]
 pub fn merge_runtime_storage(
     config_value: &MediaRuntimeStorage,
@@ -497,6 +510,12 @@ pub fn merge_runtime_storage(
         environment: config::RuntimeEnvironmentConfig {
             inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
             profiler_enabled: override_value.environment.profiler_enabled,
+        },
+        instance_key_secret: config::InstanceKeySecretConfig {
+            use_secret: config_value.instance_key_secret.use_secret
+                && override_value.instance_key_secret.use_secret,
+            require_generated_format: config_value.instance_key_secret.require_generated_format
+                && override_value.instance_key_secret.require_generated_format,
         },
         path_sanitization: override_value.path_sanitization.clone(),
 

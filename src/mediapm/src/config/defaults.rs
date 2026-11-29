@@ -11,7 +11,7 @@ use super::VerifyStrategy;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 5;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 6;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -82,6 +82,24 @@ pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
 /// Default reconstructed cache TTL (seconds).
 /// Renamed from `DEFAULT_RECONSTRUCTED_BYTES_CACHE_TTL_SECS` to match CAS crate naming.
 pub const DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3600;
+
+/// Whether instance keys use the conductor-owned secret by default.
+pub const DEFAULT_INSTANCE_KEY_SECRET_USE: bool = true;
+
+/// Whether the generated secret format is required by default.
+pub const DEFAULT_INSTANCE_KEY_SECRET_REQUIRE_GENERATED_FORMAT: bool = true;
+
+/// Serde default function for instance-key secret use.
+#[must_use]
+pub fn default_instance_key_secret_use() -> bool {
+    DEFAULT_INSTANCE_KEY_SECRET_USE
+}
+
+/// Serde default function for the generated-format check.
+#[must_use]
+pub fn default_instance_key_secret_require_generated_format() -> bool {
+    DEFAULT_INSTANCE_KEY_SECRET_REQUIRE_GENERATED_FORMAT
+}
 
 /// Default instance GC time-to-live in seconds (3 days).
 ///

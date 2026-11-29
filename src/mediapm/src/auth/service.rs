@@ -6,7 +6,10 @@
 
 use std::path::Path;
 
+use reqwest::Url;
+
 use super::error::AuthError;
+use super::musicbrainz::MusicBrainzAuthError;
 use super::prompt::SecretPrompt;
 
 /// Service whose credentials an auth command acts on.
@@ -53,6 +56,136 @@ pub struct AuthRuntime<'a> {
     pub auth_file: &'a Path,
     /// Source of secrets supplied through hidden prompts.
     pub prompt: &'a dyn SecretPrompt,
+}
+
+/// Library/test-only endpoint overrides for auth actions.
+///
+/// Production callers use the real service endpoints; only tests pass a local
+/// mock here. There is no CLI flag, config field, or environment variable for
+/// these addresses.
+#[derive(Clone, Debug)]
+pub struct AuthEndpoints {
+    /// `MusicBrainz` OAuth base URL, without the `/oauth2/...` suffix.
+    pub musicbrainz_base: Url,
+    /// Full `AcoustID` lookup endpoint used by the key probe.
+    pub acoustid_base: Url,
+}
+
+/// Endpoint overrides returned by [`AuthRuntime::with_endpoints`].
+///
+/// The opener passed to [`Self::login_musicbrainz_with_fake_browser`] replaces
+/// the browser launch; the loopback listener and HTTP exchanges are unchanged.
+pub struct AuthEndpointOverrides {
+    endpoints: AuthEndpoints,
+}
+
+impl AuthRuntime<'_> {
+    /// Returns test-only auth actions bound to local endpoint overrides.
+    #[must_use]
+    pub fn with_endpoints(endpoints: AuthEndpoints) -> AuthEndpointOverrides {
+        AuthEndpointOverrides { endpoints }
+    }
+}
+
+impl AuthEndpointOverrides {
+    /// Logs in to `MusicBrainz` with an injected opener instead of a browser.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError`] when prompting, storage, or the OAuth flow fails.
+    pub async fn login_musicbrainz_with_fake_browser<F>(
+        &self,
+        auth_file: &Path,
+        prompt: &dyn SecretPrompt,
+        offline: bool,
+        open_browser: F,
+    ) -> Result<AuthOutcome, AuthError>
+    where
+        F: FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
+    {
+        super::musicbrainz::login_with_endpoints(
+            auth_file,
+            prompt,
+            offline,
+            &self.endpoints,
+            open_browser,
+        )
+        .await
+    }
+
+    /// Returns a valid `MusicBrainz` access token, refreshing it if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError`] when no token is stored or the refresh fails.
+    pub async fn ensure_musicbrainz_access_token(
+        &self,
+        auth_file: &Path,
+    ) -> Result<String, AuthError> {
+        super::musicbrainz::ensure_access_token_with_endpoints(auth_file, &self.endpoints).await
+    }
+
+    /// Runs one CLI-parsed auth action through the overridden endpoints.
+    ///
+    /// The opener is used only by the `MusicBrainz` login action; other actions
+    /// receive it but never call it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from the selected service action, with no fallback.
+    pub async fn run<F>(
+        &self,
+        service: AuthServiceId,
+        action: AuthAction,
+        options: AuthOptions,
+        runtime: &AuthRuntime<'_>,
+        open_browser: F,
+    ) -> Result<AuthOutcome, AuthError>
+    where
+        F: FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
+    {
+        match (service, action) {
+            (AuthServiceId::Musicbrainz, AuthAction::Login) => {
+                super::musicbrainz::login_with_endpoints(
+                    runtime.auth_file,
+                    runtime.prompt,
+                    options.offline,
+                    &self.endpoints,
+                    open_browser,
+                )
+                .await
+            }
+            (AuthServiceId::Musicbrainz, AuthAction::Status) => {
+                let outcome = super::musicbrainz::status(runtime.auth_file)?;
+                Ok(with_offline_notice(outcome, options.offline, "remote"))
+            }
+            (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
+                super::musicbrainz::logout_with_endpoints(
+                    runtime.auth_file,
+                    options.offline,
+                    &self.endpoints,
+                )
+                .await
+            }
+            (AuthServiceId::Acoustid, AuthAction::Login) => {
+                super::acoustid::login_with_endpoints(
+                    runtime.auth_file,
+                    runtime.prompt,
+                    options.offline,
+                    &self.endpoints,
+                )
+                .await
+            }
+            (AuthServiceId::Acoustid, AuthAction::Status) => {
+                let outcome = super::acoustid::status(runtime.auth_file)?;
+                Ok(with_offline_notice(outcome, options.offline, "remote"))
+            }
+            (AuthServiceId::Acoustid, AuthAction::Logout) => {
+                let outcome = super::acoustid::logout(runtime.auth_file)?;
+                Ok(with_offline_notice(outcome, options.offline, "revocation"))
+            }
+        }
+    }
 }
 
 /// Result of an auth action, safe to print verbatim.

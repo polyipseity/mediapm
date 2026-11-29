@@ -88,6 +88,7 @@ async fn reconcile_retain_active_set_uses_conductor_tool_ids() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -158,6 +159,7 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -244,6 +246,7 @@ async fn reconcile_media_tagger_latest(
     reconcile_desired_tools(
         workspace_cas,
         paths,
+        TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -474,6 +477,7 @@ async fn reconcile_drops_manual_entries_from_generated_doc() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -538,6 +542,7 @@ async fn regression_a_seeded_entry_no_sync_produces_is_pruned() {
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,
@@ -603,6 +608,7 @@ async fn regression_a_generated_document_naming_an_unregistered_builtin_is_prune
     let result = reconcile_desired_tools(
         workspace_cas,
         &paths,
+        TEST_SECRET_POLICY,
         &BTreeMap::new(),
         &BTreeMap::new(),
         PayloadStaging::InPlace,

@@ -207,12 +207,16 @@ pub fn host_arch() -> &'static str {
 }
 
 /// Packs `entries` into a ZIP archive.
+///
+/// The system field is pinned to Unix. On Windows the writer defaults to DOS,
+/// and a DOS entry gives readers a synthesized mode with no execute bits.
 fn pack_zip(entries: &[StubEntry]) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     let mut writer = zip::ZipWriter::new(&mut buffer);
     for entry in entries {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
+            .system(zip::System::Unix)
             .unix_permissions(entry.unix_mode());
         writer.start_file(entry.name.clone(), options).expect("zip entry starts");
         writer.write_all(&entry.body).expect("zip entry bytes");
@@ -370,6 +374,24 @@ mod tests {
         let readme_mode =
             archive.by_name("readme").expect("readme entry").unix_mode().expect("mode recorded");
         assert_eq!(readme_mode & 0o111, 0, "a plain entry must not record the execute bit");
+    }
+
+    /// The ZIP writer defaults to DOS metadata on Windows. A DOS entry gives
+    /// readers a synthesized mode with no execute bits, so the packed system
+    /// has to stay Unix even when the packing host is Windows.
+    #[test]
+    fn a_zip_entry_keeps_the_unix_system_on_windows() {
+        let entries = [StubEntry::executable("tool", b"executable body".as_slice())];
+        let bytes = PayloadFormat::Zip.pack(&entries);
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip opens");
+        let tool = archive.by_name("tool").expect("tool entry");
+
+        assert_eq!(
+            tool.system(),
+            zip::System::Unix,
+            "a DOS system makes readers drop the entry's Unix mode"
+        );
     }
 
     /// Every OS slot a provider resolves can be covered at once, and each slot

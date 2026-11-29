@@ -12,6 +12,10 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup};
 
 /// Returns this crate's env-var table: the clap `env = "` readers declared
 /// on [`Cli`](crate::Cli) and its argument structs.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table is a declarative list of clap env readers; splitting it would obscure the parity contract"
+)]
 #[must_use]
 pub fn env_registry() -> &'static [EnvVarEntry] {
     &[
@@ -93,6 +97,36 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             doc: "Suppresses progress output when set.",
             group: EnvVarGroup::Core,
         },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+            default: "true",
+            doc: "Use a conductor-owned secret for instance-key derivation.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Disable conductor-owned secret use for instance-key derivation.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            default: "true",
+            doc: "Require the generated secret format and entropy sanity check.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Generate a secret when state says no secret was used.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
+            default: "false",
+            doc: "Continue without a secret when state says one was used.",
+            group: EnvVarGroup::Core,
+        },
     ]
 }
 
@@ -120,6 +154,11 @@ mod tests {
             "MEDIAPM_MEDIA_STATE_CONFIG",
             "MEDIAPM_TOOL_CACHE_DIR",
             "MEDIAPM_NO_PROGRESS",
+            "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT",
+            "MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET",
+            "MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET",
         ] {
             assert!(
                 names.contains(&expected),

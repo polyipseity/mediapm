@@ -289,43 +289,28 @@ mod tests {
 
     /// The frame a folder entry wider than the client budget produces.
     ///
-    /// The folder is the online demo's. Its `entry_name` is 59 columns against
-    /// the slot the terminal leaves, and `entry_name` is elastic and cut from
-    /// the left, so a row that names the folder keeps the tail that identifies
-    /// the video rather than the stem a reader can already infer. A name kept
-    /// whole is a name `fit_segments` drops once nothing else can shrink, and
-    /// the row would render as bare identity with no file on it.
+    /// The folder is the online demo's. Its `entry_name` is 59 columns, and
+    /// the suffix gives that whole budget to the name's tail, which keeps the
+    /// part that identifies the video. The child prefix is empty here because
+    /// this example's synthetic labels carry no media id or status marker.
     ///
-    /// Row two is the folder's own entry bar: `entry_name` alone, shortened
-    /// from the front to `na Give You Up [youtube.dQw4w9WgXcQ]`. Row three is
-    /// the `links` sub-bar underneath it, so its `variant` segment `[links]`
-    /// leads and the entry name, sharing the slot with that segment, shortens
-    /// one step further to `You Up [youtube.dQw4w9WgXcQ]`. The
-    /// `[youtube.dQw4w9WgXcQ]` both rows keep is part of the folder's own
-    /// name, not a separate identity segment: this example's synthetic labels
-    /// carry the basename only.
+    /// Row three is the `links` sub-bar. Its `[links]` variant segment leads
+    /// the prefix, while the full folder name still sits on the right. The
+    /// `[youtube.dQw4w9WgXcQ]` on those rows is part of the folder's own name,
+    /// not a separate identity segment.
     ///
-    /// No row names a phase. The `A/B` fraction, the outcome colour and the
-    /// finish marker already carry what a row is doing and how it ended, so
-    /// the label spends its columns on identity alone.
+    /// The overall row keeps `materializing` on the left and the count, rate
+    /// and ETA on the right. No child row draws timing or a phase tag.
     ///
-    /// The other rows are unchanged from the wide frame the transcripts carry,
-    /// because their own labels already fill the slot. The slot is what the
-    /// widest label measures, capped at `MAX_PREFIX_WIDTH`, so a name wider
-    /// than the slot shortens inside it and costs the rows that needed no
-    /// shortening nothing. Which fields survive that is the label's ranking
-    /// and not the budget's business.
+    /// The widest label sets the uniform prefix slot, capped at
+    /// `MAX_PREFIX_WIDTH`. Once the child prefix shrank, the bar gained the
+    /// columns the old entry-name prefix used to hold.
     ///
     /// This one keeps a `concat!` literal instead of a transcript. It renders a
     /// different seed from the one every committed transcript was captured
     /// from, so a transcript of it would need its own directory, and the
     /// filenames in that directory would have to parse against a different
     /// stem. One screen, one directory is the shape the walk above relies on.
-    ///
-    /// The tails this test protects — `na Give You Up [youtube.dQw4w9WgXcQ]`
-    /// on the entry bar and `[links] You Up [youtube.dQw4w9WgXcQ]` on the
-    /// sub-bar — are the elastic basename and the variant-led sub-bar keeping
-    /// the part of the name that identifies the video.
     #[test]
     fn materialization_screen_keeps_the_tail_of_a_folder_name_wider_than_the_budget() {
         let config = ScreenConfig { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
@@ -336,11 +321,11 @@ mod tests {
         assert_eq!(
             grid,
             concat!(
-                "·                      01 - Telepathy.flac ████████████████████████ 6s\n",
-                "⠧     na Give You Up [youtube.dQw4w9WgXcQ] ████████████████████████ 8s 0/d 1s\n",
-                "⠧     [links] You Up [youtube.dQw4w9WgXcQ] ████████████████████████ 6s 2/m 1m20s\n",
-                "⠧                   01 - In the Flesh?.m4a ████████████████████████ 2s 3/m\n",
-                "⠧                            materializing ████████████████████████ 15s 1/m 2m"
+                "·                   ██████████████ 01 - Telepathy.flac\n",
+                "⠧                   ██████████████ Never Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "⠧           [links] ██████████████ Never Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "⠧                   ██████████████ 01 - In the Flesh?.m4a\n",
+                "⠧     materializing ██████████████ 1/3 1/m 2m"
             )
         );
     }

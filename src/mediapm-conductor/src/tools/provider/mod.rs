@@ -1739,21 +1739,37 @@ fn extract_zip(
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| ConductorError::Workflow(format!("ZIP open error: {e}")))?;
 
+    // Validate every member before writing any of them. A bad name in a later
+    // entry must reject the whole fetch, not leave earlier entries on disk.
+    let mut enclosed_paths = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let file = archive
+            .by_index(i)
+            .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
+        let name = file
+            .name()
+            .map_err(|e| ConductorError::Workflow(format!("ZIP entry name error: {e}")))?
+            .to_string();
+        let enclosed = file.enclosed_name().ok_or_else(|| {
+            ConductorError::Workflow(format!(
+                "unsafe ZIP entry name '{name}' at index {i}, escaping destination"
+            ))
+        })?;
+        enclosed_paths.push((enclosed, name.ends_with('/')));
+    }
+
     // Track per-entry compressed sizes (input size) as position weight.
     // The sum of compressed_size() is slightly less than source.bytes.len()
     // (ZIP local-file-header overhead), so position stays strictly within
     // the compressed-size budget.
     let mut bytes_done: u64 = 0;
 
-    for i in 0..archive.len() {
+    for (i, (out_path, is_directory)) in enclosed_paths.iter().enumerate() {
         let mut file = archive
             .by_index(i)
             .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
-        let name = file
-            .name()
-            .map_err(|e| ConductorError::Workflow(format!("ZIP entry name error: {e}")))?;
-        let out_path = target_dir.join(&*name);
-        if name.ends_with('/') {
+        let out_path = target_dir.join(out_path);
+        if *is_directory {
             std::fs::create_dir_all(&out_path)
                 .map_err(|e| ConductorError::io("create directory", &out_path, e))?;
         } else {
@@ -2026,6 +2042,24 @@ mod tests {
         }
         let cursor = writer.finish().unwrap();
         cursor.into_inner()
+    }
+
+    /// Builds a stored ZIP whose entry name bytes are `raw_name`.
+    ///
+    /// The writer only accepts UTF-8 names, so an ASCII placeholder of the
+    /// same length is patched in both headers after the archive is finished.
+    fn synthetic_zip_with_raw_name(raw_name: &[u8]) -> Vec<u8> {
+        let placeholder = "x".repeat(raw_name.len());
+        let mut bytes = synthetic_zip(&[(&placeholder, &[0u8; 4])]);
+        let mut patched = 0;
+        for start in 0..=bytes.len() - raw_name.len() {
+            if &bytes[start..start + raw_name.len()] == placeholder.as_bytes() {
+                bytes[start..start + raw_name.len()].copy_from_slice(raw_name);
+                patched += 1;
+            }
+        }
+        assert_eq!(patched, 2, "the name sits in the local and central headers");
+        bytes
     }
 
     fn synthetic_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -2956,6 +2990,56 @@ mod tests {
         let txz = synthetic_tar_xz(&[("x", &[0u8; 4])]);
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         assert!(extract_archive(&txz, Some(ARCHIVE_ZIP), dir.path(), None).is_err());
+    }
+
+    /// A member that escapes the destination rejects the whole fetch.
+    ///
+    /// The safe member is placed first so a loop that writes as it goes would
+    /// leave material behind. The temp root receives both the destination and
+    /// the escaped file, so a regression cannot touch a shared location.
+    #[test]
+    fn provider_zip_rejects_escaping_member() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact root");
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).expect("create extraction target");
+        let bytes = synthetic_zip(&[("inside.txt", b"safe"), ("../outside.txt", b"escape")]);
+
+        let error = extract_zip(&bytes, &target, None).expect_err("escape must be rejected");
+
+        assert!(
+            error.to_string().contains("../outside.txt"),
+            "the error must name the rejected member: {error}"
+        );
+        assert!(
+            !target.join("inside.txt").exists(),
+            "a rejected fetch must not extract the safe member before the unsafe one"
+        );
+        assert!(!root.path().join("outside.txt").exists(), "the escape must not be written");
+    }
+
+    /// A member name that cannot form a safe relative path rejects the fetch.
+    ///
+    /// zip 9.5.1 accepts a NUL byte in `name()` but `enclosed_name()` returns
+    /// `None` for it (`zip-9.5.1/src/types.rs:381`), so a fallback to the raw
+    /// name would hand an undecodable path to the filesystem.
+    #[test]
+    fn provider_zip_rejects_undecodable_member_name() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact root");
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).expect("create extraction target");
+        let bytes = synthetic_zip_with_raw_name(b"bad\0name.txt");
+
+        let error = extract_zip(&bytes, &target, None).expect_err("NUL name must be rejected");
+
+        assert!(
+            error.to_string().contains("unsafe ZIP entry name"),
+            "the error must name the name rejection, not a filesystem fallback: {error}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&target).expect("target still exists").count(),
+            0,
+            "a rejected fetch must leave no extracted file"
+        );
     }
 
     #[test]

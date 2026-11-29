@@ -32,6 +32,49 @@ fn elapsed_field(contents: &str, label: &str) -> String {
         .to_string()
 }
 
+/// A bar frozen at 1.2 s stays at 1s when a second finish follows another
+/// 1.2 s of short attempts.
+///
+/// The clock moves in 1.2 ms steps through the public test source, so a
+/// seconds-only accumulator would round each attempt away and a second finish
+/// would move the displayed boundary. The exact frame pins both fields.
+#[test]
+fn accumulated_short_attempts_stay_frozen_after_a_second_finish() {
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+    let (screen, overall) = terminal.screen().with_overall("overall", 1).build();
+    let child = screen.add_bar(5, "child");
+    overall.set_animating(true);
+    child.set_position(5);
+
+    for _ in 0..1_000 {
+        ts.advance(Duration::from_micros(1_200));
+    }
+    screen.tick();
+    child.finish_success();
+    for _ in 0..1_000 {
+        ts.advance(Duration::from_micros(1_200));
+    }
+    child.finish_success();
+    screen.tick();
+
+    let contents = term.contents();
+    assert_eq!(
+        elapsed_field(&contents, "child"),
+        "1s",
+        "the first finish owns the elapsed boundary"
+    );
+    assert_eq!(
+        contents,
+        concat!(
+            "\n",
+            "·       child ███████████████████████████████████████████████████  5/5 1s\n",
+            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 2s 0/d 1s",
+        ),
+        "accumulated_short_attempts_stay_frozen_after_a_second_finish"
+    );
+}
+
 /// The elapsed field starts at zero and moves once the clock does.
 #[test]
 fn elapsed_starts_at_zero_and_advances() {
