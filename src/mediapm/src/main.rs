@@ -1776,15 +1776,13 @@ mod tests {
         }
     }
 
-    /// The tool-sync printer sends its warnings through the shared renderer.
+    /// Checks the tool-sync arm and printer in one checkout of `main.rs`.
     ///
-    /// The line shape alone cannot prove the route: the old `print_warning`
-    /// loop wrote the same `Δ` line. The call site and the helper that owns
-    /// the printing are pinned here, and the rendered line is asserted from
-    /// the one renderer both use.
-    #[test]
-    fn tool_sync_printer_uses_the_shared_diagnostics_renderer() {
-        let source = include_str!("main.rs");
+    /// The caller supplies the checkout text so the same scan can be read on
+    /// an LF and a CRLF checkout. The helper's closing brace is `}\r\n` in a
+    /// CRLF checkout, so the scan runs on normalized text.
+    fn assert_tool_sync_printer_uses_shared_renderer(source: &str) {
+        let source = mediapm_test_support::normalize::normalize_line_endings(source);
         let arm_start =
             source.find("ToolCommand::Sync(args) =>").expect("the tool sync arm is present");
         let arm_end = source.find("ToolCommand::List =>").expect("the next arm follows");
@@ -1803,6 +1801,32 @@ mod tests {
             helper.contains("print_summary_diagnostics(&summary.warnings, &[])"),
             "the printer must use the shared renderer: {helper}"
         );
+    }
+
+    /// The printer check reads a CRLF checkout of `main.rs`, not just LF.
+    ///
+    /// `.gitattributes` leaves Rust files to the host, so Windows CI hands the
+    /// source scan CRLF. The fixture is derived from the checkout through
+    /// `crlf_checkout_of` and checked against the LF form, so the test cannot
+    /// pass on an unchanged copy.
+    #[test]
+    fn tool_sync_printer_scan_reads_a_crlf_checkout() {
+        let source = include_str!("main.rs");
+        let crlf = mediapm_test_support::normalize::crlf_checkout_of(source);
+        let lf = mediapm_test_support::normalize::normalize_line_endings(source);
+        assert_ne!(crlf, lf, "the fixture must differ from its LF form, or this proves nothing");
+        assert_tool_sync_printer_uses_shared_renderer(&crlf);
+    }
+
+    /// The tool-sync printer sends its warnings through the shared renderer.
+    ///
+    /// The line shape alone cannot prove the route: the old `print_warning`
+    /// loop wrote the same `Δ` line. The call site and the helper that owns
+    /// the printing are pinned here, and the rendered line is asserted from
+    /// the one renderer both use.
+    #[test]
+    fn tool_sync_printer_uses_the_shared_diagnostics_renderer() {
+        assert_tool_sync_printer_uses_shared_renderer(include_str!("main.rs"));
 
         let summary = mediapm::ToolsSyncSummary {
             warnings: vec!["backfilled resolved fields for 3 tool(s)".to_string()],
