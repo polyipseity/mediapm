@@ -47,13 +47,13 @@ pub const DELTA_COMPRESSION_BUDGET: u64 = 48 * 1024 * 1024;
 /// counted in the convergence or maintenance report.
 pub const DELTA_BASE_WINDOW_LIMIT: u64 = 16 * 1024 * 1024;
 
-/// Default largest target admitted to a VCDIFF delta trial (16 MiB).
+/// Default largest target admitted to a delta trial (16 MiB).
 ///
-/// oxidelta's VCDIFF decoder rejects a decoded target window above
-/// `HARD_MAX_WINSIZE` (`1 << 24` in `vcdiff/header.rs`). `encode_all` uses an
-/// 8 MiB `CompressOptions::default().window_size` and splits a larger target
-/// into several windows, but the active writer is VCDIFF until Task 12, so
-/// admission holds every target to the decoder's documented hard limit.
+/// A legacy VCDIFF decoder rejects a decoded target window above
+/// `HARD_MAX_WINSIZE` (`1 << 24` in oxidelta 0.1.4's `vcdiff/header.rs`), so
+/// V1/V2/V3 envelopes still need this bound. New writes are V4 zstd, but the
+/// trial keeps this target bound alongside `DELTA_BASE_WINDOW_LIMIT` and
+/// `DELTA_COMPRESSION_BUDGET` in `delta_trial_fits_bounds`.
 pub const DELTA_TARGET_WINDOW_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Default maximum cache size as a fraction of total store size (10%).

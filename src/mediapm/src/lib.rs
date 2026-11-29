@@ -102,13 +102,14 @@ pub struct MediaPackage {
 
 /// Summary of one complete `mediapm sync` execution.
 ///
-/// `skipped_paths` counts a clean outcome: the run wrote nothing. A record
-/// already named the hash the run resolved for that path, and the file's
-/// length matched the length of the CAS object that hash names. No hash is
-/// computed over the target, so a same-length in-place edit still counts as a
-/// skip. `missing_paths` counts the opposite, a library left short an entry
-/// because the run could not produce its output, which the CLI reports as an
-/// error on its summary line and exits non-zero for.
+/// `skipped_paths` counts a clean outcome: the run wrote nothing because a
+/// record already named the resolved hash and the target still holds it. A
+/// hardlink or symlink is compared through the object it names; a copy or
+/// reflink is checked by length and then by hash, so a same-length edit is not
+/// a skip. `missing_paths` is a reserved count of paths left unwritten:
+/// content the run cannot produce now raises an error, so the materializer
+/// keeps the count at zero. The field still feeds the summary and exit rules,
+/// where any nonzero value remains an error.
 ///
 /// How the counters become an icon and an exit status is one rule, in
 /// [`crate::output::sync_outcome`], with a short version: a missing path or a
@@ -131,8 +132,9 @@ pub struct SyncSummary {
     /// object that hash names. The target's bytes are not hashed, so this is a
     /// length match, not a verification, and a same-length edit is not caught.
     pub skipped_paths: usize,
-    /// Number of hierarchy paths the run left unwritten because it could not
-    /// produce their output. Any count above zero makes the run an error.
+    /// Reserved count of hierarchy paths the run left unwritten. Unavailable
+    /// content raises an error, so the materializer reports zero; any nonzero
+    /// value still makes the run an error.
     pub missing_paths: usize,
     /// Number of stale hierarchy paths removed.
     pub removed_paths: usize,
@@ -182,10 +184,10 @@ pub struct WorkflowSyncSummary {
 
 /// Aggregate result of the materialization phase.
 ///
-/// A `missing_paths` count above zero means this phase left the library short
-/// an entry, which is what both the screen's overall row and the phase's
-/// summary line report as an error. A `skipped_paths` count is clean and is
-/// not asked about anywhere.
+/// A `missing_paths` count above zero would make both the screen's overall
+/// row and the phase's summary line report an error. The materializer keeps
+/// it at zero because content the run cannot produce raises instead. A
+/// `skipped_paths` count is clean and is not asked about anywhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaterializationSyncSummary {
     /// Paths materialized (new or updated).
@@ -195,7 +197,8 @@ pub struct MaterializationSyncSummary {
     /// names. The target's bytes are not hashed, so a same-length edit is not
     /// caught.
     pub skipped_paths: usize,
-    /// Paths the run left unwritten because it could not produce their output.
+    /// Reserved count of paths the run left unwritten; currently zero because
+    /// content the run cannot produce raises instead.
     pub missing_paths: usize,
     /// Stale paths removed.
     pub removed_paths: usize,

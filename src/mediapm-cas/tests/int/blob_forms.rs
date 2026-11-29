@@ -26,7 +26,7 @@ async fn a_freshly_stored_object_has_one_form() {
 }
 
 /// A pinned-full target must be full-encoded the instant `set_constraint`
-/// returns, before any maintenance pass runs. This is the hard half of the
+/// returns, before any maintenance pass runs. This is the Immediate half of the
 /// constraint contract.
 #[tokio::test]
 async fn pinning_full_is_effective_without_a_maintenance_pass() {
@@ -155,10 +155,10 @@ async fn pinning_full_leaves_no_delta_payload_behind() {
     assert_eq!(cas.get(target).await.unwrap(), Bytes::from(common::similar(b'B', b"REPLACED")));
 }
 
-/// A soft constraint must not promote anything: only the empty object names
-/// full storage, so naming a real base leaves the mode to the optimizer.
+/// A convergent constraint must not promote anything: only the empty object
+/// names full storage, so naming a real base leaves the mode to the optimizer.
 #[tokio::test]
-async fn a_soft_constraint_does_not_promote_a_delta_target() {
+async fn a_convergent_constraint_does_not_promote_a_delta_target() {
     let cas = common::open_file_cas().await;
     let base = cas.put(Bytes::from(common::similar(b'C', b"CHANGED"))).await.unwrap();
     let target = cas.put(Bytes::from(common::similar(b'C', b"REPLACED"))).await.unwrap();
@@ -167,7 +167,7 @@ async fn a_soft_constraint_does_not_promote_a_delta_target() {
     cas.run_maintenance_cycle().await.unwrap();
     assert!(matches!(cas.stat(target).await.unwrap().encoding, ObjectEncoding::Delta { .. }));
 
-    // Re-stating the same soft constraint must change nothing.
+    // Re-stating the same convergent constraint must change nothing.
     cas.set_constraint(target, BTreeSet::from([base])).await.unwrap();
     assert!(
         matches!(cas.stat(target).await.unwrap().encoding, ObjectEncoding::Delta { .. }),
@@ -297,7 +297,7 @@ async fn a_durable_full_constraint_materializes_the_payload_before_returning() {
 }
 
 /// The default is unchanged, so an ordinary constraint keeps the cost it has
-/// today: no extra fsyncs, and `{empty}` remains hard.
+/// today: no extra fsyncs, and `{empty}` remains Immediate.
 #[tokio::test]
 async fn the_default_durability_is_no_extra_flags() {
     assert_eq!(CasDurability::default(), CasDurability::NONE);

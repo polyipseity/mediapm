@@ -111,11 +111,12 @@ pub trait BlobStore: Send + Sync {
     ///
     /// A delta envelope is a derived encoding, so its bytes are not the target
     /// hash and cannot be verified against it. A store with verify-on-read
-    /// enabled rejects a `.diff` whose envelope or patch payload is tampered
-    /// with (a V3 envelope carries `diff_hash`, which decoding validates). A
-    /// legacy `.diff` that predates V3 has no integrity field of its own; a
-    /// verifying store rewrites it in the current format on first read so the
-    /// bytes become verifiable like any other object.
+    /// enabled rejects a V3/V4 `.diff` whose envelope or patch payload is
+    /// tampered with; V4's integrity field also covers the codec tag. Envelopes
+    /// that predate V3 have no integrity field of their own, but stay
+    /// readable: the convergence loop rewrites old envelopes to V4 while the
+    /// store runs. A read never rewrites, and shutdown never waits for that
+    /// convergence.
     async fn read_delta(&self, hash: &Hash) -> Result<Bytes, CasError>;
 
     /// Delete all blobs for `hash` (both full and delta).

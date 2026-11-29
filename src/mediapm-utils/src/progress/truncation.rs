@@ -42,14 +42,15 @@ pub fn render_colored_tally(count: &str, total: &str, color_code: &str) -> Strin
 ///
 /// # Width budgets
 ///
-/// The two methods receive deliberately different budgets:
+/// The three methods receive these budgets:
 ///
 /// - [`truncate_prefix`](Self::truncate_prefix) receives the prefix slot
 ///   **less** 4 bytes of ANSI overhead, because the renderer prepends the
 ///   `\x1b[0m` reset that the returned string has to hold.
-/// - [`truncate_suffix`](Self::truncate_suffix) receives the **full** suffix
-///   slot. The renderer prepends no reset to the suffix, so nothing is
-///   subtracted from it.
+/// - [`truncate_suffix`](Self::truncate_suffix) and
+///   [`truncate_suffix_colored`](Self::truncate_suffix_colored) receive the
+///   **full** suffix slot. The renderer prepends no reset to either suffix
+///   call, so nothing is subtracted from either budget.
 ///
 /// Fill each method to the budget it is actually given. An implementation
 /// that assumes the suffix arrives pre-reduced under-fills it by four columns.

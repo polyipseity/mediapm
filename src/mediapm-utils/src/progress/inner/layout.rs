@@ -171,8 +171,8 @@ pub(super) fn compute_ansi_overhead(status: TrackStatus, has_client_truncation: 
 ///
 /// The client's own label is closed through [`close_sgr_state`] before it is
 /// prefixed: a label that embeds an unbalanced colour cannot leak it into the
-/// bar fill that follows. Production labels are escape-free, so their rendered
-/// bytes are unchanged.
+/// bar fill that follows. Production labels can carry colour after slicing, so
+/// wrapping them may add an SGR close; their visible text keeps its width.
 ///
 /// `pub(super)` because the client-truncation test sibling pins both halves of
 /// the wrapping through the parent module.
