@@ -33,7 +33,7 @@ use super::wal::{PendingState, Wal};
 
 /// Maximum number of delta chain hops before failing with
 /// [`CasError::TooLarge`]. Prevents unbounded recursive resolution.
-pub(crate) const MAX_DELTA_CHAIN_DEPTH: usize = 5;
+pub(crate) const MAX_DELTA_CHAIN_DEPTH: usize = 16;
 
 /// Fast read path backed by materialized storage + mandatory WAL fallback.
 #[async_trait]
@@ -776,6 +776,57 @@ mod tests {
         (base_hash, data_hash)
     }
 
+    /// Writes one delta edge from `base` content to `target` content, returning
+    /// the target hash. Unlike [`put_delta`], the base keeps whatever encoding
+    /// the caller gave it.
+    async fn put_delta_edge(view: &TestView, base: &[u8], target: &[u8]) -> Hash {
+        let base_hash = Hash::from_content(base);
+        let target_hash = Hash::from_content(target);
+        let diff = crate::delta::patch::DeltaPatch::diff(base, target).unwrap();
+        let stored = StoredObject::delta(base_hash, target.len() as u64, diff.encode().to_vec());
+        view.blob
+            .write(target_hash, ObjectEncoding::Delta { base_hash }, Bytes::from(stored.encode()))
+            .await
+            .unwrap();
+        view.metadata
+            .put(
+                target_hash,
+                MetadataEntry {
+                    len: target.len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash },
+                },
+            )
+            .await
+            .unwrap();
+        target_hash
+    }
+
+    /// Seeds `steps` delta edges over a full root, returning the hash and
+    /// logical content of every node from root to tip.
+    async fn seed_delta_chain(
+        view: &TestView,
+        prefix: &str,
+        steps: usize,
+    ) -> (Vec<Hash>, Vec<Vec<u8>>) {
+        let mut contents = vec![format!("{prefix}-root").into_bytes()];
+        let mut hashes = vec![put_full(view, &contents[0]).await];
+        for step in 0..steps {
+            let next = format!("{prefix}-step-{step:02}").into_bytes();
+            hashes.push(put_delta_edge(view, &contents[step], &next).await);
+            contents.push(next);
+        }
+        (hashes, contents)
+    }
+
+    fn assert_corrupt_containing<T: std::fmt::Debug>(result: Result<T, CasError>, expected: &str) {
+        match result {
+            Err(CasError::CorruptObject { details, .. }) => {
+                assert!(details.contains(expected), "expected '{expected}' in '{details}'");
+            }
+            other => panic!("expected CorruptObject containing '{expected}', got {other:?}"),
+        }
+    }
+
     fn assert_not_found<T: std::fmt::Debug>(result: Result<T, CasError>) {
         match result {
             Err(CasError::NotFound(_)) => {}
@@ -880,5 +931,76 @@ mod tests {
         let hash = put_full(&view, b"normal-unit-path").await;
         let retrieved = view.get(&hash).await.unwrap();
         assert_eq!(&retrieved[..], b"normal-unit-path");
+    }
+
+    #[tokio::test]
+    async fn get_reconstructs_chain_of_sixteen_delta_edges() {
+        let view = make_view();
+        let (hashes, contents) = seed_delta_chain(&view, "depth16", 16).await;
+        let tip = *hashes.last().expect("chain has a tip");
+        let expected = contents.last().expect("chain has tip content");
+
+        let reconstructed = view.get(&tip).await.expect("depth-16 chain should reconstruct");
+
+        assert_eq!(&reconstructed[..], expected.as_slice());
+    }
+
+    #[tokio::test]
+    async fn get_refuses_chain_of_seventeen_delta_edges() {
+        let view = make_view();
+        let (hashes, _) = seed_delta_chain(&view, "depth17", 17).await;
+        let tip = *hashes.last().expect("chain has a tip");
+
+        match view.get(&tip).await {
+            Err(CasError::TooLarge { hash, size, limit }) => {
+                assert_eq!(hash, tip);
+                assert_eq!(size, 16);
+                assert_eq!(limit, 16);
+            }
+            other => panic!("expected TooLarge with a 16-edge budget, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_rejects_six_node_delta_cycle() {
+        let view = make_view();
+        let (hashes, contents) = seed_delta_chain(&view, "cycle", 6).await;
+        let tip = *hashes.last().expect("chain has a tip");
+        view.metadata
+            .put(
+                hashes[1],
+                MetadataEntry {
+                    len: contents[1].len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash: tip },
+                },
+            )
+            .await
+            .unwrap();
+
+        let result = view.get(&tip).await;
+
+        assert_corrupt_containing(result, "delta chain cycle detected");
+    }
+
+    #[tokio::test]
+    async fn get_rejects_self_reference_after_six_delta_edges() {
+        let view = make_view();
+        let (hashes, contents) = seed_delta_chain(&view, "selfref", 11).await;
+        let tip = *hashes.last().expect("chain has a tip");
+        let self_ref = hashes[5];
+        view.metadata
+            .put(
+                self_ref,
+                MetadataEntry {
+                    len: contents[5].len() as u64,
+                    encoding: ObjectEncoding::Delta { base_hash: self_ref },
+                },
+            )
+            .await
+            .unwrap();
+
+        let result = view.get(&tip).await;
+
+        assert_corrupt_containing(result, "delta self-reference detected");
     }
 }
