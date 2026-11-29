@@ -47,6 +47,34 @@ fn delta_trial_fits_bounds(base_len: u64, target_len: u64) -> bool {
             <= defaults::DELTA_COMPRESSION_BUDGET
 }
 
+/// Hard cap on candidate payloads one pass reads to rank bases for a target.
+const DELTA_CANDIDATE_INSPECTION_LIMIT: usize = 8;
+
+/// Number of bytes compared at each end of a candidate/target pair.
+const DELTA_SAMPLE_LEN: usize = 64;
+
+/// Cheap similarity hint from the ends of two payloads already in memory.
+///
+/// Matching bytes are aligned from the front and from the back, so a shared
+/// prefix and suffix count while middle edits do not. This only orders
+/// candidates; the encoded patch length still decides whether a delta is
+/// stored.
+fn delta_base_similarity(target: &[u8], base: &[u8]) -> usize {
+    let target_prefix = &target[..target.len().min(DELTA_SAMPLE_LEN)];
+    let base_prefix = &base[..base.len().min(DELTA_SAMPLE_LEN)];
+    let target_suffix = &target[target.len().saturating_sub(DELTA_SAMPLE_LEN)..];
+    let base_suffix = &base[base.len().saturating_sub(DELTA_SAMPLE_LEN)..];
+    let prefix_matches =
+        target_prefix.iter().zip(base_prefix).filter(|(left, right)| left == right).count();
+    let suffix_matches = target_suffix
+        .iter()
+        .rev()
+        .zip(base_suffix.iter().rev())
+        .filter(|(left, right)| left == right)
+        .count();
+    prefix_matches + suffix_matches
+}
+
 /// The facts one maintenance pass reports to its caller.
 ///
 /// `corrupted_objects` is the count after the pass, not the number the pass
@@ -863,32 +891,61 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 continue;
             }
 
-            let mut best_base = None;
-            for candidate in &candidates {
-                if !self.would_form_cycle(target, *candidate).await? {
-                    best_base = Some(*candidate);
-                    break;
-                }
-            }
-            let Some(best_base) = best_base else {
-                continue;
-            };
             let Some(target_entry) = self.metadata.get(target).await? else {
                 continue;
             };
-            let Some(base_entry) = self.metadata.get(&best_base).await? else {
-                continue;
-            };
-            // Check the bounds from metadata before materializing either
-            // payload: a pair outside them keeps its stored encoding. Only a
-            // Full target was a candidate for a streamed full encoding, so
-            // that is the only decline `streamed_objects` counts.
-            if !delta_trial_fits_bounds(base_entry.len, target_entry.len) {
-                if matches!(target_entry.encoding, ObjectEncoding::Full) {
+
+            // Rank eligible bases instead of taking the first acyclic hash.
+            // Cycle and bounds checks need metadata only; the content signal
+            // reads at most `DELTA_CANDIDATE_INSPECTION_LIMIT` payloads, and
+            // the winner's bytes are reused for the single patch test below.
+            let mut best: Option<(Hash, Bytes, usize)> = None;
+            let mut target_bytes: Option<Bytes> = None;
+            let mut inspected = 0;
+            let mut declined_by_bounds = false;
+            for candidate in &candidates {
+                if self.would_form_cycle(target, *candidate).await? {
+                    continue;
+                }
+                let Some(base_entry) = self.metadata.get(candidate).await? else {
+                    continue;
+                };
+                // Check the bounds from metadata before materializing either
+                // payload, exactly as the first-fit selection did.
+                if !delta_trial_fits_bounds(base_entry.len, target_entry.len) {
+                    declined_by_bounds = true;
+                    continue;
+                }
+                if inspected >= DELTA_CANDIDATE_INSPECTION_LIMIT {
+                    break;
+                }
+                let Some(base_bytes) = self.read_full_bytes(candidate).await? else {
+                    continue;
+                };
+                inspected += 1;
+                if target_bytes.is_none() {
+                    target_bytes = self.read_full_bytes(target).await?;
+                }
+                let Some(target_sample) = target_bytes.as_ref() else {
+                    break;
+                };
+                let score = delta_base_similarity(target_sample, &base_bytes);
+                if best.as_ref().is_none_or(|(_, _, best_score)| score > *best_score) {
+                    best = Some((*candidate, base_bytes, score));
+                }
+            }
+
+            let Some((best_base, base_bytes, _)) = best else {
+                // A pair outside the bounds keeps its stored encoding. Only a
+                // Full target was a candidate for a streamed full encoding,
+                // so that is the only decline `streamed_objects` counts.
+                if declined_by_bounds && matches!(target_entry.encoding, ObjectEncoding::Full) {
                     *streamed_objects += 1;
                 }
                 continue;
-            }
+            };
+            let target_bytes = target_bytes.expect("a ranked candidate implies target bytes");
+
             // Already optimal: the target is delta-encoded against the base this
             // pass would choose, and the stored payload still reconstructs it.
             // Rewriting it would produce the same bytes and a second both-forms
@@ -897,21 +954,10 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             // pair from being reconstructed merely to confirm this.
             if let ObjectEncoding::Delta { base_hash } = target_entry.encoding
                 && base_hash == best_base
-                && self
-                    .read_full_bytes(target)
-                    .await?
-                    .is_some_and(|bytes| blake3::hash(&bytes).as_bytes() == target.as_bytes())
+                && blake3::hash(&target_bytes).as_bytes() == target.as_bytes()
             {
                 continue;
             }
-
-            // Reconstruct full bytes for target and base.
-            let Some(target_bytes) = self.read_full_bytes(target).await? else {
-                continue;
-            };
-            let Some(base_bytes) = self.read_full_bytes(&best_base).await? else {
-                continue;
-            };
 
             // Compute VCDIFF delta from base to target.
             let patch = DeltaPatch::diff(&base_bytes, &target_bytes)?;
@@ -1201,6 +1247,7 @@ mod tests {
     //! background consumer that overlaps a foreground `flush`).
 
     use std::collections::{BTreeSet, HashSet};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -1829,5 +1876,233 @@ mod tests {
             defaults::DELTA_BASE_WINDOW_LIMIT,
             defaults::DELTA_TARGET_WINDOW_LIMIT + 1
         ));
+    }
+
+    /// Independent deterministic byte streams, so a fixture can pick bases by
+    /// hash without depending on runtime randomness.
+    fn pseudo_random_content(seed: u64, len: usize) -> Bytes {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            out.push(u8::try_from(z & 0xFF).expect("masked to one byte"));
+        }
+        Bytes::from(out)
+    }
+
+    /// One small edit in the middle, leaving both sampled ends of the target
+    /// byte-for-byte equal to the close base.
+    fn edited_content(base: &[u8], marker: &[u8]) -> Bytes {
+        let mut target = base.to_vec();
+        let start = base.len() / 2;
+        target[start..start + marker.len()].copy_from_slice(marker);
+        Bytes::from(target)
+    }
+
+    /// A base that still shares most of its bytes with the target, but has
+    /// edits in both sampled ends, so its patch is accepted yet larger.
+    fn moderately_edited(base: &[u8], mask: u8) -> Bytes {
+        let mut out = base.to_vec();
+        for (index, byte) in out.iter_mut().enumerate() {
+            if index % 64 == 0 {
+                *byte ^= mask;
+            }
+            if (index < 64 || index >= base.len() - 64) && index % 16 == 0 {
+                *byte ^= mask.wrapping_add(0x5A);
+            }
+        }
+        Bytes::from(out)
+    }
+
+    /// Stores the given bases and target, runs one maintenance pass, and reads
+    /// the realized payload length out of the stored delta envelope.
+    async fn measure_stored_payload(
+        bases: &[(Hash, Bytes)],
+        target: Hash,
+        target_content: Bytes,
+    ) -> (Hash, usize) {
+        let (store, _wal, metadata, blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        for (hash, content) in bases {
+            assert_eq!(cas.put(content.clone()).await.unwrap(), *hash);
+            cas.set_constraint(*hash, [Hash::empty()].into()).await.unwrap();
+        }
+        assert_eq!(cas.put(target_content).await.unwrap(), target);
+        cas.set_constraint(target, bases.iter().map(|(hash, _)| *hash).collect::<BTreeSet<_>>())
+            .await
+            .unwrap();
+        cas.run_maintenance_cycle().await.unwrap();
+
+        let entry = metadata.get(&target).await.unwrap().expect("target metadata");
+        let ObjectEncoding::Delta { base_hash } = entry.encoding else {
+            panic!("target must be delta-encoded, got {:?}", entry.encoding);
+        };
+        let envelope = blob.read_delta(&target).await.expect("stored delta envelope");
+        let stored = StoredObject::decode_delta(&envelope).expect("decodable envelope");
+        assert_eq!(stored.state().base_hash, base_hash, "envelope must name the chosen base");
+        (base_hash, stored.payload().len())
+    }
+
+    /// The realized stored patch from content-aware ranking must be smaller
+    /// than sorted first-fit's on the same on-store pairs.
+    #[tokio::test]
+    async fn ranked_selection_beats_sorted_first_fit_in_stored_payload() {
+        let len = 8192;
+        let close = pseudo_random_content(0x51_50_4C_49_54, len);
+        let close_hash = Hash::from_content(&close);
+        let target_content = edited_content(&close, b"RANKING-MARKER");
+        let target = Hash::from_content(&target_content);
+        let medium = (1u8..=255)
+            .map(|mask| moderately_edited(&close, mask))
+            .find(|content| Hash::from_content(content) < close_hash)
+            .expect("a lower-hash partial-match base must exist");
+        let medium_hash = Hash::from_content(&medium);
+        assert_ne!(medium_hash, target);
+
+        let (first_base, first_len) = measure_stored_payload(
+            &[(medium_hash, medium.clone())],
+            target,
+            target_content.clone(),
+        )
+        .await;
+        assert_eq!(first_base, medium_hash, "sorted first-fit must choose the lower hash");
+
+        let (ranked_base, ranked_len) = measure_stored_payload(
+            &[(medium_hash, medium), (close_hash, close)],
+            target,
+            target_content,
+        )
+        .await;
+        println!(
+            "first_fit_payload={first_len} ranked_payload={ranked_len} \
+             first_fit_base={first_base} ranked_base={ranked_base}"
+        );
+        assert_eq!(ranked_base, close_hash, "ranking must choose the similar base");
+        assert!(
+            ranked_len < first_len,
+            "ranked stored payload {ranked_len} must beat first-fit {first_len}"
+        );
+    }
+
+    /// Counts full-blob reads for one fixed set of candidate hashes.
+    #[derive(Clone)]
+    struct CountingCandidateReads {
+        inner: InMemoryBlobStore,
+        candidates: Arc<HashSet<Hash>>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl BlobStore for CountingCandidateReads {
+        async fn write(
+            &self,
+            hash: Hash,
+            encoding: ObjectEncoding,
+            data: Bytes,
+        ) -> Result<(), CasError> {
+            self.inner.write(hash, encoding, data).await
+        }
+
+        async fn read(&self, hash: &Hash) -> Result<Bytes, CasError> {
+            if self.candidates.contains(hash) {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.read(hash).await
+        }
+
+        async fn read_delta(&self, hash: &Hash) -> Result<Bytes, CasError> {
+            self.inner.read_delta(hash).await
+        }
+
+        async fn delete(&self, hash: &Hash) -> Result<(), CasError> {
+            self.inner.delete(hash).await
+        }
+    }
+
+    /// Ranking must read a bounded number of candidate payloads even when the
+    /// constraint set is much larger than the inspection budget.
+    #[tokio::test]
+    async fn ranking_caps_candidate_payload_reads() {
+        let len = 4096;
+        let close = pseudo_random_content(0xC0_FF_EE, len);
+        let close_hash = Hash::from_content(&close);
+        let mut far = Vec::new();
+        for seed in 1..256u64 {
+            let content = pseudo_random_content(seed, len);
+            let hash = Hash::from_content(&content);
+            if hash < close_hash {
+                far.push((hash, content));
+            }
+            if far.len() == 10 {
+                break;
+            }
+        }
+        assert_eq!(far.len(), 10, "the fixture needs ten lower-hash bases");
+        let target_content = edited_content(&close, b"CAP");
+        let target = Hash::from_content(&target_content);
+        let candidates = far
+            .iter()
+            .map(|(hash, _)| *hash)
+            .chain(std::iter::once(close_hash))
+            .collect::<HashSet<_>>();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let blob = CountingCandidateReads {
+            inner: InMemoryBlobStore::new(),
+            candidates: Arc::new(candidates),
+            reads: Arc::clone(&reads),
+        };
+        let store = CasStore::new(
+            InMemoryWal::new(),
+            InMemoryMetadataStore::new(),
+            blob,
+            WalPosition::ZERO,
+            Duration::ZERO,
+        );
+        let cas = store;
+        for (hash, content) in &far {
+            assert_eq!(cas.put(content.clone()).await.unwrap(), *hash);
+            cas.set_constraint(*hash, [Hash::empty()].into()).await.unwrap();
+        }
+        assert_eq!(cas.put(close).await.unwrap(), close_hash);
+        cas.set_constraint(close_hash, [Hash::empty()].into()).await.unwrap();
+        assert_eq!(cas.put(target_content.clone()).await.unwrap(), target);
+        let mut constraint = far.iter().map(|(hash, _)| *hash).collect::<BTreeSet<_>>();
+        constraint.insert(close_hash);
+        cas.set_constraint(target, constraint).await.unwrap();
+
+        let mut live = far.iter().map(|(hash, _)| *hash).collect::<HashSet<_>>();
+        live.insert(close_hash);
+        live.insert(target);
+        reads.store(0, Ordering::SeqCst);
+        let mut did_work = false;
+        let mut streamed = 0;
+        cas.bg_engine()
+            .run_optimizer(&live, &[target], &mut did_work, &mut streamed)
+            .await
+            .unwrap();
+        let count = reads.load(Ordering::SeqCst);
+        println!("candidate_payload_reads={count}");
+        assert!(count > 1, "ranking must inspect more than one candidate, got {count}");
+        assert!(count <= 8, "ranking must inspect at most eight payloads, got {count}");
+        assert_eq!(cas.get(target).await.unwrap(), target_content);
+    }
+
+    /// The sample must look at both ends and ignore edits in the middle.
+    #[test]
+    fn delta_base_similarity_counts_matching_prefix_and_suffix_bytes() {
+        let target = [1u8; 256];
+        let mut ends_match = target.to_vec();
+        ends_match[128] = 2;
+        let mut two_mismatches = target.to_vec();
+        two_mismatches[0] = 2;
+        two_mismatches[255] = 2;
+
+        assert_eq!(delta_base_similarity(&target, &ends_match), 128);
+        assert_eq!(delta_base_similarity(&target, &two_mismatches), 126);
+        assert_eq!(delta_base_similarity(&target, &[2u8; 256]), 0);
     }
 }
