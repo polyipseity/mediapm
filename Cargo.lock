@@ -2225,6 +2225,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediapm-example-support"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "mediapm-cli",
+ "mediapm-utils",
+]
+
+[[package]]
 name = "mediapm-test-support"
 version = "0.0.0"
 dependencies = [
