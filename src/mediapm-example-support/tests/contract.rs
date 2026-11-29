@@ -11,7 +11,7 @@ use clap::Parser;
 use clap::error::ErrorKind;
 use mediapm_cli::{AcoustidAuthCommand, AuthCommand, MusicbrainzAuthCommand};
 use mediapm_example_support::auth::AuthArgs;
-use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_example_support::{ExampleArgs, ExampleRoots, resolve_example_auth_file};
 use mediapm_utils::temp::{ManagedTempDir, output_dir, remove_dir_all_with_retry};
 
 #[derive(Debug, Parser)]
@@ -218,6 +218,43 @@ fn auth_file_defaults_to_the_repo_local_path_for_an_in_repo_workspace() {
 
     assert_eq!(roots.auth_file, fixture.repo_root.join(".mediapm").join("auth.json"));
     assert!(!roots.auth_file.starts_with(&workspace));
+}
+
+#[test]
+fn example_auth_file_defaults_to_the_repo_local_file_without_a_workspace_root() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let fixture = RepoFixture::new();
+
+    let resolved = resolve_example_auth_file(None, &fixture.example_manifest_dir)
+        .expect("a discovered repo supplies the repo-local default");
+
+    assert_eq!(resolved, fixture.repo_root.join(".mediapm").join("auth.json"));
+}
+
+#[test]
+fn example_auth_file_env_value_is_used_outside_a_repo() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let manifest_dir = example_dir_without_repo();
+    let env_auth = manifest_dir.path().join("credentials").join("auth.json");
+    EnvGuard::set(AUTH_ENV, &env_auth);
+
+    let resolved = resolve_example_auth_file(None, manifest_dir.path())
+        .expect("the env var does not need a discoverable repo");
+
+    assert_eq!(resolved, env_auth);
+}
+
+#[test]
+fn example_auth_file_explicit_flag_wins_over_env() {
+    let _guard = EnvGuard::clearing(ROOT_ENV_NAMES);
+    let manifest_dir = example_dir_without_repo();
+    EnvGuard::set(AUTH_ENV, &manifest_dir.path().join("env-auth.json"));
+    let explicit = manifest_dir.path().join("explicit-auth.json");
+
+    let resolved = resolve_example_auth_file(Some(&explicit), manifest_dir.path())
+        .expect("an explicit path needs neither env nor repo");
+
+    assert_eq!(resolved, explicit);
 }
 
 #[test]

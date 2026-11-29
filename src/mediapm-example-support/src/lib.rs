@@ -11,4 +11,6 @@ mod roots;
 
 pub use args::ExampleArgs;
 pub use error::ExampleResult;
-pub use roots::{AUTH_FILE_ENV, CACHE_ROOT_ENV, ExampleRoots, OUTPUT_ROOT_ENV};
+pub use roots::{
+    AUTH_FILE_ENV, CACHE_ROOT_ENV, ExampleRoots, OUTPUT_ROOT_ENV, resolve_example_auth_file,
+};

@@ -14,10 +14,14 @@
 //!   the real tool binaries and the real `MusicBrainz`, and only an explicit run
 //!   reaches it. Such a run reuses the real user-level tool download cache
 //!   (`<os-cache-dir>/mediapm/cache`) and persists downloaded tools across runs.
-//!   Before provisioning it checks for both `mediapm auth musicbrainz login`
-//!   and `mediapm auth acoustid login`, and exits with the missing commands
-//!   rather than starting the workflow. `--skip-auth-preflight` opts out; the
-//!   offline route has no logins to check and needs no flag.
+//!   Before provisioning it checks the credentials at the resolved auth file:
+//!   `--auth-file <path>`, then `MEDIAPM_AUTH_FILE`, then the repo-local
+//!   `<repo>/.mediapm/auth.json` written by `mediapm auth musicbrainz login` and
+//!   `mediapm auth acoustid login` from the repo root. It exits with the missing
+//!   login commands rather than starting the workflow. `--skip-auth-preflight`
+//!   skips only that startup check — it never supplies credentials, and the
+//!   tagger gates still read the same file. The offline route has no logins to
+//!   check and needs neither flag.
 //!
 //! The post-sync assertions follow the path. The real-tool facts — the ffprobe
 //! stream properties, the untagged and tagged tag sets, the `ReplayGain` tags and
@@ -140,8 +144,12 @@
 //! # The online path: real providers, real binaries, real MusicBrainz. Nothing in a
 //! # gate reaches it; it downloads from YouTube and takes minutes.
 //! # Requires both `mediapm auth musicbrainz login` and
-//! # `mediapm auth acoustid login`; `--skip-auth-preflight` opts out.
+//! # `mediapm auth acoustid login` from the repo root
+//! # (`<repo>/.mediapm/auth.json`), or `--auth-file <path>` /
+//! # `MEDIAPM_AUTH_FILE`; `--skip-auth-preflight` skips only the check.
 //! cargo run --package mediapm --example mediapm_demo_online -- --online
+//! # Explicit credentials path, read by both preflight and the service:
+//! cargo run -p mediapm --example mediapm_demo_online -- --online --auth-file <path>
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,6 +179,7 @@ use mediapm::{
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolSpec, decode_document};
+use mediapm_example_support::resolve_example_auth_file;
 use mediapm_test_support::MockUpstream;
 use mediapm_test_support::media_fixture::{
     MEDIA_FIXTURE_AUDIO_CODEC_ID, MEDIA_FIXTURE_DURATION_SECONDS, MEDIA_FIXTURE_HEIGHT,
@@ -513,6 +522,20 @@ fn example_runtime_storage() -> MediaRuntimeStorage {
 /// persist downloaded tools across runs.
 fn example_cache_root() -> PathBuf {
     example_isolation::user_level_cache_root()
+}
+
+/// Runtime storage for an online run whose preflight read `auth_file`.
+///
+/// The non-empty override wins over both `mediapm.ncl` and the workspace-root
+/// default in `MediaPmService::resolve_effective_paths`, so the tagger gates
+/// read the same credentials the preflight did. An offline run passes `None`
+/// and keeps the unsubstituted storage.
+fn demo_runtime_storage(auth_file: Option<&Path>) -> MediaRuntimeStorage {
+    let mut storage = example_runtime_storage();
+    if let Some(path) = auth_file {
+        storage.paths.auth_file = path.to_path_buf();
+    }
+    storage
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3821,10 +3844,12 @@ where
 /// `route` decides which upstream the run reaches and which post-sync assertions
 /// it makes; `offline` is present exactly when it is [`ToolRoute::StubChain`], and
 /// supplies the chain's environment and the evidence the manifest records.
-/// `skip_auth_preflight` carries `--skip-auth-preflight` from `main` to the check
-/// made once the workspace root is known: the online route reads the auth file
-/// at that root before it writes the document or constructs the service, so
-/// preflight and the media-tagger gates consult the same store.
+/// `skip_auth_preflight` carries `--skip-auth-preflight` from `main` to the
+/// check made before the document is written or the service is constructed.
+/// `auth_file_flag` is the parsed `--auth-file`: only the online route resolves
+/// it (flag, env, or repo-local default), preflights that path, and installs it
+/// as the service's `paths.auth_file`, so preflight and the tagger gates consult
+/// one store even though the workspace root is disposable.
 ///
 /// Shuts the conductor the service owns down before returning:
 /// `Conductor::shutdown` awaits the background pass that would otherwise write
@@ -3838,6 +3863,7 @@ async fn run_online_demo(
     offline: Option<&OfflineRun<'_>>,
     sync_timeout: Duration,
     skip_auth_preflight: bool,
+    auth_file_flag: Option<&Path>,
 ) -> ExampleResult<DemoRunPaths> {
     debug_assert_eq!(
         route.is_online(),
@@ -3858,12 +3884,8 @@ async fn run_online_demo(
 
         let (root, _fallback_output) = reset_output_root()?;
         let workspace_root = root.clone();
-        demo_auth_preflight(
-            route,
-            skip_auth_preflight,
-            &demo_workspace_auth_file(&workspace_root),
-        )?;
-        let runtime_storage = example_runtime_storage();
+        let auth_file = online_auth_file(route, skip_auth_preflight, auth_file_flag)?;
+        let runtime_storage = demo_runtime_storage(auth_file.as_deref());
 
         let tagger_endpoint = offline.map(OfflineRun::tagger_endpoint);
         let logical_tool_ids =
@@ -4092,18 +4114,21 @@ fn resolve_managed_tool_id(machine: &NickelDocument, logical_name: &str) -> Exam
 }
 
 /// The controls the demo accepts on its command line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct DemoArgs {
     /// `--online`: run against the real upstream instead of the stub chain.
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
+    /// `--auth-file <FILE>`: credentials path for the online route; `None` uses
+    /// `MEDIAPM_AUTH_FILE` or the repo-local `<repo>/.mediapm/auth.json`.
+    auth_file: Option<PathBuf>,
     /// `--timeout-secs <N>`: the graceful sync budget; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
 /// The demo's entire grammar: `--online`, `--skip-auth-preflight`,
-/// `--timeout-secs <positive seconds>`, and nothing else.
+/// `--auth-file <path>`, `--timeout-secs <positive seconds>`, and nothing else.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
@@ -4114,8 +4139,8 @@ struct DemoArgs {
 /// # Errors
 ///
 /// Returns an error when a token is not a known flag (naming the token and
-/// listing all three flags), when `--timeout-secs` has no value, or when its
-/// value is not a positive integer.
+/// listing all four flags), when `--auth-file` or `--timeout-secs` has no
+/// value, or when the timeout value is not a positive integer.
 fn parse_demo_args<I>(args: I) -> ExampleResult<DemoArgs>
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -4126,6 +4151,14 @@ where
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
             "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
+            "--auth-file" => {
+                let Some(value) = iter.next() else {
+                    return Err(
+                        "`--auth-file` needs a value, for example `--auth-file <path>`".into()
+                    );
+                };
+                parsed.auth_file = Some(PathBuf::from(value));
+            }
             "--timeout-secs" => {
                 let Some(value) = iter.next() else {
                     return Err(
@@ -4145,7 +4178,7 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight` and `--timeout-secs` <seconds>, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
@@ -4158,14 +4191,29 @@ where
 const OFFLINE_START_NOTICE: &str =
     "offline demo (stub chain): pass --online to run against the real upstream";
 
-/// The auth file at the demo's workspace root.
+/// Resolves and preflights the online route's credentials, returning the path
+/// the service must use.
 ///
-/// `MediaPmService` resolves its builtin paths from that same root, so its
-/// media-tagger gates read this file. Named separately from the preflight
-/// itself so a test can pin the derivation without running a sync or reading
-/// the caller's real auth store.
-fn demo_workspace_auth_file(workspace_root: &Path) -> PathBuf {
-    mediapm::MediaPmPaths::from_root(workspace_root).auth_file
+/// The example's workspace root is wiped on every run, so the repo-local
+/// default is discovered from this crate's manifest dir without a workspace
+/// check. The offline route returns `None` before reading any path, leaving
+/// its storage and behavior unchanged.
+///
+/// # Errors
+///
+/// Returns an error when no credentials path can be resolved, or when the
+/// online route's preflight reports a missing login or an unreadable file.
+fn online_auth_file(
+    route: ToolRoute,
+    skip: bool,
+    explicit: Option<&Path>,
+) -> ExampleResult<Option<PathBuf>> {
+    if !route.is_online() {
+        return Ok(None);
+    }
+    let auth_file = resolve_example_auth_file(explicit, Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    demo_auth_preflight(route, skip, &auth_file)?;
+    Ok(Some(auth_file))
 }
 
 /// Checks both logins before the online route does any work.
@@ -4243,8 +4291,8 @@ async fn main() -> ExampleResult<()> {
         return Err(refusal.into());
     }
 
-    // The online route checks both logins inside `run_online_demo`, once it
-    // knows the workspace root whose auth file the media-tagger gates read.
+    // The online route resolves, preflights, and installs one credentials path
+    // inside `run_online_demo`; the offline route never reads it.
     // `args.skip_auth_preflight` is carried there unchanged.
 
     // The offline route says so before any work starts, and names the flag
@@ -4272,7 +4320,14 @@ async fn main() -> ExampleResult<()> {
 
     let outcome = match route {
         ToolRoute::RealUpstream => {
-            run_online_demo(route, None, sync_timeout, args.skip_auth_preflight).await
+            run_online_demo(
+                route,
+                None,
+                sync_timeout,
+                args.skip_auth_preflight,
+                args.auth_file.as_deref(),
+            )
+            .await
         }
         ToolRoute::StubChain => {
             // Held for the whole run: the provider seams and the chain's
@@ -4285,8 +4340,14 @@ async fn main() -> ExampleResult<()> {
             // and that guard exits the process once its budget elapses.
             match OfflineRun::mount(&env_lock).await {
                 Ok(offline) => {
-                    run_online_demo(route, Some(&offline), sync_timeout, args.skip_auth_preflight)
-                        .await
+                    run_online_demo(
+                        route,
+                        Some(&offline),
+                        sync_timeout,
+                        args.skip_auth_preflight,
+                        args.auth_file.as_deref(),
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             }
@@ -4706,6 +4767,33 @@ mod tests {
         assert!(!args.online, "the opt-out says nothing about the route");
     }
 
+    /// `--auth-file` carries its value as the next token and reaches resolution.
+    #[test]
+    fn parse_demo_args_reads_the_auth_file_flag() {
+        let args = super::parse_demo_args(
+            ["--auth-file", "/fixtures/auth.json"].map(std::ffi::OsString::from),
+        )
+        .expect("a credentials path must parse");
+        assert_eq!(
+            args.auth_file,
+            Some(PathBuf::from("/fixtures/auth.json")),
+            "the parsed path must reach the online resolver"
+        );
+        assert!(!args.online, "the flag says nothing about the route");
+    }
+
+    /// A path-taking flag with no value is a usage error, not a default repo file.
+    #[test]
+    fn parse_demo_args_rejects_an_auth_file_without_a_value() {
+        let text = super::parse_demo_args([std::ffi::OsString::from("--auth-file")])
+            .expect_err("`--auth-file` without a value must fail")
+            .to_string();
+        assert!(
+            text.contains("`--auth-file` needs a value"),
+            "the error must show the form: {text}"
+        );
+    }
+
     /// `--timeout-secs` carries its value as the next token.
     #[test]
     fn parse_demo_args_reads_the_timeout_flag() {
@@ -4761,6 +4849,10 @@ mod tests {
         assert!(
             text.contains("`--skip-auth-preflight`"),
             "the message must list the opt-out flag: {text}"
+        );
+        assert!(
+            text.contains("`--auth-file`"),
+            "the message must list the credentials flag: {text}"
         );
         assert!(text.contains("dispatch"), "the message must still explain what happened: {text}");
     }
@@ -4881,47 +4973,69 @@ mod tests {
             .expect("the offline route must not consult the auth store");
     }
 
-    /// The online preflight reads the auth file under the demo workspace root,
-    /// which is where `MediaPmService` resolves the gates' auth file — not the
-    /// current directory's file. Both roots are temporary; no real store is read.
+    /// The online route must read credentials at the resolved path, not the
+    /// file under its disposable workspace root. The root is wiped the way
+    /// `reset_output_root` wipes it, after a malformed file was planted there,
+    /// so a preflight that fell back to the workspace file would fail.
     #[test]
-    fn online_preflight_reads_the_demo_workspace_root_auth_file() {
-        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
-        let workspace_root = dir.path().join("workspace");
-        let auth_file = super::demo_workspace_auth_file(&workspace_root);
-        assert_eq!(
-            auth_file,
-            workspace_root.join(".mediapm").join("auth.json"),
-            "the preflight path must sit under the demo workspace root"
-        );
-        assert_ne!(
-            auth_file,
-            mediapm::MediaPmPaths::from_current_dir().auth_file,
-            "the workspace-root file must not be the current directory's file"
-        );
+    fn online_preflight_reads_the_resolved_auth_file_not_the_workspace_root() {
+        let workspace_dir = mediapm_utils::temp::output_dir().expect("workspace fixture");
+        let workspace_root = workspace_dir.path().join("workspace");
+        let planted = workspace_root.join(".mediapm").join("auth.json");
+        std::fs::create_dir_all(planted.parent().expect("auth parent"))
+            .expect("plant workspace .mediapm dir");
+        std::fs::write(&planted, b"{not json").expect("plant workspace auth file");
+        example_isolation::remove_dir_all_with_retry(&workspace_root)
+            .expect("reset the workspace root like reset_output_root does");
+        std::fs::create_dir_all(&workspace_root).expect("recreate the workspace root");
 
         let (_auth_dir, seeded_path) = seeded_auth_file();
-        std::fs::create_dir_all(auth_file.parent().expect("auth file has a parent"))
-            .expect("seed workspace .mediapm dir");
-        std::fs::copy(&seeded_path, &auth_file).expect("seed workspace auth file");
-        super::demo_auth_preflight(
-            super::ToolRoute::RealUpstream,
-            false,
-            &super::demo_workspace_auth_file(&workspace_root),
-        )
-        .expect("credentials at the workspace root must pass preflight");
-
-        let unseeded_root = dir.path().join("unseeded-workspace");
-        let error = super::demo_auth_preflight(
-            super::ToolRoute::RealUpstream,
-            false,
-            &super::demo_workspace_auth_file(&unseeded_root),
-        )
-        .expect_err("credentials outside the workspace root must not satisfy preflight");
-        assert_eq!(
-            error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login'); AcoustID login missing (run 'mediapm auth acoustid login')"
+        assert!(
+            !seeded_path.starts_with(&workspace_root),
+            "credentials must sit outside the disposable workspace root"
         );
+
+        let resolved =
+            super::online_auth_file(super::ToolRoute::RealUpstream, false, Some(&seeded_path))
+                .expect("the resolved auth file must pass preflight")
+                .expect("the online route must return the preflighted path");
+
+        assert_eq!(resolved, seeded_path);
+        assert!(!planted.exists(), "the wiped workspace root must hold no credentials");
+    }
+
+    /// The service built from the preflighted path resolves that same file, so
+    /// the tagger gates cannot read a different store from the one preflight read.
+    #[test]
+    fn the_service_reads_the_same_auth_file_as_the_preflight() {
+        let (_auth_dir, seeded_path) = seeded_auth_file();
+        let workspace = mediapm_utils::temp::output_dir().expect("service workspace");
+        let auth_file =
+            super::online_auth_file(super::ToolRoute::RealUpstream, false, Some(&seeded_path))
+                .expect("preflight must succeed from the seeded credentials")
+                .expect("the online route must return the preflighted path");
+        let runtime_storage = super::demo_runtime_storage(Some(&auth_file));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime for the filesystem service");
+        runtime.block_on(async {
+            let service = mediapm::MediaPmService::new_fs_at_with_runtime_storage_overrides(
+                workspace.path(),
+                runtime_storage,
+            )
+            .await
+            .expect("service built with the demo's runtime storage");
+            let effective = service.resolve_effective_paths().expect("effective paths");
+            assert_eq!(effective.auth_file, auth_file);
+            assert_ne!(
+                effective.auth_file,
+                workspace.path().join(".mediapm").join("auth.json"),
+                "the service must not fall back to the workspace-root file"
+            );
+            service.shutdown().await.expect("service shutdown");
+        });
     }
 
     /// The resolver falls back to the documented default when no flag was given.

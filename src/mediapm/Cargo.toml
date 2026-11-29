@@ -101,6 +101,7 @@ mediapm-cli = { path = "../mediapm-cli" }
 build-utils = { path = "../../scripts/build-utils" }
 indicatif = { workspace = true, features = ["in_memory"] }
 mediapm-cas-cli = { path = "../mediapm-cas-cli" }
+mediapm-example-support = { path = "../mediapm-example-support", default-features = false }
 mediapm-conductor-cli = { path = "../mediapm-conductor-cli" }
 mediapm-test-support = { path = "../mediapm-test-support" }
 proptest.workspace = true

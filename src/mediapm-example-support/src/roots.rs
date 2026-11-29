@@ -103,24 +103,75 @@ fn resolve_root(
 }
 
 /// Resolves the credentials file from explicit flag, env var, or repo default.
+///
+/// Unlike [`ExampleRoots::resolve`], the default does not depend on a workspace
+/// root: examples that keep their own disposable root still read the credentials
+/// written by the repo-root login commands.
+///
+/// # Errors
+///
+/// Returns an error when a path cannot be made absolute, or when no flag, env
+/// var, or discoverable repo supplies a file.
+pub fn resolve_example_auth_file(
+    explicit: Option<&Path>,
+    example_manifest_dir: &Path,
+) -> ExampleResult<PathBuf> {
+    Ok(auth_file_source(explicit, example_manifest_dir)?.into_path())
+}
+
+/// One resolved credentials path, with its origin retained for the workspace check.
+enum AuthFileSource {
+    Explicit(PathBuf),
+    Env(PathBuf),
+    RepoDefault { repo_root: PathBuf, path: PathBuf },
+}
+
+impl AuthFileSource {
+    fn into_path(self) -> PathBuf {
+        match self {
+            Self::Explicit(path) | Self::Env(path) | Self::RepoDefault { path, .. } => path,
+        }
+    }
+}
+
+/// Reads the flag, env var, and repo once for both resolution entry points.
+fn auth_file_source(
+    explicit: Option<&Path>,
+    example_manifest_dir: &Path,
+) -> ExampleResult<AuthFileSource> {
+    if let Some(path) = explicit {
+        return Ok(AuthFileSource::Explicit(std::path::absolute(path)?));
+    }
+    if let Some(value) = std::env::var_os(AUTH_FILE_ENV) {
+        return Ok(AuthFileSource::Env(std::path::absolute(Path::new(&value))?));
+    }
+    let Some(repo_root) = find_repo_root(example_manifest_dir) else {
+        return Err(missing_auth_error());
+    };
+    Ok(AuthFileSource::RepoDefault {
+        path: repo_root.join(".mediapm").join("auth.json"),
+        repo_root,
+    })
+}
+
+/// Resolves the credentials file for an example that owns its workspace root.
+///
+/// The repo default is accepted only inside the repo; an explicit flag or env
+/// value works anywhere.
 fn resolve_auth_file(
     explicit: Option<&Path>,
     workspace_root: &Path,
     example_manifest_dir: &Path,
 ) -> ExampleResult<PathBuf> {
-    if let Some(path) = explicit {
-        return Ok(std::path::absolute(path)?);
+    match auth_file_source(explicit, example_manifest_dir)? {
+        AuthFileSource::RepoDefault { repo_root, path } => {
+            if !workspace_root.starts_with(&repo_root) {
+                return Err(missing_auth_error());
+            }
+            Ok(path)
+        }
+        source => Ok(source.into_path()),
     }
-    if let Some(value) = std::env::var_os(AUTH_FILE_ENV) {
-        return Ok(std::path::absolute(Path::new(&value))?);
-    }
-    let Some(repo_root) = find_repo_root(example_manifest_dir) else {
-        return Err(missing_auth_error());
-    };
-    if !workspace_root.starts_with(&repo_root) {
-        return Err(missing_auth_error());
-    }
-    Ok(repo_root.join(".mediapm").join("auth.json"))
 }
 
 /// Finds the nearest ancestor of the example manifest dir with a `.git` entry.

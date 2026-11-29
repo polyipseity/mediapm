@@ -2042,6 +2042,7 @@ dependencies = [
  "mediapm-cli",
  "mediapm-conductor",
  "mediapm-conductor-cli",
+ "mediapm-example-support",
  "mediapm-test-support",
  "mediapm-utils",
  "musicbrainz_rs",
