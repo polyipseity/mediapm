@@ -226,7 +226,8 @@ fn select_acoustid_match(response: AcoustIdLookupResponse) -> anyhow::Result<Aco
 /// A fresh cached answer for the same fingerprint and endpoint skips the
 /// network entirely; a successfully decoded `ok` answer is cached on the way
 /// out. Failures — transport, non-2xx, non-`ok` status — propagate and cache
-/// nothing.
+/// nothing. The request URL carries both keys, so each `reqwest` error path
+/// strips the URL before adding context.
 ///
 /// # HTTP client policy
 ///
@@ -266,11 +267,14 @@ pub(super) async fn lookup_acoustid_match(
         })
         .send()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("sending AcoustID lookup request")?
         .error_for_status()
+        .map_err(reqwest::Error::without_url)
         .context("AcoustID lookup returned non-success status")?
         .text()
         .await
+        .map_err(reqwest::Error::without_url)
         .context("reading AcoustID lookup response body")?;
 
     let response = serde_json::from_str::<AcoustIdLookupResponse>(&payload)
@@ -425,5 +429,28 @@ mod tests {
             2,
             "the failure must leave nothing to serve the retry"
         );
+    }
+
+    /// A transport failure must not print either key from the request URL.
+    #[tokio::test]
+    async fn a_transport_error_does_not_expose_either_api_key() {
+        let (_root, cache, _server) = lookup_harness(CacheExpiryPolicy::from_seconds(60)).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind a socket");
+        let port = listener.local_addr().expect("socket address").port();
+        drop(listener);
+        let endpoint = format!("http://127.0.0.1:{port}/v2/lookup");
+        let application_key = "application-key-redaction";
+        let user_key = "user-key-redaction";
+
+        let error = lookup_acoustid_match(&endpoint, application_key, user_key, "fp-1", 12, &cache)
+            .await
+            .expect_err("a closed socket must surface as an error");
+        let rendered = format!("{error:?}");
+
+        assert!(
+            !rendered.contains(application_key),
+            "the application key must not appear in {rendered}"
+        );
+        assert!(!rendered.contains(user_key), "the user key must not appear in {rendered}");
     }
 }
