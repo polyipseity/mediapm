@@ -24,10 +24,14 @@ pub const DEFAULT_ACOUSTID_ENDPOINT: &str = "https://api.acoustid.org/v2/lookup"
 const ENDPOINT_ENV: &str = "MEDIAPM_ACOUSTID_BASE";
 
 /// Fixed fingerprint used only to validate a key.
-const PROBE_FINGERPRINT: &str = "1";
+///
+/// Well formed on purpose: a value the server cannot decode would fail with
+/// code 3 before the key were examined on a hypothetical reordering, and a
+/// mocked probe would never notice. `probe_fingerprint_decodes` pins the shape.
+const PROBE_FINGERPRINT: &str = "AQAAA0mUaEkSRZEGAA";
 
-/// Fixed duration paired with [`PROBE_FINGERPRINT`] for the validation probe.
-const PROBE_DURATION_SECONDS: u32 = 1;
+/// Duration of the three seconds of silence behind [`PROBE_FINGERPRINT`].
+const PROBE_DURATION_SECONDS: u32 = 3;
 
 /// Returns the effective `AcoustID` lookup endpoint.
 ///
@@ -61,12 +65,33 @@ struct ProbeQuery<'a> {
     format: &'a str,
 }
 
-/// Minimal lookup response shape used by the strict probe.
+/// Error payload `AcoustID` returns alongside a non-`ok` status.
+#[derive(Debug, Deserialize)]
+struct ProbeError {
+    /// Numeric code from `acoustid.api.errors`.
+    code: u32,
+    /// Human-readable message, forwarded verbatim to the user.
+    message: String,
+}
+
+/// Lookup response shape: either `{"status":"ok",...}` or an error object.
 #[derive(Debug, Deserialize)]
 struct ProbeResponse {
     /// API status string (`ok` on success).
     status: String,
+    /// Error detail, present when `status` is not `ok`.
+    #[serde(default)]
+    error: Option<ProbeError>,
 }
+
+/// `AcoustID` error code for a fingerprint the server refused.
+const ERROR_INVALID_FINGERPRINT: u32 = 3;
+/// `AcoustID` error code for an application key the server refused.
+const ERROR_INVALID_APPLICATION_KEY: u32 = 4;
+/// `AcoustID` error code for a user key the server refused.
+const ERROR_INVALID_USER_KEY: u32 = 6;
+/// `AcoustID` error code for a lookup that carried no user key where one is required.
+const ERROR_USER_KEY_REQUIRED: u32 = 21;
 
 /// Validates one `AcoustID` API key through the strict lookup probe.
 ///
@@ -79,15 +104,15 @@ struct ProbeResponse {
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::Service`] on HTTP client, transport, non-2xx, JSON
-/// decode, or non-`ok` status failures. The key is never included in the
-/// error text: `reqwest::Error::Display` appends the request URL, so the
-/// transport and status paths strip it with [`reqwest::Error::without_url`].
+/// Returns [`AuthError::Service`] on HTTP client, transport, body-read, JSON
+/// decode, or rejected-key failures. The key is never included in the error
+/// text: `reqwest::Error::Display` appends the request URL, so the transport
+/// path strips it with [`reqwest::Error::without_url`].
 pub async fn validate_api_key(endpoint: &str, api_key: &str) -> Result<(), AuthError> {
     let http_client = shared_http_client().map_err(|error| {
         AuthError::Service(format!("AcoustID HTTP client unavailable: {error}"))
     })?;
-    let payload = http_client
+    let response = http_client
         .get(endpoint)
         .query(&ProbeQuery {
             client: api_key,
@@ -101,25 +126,54 @@ pub async fn validate_api_key(endpoint: &str, api_key: &str) -> Result<(), AuthE
         .map_err(|error| {
             let error = error.without_url();
             AuthError::Service(format!("AcoustID request failed: {error}"))
-        })?
-        .error_for_status()
-        .map_err(|error| {
-            let error = error.without_url();
-            AuthError::Service(format!("AcoustID returned a non-success status: {error}"))
-        })?
+        })?;
+    // AcoustID explains a rejection in JSON with a 4xx status. Reading the
+    // body first keeps that explanation alive; `error_for_status` would
+    // throw it away.
+    let status = response.status();
+    let payload = response
         .text()
         .await
         .map_err(|error| AuthError::Service(format!("AcoustID response body failed: {error}")))?;
-    let response = serde_json::from_str::<ProbeResponse>(&payload).map_err(|error| {
-        AuthError::Service(format!("AcoustID response JSON was invalid: {error}"))
+    let decoded = serde_json::from_str::<ProbeResponse>(&payload).map_err(|error| {
+        AuthError::Service(format!(
+            "AcoustID returned HTTP {status} with an unreadable body: {error}"
+        ))
     })?;
-    if !response.status.eq_ignore_ascii_case("ok") {
-        return Err(AuthError::Service(format!(
-            "AcoustID rejected the API key with status '{}'",
-            response.status
-        )));
+    if decoded.status.eq_ignore_ascii_case("ok") {
+        return Ok(());
     }
-    Ok(())
+    let Some(error) = decoded.error else {
+        return Err(AuthError::Service(format!(
+            "AcoustID rejected the API key with status '{}' and HTTP {status}",
+            decoded.status
+        )));
+    };
+    match error.code {
+        // The client key is validated before the fingerprint is decoded, so
+        // a fingerprint complaint proves the key itself was accepted.
+        ERROR_INVALID_FINGERPRINT => Ok(()),
+        ERROR_INVALID_APPLICATION_KEY => Err(AuthError::Service(format!(
+            "AcoustID rejected the application API key (code 4: {}); check the key \
+             registered at https://acoustid.org/api-key. The short user key is not \
+             accepted here",
+            error.message
+        ))),
+        ERROR_INVALID_USER_KEY => Err(AuthError::Service(format!(
+            "AcoustID rejected the user API key (code 6: {}); run \
+             'mediapm auth acoustid login'",
+            error.message
+        ))),
+        ERROR_USER_KEY_REQUIRED => Err(AuthError::Service(format!(
+            "AcoustID requires a user API key for lookups (code 21: {}); run \
+             'mediapm auth acoustid login'",
+            error.message
+        ))),
+        other => Err(AuthError::Service(format!(
+            "AcoustID rejected the request (code {other}: {})",
+            error.message
+        ))),
+    }
 }
 
 /// Prompts for an `AcoustID` API key, optionally probes it, and stores it.
@@ -217,6 +271,79 @@ mod tests {
 
     use crate::auth::store::{AuthFile, AuthServices};
 
+    /// A wiremock responder that serves an `AcoustID` error body with a 400.
+    async fn acoustid_error(code: u32, message: &str) -> wiremock::MockServer {
+        use wiremock::matchers::any;
+        use wiremock::{Mock, ResponseTemplate};
+
+        let body =
+            format!(r#"{{"error":{{"code":{code},"message":"{message}"}},"status":"error"}}"#);
+        let server = wiremock::MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(400).set_body_raw(body, "application/json"))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn code_4_names_the_application_key() {
+        let server = acoustid_error(4, "invalid API key").await;
+        let error = validate_api_key(&server.uri(), "bad-key").await.expect_err("code 4 must fail");
+        let text = error.to_string();
+        assert!(text.contains("application"), "message names the application key: {text}");
+        assert!(text.contains("invalid API key"), "message carries the server text: {text}");
+        assert!(!text.contains("bad-key"), "message never carries the key: {text}");
+    }
+
+    #[tokio::test]
+    async fn code_3_counts_as_proof_that_the_application_key_was_accepted() {
+        let server = acoustid_error(3, "invalid fingerprint").await;
+        validate_api_key(&server.uri(), "good-key")
+            .await
+            .expect("AcoustID validates the client key before the fingerprint");
+    }
+
+    #[tokio::test]
+    async fn an_unrecognized_code_surfaces_the_server_message() {
+        let server = acoustid_error(99, "something new").await;
+        let error =
+            validate_api_key(&server.uri(), "key").await.expect_err("unknown code must fail");
+        let text = error.to_string();
+        assert!(text.contains("something new"), "server text survives: {text}");
+        assert!(text.contains("99"), "code survives: {text}");
+    }
+
+    #[tokio::test]
+    async fn code_6_names_the_user_key() {
+        let server = acoustid_error(6, "invalid user API key").await;
+        let error = validate_api_key(&server.uri(), "app-key").await.expect_err("code 6 must fail");
+        let text = error.to_string();
+        assert!(text.contains("user API key"), "message names the user key: {text}");
+        assert!(text.contains("invalid user API key"), "server text survives: {text}");
+        assert!(!text.contains("app-key"), "message never carries the key: {text}");
+    }
+
+    #[tokio::test]
+    async fn code_21_names_the_user_key_requirement() {
+        let server = acoustid_error(21, "user key required").await;
+        let error =
+            validate_api_key(&server.uri(), "app-key").await.expect_err("code 21 must fail");
+        let text = error.to_string();
+        assert!(text.contains("requires a user API key"), "message names the rule: {text}");
+        assert!(text.contains("user key required"), "server text survives: {text}");
+        assert!(!text.contains("app-key"), "message never carries the key: {text}");
+    }
+
+    /// Chromaprint is optional, so this guard runs only with `media-tagger`.
+    #[cfg(all(test, feature = "media-tagger"))]
+    #[test]
+    fn probe_fingerprint_decodes() {
+        let (values, _algorithm) = chromaprint::decode_fingerprint(PROBE_FINGERPRINT)
+            .expect("the probe fingerprint must be a well-formed Chromaprint encoding");
+        assert!(!values.is_empty(), "the probe fingerprint must carry values");
+    }
+
     /// Guards the always-compiled auth module against importing a gated builtin.
     #[test]
     fn endpoint_constant_does_not_depend_on_the_media_tagger_feature() {
@@ -260,7 +387,9 @@ mod tests {
             .await;
         let error = validate_api_key(&server.uri(), PROBE_KEY).await.expect_err("probe must fail");
         let message = error.to_string();
-        assert!(message.contains("AcoustID"), "{message}");
+        assert!(message.contains("rejected the application API key"), "{message}");
+        assert!(message.contains("code 4: invalid API key"), "{message}");
+        assert!(message.contains("https://acoustid.org/api-key"), "{message}");
         assert!(!message.contains(PROBE_KEY), "probe key leaked into error: {message}");
     }
 
@@ -280,7 +409,7 @@ mod tests {
         let error =
             validate_api_key(&server.uri(), KEY).await.expect_err("non-ok status must fail");
         let message = error.to_string();
-        assert!(message.contains("status 'error'"), "{message}");
+        assert!(message.contains("status 'error' and HTTP 200 OK"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into error: {message}");
     }
 
@@ -315,7 +444,7 @@ mod tests {
         let error =
             validate_api_key(&server.uri(), KEY).await.expect_err("malformed JSON must fail");
         let message = error.to_string();
-        assert!(message.contains("response JSON was invalid"), "{message}");
+        assert!(message.contains("unreadable body"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into JSON error: {message}");
     }
 
