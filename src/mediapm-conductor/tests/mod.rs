@@ -190,7 +190,7 @@ impl TestConductor {
             ResolvedSecretMode::Unkeyed,
             None,
         );
-        Self { dir, conductor }
+        Self { conductor, dir }
     }
 
     /// Builds a conductor whose config document is pinned to
@@ -208,7 +208,7 @@ impl TestConductor {
             paths.with_config_paths(vec![dir.path().join("conductor.ncl")], state_file_path);
         let conductor =
             Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
-        Self { dir, conductor }
+        Self { conductor, dir }
     }
 
     /// Builds a conductor whose runtime tmp root is the stable
@@ -222,7 +222,7 @@ impl TestConductor {
         paths.conductor_tmp_dir.clone_from(&runtime_tmp);
         let conductor =
             Conductor::new(paths, InMemoryCas::new(), ResolvedSecretMode::Unkeyed, None);
-        (Self { dir, conductor }, runtime_tmp)
+        (Self { conductor, dir }, runtime_tmp)
     }
 
     fn path(&self) -> &std::path::Path {
