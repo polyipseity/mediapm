@@ -1,8 +1,7 @@
-//! `AcoustID` API key auth service.
-//!
-//! Login prompts for the application key and the user key, then probes both
-//! with the strict lookup operation unless the caller chooses the offline
-//! path. Both keys live only in the unified auth file.
+//! `AcoustID` issues two different keys. The application API key is registered
+//! at `https://acoustid.org/api-key` and is sent as `client`. The user API key
+//! identifies the person and is sent as `user`. A lookup needs both, so login
+//! prompts for both, and a rejected key names which one failed.
 
 use std::path::Path;
 

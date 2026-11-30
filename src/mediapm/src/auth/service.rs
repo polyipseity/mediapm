@@ -3,6 +3,9 @@
 //! Every CLI action maps to exactly one pair of service and action through
 //! [`run_auth_action`], which calls the matching `musicbrainz` or `acoustid`
 //! service function. All six pairs are explicit; there is no fallback.
+//!
+//! [`crate::auth::acoustid`] describes the two keys the `AcoustID` actions
+//! prompt for and where the application key is registered.
 
 use std::path::Path;
 
