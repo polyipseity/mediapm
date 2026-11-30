@@ -619,12 +619,18 @@ impl std::fmt::Debug for OAuthCallback {
 ///
 /// # Errors
 ///
-/// Returns [`MusicBrainzAuthError`] when required parameters are missing or an error is present.
+/// Returns [`MusicBrainzAuthError`] when the path is not `/callback`, required
+/// parameters are missing, or an error is present.
 pub fn parse_oauth_callback(request_target: &str) -> Result<OAuthCallback, MusicBrainzAuthError> {
     let parsed =
         reqwest::Url::parse(&format!("http://127.0.0.1{request_target}")).map_err(|err| {
             MusicBrainzAuthError::Callback { message: format!("invalid callback request: {err}") }
         })?;
+    if parsed.path() != "/callback" {
+        return Err(MusicBrainzAuthError::Callback {
+            message: format!("unexpected callback path: {}", parsed.path()),
+        });
+    }
     let mut code = None;
     let mut state = None;
     let mut error = None;
@@ -1371,6 +1377,56 @@ mod tests {
             musicbrainz_base: mock.server().uri().parse().expect("mock base URL"),
             acoustid_base: "http://127.0.0.1:1".parse().expect("unused acoustid URL"),
         }
+    }
+
+    /// A callback delivered to a path other than the registered `/callback`
+    /// must fail before any token exchange and leave no token stored.
+    #[tokio::test]
+    async fn a_callback_on_an_unexpected_path_stores_nothing() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let error = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    let mut callback = reqwest::Url::parse(redirect).expect("valid redirect URI");
+                    callback.set_path("/callback2");
+                    callback
+                        .query_pairs_mut()
+                        .append_pair("code", "test-code")
+                        .append_pair("state", state);
+                    callback
+                }),
+            )
+            .await
+            .expect_err("a callback on an unexpected path must fail login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
+        assert!(error.to_string().contains("/callback2"), "path must be reported: {error}");
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
+        assert!(credential.token.is_none(), "unexpected path must not store a token");
+        let requests = mock.server().received_requests().await.expect("request log");
+        assert!(
+            !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
+            "unexpected path must not exchange a code"
+        );
     }
 
     #[tokio::test]
