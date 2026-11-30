@@ -180,3 +180,53 @@ async fn default_runtime_tmp_is_removed_after_a_failed_workflow() {
         "shutdown must stop the {interval_secs}s background pass; the GC epoch advanced"
     );
 }
+
+/// A fixture dropped without a shutdown must not outlive the directory it
+/// writes into.
+///
+/// Field drop order is declaration order, so a tempdir declared before the
+/// conductor is removed while the conductor still owns an actor that can
+/// create `{dir}/tmp`. CI run 46328924058 leaked two such roots on Windows,
+/// each holding exactly `tmp`.
+#[tokio::test]
+async fn a_dropped_fixture_does_not_recreate_its_runtime_tmp_root() {
+    // fixture-teardown-exempt: this test exercises drop without shutdown.
+    let (test, runtime_tmp) = TestConductor::with_runtime_tmp();
+    test.write_config(doc_with_workflows(
+        BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+        vec![echo_workflow("default", "echo@v1", "hello")],
+    ));
+    let summary = test
+        .conductor()
+        .run_workflow("default", RunWorkflowOptions::default())
+        .await
+        .expect("workflow runs");
+    assert_eq!(summary.executed_steps, 1);
+
+    // Deliberately no `shutdown().await`: drop is the path under test.
+    let workspace = test.path().to_path_buf();
+    drop(test);
+
+    assert!(!workspace.exists(), "the fixture left its own root behind: {}", workspace.display());
+    assert!(!runtime_tmp.exists(), "the runtime tmp root survived: {}", runtime_tmp.display());
+}
+
+/// Drop order is the contract, so assert it without relying on a race.
+///
+/// `Conductor::drop` is what closes the runtime gate and requests the actor
+/// stop; the tempdir's removal must come after both. A test that cannot see
+/// the drop order must at least see the declaration order it derives from.
+#[test]
+fn the_fixture_declares_its_conductor_before_its_tempdir() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mod.rs"))
+        .expect("read the fixture module");
+    let struct_start = source.find("struct TestConductor {").expect("fixture struct present");
+    let body = &source[struct_start..];
+    let body = &body[..body.find('}').expect("fixture struct closes")];
+    let conductor_at = body.find("conductor: Conductor<InMemoryCas>").expect("conductor field");
+    let dir_at = body.find("dir: mediapm_utils::temp::ManagedTempDir").expect("dir field");
+    assert!(
+        conductor_at < dir_at,
+        "the conductor must be declared before the tempdir it writes into: {body}"
+    );
+}

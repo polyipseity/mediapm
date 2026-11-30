@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// reference, so they never contain it. The stop is matched by its prefix rather
 /// than one method name, because the fixture exposes a strict stop and a stop
 /// that tolerates the client a test has deliberately broken, and both leave the
-/// background pass stopped.
+/// background pass stopped. A test that deliberately exercises drop opts out
+/// with a `fixture-teardown-exempt:` comment naming the reason.
 #[test]
 fn every_fixture_owner_stops_its_conductor() {
     let tests_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -25,6 +26,9 @@ fn every_fixture_owner_stops_its_conductor() {
     for path in rust_sources(&tests_root) {
         let source = std::fs::read_to_string(&path).expect("read test source");
         for chunk in test_chunks(&source) {
+            if chunk.contains("fixture-teardown-exempt:") {
+                continue;
+            }
             let fixtures = chunk.matches("TestConductor::").count();
             let stops = chunk.matches(".shutdown").count();
             if fixtures > stops {

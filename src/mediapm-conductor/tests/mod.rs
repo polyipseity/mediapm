@@ -170,10 +170,15 @@ fn write_conductor_config(dir: &std::path::Path, doc: NickelDocument) {
 
 /// A test fixture that owns a tempdir + `InMemoryCas` + `Conductor`.
 ///
-/// The tempdir is cleaned up on drop.
+/// The tempdir is cleaned up on drop, and the field order is load-bearing:
+/// `Conductor::drop` only requests an actor stop, so an actor still inside
+/// `create_sandbox` can recreate `{dir}/tmp` after the directory is gone.
+/// Declaring the conductor first makes the owner drop first. Prefer
+/// [`Self::shutdown`]; this ordering is the backstop for a test that drops the
+/// fixture on a panic path.
 struct TestConductor {
-    dir: mediapm_utils::temp::ManagedTempDir,
     conductor: Conductor<InMemoryCas>,
+    dir: mediapm_utils::temp::ManagedTempDir,
 }
 
 impl TestConductor {
