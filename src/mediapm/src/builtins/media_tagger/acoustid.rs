@@ -119,10 +119,14 @@ pub(super) struct AcoustIdLookupResponse {
 }
 
 /// Wire-format query parameters for AcoustID lookup.
-#[derive(Debug, Serialize)]
+///
+/// Carries both raw AcoustID keys, so it must not derive `Debug`.
+#[derive(Serialize)]
 pub(super) struct AcoustIdLookupQuery<'a> {
-    /// API key issued by AcoustID.
+    /// Application API key issued by AcoustID.
     client: &'a str,
+    /// User API key issued by AcoustID.
+    user: &'a str,
     /// Requested lookup metadata projections.
     meta: &'a str,
     /// Rounded clip duration in seconds.
@@ -217,7 +221,7 @@ fn select_acoustid_match(response: AcoustIdLookupResponse) -> anyhow::Result<Aco
     Ok(AcoustIdMatch { recording_mbid: Some(recording.id), release_mbid })
 }
 
-/// Calls the AcoustID lookup API and returns the highest-scoring MBID pair.
+/// Calls the AcoustID lookup API with both keys and returns the highest-scoring MBID pair.
 ///
 /// A fresh cached answer for the same fingerprint and endpoint skips the
 /// network entirely; a successfully decoded `ok` answer is cached on the way
@@ -232,7 +236,8 @@ fn select_acoustid_match(response: AcoustIdLookupResponse) -> anyhow::Result<Aco
 /// Do NOT create a [`reqwest::Client`] locally — always use the shared instance.
 pub(super) async fn lookup_acoustid_match(
     endpoint: &str,
-    api_key: &str,
+    application_key: &str,
+    user_key: &str,
     fingerprint: &str,
     duration_seconds: u32,
     cache: &MediaTaggerHttpCache,
@@ -250,7 +255,8 @@ pub(super) async fn lookup_acoustid_match(
     let payload = http_client
         .get(endpoint)
         .query(&AcoustIdLookupQuery {
-            client: api_key,
+            client: application_key,
+            user: user_key,
             // Keep payload lean: only recording/release MBIDs are needed for
             // subsequent MusicBrainz fetches.
             meta: "recordings releases",
@@ -312,6 +318,8 @@ mod tests {
     async fn a_repeat_lookup_is_served_from_the_cache() {
         let (_root, cache, server) = lookup_harness(CacheExpiryPolicy::from_seconds(60)).await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::query_param("client", "application-key"))
+            .and(wiremock::matchers::query_param("user", "user-key"))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
                     .set_body_raw(recording_answer(), "application/json"),
@@ -320,12 +328,14 @@ mod tests {
             .await;
         let endpoint = format!("{}/v2/lookup", server.uri());
 
-        let first = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache)
-            .await
-            .expect("first lookup");
-        let second = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache)
-            .await
-            .expect("repeat lookup");
+        let first =
+            lookup_acoustid_match(&endpoint, "application-key", "user-key", "fp-1", 12, &cache)
+                .await
+                .expect("first lookup");
+        let second =
+            lookup_acoustid_match(&endpoint, "application-key", "user-key", "fp-1", 12, &cache)
+                .await
+                .expect("repeat lookup");
 
         assert_eq!(first, second, "the repeat must answer the same match");
         assert_eq!(request_count(&server).await, 1, "the repeat lookup must not reach the network");
@@ -345,10 +355,10 @@ mod tests {
         let first_endpoint = format!("{}/v2/lookup", server.uri());
         let second_endpoint = format!("{}/other/lookup", server.uri());
 
-        lookup_acoustid_match(&first_endpoint, "key", "fp-1", 12, &cache)
+        lookup_acoustid_match(&first_endpoint, "key", "user-key", "fp-1", 12, &cache)
             .await
             .expect("first endpoint lookup");
-        lookup_acoustid_match(&second_endpoint, "key", "fp-1", 12, &cache)
+        lookup_acoustid_match(&second_endpoint, "key", "user-key", "fp-1", 12, &cache)
             .await
             .expect("second endpoint lookup");
 
@@ -372,10 +382,10 @@ mod tests {
             .await;
         let endpoint = format!("{}/v2/lookup", server.uri());
 
-        let first = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache)
+        let first = lookup_acoustid_match(&endpoint, "key", "user-key", "fp-1", 12, &cache)
             .await
             .expect("first lookup");
-        let second = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache)
+        let second = lookup_acoustid_match(&endpoint, "key", "user-key", "fp-1", 12, &cache)
             .await
             .expect("repeat lookup");
 
@@ -402,10 +412,10 @@ mod tests {
             .await;
         let endpoint = format!("{}/v2/lookup", server.uri());
 
-        let failed = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache).await;
+        let failed = lookup_acoustid_match(&endpoint, "key", "user-key", "fp-1", 12, &cache).await;
         assert!(failed.is_err(), "a 500 must surface as an error, not a silent empty answer");
 
-        let retried = lookup_acoustid_match(&endpoint, "key", "fp-1", 12, &cache).await;
+        let retried = lookup_acoustid_match(&endpoint, "key", "user-key", "fp-1", 12, &cache).await;
         assert!(
             retried.as_ref().is_ok_and(|m| m.recording_mbid.as_deref() == Some("rec-1")),
             "the retry must reach the server and take the fresh answer, got {retried:?}"

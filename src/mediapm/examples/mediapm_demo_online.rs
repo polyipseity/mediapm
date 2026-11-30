@@ -5065,7 +5065,7 @@ mod tests {
         assert_eq!(args.example.workspace_root, Some(PathBuf::from("auth")));
     }
 
-    /// Test prompt that supplies one queued secret through the public seam.
+    /// Test prompt that supplies queued secrets through the public seam.
     #[cfg(feature = "cli")]
     struct FixedSecretPrompt(RefCell<Vec<String>>);
 
@@ -5102,7 +5102,10 @@ mod tests {
             ["auth", "--offline", "acoustid", "login"].map(std::ffi::OsString::from),
         )
         .expect("the auth command must parse");
-        let prompt = FixedSecretPrompt(RefCell::new(vec!["demo-offline-key".to_owned()]));
+        let prompt = FixedSecretPrompt(RefCell::new(vec![
+            "demo-offline-key".to_owned(),
+            "demo-offline-user-key".to_owned(),
+        ]));
         super::run_auth_command(args, &resolved, &prompt)
             .await
             .expect("the auth command must dispatch through the shared API");
@@ -5110,10 +5113,9 @@ mod tests {
         let stored = mediapm::auth::store::load_auth_file(&requested)
             .expect("load the shared auth file")
             .expect("auth file must exist");
-        assert_eq!(
-            stored.services.acoustid.expect("acoustid credentials").api_key,
-            "demo-offline-key"
-        );
+        let credential = stored.services.acoustid.expect("acoustid credentials");
+        assert_eq!(credential.api_key, "demo-offline-key");
+        assert_eq!(credential.user_api_key, "demo-offline-user-key");
     }
 
     /// Even a flag-shaped stray argument is a dispatch: the demo has no help mode.
@@ -5161,6 +5163,7 @@ mod tests {
                 }),
                 acoustid: Some(mediapm::auth::store::AcoustIdCredential {
                     api_key: "demo-acoustid-key".to_owned(),
+                    user_api_key: "demo-acoustid-user-key".to_owned(),
                 }),
             },
         };
@@ -5200,6 +5203,7 @@ mod tests {
                 musicbrainz: None,
                 acoustid: Some(mediapm::auth::store::AcoustIdCredential {
                     api_key: "demo-acoustid-key".to_owned(),
+                    user_api_key: "demo-acoustid-user-key".to_owned(),
                 }),
             },
         };

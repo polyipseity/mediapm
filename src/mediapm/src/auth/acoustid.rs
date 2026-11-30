@@ -1,8 +1,8 @@
 //! `AcoustID` API key auth service.
 //!
-//! Login probes the key with the strict lookup operation unless the caller
-//! explicitly chooses the offline path. The key lives only in the unified
-//! auth file.
+//! Login prompts for the application key and the user key, then probes both
+//! with the strict lookup operation unless the caller chooses the offline
+//! path. Both keys live only in the unified auth file.
 
 use std::path::Path;
 
@@ -53,8 +53,10 @@ fn endpoint() -> String {
 /// never enter a log or diagnostic dump.
 #[derive(Serialize)]
 struct ProbeQuery<'a> {
-    /// API key issued by `AcoustID`.
+    /// Application API key issued by `AcoustID`.
     client: &'a str,
+    /// User API key issued by `AcoustID`.
+    user: &'a str,
     /// Fixed fingerprint used for the probe.
     fingerprint: &'a str,
     /// Fixed duration paired with the fingerprint.
@@ -93,7 +95,16 @@ const ERROR_INVALID_USER_KEY: u32 = 6;
 /// `AcoustID` error code for a lookup that carried no user key where one is required.
 const ERROR_USER_KEY_REQUIRED: u32 = 21;
 
-/// Validates one `AcoustID` API key through the strict lookup probe.
+/// What the lookup probe established about the two presented keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeOutcome {
+    /// A lookup answer accepted both the application key and the user key.
+    BothKeysAccepted,
+    /// The application key was accepted before the fixed fingerprint was rejected.
+    ApplicationKeyAccepted,
+}
+
+/// Validates both `AcoustID` API keys through the strict lookup probe.
 ///
 /// # HTTP client policy
 ///
@@ -105,17 +116,22 @@ const ERROR_USER_KEY_REQUIRED: u32 = 21;
 /// # Errors
 ///
 /// Returns [`AuthError::Service`] on HTTP client, transport, body-read, JSON
-/// decode, or rejected-key failures. The key is never included in the error
+/// decode, or rejected-key failures. Neither key is included in the error
 /// text: `reqwest::Error::Display` appends the request URL, so the transport
 /// path strips it with [`reqwest::Error::without_url`].
-pub async fn validate_api_key(endpoint: &str, api_key: &str) -> Result<(), AuthError> {
+pub async fn validate_api_keys(
+    endpoint: &str,
+    application_key: &str,
+    user_key: &str,
+) -> Result<ProbeOutcome, AuthError> {
     let http_client = shared_http_client().map_err(|error| {
         AuthError::Service(format!("AcoustID HTTP client unavailable: {error}"))
     })?;
     let response = http_client
         .get(endpoint)
         .query(&ProbeQuery {
-            client: api_key,
+            client: application_key,
+            user: user_key,
             fingerprint: PROBE_FINGERPRINT,
             duration: PROBE_DURATION_SECONDS,
             meta: "recordings releases",
@@ -141,7 +157,7 @@ pub async fn validate_api_key(endpoint: &str, api_key: &str) -> Result<(), AuthE
         ))
     })?;
     if decoded.status.eq_ignore_ascii_case("ok") {
-        return Ok(());
+        return Ok(ProbeOutcome::BothKeysAccepted);
     }
     let Some(error) = decoded.error else {
         return Err(AuthError::Service(format!(
@@ -150,13 +166,12 @@ pub async fn validate_api_key(endpoint: &str, api_key: &str) -> Result<(), AuthE
         )));
     };
     match error.code {
-        // The client key is validated before the fingerprint is decoded, so
-        // a fingerprint complaint proves the key itself was accepted.
-        ERROR_INVALID_FINGERPRINT => Ok(()),
+        // Both keys are parsed before the fingerprint is decoded, so code 3
+        // proves the application key was accepted.
+        ERROR_INVALID_FINGERPRINT => Ok(ProbeOutcome::ApplicationKeyAccepted),
         ERROR_INVALID_APPLICATION_KEY => Err(AuthError::Service(format!(
             "AcoustID rejected the application API key (code 4: {}); check the key \
-             registered at https://acoustid.org/api-key. The short user key is not \
-             accepted here",
+             registered at https://acoustid.org/api-key",
             error.message
         ))),
         ERROR_INVALID_USER_KEY => Err(AuthError::Service(format!(
@@ -214,17 +229,26 @@ async fn login_with_endpoint(
     offline: bool,
     endpoint: &str,
 ) -> Result<AuthOutcome, AuthError> {
-    let api_key = prompt.read_secret("AcoustID API key: ")?;
-    if !offline {
-        validate_api_key(endpoint, &api_key).await?;
-    }
-    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
-    auth.services.acoustid = Some(AcoustIdCredential { api_key });
-    save_auth_file(auth_file, &auth)?;
-    let message = if offline {
-        "AcoustID API key stored without validation".to_owned()
+    let api_key = prompt.read_secret("AcoustID application API key: ")?;
+    let user_api_key = prompt.read_secret("AcoustID user API key: ")?;
+    let probe_outcome = if offline {
+        None
     } else {
-        "AcoustID API key validated and stored".to_owned()
+        Some(validate_api_keys(endpoint, &api_key, &user_api_key).await?)
+    };
+    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
+    auth.services.acoustid = Some(AcoustIdCredential { api_key, user_api_key });
+    save_auth_file(auth_file, &auth)?;
+    let message = match probe_outcome {
+        None => "AcoustID application and user API keys stored without validation".to_owned(),
+        Some(ProbeOutcome::BothKeysAccepted) => {
+            "AcoustID application and user API keys validated and stored".to_owned()
+        }
+        Some(ProbeOutcome::ApplicationKeyAccepted) => {
+            "AcoustID application API key accepted; the dummy fingerprint was rejected; \
+             both keys stored"
+                .to_owned()
+        }
     };
     Ok(AuthOutcome { message })
 }
@@ -254,19 +278,20 @@ pub fn logout(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     })
 }
 
-/// Returns the stored `AcoustID` key, or `None` when not logged in.
+/// Returns the stored `AcoustID` credential, or `None` when not logged in.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError`] when the auth file cannot be read or decoded.
-pub fn api_key(auth_file: &Path) -> Result<Option<String>, AuthError> {
-    Ok(load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid).map(|auth| auth.api_key))
+pub fn credentials(auth_file: &Path) -> Result<Option<AcoustIdCredential>, AuthError> {
+    Ok(load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::cell::RefCell;
     use std::ffi::OsString;
 
     use crate::auth::store::{AuthFile, AuthServices};
@@ -286,10 +311,115 @@ mod tests {
         server
     }
 
+    /// Keeps the label passed to each hidden prompt for a login-order check.
+    struct RecordingPrompt {
+        secrets: RefCell<Vec<String>>,
+        labels: RefCell<Vec<&'static str>>,
+    }
+
+    impl RecordingPrompt {
+        fn new(secrets: Vec<String>) -> Self {
+            Self { secrets: RefCell::new(secrets), labels: RefCell::new(Vec::new()) }
+        }
+    }
+
+    impl SecretPrompt for RecordingPrompt {
+        fn read_secret(&self, label: &'static str) -> Result<String, AuthError> {
+            self.labels.borrow_mut().push(label);
+            let mut secrets = self.secrets.borrow_mut();
+            let secret = secrets.remove(0);
+            if secret.trim().is_empty() {
+                return Err(AuthError::EmptySecret);
+            }
+            Ok(secret.trim().to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn login_prompts_for_the_application_key_then_the_user_key() {
+        use wiremock::matchers::query_param;
+
+        let ok = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .and(query_param("client", "application-key"))
+            .and(query_param("user", "user-key"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"status":"ok","results":[]}"#, "application/json"),
+            )
+            .mount(&ok)
+            .await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = crate::auth::prompt::FixedPrompt::new(vec![
+            "application-key".to_owned(),
+            "user-key".to_owned(),
+        ]);
+
+        login_with_endpoint(&auth_file, &prompt, false, &ok.uri())
+            .await
+            .expect("login stores both keys");
+
+        let stored = credentials(&auth_file).expect("read").expect("present");
+        assert_eq!(stored.api_key, "application-key");
+        assert_eq!(stored.user_api_key, "user-key");
+    }
+
+    #[tokio::test]
+    async fn login_labels_both_hidden_prompts_by_key_kind() {
+        let ok = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"status":"ok","results":[]}"#, "application/json"),
+            )
+            .mount(&ok)
+            .await;
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["application-key".to_owned(), "user-key".to_owned()]);
+
+        login_with_endpoint(&auth_file, &prompt, false, &ok.uri())
+            .await
+            .expect("login reads both secrets");
+
+        let labels = prompt.labels.into_inner();
+        assert_eq!(labels.len(), 2, "both secrets come from the hidden prompt seam");
+        assert!(
+            labels[0].contains("application"),
+            "first label names the application key: {labels:?}"
+        );
+        assert!(labels[1].contains("user"), "second label names the user key: {labels:?}");
+    }
+
+    #[tokio::test]
+    async fn code_3_login_message_states_application_key_accepted_and_fingerprint_rejected() {
+        let server = acoustid_error(3, "invalid fingerprint").await;
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = crate::auth::prompt::FixedPrompt::new(vec![
+            "application-key".to_owned(),
+            "user-key".to_owned(),
+        ]);
+
+        let outcome = login_with_endpoint(&auth_file, &prompt, false, &server.uri())
+            .await
+            .expect("code 3 accepts the application key");
+
+        assert_eq!(
+            outcome.message,
+            "AcoustID application API key accepted; the dummy fingerprint was rejected; both keys stored"
+        );
+    }
+
     #[tokio::test]
     async fn code_4_names_the_application_key() {
         let server = acoustid_error(4, "invalid API key").await;
-        let error = validate_api_key(&server.uri(), "bad-key").await.expect_err("code 4 must fail");
+        let error = validate_api_keys(&server.uri(), "bad-key", "user-key")
+            .await
+            .expect_err("code 4 must fail");
         let text = error.to_string();
         assert!(text.contains("application"), "message names the application key: {text}");
         assert!(text.contains("invalid API key"), "message carries the server text: {text}");
@@ -299,16 +429,18 @@ mod tests {
     #[tokio::test]
     async fn code_3_counts_as_proof_that_the_application_key_was_accepted() {
         let server = acoustid_error(3, "invalid fingerprint").await;
-        validate_api_key(&server.uri(), "good-key")
+        let outcome = validate_api_keys(&server.uri(), "good-key", "user-key")
             .await
             .expect("AcoustID validates the client key before the fingerprint");
+        assert_eq!(outcome, ProbeOutcome::ApplicationKeyAccepted);
     }
 
     #[tokio::test]
     async fn an_unrecognized_code_surfaces_the_server_message() {
         let server = acoustid_error(99, "something new").await;
-        let error =
-            validate_api_key(&server.uri(), "key").await.expect_err("unknown code must fail");
+        let error = validate_api_keys(&server.uri(), "key", "user-key")
+            .await
+            .expect_err("unknown code must fail");
         let text = error.to_string();
         assert!(text.contains("something new"), "server text survives: {text}");
         assert!(text.contains("99"), "code survives: {text}");
@@ -317,7 +449,9 @@ mod tests {
     #[tokio::test]
     async fn code_6_names_the_user_key() {
         let server = acoustid_error(6, "invalid user API key").await;
-        let error = validate_api_key(&server.uri(), "app-key").await.expect_err("code 6 must fail");
+        let error = validate_api_keys(&server.uri(), "app-key", "user-key")
+            .await
+            .expect_err("code 6 must fail");
         let text = error.to_string();
         assert!(text.contains("user API key"), "message names the user key: {text}");
         assert!(text.contains("invalid user API key"), "server text survives: {text}");
@@ -327,8 +461,9 @@ mod tests {
     #[tokio::test]
     async fn code_21_names_the_user_key_requirement() {
         let server = acoustid_error(21, "user key required").await;
-        let error =
-            validate_api_key(&server.uri(), "app-key").await.expect_err("code 21 must fail");
+        let error = validate_api_keys(&server.uri(), "app-key", "user-key")
+            .await
+            .expect_err("code 21 must fail");
         let text = error.to_string();
         assert!(text.contains("requires a user API key"), "message names the rule: {text}");
         assert!(text.contains("user key required"), "server text survives: {text}");
@@ -362,6 +497,7 @@ mod tests {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::query_param("client", "valid-key"))
+            .and(wiremock::matchers::query_param("user", "valid-user-key"))
             .and(wiremock::matchers::query_param("fingerprint", PROBE_FINGERPRINT))
             .and(wiremock::matchers::query_param("duration", PROBE_DURATION_SECONDS.to_string()))
             .and(wiremock::matchers::query_param("meta", "recordings releases"))
@@ -371,7 +507,10 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        validate_api_key(&server.uri(), "valid-key").await.expect("valid key");
+        let outcome = validate_api_keys(&server.uri(), "valid-key", "valid-user-key")
+            .await
+            .expect("valid keys");
+        assert_eq!(outcome, ProbeOutcome::BothKeysAccepted);
     }
 
     #[tokio::test]
@@ -380,17 +519,21 @@ mod tests {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::query_param("client", PROBE_KEY))
+            .and(wiremock::matchers::query_param("user", "probe-user-key"))
             .respond_with(wiremock::ResponseTemplate::new(400).set_body_json(serde_json::json!({
                 "status": "error", "error": { "code": 4, "message": "invalid API key" }
             })))
             .mount(&server)
             .await;
-        let error = validate_api_key(&server.uri(), PROBE_KEY).await.expect_err("probe must fail");
+        let error = validate_api_keys(&server.uri(), PROBE_KEY, "probe-user-key")
+            .await
+            .expect_err("probe must fail");
         let message = error.to_string();
         assert!(message.contains("rejected the application API key"), "{message}");
         assert!(message.contains("code 4: invalid API key"), "{message}");
         assert!(message.contains("https://acoustid.org/api-key"), "{message}");
         assert!(!message.contains(PROBE_KEY), "probe key leaked into error: {message}");
+        assert!(!message.contains("probe-user-key"), "user key leaked into error: {message}");
     }
 
     /// Pins the non-OK body branch: an HTTP 200 alone does not accept a key.
@@ -406,8 +549,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let error =
-            validate_api_key(&server.uri(), KEY).await.expect_err("non-ok status must fail");
+        let error = validate_api_keys(&server.uri(), KEY, "non-ok-user-key")
+            .await
+            .expect_err("non-ok status must fail");
         let message = error.to_string();
         assert!(message.contains("status 'error' and HTTP 200 OK"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into error: {message}");
@@ -424,10 +568,16 @@ mod tests {
         let uri = format!("http://{}", listener.local_addr().expect("bound address"));
         drop(listener);
 
-        let error = validate_api_key(&uri, KEY).await.expect_err("transport failure must surface");
+        let error = validate_api_keys(&uri, KEY, "transport-user-key")
+            .await
+            .expect_err("transport failure must surface");
         let message = error.to_string();
         assert!(message.contains("AcoustID request failed"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into transport error: {message}");
+        assert!(
+            !message.contains("transport-user-key"),
+            "user key leaked into transport error: {message}"
+        );
     }
 
     /// Pins JSON-decode failure behavior and key redaction for a malformed body.
@@ -441,8 +591,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let error =
-            validate_api_key(&server.uri(), KEY).await.expect_err("malformed JSON must fail");
+        let error = validate_api_keys(&server.uri(), KEY, "json-user-key")
+            .await
+            .expect_err("malformed JSON must fail");
         let message = error.to_string();
         assert!(message.contains("unreadable body"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into JSON error: {message}");
@@ -452,19 +603,25 @@ mod tests {
     async fn offline_login_stores_a_key_without_a_probe() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        let prompt = crate::auth::prompt::FixedPrompt::new(vec!["offline-key".to_owned()]);
+        let prompt = crate::auth::prompt::FixedPrompt::new(vec![
+            "offline-key".to_owned(),
+            "offline-user-key".to_owned(),
+        ]);
         let outcome = login(&path, &prompt, true).await.expect("offline login");
         assert!(outcome.message.contains("stored without validation"));
-        let auth = load_auth_file(&path).expect("load").expect("present");
-        assert_eq!(auth.services.acoustid.expect("key").api_key, "offline-key");
+        let stored = credentials(&path).expect("load").expect("present");
+        assert_eq!(stored.api_key, "offline-key");
+        assert_eq!(stored.user_api_key, "offline-user-key");
     }
 
     #[tokio::test]
     async fn online_login_validates_and_stores_a_key() {
         const KEY: &str = "online-key";
+        const USER_KEY: &str = "online-user-key";
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::query_param("client", KEY))
+            .and(wiremock::matchers::query_param("user", USER_KEY))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "status": "ok", "results": []
             })))
@@ -472,11 +629,14 @@ mod tests {
             .await;
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        let prompt = crate::auth::prompt::FixedPrompt::new(vec![KEY.to_owned()]);
+        let prompt =
+            crate::auth::prompt::FixedPrompt::new(vec![KEY.to_owned(), USER_KEY.to_owned()]);
         let outcome =
             login_with_endpoint(&path, &prompt, false, &server.uri()).await.expect("online login");
-        assert_eq!(outcome.message, "AcoustID API key validated and stored");
-        assert_eq!(api_key(&path).expect("api key").as_deref(), Some(KEY));
+        assert_eq!(outcome.message, "AcoustID application and user API keys validated and stored");
+        let stored = credentials(&path).expect("credentials").expect("present");
+        assert_eq!(stored.api_key, KEY);
+        assert_eq!(stored.user_api_key, USER_KEY);
     }
 
     #[tokio::test]
@@ -492,26 +652,33 @@ mod tests {
             .await;
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        let prompt = crate::auth::prompt::FixedPrompt::new(vec![KEY.to_owned()]);
+        let prompt = crate::auth::prompt::FixedPrompt::new(vec![
+            KEY.to_owned(),
+            "rejected-user-key".to_owned(),
+        ]);
         let error = login_with_endpoint(&path, &prompt, false, &server.uri())
             .await
             .expect_err("probe must reject the key");
         let message = error.to_string();
         assert!(message.contains("AcoustID"), "{message}");
         assert!(!message.contains(KEY), "probe key leaked into error: {message}");
+        assert!(!message.contains("rejected-user-key"), "user key leaked into error: {message}");
         assert!(!path.exists(), "a failed probe must not create an auth file");
     }
 
     #[test]
-    fn status_api_key_and_logout_use_only_the_auth_file() {
+    fn status_credentials_and_logout_use_only_the_auth_file() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         assert_eq!(status(&path).expect("status").message, "AcoustID: not logged in");
-        assert!(api_key(&path).expect("api key").is_none());
+        assert!(credentials(&path).expect("credentials").is_none());
 
         let auth = AuthFile {
             services: AuthServices {
-                acoustid: Some(AcoustIdCredential { api_key: "top-secret".to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "top-secret".to_owned(),
+                    user_api_key: "top-secret-user".to_owned(),
+                }),
                 ..AuthServices::default()
             },
         };
@@ -519,11 +686,15 @@ mod tests {
         let outcome = status(&path).expect("status");
         assert_eq!(outcome.message, "AcoustID: logged in");
         assert!(!format!("{outcome:?}").contains("top-secret"));
-        assert_eq!(api_key(&path).expect("api key").as_deref(), Some("top-secret"));
+        assert_eq!(
+            credentials(&path).expect("credentials").expect("present").api_key,
+            "top-secret"
+        );
+        assert!(!format!("{auth:?}").contains("top-secret-user"));
 
         let outcome = logout(&path).expect("logout");
         assert!(outcome.message.contains("logged out"));
-        assert!(api_key(&path).expect("api key").is_none());
+        assert!(credentials(&path).expect("credentials").is_none());
     }
 
     /// Restores `ENDPOINT_ENV` to `previous` under the process env lock.

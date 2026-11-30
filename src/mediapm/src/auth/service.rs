@@ -310,7 +310,10 @@ mod tests {
         let auth_file = dir.path().join("auth.json");
         let auth = AuthFile {
             services: AuthServices {
-                acoustid: Some(AcoustIdCredential { api_key: SECRET.to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: SECRET.to_owned(),
+                    user_api_key: "acoustid-user-key-that-must-not-leak".to_owned(),
+                }),
                 ..AuthServices::default()
             },
         };

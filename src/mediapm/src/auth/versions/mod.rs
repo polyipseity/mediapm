@@ -18,6 +18,7 @@
 //!   to `auth`, and its wire types stay inside this directory.
 
 mod v1;
+mod v2;
 
 use serde::Deserialize;
 
@@ -27,7 +28,7 @@ use super::store::{
 };
 
 /// The single auth file schema version this build reads and writes.
-pub(super) const AUTH_FILE_VERSION: u32 = 1;
+pub(super) const AUTH_FILE_VERSION: u32 = 2;
 
 /// Version field read before selecting a wire schema.
 #[derive(Deserialize)]
@@ -40,52 +41,83 @@ struct VersionOnly {
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::UnknownVersion`] for any version other than 1 and
+/// Returns [`AuthError::UnknownVersion`] for any version other than 1 or 2 and
 /// [`AuthError::Decode`] for malformed or unexpected records.
 pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
     let declared: VersionOnly = serde_json::from_slice(bytes)
         .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-    match declared.version {
-        AUTH_FILE_VERSION => {
-            let wire: v1::AuthFileV1 = serde_json::from_slice(bytes)
+    let wire = match declared.version {
+        1 => {
+            let old: v1::AuthFileV1 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            Ok(AuthFile {
-                services: AuthServices {
-                    musicbrainz: wire.services.musicbrainz.map(|service| MusicBrainzCredential {
-                        client_id: service.client_id,
-                        client_secret: service.client_secret,
-                        token: service.token.map(|token| MusicBrainzToken {
-                            access_token: token.access_token,
-                            refresh_token: token.refresh_token,
-                            expires_at_unix: token.expires_at_unix,
-                            scopes: token.scopes,
-                            token_type: token.token_type,
-                        }),
-                    }),
-                    acoustid: wire
-                        .services
-                        .acoustid
-                        .map(|service| AcoustIdCredential { api_key: service.api_key }),
-                },
-            })
+            migrate_v1_to_v2(old)
         }
-        other => Err(AuthError::UnknownVersion(other)),
+        AUTH_FILE_VERSION => serde_json::from_slice(bytes)
+            .map_err(|source| AuthError::Decode { detail: source.to_string() })?,
+        other => return Err(AuthError::UnknownVersion(other)),
+    };
+    Ok(AuthFile {
+        services: AuthServices {
+            musicbrainz: wire.services.musicbrainz.map(|service| MusicBrainzCredential {
+                client_id: service.client_id,
+                client_secret: service.client_secret,
+                token: service.token.map(|token| MusicBrainzToken {
+                    access_token: token.access_token,
+                    refresh_token: token.refresh_token,
+                    expires_at_unix: token.expires_at_unix,
+                    scopes: token.scopes,
+                    token_type: token.token_type,
+                }),
+            }),
+            acoustid: wire.services.acoustid.map(|service| AcoustIdCredential {
+                api_key: service.api_key,
+                user_api_key: service.user_api_key,
+            }),
+        },
+    })
+}
+
+/// Carries a v1 record into the v2 shape, leaving the user key empty.
+///
+/// A v1 file could never send a user key, so an empty string records that fact
+/// instead of inventing a value. The next non-offline login check surfaces the
+/// missing half without losing the application key.
+fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
+    v2::AuthFileV2 {
+        version: AUTH_FILE_VERSION,
+        services: v2::ServicesV2 {
+            musicbrainz: old.services.musicbrainz.map(|service| v2::MusicBrainzV2 {
+                client_id: service.client_id,
+                client_secret: service.client_secret,
+                token: service.token.map(|token| v2::MusicBrainzTokenV2 {
+                    access_token: token.access_token,
+                    refresh_token: token.refresh_token,
+                    expires_at_unix: token.expires_at_unix,
+                    scopes: token.scopes,
+                    token_type: token.token_type,
+                }),
+            }),
+            acoustid: old.services.acoustid.map(|service| v2::AcoustIdV2 {
+                api_key: service.api_key,
+                user_api_key: String::new(),
+            }),
+        },
     }
 }
 
-/// Encodes domain types as pretty version-1 JSON terminated by a newline.
+/// Encodes domain types as pretty version-2 JSON terminated by a newline.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError::Encode`] if serialization fails.
 pub(super) fn encode(auth: &AuthFile) -> Result<Vec<u8>, AuthError> {
-    let wire = v1::AuthFileV1 {
+    let wire = v2::AuthFileV2 {
         version: AUTH_FILE_VERSION,
-        services: v1::ServicesV1 {
-            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v1::MusicBrainzV1 {
+        services: v2::ServicesV2 {
+            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v2::MusicBrainzV2 {
                 client_id: service.client_id.clone(),
                 client_secret: service.client_secret.clone(),
-                token: service.token.as_ref().map(|token| v1::MusicBrainzTokenV1 {
+                token: service.token.as_ref().map(|token| v2::MusicBrainzTokenV2 {
                     access_token: token.access_token.clone(),
                     refresh_token: token.refresh_token.clone(),
                     expires_at_unix: token.expires_at_unix,
@@ -93,11 +125,10 @@ pub(super) fn encode(auth: &AuthFile) -> Result<Vec<u8>, AuthError> {
                     token_type: token.token_type.clone(),
                 }),
             }),
-            acoustid: auth
-                .services
-                .acoustid
-                .as_ref()
-                .map(|service| v1::AcoustIdV1 { api_key: service.api_key.clone() }),
+            acoustid: auth.services.acoustid.as_ref().map(|service| v2::AcoustIdV2 {
+                api_key: service.api_key.clone(),
+                user_api_key: service.user_api_key.clone(),
+            }),
         },
     };
     let mut bytes = serde_json::to_vec_pretty(&wire)
@@ -112,8 +143,40 @@ mod tests {
 
     #[test]
     fn auth_decode_rejects_an_unknown_version() {
-        let error = decode(br#"{"version":2,"services":{}}"#).expect_err("version 2 must fail");
-        assert!(matches!(error, AuthError::UnknownVersion(2)), "{error:?}");
+        let error = decode(br#"{"version":3,"services":{}}"#).expect_err("version 3 must fail");
+        assert!(matches!(error, AuthError::UnknownVersion(3)), "{error:?}");
+    }
+
+    #[test]
+    fn a_v1_file_loads_with_an_empty_user_key() {
+        let bytes = br#"{"version":1,"services":{"acoustid":{"api_key":"old-key"}}}"#;
+        let auth = decode(bytes).expect("a v1 file still loads");
+        let acoustid = auth.services.acoustid.expect("the record survives");
+        assert_eq!(acoustid.api_key, "old-key");
+        assert_eq!(acoustid.user_api_key, "", "the missing half is empty, not guessed");
+    }
+
+    #[test]
+    fn a_v2_record_without_a_user_key_fails_to_decode() {
+        let bytes = br#"{"version":2,"services":{"acoustid":{"api_key":"k"}}}"#;
+        let error = decode(bytes).expect_err("absent is not the same as empty");
+        assert!(matches!(error, AuthError::Decode { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_v2_file_round_trips_both_keys() {
+        let auth = AuthFile {
+            services: AuthServices {
+                musicbrainz: None,
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "application".to_owned(),
+                    user_api_key: "user".to_owned(),
+                }),
+            },
+        };
+        let bytes = encode(&auth).expect("encode");
+        assert!(bytes.windows(9).any(|w| w == b"\"version\""), "version field present");
+        assert_eq!(decode(&bytes).expect("decode"), auth);
     }
 
     #[test]
@@ -131,14 +194,23 @@ mod tests {
                         token_type: "Bearer".to_owned(),
                     }),
                 }),
-                acoustid: Some(AcoustIdCredential { api_key: "api-key-value".to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "api-key-value".to_owned(),
+                    user_api_key: "user-key-value".to_owned(),
+                }),
             },
         };
         let bytes = encode(&auth).expect("encode");
         assert!(bytes.ends_with(b"\n"), "auth file ends with a newline");
         assert_eq!(decode(&bytes).expect("decode"), auth);
         let debug = format!("{auth:?}");
-        for secret in ["client-secret-value", "access-value", "refresh-value", "api-key-value"] {
+        for secret in [
+            "client-secret-value",
+            "access-value",
+            "refresh-value",
+            "api-key-value",
+            "user-key-value",
+        ] {
             assert!(!debug.contains(secret), "debug output contains a secret: {secret}");
         }
     }

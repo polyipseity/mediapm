@@ -972,7 +972,10 @@ async fn acoustid_key_comes_only_from_the_auth_file() {
         &auth_file,
         &AuthFile {
             services: AuthServices {
-                acoustid: Some(AcoustIdCredential { api_key: "stored-key".to_string() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "stored-key".to_string(),
+                    user_api_key: "stored-user-key".to_string(),
+                }),
                 ..AuthServices::default()
             },
         },

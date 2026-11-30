@@ -31,6 +31,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use tokio::process::Command;
 
+use crate::auth::store::AcoustIdCredential;
+
 mod acoustid;
 mod cover_art;
 mod ffmetadata;
@@ -206,7 +208,10 @@ mod tests {
             &auth_file,
             &AuthFile {
                 services: AuthServices {
-                    acoustid: Some(AcoustIdCredential { api_key: "demo-key".to_string() }),
+                    acoustid: Some(AcoustIdCredential {
+                        api_key: "demo-key".to_string(),
+                        user_api_key: "demo-user-key".to_string(),
+                    }),
                     ..AuthServices::default()
                 },
             },
@@ -332,7 +337,10 @@ mod tests {
             &auth_file,
             &AuthFile {
                 services: AuthServices {
-                    acoustid: Some(AcoustIdCredential { api_key: "demo-key".to_string() }),
+                    acoustid: Some(AcoustIdCredential {
+                        api_key: "demo-key".to_string(),
+                        user_api_key: "demo-user-key".to_string(),
+                    }),
                     ..AuthServices::default()
                 },
             },
@@ -1135,7 +1143,7 @@ async fn run_internal_media_tagger_impl(
     let mut detected_release_mbid = release_override.explicit_value();
 
     if !disable_autodetect && detected_recording_mbid.is_none() {
-        let acoustid_api_key = std::cell::Cell::new(None::<String>);
+        let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
         let acoustid_gate_outcome = resolve_gate(
             options.enable_logged_in_features_acoustid,
             Need::Required("AcoustID identification"),
@@ -1145,9 +1153,9 @@ async fn run_internal_media_tagger_impl(
                 missing_login_hint: "no AcoustID login is available (run 'mediapm auth acoustid login')",
             },
             || {
-                let key = options.auth_file.as_deref().and_then(|path| {
-                    match crate::auth::acoustid::api_key(path) {
-                        Ok(key) => key,
+                let credential = options.auth_file.as_deref().and_then(|path| {
+                    match crate::auth::acoustid::credentials(path) {
+                        Ok(credential) => credential,
                         Err(error) => {
                             tracing::warn!(
                                 error = %error,
@@ -1157,15 +1165,16 @@ async fn run_internal_media_tagger_impl(
                         }
                     }
                 });
-                let state = if key.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
-                acoustid_api_key.set(key);
+                let state =
+                    if credential.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
+                acoustid_credential.set(credential);
                 state
             },
         );
-        let acoustid_api_key = match acoustid_gate_outcome {
-            GateOutcome::Use => acoustid_api_key
+        let acoustid_credential = match acoustid_gate_outcome {
+            GateOutcome::Use => acoustid_credential
                 .into_inner()
-                .context("AcoustID gate returned Use but no API key was captured")?,
+                .context("AcoustID gate returned Use but no credential was captured")?,
             GateOutcome::Dropped { .. } => {
                 unreachable!("required AcoustID gate cannot produce a dropped outcome")
             }
@@ -1183,7 +1192,8 @@ async fn run_internal_media_tagger_impl(
             .context("decoding media for fingerprinting")?;
         let match_result = lookup_acoustid_match(
             &options.acoustid_endpoint,
-            &acoustid_api_key,
+            &acoustid_credential.api_key,
+            &acoustid_credential.user_api_key,
             &fingerprint_payload.fingerprint,
             fingerprint_payload.duration_seconds,
             &media_tagger_cache,

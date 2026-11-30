@@ -20,6 +20,7 @@ use mediapm_test_support::MockAuthServer;
 const CLIENT_ID: &str = "mock-library-client-id";
 const CLIENT_SECRET: &str = "mock-library-client-secret";
 const ACOUSTID_KEY: &str = "mock-acoustid-key";
+const ACOUSTID_USER_KEY: &str = "mock-acoustid-user-key";
 
 /// Refuses to supply a secret: the auth file must carry the client credentials.
 struct FailOnPrompt;
@@ -192,14 +193,14 @@ fn no_browser(_url: &str) -> Result<(), MusicBrainzAuthError> {
     panic!("unexpected browser launch");
 }
 
-/// Feeds a fixed key to the `AcoustID` login prompt without a terminal.
+/// Feeds the two `AcoustID` keys to the login prompt without a terminal.
 struct QueuePrompt {
     secrets: RefCell<Vec<String>>,
 }
 
 impl QueuePrompt {
-    fn new(secret: String) -> Self {
-        Self { secrets: RefCell::new(vec![secret]) }
+    fn new(application_key: String, user_key: String) -> Self {
+        Self { secrets: RefCell::new(vec![application_key, user_key]) }
     }
 }
 
@@ -274,7 +275,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
     let auth_file = dir.path().join("auth.json");
-    let prompt = QueuePrompt::new(ACOUSTID_KEY.to_owned());
+    let prompt = QueuePrompt::new(ACOUSTID_KEY.to_owned(), ACOUSTID_USER_KEY.to_owned());
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "login"]);
@@ -285,10 +286,9 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     assert!(login.message.contains("validated"), "login must report a validated key");
     assert_eq!(mock.acoustid_probe_count(), 1, "login probes the key once");
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
-    assert!(
-        stored.services.acoustid.expect("stored key").api_key == ACOUSTID_KEY,
-        "login must store the prompted key"
-    );
+    let credential = stored.services.acoustid.expect("stored credential");
+    assert_eq!(credential.api_key, ACOUSTID_KEY, "login must store the application key");
+    assert_eq!(credential.user_api_key, ACOUSTID_USER_KEY, "login must store the user key");
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "status"]);
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());

@@ -137,7 +137,8 @@ mod tests {
     async fn run_stores_the_prompted_key_for_offline_acoustid_login() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let auth_file = dir.path().join("auth.json");
-        let prompt = FixedPrompt::new(vec!["offline-cli-key".to_owned()]);
+        let prompt =
+            FixedPrompt::new(vec!["offline-cli-key".to_owned(), "offline-cli-user-key".to_owned()]);
         let invocation = AuthInvocation::new(
             true,
             AuthCommand::Acoustid { command: AcoustidAuthCommand::Login },
@@ -145,9 +146,14 @@ mod tests {
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
 
-        assert_eq!(outcome.message, "AcoustID API key stored without validation");
+        assert_eq!(
+            outcome.message,
+            "AcoustID application and user API keys stored without validation"
+        );
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
-        assert_eq!(stored.services.acoustid.expect("key").api_key, "offline-cli-key");
+        let credential = stored.services.acoustid.expect("credential");
+        assert_eq!(credential.api_key, "offline-cli-key");
+        assert_eq!(credential.user_api_key, "offline-cli-user-key");
     }
 
     #[tokio::test]

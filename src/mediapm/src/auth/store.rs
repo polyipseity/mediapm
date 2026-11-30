@@ -62,8 +62,11 @@ impl MusicBrainzToken {
 /// Stored `AcoustID` API credential.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AcoustIdCredential {
-    /// `AcoustID` API key.
+    /// Application API key, sent as `client`.
     pub api_key: String,
+    /// User API key, sent as `user`. An empty value means the credential was
+    /// stored before user keys were required.
+    pub user_api_key: String,
 }
 
 impl fmt::Debug for AuthFile {
@@ -105,7 +108,10 @@ impl fmt::Debug for MusicBrainzToken {
 
 impl fmt::Debug for AcoustIdCredential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AcoustIdCredential").field("api_key", &"[REDACTED]").finish()
+        f.debug_struct("AcoustIdCredential")
+            .field("api_key", &"[REDACTED]")
+            .field("user_api_key", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -247,18 +253,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn acoustid_credential_has_no_shape_without_a_user_key() {
+        // Both fields are plain `String`, so an unpaired credential cannot be
+        // constructed at all; this pins the intent against a future `Option`.
+        let source = include_str!("store.rs");
+        let start = source.find("pub struct AcoustIdCredential").expect("type present");
+        let end = start + source[start..].find('}').expect("closing brace");
+        let body = &source[start..end];
+        assert!(!body.contains("Option<"), "neither key may be optional");
+        assert!(body.contains("user_api_key"), "the user key is a field");
+    }
+
+    #[test]
     fn auth_file_write_is_atomic_and_redacts_secrets_in_debug() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         let auth = AuthFile {
             services: AuthServices {
                 musicbrainz: None,
-                acoustid: Some(AcoustIdCredential { api_key: "super-secret".to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "super-secret".to_owned(),
+                    user_api_key: "super-secret-user".to_owned(),
+                }),
             },
         };
         save_auth_file(&path, &auth).expect("save");
         assert_eq!(load_auth_file(&path).expect("load").expect("present"), auth);
         assert!(!format!("{auth:?}").contains("super-secret"));
+        assert!(!format!("{auth:?}").contains("super-secret-user"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -297,7 +319,10 @@ mod tests {
 
         let auth = AuthFile {
             services: AuthServices {
-                acoustid: Some(AcoustIdCredential { api_key: "secret-key".to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "secret-key".to_owned(),
+                    user_api_key: "secret-user-key".to_owned(),
+                }),
                 ..AuthServices::default()
             },
         };
@@ -358,7 +383,10 @@ mod tests {
                     client_secret: "secret".to_owned(),
                     token: None,
                 }),
-                acoustid: Some(AcoustIdCredential { api_key: "key".to_owned() }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "key".to_owned(),
+                    user_api_key: "user-key".to_owned(),
+                }),
             },
         };
         save_auth_file(&path, &auth).expect("seed");

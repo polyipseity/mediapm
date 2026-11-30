@@ -40,10 +40,11 @@ impl SecretPrompt for IntegrationPrompt {
 #[tokio::test]
 async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     const SECRET: &str = "integration-key-that-must-not-leak";
+    const USER_SECRET: &str = "integration-user-key-that-must-not-leak";
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
     let auth_file = dir.path().join("auth.json");
-    let prompt = IntegrationPrompt::new(vec![SECRET.to_owned()]);
+    let prompt = IntegrationPrompt::new(vec![SECRET.to_owned(), USER_SECRET.to_owned()]);
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
     let options = AuthOptions { offline: true };
     let service = AuthServiceId::Acoustid;
@@ -51,8 +52,15 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     let login =
         run_auth_action(service, AuthAction::Login, options, &runtime).await.expect("login");
     assert!(!login.message.contains(SECRET), "login outcome leaked the key: {}", login.message);
+    assert!(
+        !login.message.contains(USER_SECRET),
+        "login outcome leaked the user key: {}",
+        login.message
+    );
     let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
-    assert_eq!(stored.services.acoustid.expect("stored key").api_key, SECRET);
+    let credential = stored.services.acoustid.expect("stored credential");
+    assert_eq!(credential.api_key, SECRET);
+    assert_eq!(credential.user_api_key, USER_SECRET);
 
     let status =
         run_auth_action(service, AuthAction::Status, options, &runtime).await.expect("status");
