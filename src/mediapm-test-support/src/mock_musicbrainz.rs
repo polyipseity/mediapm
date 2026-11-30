@@ -142,6 +142,24 @@ impl MockMusicBrainz {
             .await;
     }
 
+    /// Mounts a token endpoint that rejects every verifier but `expected_verifier`.
+    ///
+    /// A mismatch returns the same 400 invalid-grant response a real token
+    /// endpoint uses, so the login flow reports a token endpoint failure.
+    pub async fn mount_oauth_token_rejecting_verifier(&self, expected_verifier: &str) {
+        let expected_verifier = expected_verifier.to_owned();
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .and(move |request: &Request| {
+                form_value(&request.body, "code_verifier") != Some(expected_verifier.as_str())
+            })
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "invalid_grant"
+            })))
+            .mount(&self.server)
+            .await;
+    }
+
     /// Mounts an OAuth revoke endpoint that returns 200.
     pub async fn mount_oauth_revoke(&self) {
         Mock::given(method("POST"))
@@ -208,6 +226,15 @@ fn recording_payload() -> serde_json::Value {
         "releases": [
             {"id": RELEASE_MBID, "title": RELEASE_TITLE, "first-release-date": RELEASE_DATE}
         ]
+    })
+}
+
+/// Returns one URL-encoded form value from a token request body.
+fn form_value<'a>(body: &'a [u8], key: &str) -> Option<&'a str> {
+    let text = std::str::from_utf8(body).ok()?;
+    text.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then_some(value)
     })
 }
 

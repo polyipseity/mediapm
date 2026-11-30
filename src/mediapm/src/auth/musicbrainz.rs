@@ -802,10 +802,12 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
 
     use super::*;
     use crate::auth::error::AuthError;
     use crate::auth::prompt::SecretPrompt;
+    use crate::auth::service::AuthRuntime;
     use crate::auth::store::{AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzToken};
     use mediapm_test_support::MockMusicBrainz;
     use tracing::instrument::WithSubscriber;
@@ -1307,5 +1309,273 @@ mod tests {
         save_auth_file(&credentials_only, &seeded_auth(None)).expect("seed");
         let error = logout(&credentials_only, false).await.expect_err("no token to revoke");
         assert_eq!(error.to_string(), "no user token to revoke; use --offline to remove locally");
+    }
+
+    fn authorize_param(url: &str, key: &str) -> String {
+        let parsed = reqwest::Url::parse(url).expect("valid authorize URL");
+        parsed
+            .query_pairs()
+            .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
+            .unwrap_or_else(|| panic!("authorize URL is missing {key}: {url}"))
+    }
+
+    /// Builds one loopback callback request from the authorize URL the flow produced.
+    fn callback_url(
+        redirect_uri: &str,
+        state: &str,
+        code: Option<&str>,
+        error: Option<&str>,
+    ) -> reqwest::Url {
+        let mut callback = reqwest::Url::parse(redirect_uri).expect("valid redirect URI");
+        let mut query = callback.query_pairs_mut();
+        if let Some(code) = code {
+            query.append_pair("code", code);
+        }
+        if let Some(error) = error {
+            query.append_pair("error", error);
+        }
+        query.append_pair("state", state);
+        drop(query);
+        callback
+    }
+
+    /// Sends the callback with a blocking client, following the mock's redirect if any.
+    fn spawn_callback(
+        authorize_url: &str,
+        build: impl FnOnce(&str, &str) -> reqwest::Url,
+    ) -> JoinHandle<()> {
+        let redirect_uri = authorize_param(authorize_url, "redirect_uri");
+        let state = authorize_param(authorize_url, "state");
+        let target = build(&redirect_uri, &state);
+        std::thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::limited(5))
+                .build()
+                .expect("local callback client");
+            let _ = client.get(target).send();
+        })
+    }
+
+    fn fake_browser(
+        handles: Arc<Mutex<Option<JoinHandle<()>>>>,
+        build: impl FnOnce(&str, &str) -> reqwest::Url,
+    ) -> impl FnOnce(&str) -> Result<(), MusicBrainzAuthError> {
+        move |url| {
+            *handles.lock().expect("browser handle slot") = Some(spawn_callback(url, build));
+            Ok(())
+        }
+    }
+
+    fn test_endpoints(mock: &MockMusicBrainz) -> AuthEndpoints {
+        AuthEndpoints {
+            musicbrainz_base: mock.server().uri().parse().expect("mock base URL"),
+            acoustid_base: "http://127.0.0.1:1".parse().expect("unused acoustid URL"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_denied_authorization_stores_nothing() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let error = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    callback_url(redirect, state, None, Some("access_denied"))
+                }),
+            )
+            .await
+            .expect_err("denied authorization must fail login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
+        assert!(error.to_string().contains("access_denied"), "denial must be reported: {error}");
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
+        assert!(credential.token.is_none(), "denied login must not store a token");
+        let requests = mock.server().received_requests().await.expect("request log");
+        assert!(
+            !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
+            "denied login must not exchange a code"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_state_mismatch_stores_nothing() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let error = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, _state| {
+                    callback_url(redirect, "different-state", Some("test-code"), None)
+                }),
+            )
+            .await
+            .expect_err("a state mismatch must fail login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
+        assert!(error.to_string().contains("state mismatch"), "mismatch must be reported: {error}");
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
+        assert!(credential.token.is_none(), "mismatched state must not store a token");
+        let requests = mock.server().received_requests().await.expect("request log");
+        assert!(
+            !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
+            "mismatched state must not exchange a code"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pkce_mismatch_stores_nothing() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token_rejecting_verifier("expected-verifier").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let error = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    callback_url(redirect, state, Some("test-code"), None)
+                }),
+            )
+            .await
+            .expect_err("a rejected verifier must fail login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
+        assert!(
+            error.to_string().contains("token endpoint"),
+            "rejection must be reported: {error}"
+        );
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
+        assert!(credential.token.is_none(), "rejected verifier must not store a token");
+        let requests = mock.server().received_requests().await.expect("request log");
+        let exchange = requests
+            .iter()
+            .find(|request| request.url.path() == "/oauth2/token")
+            .expect("token exchange");
+        let body = String::from_utf8_lossy(&exchange.body);
+        assert!(body.contains("code_verifier="), "exchange must send a verifier: {body}");
+        assert!(!body.contains("code_verifier=expected-verifier"), "mock must reject it: {body}");
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_refreshed_before_use() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_token("access-refreshed", Some("refresh-next"), 3600, "profile").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(Some(sample_token(1)))).expect("seed expired token");
+
+        let access_token =
+            runtime.ensure_musicbrainz_access_token(&path).await.expect("refresh before use");
+        assert_eq!(access_token, "access-refreshed");
+
+        let requests = mock.server().received_requests().await.expect("request log");
+        let refresh = requests
+            .iter()
+            .find(|request| request.url.path() == "/oauth2/token")
+            .expect("refresh request");
+        let body = String::from_utf8_lossy(&refresh.body);
+        assert!(body.contains("grant_type=refresh_token"), "must use the refresh grant: {body}");
+        assert!(body.contains("refresh_token=refresh-token"), "must send the stored token: {body}");
+
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("record");
+        let token = credential.token.expect("refreshed token");
+        assert_eq!(token.access_token, "access-refreshed");
+        assert_eq!(token.refresh_token.as_deref(), Some("refresh-next"));
+    }
+
+    #[tokio::test]
+    async fn a_narrower_granted_scope_set_is_recorded_verbatim() {
+        let granted = "profile musicbrainz:tag";
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, granted).await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let outcome = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    callback_url(redirect, state, Some("test-code"), None)
+                }),
+            )
+            .await
+            .expect("login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        assert_eq!(outcome.message, format!("MusicBrainz: logged in; scopes: {granted}"));
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let credential = stored.services.musicbrainz.expect("record");
+        let token = credential.token.expect("token");
+        assert_eq!(token.scopes, ["profile", "musicbrainz:tag"]);
+        let reported = status(&path).expect("status").message;
+        assert_eq!(reported, format!("MusicBrainz: logged in; scopes: {granted}"));
+        assert!(!reported.contains("musicbrainz:rating"), "ungranted scope leaked: {reported}");
+        assert!(!reported.contains("musicbrainz:collection"), "ungranted scope leaked: {reported}");
     }
 }
