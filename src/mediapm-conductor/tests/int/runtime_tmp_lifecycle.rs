@@ -230,3 +230,60 @@ fn the_fixture_declares_its_conductor_before_its_tempdir() {
         "the conductor must be declared before the tempdir it writes into: {body}"
     );
 }
+
+/// The facade owns `{conductor_dir}/tmp` (the default `conductor_tmp_dir`), so
+/// shutting it down removes that tree even though no `run_workflow` call ever
+/// had a chance to clean it up.
+#[tokio::test]
+async fn shutdown_removes_the_default_runtime_tmp_dir() {
+    let test = TestConductor::new();
+    let tmp_dir = test.path().join("tmp");
+
+    // A sandbox tree under the default tmp root stands in for one a run left
+    // behind after its own cleanup failed.
+    std::fs::create_dir_all(tmp_dir.join("sandbox").join("leftover"))
+        .expect("create a sandbox tree");
+
+    // Stop the facade without consuming the fixture: the fixture owns the
+    // directory that holds `tmp`, so dropping it here would hide the result.
+    let conductor_dir = test.path().to_path_buf();
+    test.conductor().shutdown().await.expect("conductor shutdown");
+
+    assert!(
+        !conductor_dir.join("tmp").exists(),
+        "shutdown removes the default runtime tmp dir: {}",
+        conductor_dir.join("tmp").display()
+    );
+    drop(test);
+}
+
+/// A facade dropped without an awaited shutdown still leaves nothing behind:
+/// `Drop` closes the gate (so no worker can recreate a sandbox) and then
+/// removes the tree best-effort. This is the path a panicking test takes.
+#[tokio::test]
+async fn drop_removes_the_runtime_tmp_dir_after_closing_the_gate() {
+    use mediapm_cas::InMemoryCas;
+    use mediapm_conductor::{Conductor, RuntimeStoragePaths};
+
+    // Own the directory separately so its drop cannot hide the facade's own
+    // removal: the conductor is dropped while the parent still exists.
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let conductor_dir = dir.path().to_path_buf();
+    let tmp_dir = conductor_dir.join("tmp");
+    std::fs::create_dir_all(tmp_dir.join("sandbox").join("leftover"))
+        .expect("create a sandbox tree");
+
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(dir.path()),
+        InMemoryCas::new(),
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    drop(conductor);
+
+    assert!(
+        !conductor_dir.join("tmp").exists(),
+        "dropping the facade removes the runtime tmp dir: {}",
+        conductor_dir.join("tmp").display()
+    );
+}

@@ -33,6 +33,11 @@ use crate::state::{ConductorState, StepRef};
 ///
 /// Wraps a lazily initialized `ConductorActorClient` and persists
 /// [`ConductorState`] across runs so repeated deterministic workflows hit the cache.
+/// The facade owns the `{conductor_dir}/tmp` tree it creates for step workers.
+/// [`Self::run_workflow`] removes that tree after each run, and
+/// [`Self::shutdown`] removes it and returns any removal failure.
+/// Dropping the facade closes the runtime gate before removing the tree on a
+/// best-effort basis.
 pub struct Conductor<C>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
@@ -842,13 +847,14 @@ where
     /// filesystem-backed CAS can be reopened by a later instance. The runtime
     /// gate closes last, even when the actor stop fails: a foreground entry
     /// point reached through this facade can no longer create a directory
-    /// entry after shutdown returns. It is safe to call when neither was
-    /// started (for example, config-only usage).
+    /// entry after shutdown returns. The runtime tmp tree is then removed.
+    /// It is safe to call when neither was started (for example, config-only
+    /// usage).
     ///
     /// # Errors
     ///
-    /// Returns an error when the shutdown RPC or the bounded actor stop wait
-    /// fails.
+    /// Returns an error when the shutdown RPC, the bounded actor stop wait,
+    /// or the runtime tmp tree removal fails.
     ///
     /// # Panics
     ///
@@ -863,7 +869,14 @@ where
             None => Ok(()),
         };
         self.runtime_gate.close();
-        shutdown_result
+        // Closing the gate waits for in-flight sandboxes and refuses later
+        // ones, so nothing can recreate the tree while it is removed. A
+        // facade that never ran a workflow still owns this directory.
+        let tmp_result = crate::orchestration::step_worker::sandbox::remove_runtime_tmp_dir(
+            &self.storage_paths.conductor_tmp_dir,
+        )
+        .await;
+        shutdown_result.and(tmp_result)
     }
 }
 
@@ -1326,15 +1339,27 @@ impl<C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Drop
     /// released from blocking-pool threads, so waiting here cannot strand a
     /// tokio worker.
     ///
-    /// This cannot deterministically wait for actor teardown — blocking from
-    /// inside an async runtime context is forbidden — so callers that need
+    /// This cannot deterministically wait for actor teardown because blocking
+    /// from inside an async runtime context is forbidden. Callers that need
     /// deterministic release (for example, tests reopening a filesystem CAS)
-    /// must await [`Conductor::shutdown`] first.
+    /// must await [`Conductor::shutdown`] first. The runtime tmp tree is
+    /// removed after the gate closes, with no caller left to report an error.
     fn drop(&mut self) {
         if let Some(client) = self.actor_client.get() {
             client.stop();
         }
         self.runtime_gate.close();
+        match std::fs::remove_dir_all(&self.storage_paths.conductor_tmp_dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::debug!(
+                    path = %self.storage_paths.conductor_tmp_dir.display(),
+                    %error,
+                    "could not remove the conductor runtime tmp dir on drop"
+                );
+            }
+        }
     }
 }
 
