@@ -18,8 +18,7 @@ fn main() {
     // `gitdir:` file; `git_rerun_paths` resolves both and returns nothing when
     // neither applies, so no phantom path is ever watched.
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
     for path in build_utils::git_rerun_paths(&manifest_dir) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
