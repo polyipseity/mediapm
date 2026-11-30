@@ -669,6 +669,11 @@ async fn two_step_same_level_success_progress_ops() {
 /// settles first can order the third step's ops differently. Reopen only with
 /// evidence: capture the first op line that differs from the expected
 /// sequence, and prefer asserting the tally over the screen.
+///
+/// CI run 46328924058 supplied that evidence: Ubuntu produced the other legal
+/// order, and the exact-sequence assertion failed on it. The replacement counts
+/// what each slot did, so the tally holds whichever same-level step settles
+/// first.
 #[tokio::test]
 async fn three_step_same_level_progress_ops() {
     fix_worker_pool_size();
@@ -693,69 +698,54 @@ async fn three_step_same_level_progress_ops() {
     assert_eq!(summary.executed_steps, 3);
     assert_eq!(summary.failed_steps, 0);
 
+    // Order-independent by construction. A same-level step is handed to
+    // whichever worker settles first, so s2 and s3 may settle in either
+    // order and each settlement is preceded by that slot's own truncation op.
+    // Pinning the whole sequence asserted one interleaving; CI run
+    // 46328924058 produced the other one.
+    let recorded = tracker.recorded();
+    let slots = ops_on_worker_slots(&recorded);
+
     assert_eq!(
-        tracker.ops(),
-        vec![
-            // Overall bar created by with_overall(), total set by coordinator.
-            ProgressOp::AddBar { total: 1, label: "workflow".into() },
-            ProgressOp::SetTotal { total: 3 },
-            // The run declares the overall bar live (Task 6 opt-in).
-            ProgressOp::SetAnimating { animating: true },
-            // Per-worker idle bars (2 workers), created finished.
-            ProgressOp::AddBar { total: 0, label: "idle".into() },
-            ProgressOp::SetSuppressRateEta { suppress: true },
-            idle_pc(),
-            ProgressOp::FinishSuccess,
-            ProgressOp::AddBar { total: 0, label: "idle".into() },
-            ProgressOp::SetSuppressRateEta { suppress: true },
-            idle_pc(),
-            ProgressOp::FinishSuccess,
-            // Dispatch s1 to worker-0 (re-activate, 0/1).
-            ProgressOp::Restart,
-            dispatch_pc("default", "s1", "echo@v1", 0, 1),
-            ProgressOp::SetTotal { total: 1 },
-            // The dispatch declares in-flight work (Task 6 opt-in).
-            ProgressOp::SetAnimating { animating: true },
-            // Dispatch s2 to worker-1 (re-activate, 0/1). Both workers
-            // are now busy, so s3 waits in the ready queue.
-            ProgressOp::Restart,
-            dispatch_pc("default", "s2", "echo@v1", 0, 1),
-            ProgressOp::SetTotal { total: 1 },
-            // The dispatch declares in-flight work (Task 6 opt-in).
-            ProgressOp::SetAnimating { animating: true },
-            // Step 1 completes and frees worker-0 (succeeded 1 / assigned 1).
-            idle_pc_count(1, 1),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
-            // The freed worker immediately takes s3 (worker-0: 1 terminal
-            // outcome over 2 assignments).
-            ProgressOp::Restart,
-            dispatch_pc("default", "s3", "echo@v1", 1, 2),
-            ProgressOp::SetTotal { total: 2 },
-            // The dispatch declares in-flight work (Task 6 opt-in).
-            ProgressOp::SetAnimating { animating: true },
-            // Step 2 completes (worker-1: succeeded 1 / assigned 1).
-            idle_pc_count(1, 1),
-            ProgressOp::SetTotal { total: 1 },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
-            // Step 3 completes (worker-0: succeeded 2 / assigned 2).
-            idle_pc_count(2, 2),
-            ProgressOp::SetTotal { total: 2 },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::FinishSuccess,
-            ProgressOp::Advance { delta: 1 },
-            // No status word is displayed: all three steps executed, and
-            // executed is not part of the overall status list.
-            ProgressOp::SetSuffixComponents {
-                components: SuffixComponents { custom: String::new(), ..Default::default() },
-            },
-            ProgressOp::FinishSuccess,
-        ],
+        count_dispatches(&slots),
+        3,
+        "each of the three steps is dispatched exactly once: {slots:?}"
     );
+    assert_eq!(
+        slots.iter().filter(|op| matches!(op, ProgressOp::FinishSuccess)).count(),
+        5,
+        "two idle bars finish at creation and three settlements finish: {slots:?}"
+    );
+    assert_eq!(
+        slots.iter().filter(|op| matches!(op, ProgressOp::Restart)).count(),
+        3,
+        "each dispatch restarts its slot: {slots:?}"
+    );
+    assert_eq!(count_advances(&slots), 3, "each settlement advances its slot once: {slots:?}");
+
+    // The tally per slot, not the order: worker-0 takes s1 then s3 (2 terminal
+    // outcomes over 2 assignments), worker-1 takes s2 (1 over 1). Both slots
+    // therefore report an idle suffix of `<n>/<n>` for their own n.
+    let idle_suffixes: Vec<&str> = slots
+        .iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetTruncation { prefix, suffix } if prefix == "[idle]" => {
+                Some(suffix.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        idle_suffixes.contains(&"1/1 0s") && idle_suffixes.contains(&"2/2 0s"),
+        "the freed worker reports 2/2 and the other slot 1/1, in either order: {idle_suffixes:?}"
+    );
+
+    // The overall row is unaffected by which slot wins.
+    let overall = ops_on_overall(&recorded);
+    assert_eq!(overall.first(), Some(&ProgressOp::AddBar { total: 1, label: "workflow".into() }));
+    assert!(overall.contains(&ProgressOp::SetTotal { total: 3 }));
+    assert_eq!(overall.last(), Some(&ProgressOp::FinishSuccess));
+
     tc.shutdown().await;
 }
 
