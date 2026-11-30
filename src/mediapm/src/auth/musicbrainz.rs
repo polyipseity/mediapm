@@ -27,6 +27,12 @@ pub const DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL: &str = "https://metabrainz.org";
 /// Registration URL shown when no stored client credentials exist.
 pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str = "https://metabrainz.org/profile/applications";
 
+/// Fixed loopback port used by production logins.
+///
+/// The callback URI includes this port, so users can register one exact
+/// redirect URI instead of a new one for every ephemeral bind.
+pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
+
 /// OAuth scopes mediapm requests for read-only `MusicBrainz` user data.
 pub const MUSICBRAINZ_OAUTH_SCOPES: &str =
     "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection";
@@ -70,9 +76,11 @@ pub enum MusicBrainzAuthError {
         /// Error message.
         message: String,
     },
-    /// The loopback server could not bind.
-    #[error("failed to bind MusicBrainz OAuth loopback listener: {source}")]
+    /// The loopback server could not bind the named port.
+    #[error("failed to bind MusicBrainz OAuth loopback listener on 127.0.0.1:{port}: {source}")]
     BindLoopback {
+        /// Loopback port that could not be bound.
+        port: u16,
         /// Underlying I/O error.
         #[source]
         source: std::io::Error,
@@ -124,8 +132,9 @@ fn credentials(auth_file: &Path) -> Result<(String, String), AuthError> {
 }
 
 fn missing_credentials_error() -> AuthError {
+    let callback = callback_uri(MUSICBRAINZ_CALLBACK_PORT);
     AuthError::Service(format!(
-        "MusicBrainz client credentials are missing; run 'mediapm auth musicbrainz login' and register an application at {MUSICBRAINZ_APP_REGISTRATION_URL}"
+        "MusicBrainz client credentials are missing; run 'mediapm auth musicbrainz login' and register the callback URL {callback} at {MUSICBRAINZ_APP_REGISTRATION_URL}"
     ))
 }
 
@@ -194,6 +203,11 @@ fn authorize_endpoint(base_url: &str) -> String {
 
 fn revoke_endpoint(base_url: &str) -> String {
     format!("{}/oauth2/revoke", base_url.trim_end_matches('/'))
+}
+
+/// Renders the exact loopback redirect URI for a callback port.
+fn callback_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/callback")
 }
 
 fn build_authorize_url(
@@ -460,8 +474,15 @@ pub async fn login(
     prompt: &dyn SecretPrompt,
     offline: bool,
 ) -> Result<AuthOutcome, AuthError> {
-    login_with_base(auth_file, prompt, offline, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL, open_browser)
-        .await
+    login_with_base(
+        auth_file,
+        prompt,
+        offline,
+        DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
+        None,
+        open_browser,
+    )
+    .await
 }
 
 /// Same as [`login`] against a local OAuth endpoint and injected opener.
@@ -481,6 +502,7 @@ pub async fn login_with_endpoints(
         prompt,
         offline,
         endpoints.musicbrainz_base.as_str(),
+        endpoints.callback_port,
         open_browser_fn,
     )
     .await
@@ -491,6 +513,7 @@ async fn login_with_base(
     prompt: &dyn SecretPrompt,
     offline: bool,
     base_url: &str,
+    callback_port: Option<u16>,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
@@ -520,7 +543,7 @@ async fn login_with_base(
         );
     }
 
-    let token = perform_oauth_login(&config, open_browser_fn)
+    let token = perform_oauth_login(&config, callback_port, open_browser_fn)
         .await
         .map_err(|error| service_error(&error))?;
     let scopes = if token.scopes.is_empty() { "(none)".to_owned() } else { token.scopes.join(" ") };
@@ -720,14 +743,23 @@ pub fn receive_loopback_callback(
     Ok(callback)
 }
 
-/// Binds a loopback listener on 127.0.0.1:0 for the OAuth callback.
+/// Binds the production loopback listener on the fixed registerable port.
 ///
 /// # Errors
 ///
 /// Returns [`MusicBrainzAuthError`] when the listener cannot be bound.
 pub fn bind_loopback_listener() -> Result<TcpListener, MusicBrainzAuthError> {
-    TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|source| MusicBrainzAuthError::BindLoopback { source })
+    bind_loopback_listener_on(MUSICBRAINZ_CALLBACK_PORT)
+}
+
+/// Binds a loopback listener on an explicit port; `0` selects an ephemeral port.
+///
+/// # Errors
+///
+/// Returns [`MusicBrainzAuthError`] naming the port when the bind fails.
+fn bind_loopback_listener_on(port: u16) -> Result<TcpListener, MusicBrainzAuthError> {
+    TcpListener::bind(("127.0.0.1", port))
+        .map_err(|source| MusicBrainzAuthError::BindLoopback { port, source })
 }
 
 /// Opens a URL in the system browser. Best-effort; test callers can inject a no-op.
@@ -775,14 +807,16 @@ pub fn open_browser(url: &str) -> Result<(), MusicBrainzAuthError> {
 /// Returns [`MusicBrainzAuthError`] on any OAuth flow failure.
 async fn perform_oauth_login(
     config: &MusicBrainzOAuthConfig,
+    callback_port: Option<u16>,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<MusicBrainzToken, MusicBrainzAuthError> {
-    let listener = bind_loopback_listener()?;
-    let port = listener
+    let port = callback_port.unwrap_or(MUSICBRAINZ_CALLBACK_PORT);
+    let listener = bind_loopback_listener_on(port)?;
+    let bound_port = listener
         .local_addr()
-        .map_err(|source| MusicBrainzAuthError::BindLoopback { source })?
+        .map_err(|source| MusicBrainzAuthError::BindLoopback { port, source })?
         .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let redirect_uri = callback_uri(bound_port);
     let pkce = generate_pkce_pair();
     let mut state_bytes = [0_u8; 16];
     rand::thread_rng().fill_bytes(&mut state_bytes);
@@ -923,6 +957,28 @@ mod tests {
         assert_ne!(pair.challenge, "");
     }
 
+    /// Production must bind one fixed loopback port so the exact redirect URI
+    /// (`http://127.0.0.1:<port>/callback`) can be registered at `MetaBrainz`.
+    #[test]
+    fn production_callback_uri_is_fixed_and_registerable() {
+        let listener = bind_loopback_listener().expect("production loopback listener");
+        let address = listener.local_addr().expect("bound address");
+        let callback = format!("http://127.0.0.1:{}/callback", address.port());
+        assert_eq!(callback, "http://127.0.0.1:49311/callback");
+    }
+
+    #[test]
+    fn credentials_error_names_the_registerable_callback_url() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let error = credentials(&dir.path().join("missing-auth.json"))
+            .expect_err("no credential source besides the auth file");
+        let message = error.to_string();
+        assert!(
+            message.contains("http://127.0.0.1:49311/callback"),
+            "the error must name the callback URL to register: {message}"
+        );
+    }
+
     #[test]
     fn credentials_read_only_the_unified_auth_file() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -1048,7 +1104,7 @@ mod tests {
             })
             .with_max_level(tracing::Level::INFO)
             .finish();
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), |url| {
+        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
             let stored =
                 load_auth_file(&browser_path).expect("browser reads auth file").expect("present");
             let credential = stored.services.musicbrainz.expect("credentials saved before browser");
@@ -1111,7 +1167,7 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
-        let error = login_with_base(&path, &prompt, true, &mock.server().uri(), |url| {
+        let error = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
             let url = url.to_owned();
             std::thread::spawn(move || {
                 let client = reqwest::blocking::Client::builder()
@@ -1376,6 +1432,7 @@ mod tests {
         AuthEndpoints {
             musicbrainz_base: mock.server().uri().parse().expect("mock base URL"),
             acoustid_base: "http://127.0.0.1:1".parse().expect("unused acoustid URL"),
+            callback_port: Some(0),
         }
     }
 

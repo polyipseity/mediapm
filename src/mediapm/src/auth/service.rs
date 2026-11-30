@@ -72,6 +72,9 @@ pub struct AuthEndpoints {
     pub musicbrainz_base: Url,
     /// Full `AcoustID` lookup endpoint used by the key probe.
     pub acoustid_base: Url,
+    /// Callback port for test logins; `None` uses the fixed production port,
+    /// while `Some(0)` asks the OS for an ephemeral loopback port.
+    pub callback_port: Option<u16>,
 }
 
 /// Endpoint overrides returned by [`AuthRuntime::with_endpoints`].

@@ -37,6 +37,7 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
     let runtime = AuthRuntime::with_endpoints(AuthEndpoints {
         musicbrainz_base: mock.musicbrainz_base_url(),
         acoustid_base: mock.acoustid_base_url(),
+        callback_port: Some(0),
     });
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -156,7 +157,7 @@ fn unreachable_endpoints() -> AuthEndpoints {
     let mut acoustid_base = base.clone();
     acoustid_base.set_path("/v2/lookup");
     base.set_path("");
-    AuthEndpoints { musicbrainz_base: base, acoustid_base }
+    AuthEndpoints { musicbrainz_base: base, acoustid_base, callback_port: Some(0) }
 }
 
 /// Replaces the browser launch and keeps its thread for an explicit join.
@@ -221,6 +222,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     let endpoints = AuthRuntime::with_endpoints(AuthEndpoints {
         musicbrainz_base: mock.musicbrainz_base_url(),
         acoustid_base: mock.acoustid_base_url(),
+        callback_port: Some(0),
     });
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -271,6 +273,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     let endpoints = AuthRuntime::with_endpoints(AuthEndpoints {
         musicbrainz_base: mock.musicbrainz_base_url(),
         acoustid_base: mock.acoustid_base_url(),
+        callback_port: Some(0),
     });
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
