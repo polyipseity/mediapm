@@ -13,8 +13,16 @@ fn main() {
         })
         .unwrap_or_default();
     println!("cargo:rustc-env=MEDIAPM_GIT_HASH={git_hash}");
-    // Rebuild when HEAD changes.
-    println!("cargo:rerun-if-changed=.git/HEAD");
+    // Rebuild when a commit lands. The manifest directory is the crate root,
+    // where cargo runs this script, and `.git` there may be a directory or a
+    // `gitdir:` file; `git_rerun_paths` resolves both and returns nothing when
+    // neither applies, so no phantom path is ever watched.
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    for path in build_utils::git_rerun_paths(&manifest_dir) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     let mut command = mediapm_cli::command();
     build_utils::generate_completions(&mut command, "mediapm");

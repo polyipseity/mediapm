@@ -119,6 +119,44 @@ pub fn generate_completions(command: &mut Command, bin_name: &str) {
     }
 }
 
+/// Returns the git directory cargo should watch for commit-time changes.
+///
+/// A checkout can carry `.git` either as a directory or as a file holding
+/// `gitdir: <path>`, and a submodule or linked worktree always takes the
+/// second form. Watching the resolved git directory covers `HEAD`,
+/// `refs/**`, and `packed-refs` in one path, which is exactly what a commit
+/// touches.
+///
+/// Returns an empty vector when no git directory resolves. Emitting
+/// `cargo:rerun-if-changed` for a path that never exists is the failure this
+/// guards against: cargo then reruns the build script on every invocation,
+/// because it treats a missing watched path as always dirty.
+#[must_use]
+pub fn git_rerun_paths(manifest_dir: &Path) -> Vec<PathBuf> {
+    for candidate in manifest_dir.ancestors() {
+        let marker = candidate.join(".git");
+        if marker.is_dir() {
+            return vec![marker];
+        }
+        if marker.is_file() {
+            let Ok(contents) = fs::read_to_string(&marker) else {
+                return Vec::new();
+            };
+            let Some(rest) = contents.strip_prefix("gitdir:") else {
+                return Vec::new();
+            };
+            let named = Path::new(rest.trim());
+            let resolved = if named.is_absolute() {
+                named.to_path_buf()
+            } else {
+                marker.parent().unwrap_or(Path::new(".")).join(named)
+            };
+            return if resolved.is_dir() { vec![resolved] } else { Vec::new() };
+        }
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SHELLS, reject_empty, render, write_all};
@@ -136,6 +174,56 @@ mod tests {
     /// complete without the test depending on a real CLI's definition.
     fn sample_command() -> Command {
         Command::new("sample").subcommand(Command::new("alpha")).subcommand(Command::new("beta"))
+    }
+
+    /// Builds a submodule-shaped checkout: `work/.git` is a *file* pointing at
+    /// a git dir elsewhere, which is what a submodule and a linked worktree
+    /// both look like on disk.
+    fn submodule_shaped_checkout(
+        root: &std::path::Path,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let git_dir = root.join("modules").join("sub");
+        std::fs::create_dir_all(git_dir.join("refs").join("heads")).expect("git dir");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        std::fs::write(git_dir.join("refs").join("heads").join("main"), "0".repeat(40))
+            .expect("ref");
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).expect("work tree");
+        std::fs::write(work.join(".git"), format!("gitdir: {}\n", git_dir.display()))
+            .expect(".git file");
+        (work, git_dir)
+    }
+
+    #[test]
+    fn a_git_file_resolves_to_the_directory_it_names() {
+        let root = output_dir().expect("artifact dir");
+        let (work, git_dir) = submodule_shaped_checkout(root.path());
+        assert_eq!(super::git_rerun_paths(&work), vec![git_dir]);
+    }
+
+    #[test]
+    fn a_git_directory_resolves_to_itself() {
+        let root = output_dir().expect("artifact dir");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(work.join(".git")).expect("git dir");
+        assert_eq!(super::git_rerun_paths(&work), vec![work.join(".git")]);
+    }
+
+    #[test]
+    fn no_git_marker_yields_no_paths_so_nothing_is_watched() {
+        // A watched path that does not exist is what made every build rerun;
+        // an empty list is the only honest answer here.
+        let root = output_dir().expect("artifact dir");
+        assert_eq!(super::git_rerun_paths(root.path()), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[test]
+    fn a_git_file_naming_a_missing_directory_yields_no_paths() {
+        let root = output_dir().expect("artifact dir");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).expect("work tree");
+        std::fs::write(work.join(".git"), "gitdir: nowhere/at/all\n").expect(".git file");
+        assert_eq!(super::git_rerun_paths(&work), Vec::<std::path::PathBuf>::new());
     }
 
     /// Reads one generated script, reporting the path on failure.
