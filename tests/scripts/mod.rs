@@ -1216,6 +1216,46 @@ fn script_files_exist_and_are_executable() {
     }
 }
 
+/// The toolchain's target list is sorted and carries the targets the
+/// repository actually cross-checks.
+///
+/// `rust-toolchain.toml` only installs `rust-std` for these triples; it adds
+/// no CI leg and no C toolchain. `x86_64-apple-darwin` stays as the Intel
+/// cross-check, and `aarch64-apple-darwin` is the host target on Apple
+/// silicon. Sorted order keeps a duplicate or a dropped triple visible in a
+/// diff instead of hiding between unrelated lines.
+#[test]
+fn rust_toolchain_targets_are_sorted_and_complete() {
+    let path = repo_root().join("rust-toolchain.toml");
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let start = text.find("targets = [").expect("targets array in rust-toolchain.toml");
+    let block = &text[start..];
+    let end = block.find(']').expect("targets array closes");
+    let targets: Vec<String> = block[..end]
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"'))
+        .filter_map(|line| line.split('"').next())
+        .map(str::to_string)
+        .collect();
+
+    let mut sorted = targets.clone();
+    sorted.sort();
+    assert_eq!(targets, sorted, "rust-toolchain.toml targets must be sorted");
+
+    for expected in [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ] {
+        assert!(
+            targets.iter().any(|target| target == expected),
+            "rust-toolchain.toml must list {expected}: {targets:?}"
+        );
+    }
+}
+
 mod docs_budget;
 mod gitignore;
 
