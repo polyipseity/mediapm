@@ -49,6 +49,12 @@ pub struct MusicBrainzToken {
     pub scopes: Vec<String>,
     /// Token type, normally `Bearer`.
     pub token_type: String,
+    /// Account name the token belongs to, when the login could read it.
+    ///
+    /// `None` means either the file predates the field or the userinfo lookup
+    /// failed; both are honest answers and neither is a guess. No caller uses
+    /// it for authorization, only for display.
+    pub username: Option<String>,
 }
 
 impl MusicBrainzToken {
@@ -106,6 +112,7 @@ impl fmt::Debug for MusicBrainzToken {
             .field("expires_at_unix", &self.expires_at_unix)
             .field("scopes", &self.scopes)
             .field("token_type", &self.token_type)
+            .field("username", &self.username)
             .finish()
     }
 }

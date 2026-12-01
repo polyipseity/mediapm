@@ -5165,6 +5165,7 @@ mod tests {
                         expires_at_unix: 4_102_444_800,
                         scopes: vec!["tag".to_owned()],
                         token_type: "Bearer".to_owned(),
+                        username: Some("demo-user".to_owned()),
                     }),
                 }),
                 acoustid: Some(mediapm::auth::store::AcoustIdCredential {

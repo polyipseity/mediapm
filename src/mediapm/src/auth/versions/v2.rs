@@ -89,7 +89,7 @@ pub(super) struct AcoustIdV2 {
 }
 
 /// Default token type for records that omit `token_type`.
-fn default_token_type() -> String {
+pub(super) fn default_token_type() -> String {
     "Bearer".to_owned()
 }
 

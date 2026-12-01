@@ -8,7 +8,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum AuthError {
     /// The file declares a schema version this build cannot decode.
-    #[error("unsupported auth file version {0}; expected 1")]
+    #[error("unsupported auth file version {0}; this build reads versions 1 to 3")]
     UnknownVersion(u32),
     /// The auth file could not be read.
     #[error("failed to read auth file {path}: {source}")]

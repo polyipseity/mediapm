@@ -267,6 +267,7 @@ fn token_response_to_token(resp: TokenResponse, now_unix: u64) -> MusicBrainzTok
         expires_at_unix: now_unix.saturating_add(expires_in),
         scopes: parse_scopes(resp.scope.as_deref()),
         token_type: resp.token_type.unwrap_or_else(|| "Bearer".to_owned()),
+        username: None,
     }
 }
 
@@ -874,6 +875,7 @@ mod tests {
                 "musicbrainz:collection".to_owned(),
             ],
             token_type: "Bearer".to_owned(),
+            username: None,
         }
     }
 
