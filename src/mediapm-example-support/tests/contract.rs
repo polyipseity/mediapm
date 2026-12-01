@@ -414,22 +414,22 @@ fn keep_preserves_created_roots_and_prints_them() {
 fn assert_auth_command(label: &str, command: &AuthCommand) {
     match label {
         "musicbrainz-login" => {
-            assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }))
+            assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }));
         }
         "musicbrainz-status" => {
-            assert!(matches!(command, AuthCommand::Status { service: AuthService::Musicbrainz }))
+            assert!(matches!(command, AuthCommand::Status { service: AuthService::Musicbrainz }));
         }
         "musicbrainz-logout" => {
-            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }))
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }));
         }
         "acoustid-login" => {
-            assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }))
+            assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }));
         }
         "acoustid-status" => {
-            assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }))
+            assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }));
         }
         "acoustid-logout" => {
-            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }))
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
         }
         other => panic!("unknown auth fixture label: {other}"),
     }
