@@ -109,16 +109,21 @@ fn janitor_command(root: &Path) -> (std::ffi::OsString, Vec<std::ffi::OsString>)
     }
 }
 
-/// Describes one leftover path for the verdict, naming what it holds.
+/// Renders one leftover directory as `<prefix><path> (contains: <names>)`.
 ///
-/// The gate fails the job, and the run's log is then the only record left, so the
-/// verdict carries the tree's own entries: their shape is what tells the next
-/// reader which subsystem leaked the directory. A path that cannot be read is
-/// reported as itself, which is also what a stub janitor's invented path gets, so
-/// the verdict text is unchanged when there is nothing to add.
+/// A `tmp` entry is expanded one level, because the Windows failure this
+/// exists to explain printed `(contains: tmp)` for a conductor runtime root:
+/// the reader could see that something survived but not whether it was a
+/// sandbox, a staged payload, or a stray file. One level is enough to name a
+/// suspect and stays one line.
 fn describe_leftover(path: &str) -> String {
+    describe_leftover_depth(Path::new(path), 0)
+}
+
+/// One leftover line, expanding `tmp` one directory deeper.
+fn describe_leftover_depth(path: &Path, depth: u8) -> String {
     let Ok(entries) = fs::read_dir(path) else {
-        return format!("would remove: {path}");
+        return format!("would remove: {}", path.display());
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
@@ -126,10 +131,18 @@ fn describe_leftover(path: &str) -> String {
         .collect();
     names.sort();
     if names.is_empty() {
-        format!("would remove: {path} (empty)")
-    } else {
-        format!("would remove: {path} (contains: {})", names.join(", "))
+        return format!("would remove: {} (empty)", path.display());
     }
+    if depth == 0 && names.iter().any(|name| name == "tmp") {
+        let inner = describe_leftover_depth(&path.join("tmp"), 1);
+        let inner = inner.strip_prefix("would remove: ").unwrap_or(&inner);
+        return format!(
+            "would remove: {} (contains: {} -> {inner})",
+            path.display(),
+            names.join(", ")
+        );
+    }
+    format!("would remove: {} (contains: {})", path.display(), names.join(", "))
 }
 
 /// Fails when the test run left a mediapm-owned temp directory behind.
@@ -424,6 +437,23 @@ mod tests {
         assert!(
             text.contains("store"),
             "the verdict must name the tree's directories; got: {text}"
+        );
+    }
+
+    /// A leftover `tmp` has to name what it holds, or the next Windows failure
+    /// says only `contains: tmp` and leaves the reader to guess the owner.
+    #[test]
+    fn a_leftover_tmp_names_its_own_contents() {
+        let dir = scratch("leftover-tmp");
+        let tmp = dir.join("mediapm-output-abc").join("tmp");
+        fs::create_dir_all(tmp.join("sandbox").join("deadbeef")).expect("create a sandbox tree");
+
+        let line =
+            super::describe_leftover(dir.join("mediapm-output-abc").to_str().expect("utf8 path"));
+
+        assert!(
+            line.contains("contains: tmp ->") && line.contains("(contains: sandbox)"),
+            "the line must name the path inside tmp, not just tmp: {line}"
         );
     }
 
