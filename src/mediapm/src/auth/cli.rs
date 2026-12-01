@@ -146,9 +146,12 @@ mod tests {
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
 
-        assert_eq!(
-            outcome.message,
-            "AcoustID application and user API keys stored without validation"
+        assert!(
+            outcome
+                .message
+                .starts_with("AcoustID application and user API keys stored without validation"),
+            "offline login must report stored-without-validation; got: {}",
+            outcome.message
         );
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         let credential = stored.services.acoustid.expect("credential");

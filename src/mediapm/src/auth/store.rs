@@ -61,9 +61,9 @@ impl MusicBrainzToken {
 
 /// Stored `AcoustID` API credential.
 ///
-/// The application key is registered at `https://acoustid.org/api-key`; the
-/// user key identifies the person. [`super::acoustid`] explains how a lookup
-/// uses them.
+/// The application key is registered at `https://acoustid.org/new-application`
+/// and the user key is copied from `https://acoustid.org/api-key`;
+/// [`super::acoustid`] explains how a lookup uses them.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AcoustIdCredential {
     /// Application API key, sent as `client`.

@@ -33,7 +33,9 @@ pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str = "https://metabrainz.org/profi
 /// redirect URI instead of a new one for every ephemeral bind.
 pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
 
-/// OAuth scopes mediapm requests for read-only `MusicBrainz` user data.
+/// OAuth scopes mediapm requests. Each `musicbrainz:*` scope grants both
+/// viewing and modifying that kind of user data; mediapm only reads, but the
+/// server has no narrower scope to request.
 pub const MUSICBRAINZ_OAUTH_SCOPES: &str =
     "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection";
 
@@ -206,7 +208,10 @@ fn revoke_endpoint(base_url: &str) -> String {
 }
 
 /// Renders the exact loopback redirect URI for a callback port.
-fn callback_uri(port: u16) -> String {
+///
+/// Visible to the sibling auth modules so the guidance a login prints names the
+/// same URI the flow sends to the authorization server.
+pub(crate) fn callback_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
 }
 

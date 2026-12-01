@@ -1,7 +1,8 @@
 //! `AcoustID` issues two different keys. The application API key is registered
-//! at `https://acoustid.org/api-key` and is sent as `client`. The user API key
-//! identifies the person and is sent as `user`. A lookup needs both, so login
-//! prompts for both, and a rejected key names which one failed.
+//! at `https://acoustid.org/new-application` and is sent as `client`. The user
+//! API key is copied from `https://acoustid.org/api-key` and sent as `user`. A
+//! lookup needs both, so login prompts for both, and a rejected key names which
+//! one failed.
 
 use std::path::Path;
 
@@ -18,6 +19,15 @@ use super::store::{AcoustIdCredential, load_auth_file, remove_service, save_auth
 /// This lives in the always-compiled auth module so the auth service compiles
 /// without the `media-tagger` feature.
 pub const DEFAULT_ACOUSTID_ENDPOINT: &str = "https://api.acoustid.org/v2/lookup";
+
+/// Page that issues the application key, sent as `client`.
+pub const ACOUSTID_APPLICATION_KEY_URL: &str = "https://acoustid.org/new-application";
+
+/// Page that shows the signed-in user's key, sent as `user`.
+///
+/// The same key works with any application. Invalidating it here invalidates it
+/// everywhere it was pasted.
+pub const ACOUSTID_USER_KEY_URL: &str = "https://acoustid.org/api-key";
 
 /// Debug-only seam redirecting the lookup probe to a test server.
 const ENDPOINT_ENV: &str = "MEDIAPM_ACOUSTID_BASE";
@@ -103,6 +113,30 @@ pub enum ProbeOutcome {
     ApplicationKeyAccepted,
 }
 
+/// Maps an `AcoustID` error code to the message that names the failing key.
+///
+/// Both keys are parsed before the fingerprint is decoded, so code 3 proves the
+/// application key was accepted.
+fn classify_probe_error(code: u32, message: &str) -> AuthError {
+    match code {
+        ERROR_INVALID_APPLICATION_KEY => AuthError::Service(format!(
+            "AcoustID rejected the application API key (code 4: {message}); register one at \
+             {ACOUSTID_APPLICATION_KEY_URL}"
+        )),
+        ERROR_INVALID_USER_KEY => AuthError::Service(format!(
+            "AcoustID rejected the user API key (code 6: {message}); copy your own key from \
+             {ACOUSTID_USER_KEY_URL}"
+        )),
+        ERROR_USER_KEY_REQUIRED => AuthError::Service(format!(
+            "AcoustID requires a user API key for lookups (code 21: {message}); copy your own key \
+             from {ACOUSTID_USER_KEY_URL}"
+        )),
+        other => {
+            AuthError::Service(format!("AcoustID rejected the request (code {other}: {message})"))
+        }
+    }
+}
+
 /// Validates both `AcoustID` API keys through the strict lookup probe.
 ///
 /// # HTTP client policy
@@ -164,30 +198,10 @@ pub async fn validate_api_keys(
             decoded.status
         )));
     };
-    match error.code {
-        // Both keys are parsed before the fingerprint is decoded, so code 3
-        // proves the application key was accepted.
-        ERROR_INVALID_FINGERPRINT => Ok(ProbeOutcome::ApplicationKeyAccepted),
-        ERROR_INVALID_APPLICATION_KEY => Err(AuthError::Service(format!(
-            "AcoustID rejected the application API key (code 4: {}); check the key \
-             registered at https://acoustid.org/api-key",
-            error.message
-        ))),
-        ERROR_INVALID_USER_KEY => Err(AuthError::Service(format!(
-            "AcoustID rejected the user API key (code 6: {}); run \
-             'mediapm auth acoustid login'",
-            error.message
-        ))),
-        ERROR_USER_KEY_REQUIRED => Err(AuthError::Service(format!(
-            "AcoustID requires a user API key for lookups (code 21: {}); run \
-             'mediapm auth acoustid login'",
-            error.message
-        ))),
-        other => Err(AuthError::Service(format!(
-            "AcoustID rejected the request (code {other}: {})",
-            error.message
-        ))),
+    if error.code == ERROR_INVALID_FINGERPRINT {
+        return Ok(ProbeOutcome::ApplicationKeyAccepted);
     }
+    Err(classify_probe_error(error.code, &error.message))
 }
 
 /// Prompts for an `AcoustID` API key, optionally probes it, and stores it.
@@ -272,8 +286,10 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
 pub fn logout(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
     Ok(AuthOutcome {
-        message: "AcoustID: logged out locally; manage API keys at https://acoustid.org/api-key"
-            .to_owned(),
+        message: format!(
+            "AcoustID: logged out locally; the keys stay valid until they are replaced at \
+             {ACOUSTID_USER_KEY_URL}"
+        ),
     })
 }
 
@@ -491,6 +507,22 @@ mod tests {
         assert_eq!(DEFAULT_ACOUSTID_ENDPOINT, "https://api.acoustid.org/v2/lookup");
     }
 
+    /// The application key and the user key are issued on different pages, and
+    /// a reader sent to the wrong one cannot get the key the message asks for.
+    #[test]
+    fn key_guidance_names_the_page_that_issues_each_key() {
+        assert_eq!(ACOUSTID_APPLICATION_KEY_URL, "https://acoustid.org/new-application");
+        assert_eq!(ACOUSTID_USER_KEY_URL, "https://acoustid.org/api-key");
+
+        let error = classify_probe_error(4, "invalid API key");
+        let message = error.to_string();
+        assert!(
+            message.contains(ACOUSTID_APPLICATION_KEY_URL),
+            "code 4 must send the reader to the application-key page: {message}"
+        );
+        assert!(!message.contains("/api-key"), "code 4 is not about the user key page: {message}");
+    }
+
     #[tokio::test]
     async fn strict_probe_accepts_an_ok_response() {
         let server = wiremock::MockServer::start().await;
@@ -530,7 +562,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("rejected the application API key"), "{message}");
         assert!(message.contains("code 4: invalid API key"), "{message}");
-        assert!(message.contains("https://acoustid.org/api-key"), "{message}");
+        assert!(message.contains(super::ACOUSTID_APPLICATION_KEY_URL), "{message}");
         assert!(!message.contains(PROBE_KEY), "probe key leaked into error: {message}");
         assert!(!message.contains("probe-user-key"), "user key leaked into error: {message}");
     }
