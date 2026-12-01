@@ -142,6 +142,23 @@ impl MockMusicBrainz {
             .await;
     }
 
+    /// Mounts an OAuth userinfo endpoint naming `username`.
+    ///
+    /// `GET /oauth2/userinfo` answers `{"sub": <editor name>, "profile": ...,
+    /// "metabrainz_user_id": ...}` for a bearer token carrying the `profile`
+    /// scope, which is the field the login stores as the account name.
+    pub async fn mount_oauth_userinfo(&self, username: &str) {
+        Mock::given(method("GET"))
+            .and(path("/oauth2/userinfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sub": username,
+                "profile": format!("https://musicbrainz.org/user/{username}"),
+                "metabrainz_user_id": 1,
+            })))
+            .mount(&self.server)
+            .await;
+    }
+
     /// Mounts a token endpoint that rejects every verifier but `expected_verifier`.
     ///
     /// A mismatch returns the same 400 invalid-grant response a real token
