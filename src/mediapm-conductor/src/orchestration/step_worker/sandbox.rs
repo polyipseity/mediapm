@@ -172,7 +172,13 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
             let Some(payload_root) = require_usable_payload_root(tool_spec)? else {
                 return Ok(());
             };
-            link_to_sandbox(&payload_root, sandbox_dir).map_err(|detail| {
+            let sandbox = sandbox_dir.to_path_buf();
+            let root = payload_root.clone();
+            let staged = gate
+                .run(move || link_to_sandbox(&root, &sandbox).map_err(std::io::Error::other))
+                .await
+                .map_err(|source| source.to_string());
+            staged.map_err(|detail| {
                 ConductorError::Workflow(format!(
                     "tool '{}' could not link its payload from '{}' into the step sandbox: {}",
                     tool_spec.name,

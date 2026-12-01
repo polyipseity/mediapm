@@ -15,8 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mediapm_utils::dir_gate::DirGate;
+
 use bytes::Bytes;
-use mediapm_cas::{CasApi, InMemoryCas};
+use mediapm_cas::{CasApi, Hash, InMemoryCas};
 
 use crate::config::{
     ConductorRuntimeConfig, OutputCaptureSpec, PayloadStaging, SaveMode, WorkflowStepSpec,
@@ -148,6 +150,42 @@ impl Fixture {
             map.insert(key.clone(), hash.to_hex());
         }
         map
+    }
+}
+
+/// Minimal fixture for hard-link staging: a payload root with the stub binary,
+/// a tool spec that stages by hard link, and a gate the caller controls.
+///
+/// The temp dir is kept alive by the fixture; `runtime_root`, `cas`, `tool`, and
+/// `gate` are the fields a test reads.
+struct HardLinkFixture {
+    _tmp: mediapm_utils::temp::ManagedTempDir,
+    runtime_root: PathBuf,
+    cas: InMemoryCas,
+    tool: UnifiedToolSpec,
+    gate: Arc<DirGate>,
+}
+
+impl HardLinkFixture {
+    /// Builds a fixture whose payload root holds the stub binary under its
+    /// host key, staged by hard link.
+    fn new() -> Self {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let runtime_root = tmp.path().join("runtime");
+        let payload_root = tmp.path().join("payload");
+        write_script(&payload_root);
+        let bytes =
+            std::fs::read(payload_root.join(script_key())).expect("the fixture script is readable");
+        let hash = Hash::from_content(&bytes);
+        let content_map = BTreeMap::from([(script_key(), hash.to_hex())]);
+        let tool = script_tool(content_map, &payload_root, PayloadStaging::HardLink);
+        Self {
+            _tmp: tmp,
+            runtime_root,
+            cas: InMemoryCas::new(),
+            tool,
+            gate: Arc::new(DirGate::new()),
+        }
     }
 }
 
@@ -338,6 +376,35 @@ async fn a_relative_output_still_lands_in_the_sandbox() {
     assert!(
         !fixture.payload_root.join("downloads").exists(),
         "the payload directory must not collect the run's outputs",
+    );
+}
+
+/// A closed gate must refuse hard-link staging instead of re-creating the
+/// runtime tmp tree its owner already removed.
+///
+/// `link_to_sandbox` creates `{conductor_tmp_dir}/sandbox/<key>`, so running it
+/// outside the gate resurrects `tmp` after `Conductor::drop` removed it. That is
+/// the leftover `mediapm-output-*/tmp` the Windows janitor reported in run
+/// 46631891458, where the removal itself had succeeded.
+#[tokio::test]
+async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tree() {
+    let fixture = HardLinkFixture::new();
+    let sandbox = fixture.runtime_root.join("sandbox").join("instance");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+    fixture.gate.close();
+
+    let error = prepare_tool_payload(&fixture.cas, &fixture.tool, &sandbox, &fixture.gate)
+        .await
+        .expect_err("a closed gate must refuse the link");
+
+    assert!(
+        error.to_string().contains("could not link its payload"),
+        "the refusal must name the staging: {error}"
+    );
+    assert!(
+        !sandbox.join("ffmpeg").exists(),
+        "a refused link must leave no file behind: {}",
+        sandbox.display()
     );
 }
 

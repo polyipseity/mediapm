@@ -39,6 +39,7 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
         host_os: std::env::consts::OS,
         inputs: &request.step.inputs,
         staged_inputs: None,
+        runtime_gate: None,
     };
 
     // Collect all input keys: the tool spec declares its known input
@@ -130,6 +131,7 @@ pub async fn resolve_instance_key_input_values<C: CasApi + Send + Sync>(
         host_os: std::env::consts::OS,
         inputs: step_inputs,
         staged_inputs: None,
+        runtime_gate: None,
     };
 
     let mut resolved = InstanceKeyInputValues::default();

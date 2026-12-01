@@ -23,9 +23,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mediapm_cas::Hash;
+
+use mediapm_utils::dir_gate::DirGate;
 
 use crate::error::ConductorError;
 
@@ -61,6 +63,14 @@ pub struct TemplateContext<'a, C> {
     /// staging — a template resolved for its text writes into a sandbox at
     /// most, and no instance is asking what it wrote.
     pub staged_inputs: Option<&'a Mutex<StagedInputs>>,
+    /// Runtime gate guarding sandbox directory creation.
+    ///
+    /// Every directory a selector creates is an ancestor-or-self write under
+    /// the conductor runtime tmp tree. Running those writes inside the gate is
+    /// what keeps a shut-down facade's tmp tree from being resurrected after
+    /// its owner removed it; a write outside the gate re-creates `tmp` and
+    /// leaves it for the janitor.
+    pub runtime_gate: Option<&'a Arc<DirGate>>,
 }
 
 /// Inputs a command staged into its sandbox, keyed by sandbox-relative
@@ -1302,6 +1312,29 @@ fn apply_zip_selector(value: ResolvedValue, member: &str) -> Result<ResolvedValu
     Ok(ResolvedValue::Bytes(extracted))
 }
 
+/// Creates `path` under the runtime gate, or without one when the context
+/// carries no gate.
+///
+/// The four template creation sites are the parent of a refused
+/// sandbox-relative path, so each of them can resurrect the runtime tmp tree
+/// after its owner removed it. Running them inside the gate keeps that inside
+/// the same lease the sandbox itself was created under.
+async fn create_dir_all_gated(
+    path: &Path,
+    operation: &'static str,
+    gate: Option<&Arc<DirGate>>,
+) -> Result<(), ConductorError> {
+    let Some(gate) = gate else {
+        return tokio::fs::create_dir_all(path)
+            .await
+            .map_err(|source| ConductorError::io(operation, path, source));
+    };
+    let target = path.to_path_buf();
+    gate.run(move || std::fs::create_dir_all(&target))
+        .await
+        .map_err(|source| ConductorError::io(operation, path, source))
+}
+
 /// `:file(path)` — writes resolved content to sandbox and returns the path.
 async fn apply_file_selector<C: mediapm_cas::CasApi + Send + Sync>(
     value: ResolvedValue,
@@ -1322,9 +1355,12 @@ async fn apply_file_selector<C: mediapm_cas::CasApi + Send + Sync>(
 
     // Create parent directories if needed.
     if let Some(parent) = target_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|source| {
-            ConductorError::io("template: create parent directory for :file", parent, source)
-        })?;
+        create_dir_all_gated(
+            parent,
+            "template: create parent directory for :file",
+            ctx.runtime_gate,
+        )
+        .await?;
     }
 
     tokio::fs::write(&target_path, &data).await.map_err(|source| {
@@ -1356,11 +1392,14 @@ async fn apply_folder_selector<C: mediapm_cas::CasApi + Send + Sync>(
     let data = value.into_bytes()?;
     let target_dir = sandbox.join(path);
 
-    tokio::fs::create_dir_all(&target_dir).await.map_err(|source| {
-        ConductorError::io("template: create target directory for :folder", &target_dir, source)
-    })?;
+    create_dir_all_gated(
+        &target_dir,
+        "template: create target directory for :folder",
+        ctx.runtime_gate,
+    )
+    .await?;
 
-    extract_archive_to_folder(&data, &target_dir).await?;
+    extract_archive_to_folder(&data, &target_dir, ctx.runtime_gate).await?;
     record_staged_input(ctx, path, Hash::from_content(&data))?;
 
     Ok(ResolvedValue::MaterializedFolder(target_dir))
@@ -1428,7 +1467,11 @@ fn extract_zip_member(data: &[u8], member: &str) -> Result<Vec<u8>, ConductorErr
 }
 
 /// Extracts an entire archive (ZIP) into a target directory.
-async fn extract_archive_to_folder(data: &[u8], target_dir: &Path) -> Result<(), ConductorError> {
+async fn extract_archive_to_folder(
+    data: &[u8],
+    target_dir: &Path,
+    gate: Option<&Arc<DirGate>>,
+) -> Result<(), ConductorError> {
     #[cfg(feature = "tool-presets")]
     {
         use std::io::Read;
@@ -1454,21 +1497,14 @@ async fn extract_archive_to_folder(data: &[u8], target_dir: &Path) -> Result<(),
             // Skip directory entries.
             if file.is_dir() || name.ends_with('/') {
                 let dir_path = target_dir.join(&name);
-                tokio::fs::create_dir_all(&dir_path).await.map_err(|source| {
-                    ConductorError::io(
-                        "template: create directory for ZIP entry",
-                        &dir_path,
-                        source,
-                    )
-                })?;
+                create_dir_all_gated(&dir_path, "template: create directory for ZIP entry", gate)
+                    .await?;
                 continue;
             }
 
             let entry_path = target_dir.join(&name);
             if let Some(parent) = entry_path.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                    ConductorError::io("template: create parent for ZIP entry", parent, source)
-                })?;
+                create_dir_all_gated(parent, "template: create parent for ZIP entry", gate).await?;
             }
 
             let mut buf = Vec::new();
@@ -1488,7 +1524,7 @@ async fn extract_archive_to_folder(data: &[u8], target_dir: &Path) -> Result<(),
 
     #[cfg(not(feature = "tool-presets"))]
     {
-        let _ = (data, target_dir);
+        let _ = (data, target_dir, gate);
         Err(ConductorError::Workflow(
             "template: archive extraction requires the 'tool-presets' feature".to_string(),
         ))
@@ -1545,7 +1581,46 @@ mod tests {
             host_os,
             inputs,
             staged_inputs: None,
+            runtime_gate: None,
         }
+    }
+
+    /// A closed gate must refuse `:file` instead of re-creating the sandbox.
+    ///
+    /// `apply_file_selector` runs `create_dir_all(sandbox/parent)`, so outside the
+    /// gate it resurrects the runtime tmp tree after teardown, the same way the
+    /// hard-link staging did.
+    #[tokio::test]
+    async fn a_closed_gate_refuses_the_file_selector_instead_of_recreating_the_sandbox() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let sandbox = dir.path().join("sandbox").join("instance");
+        let gate = Arc::new(DirGate::new());
+        gate.close();
+
+        let env_vars = BTreeMap::from([("X".to_string(), "value".to_string())]);
+        let step_outputs = BTreeMap::new();
+        let tokens = BTreeMap::new();
+        let inputs = BTreeMap::new();
+        let ctx = TemplateContext::<InMemoryCas> {
+            cas: None,
+            step_outputs: &step_outputs,
+            env_vars: &env_vars,
+            tokens: &tokens,
+            sandbox_dir: Some(&sandbox),
+            host_os: "linux",
+            inputs: &inputs,
+            staged_inputs: None,
+            runtime_gate: Some(&gate),
+        };
+        let error = resolve_template("${env.X:file(out/result.txt)}", &ctx)
+            .await
+            .expect_err("a closed gate must refuse the selector");
+
+        assert!(
+            error.to_string().contains("create parent directory for :file"),
+            "the refusal must name the creation it refused: {error}"
+        );
+        assert!(!sandbox.exists(), "a refused selector must create nothing: {}", sandbox.display());
     }
 
     // -----------------------------------------------------------------------
@@ -1569,6 +1644,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${step_output.step-1.result}", &ctx).await.unwrap();
         assert_eq!(result, Hash::from_content(b"hello").to_string());
@@ -1588,6 +1664,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${step_output.missing.output}", &ctx).await;
         assert!(result.is_err());
@@ -1609,6 +1686,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${step_output.step-1.output}", &ctx).await;
         assert!(result.is_err());
@@ -1745,6 +1823,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("\\${not_a_reference}", &ctx).await.unwrap();
         assert_eq!(result, "${not_a_reference}");
@@ -1767,6 +1846,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result =
             resolve_template("\\${escaped} and ${step_output.s1.val}", &ctx).await.unwrap();
@@ -1791,6 +1871,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result =
             resolve_template("${context.os == \"macos\" ? hello : world}", &ctx).await.unwrap();
@@ -1811,6 +1892,7 @@ mod tests {
             host_os: "linux",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result =
             resolve_template("${context.os == \"macos\" ? hello : world}", &ctx).await.unwrap();
@@ -1831,6 +1913,7 @@ mod tests {
             host_os: "linux",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result =
             resolve_template("${context.os != \"macos\" ? hello : world}", &ctx).await.unwrap();
@@ -1855,6 +1938,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template(
             "${context.os == \"macos\" ? ${step_output.s1.a} : ${step_output.s1.b}}",
@@ -1879,6 +1963,7 @@ mod tests {
             host_os: "windows",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result =
             resolve_template("${context.os == \"windows\" ? win : other}", &ctx).await.unwrap();
@@ -1903,6 +1988,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${context.os <= \"macos\" ? yes : no}", &ctx).await.unwrap();
         // "macos" <= "macos" → true
@@ -1923,6 +2009,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${context.os > \"linux\" ? yes : no}", &ctx).await.unwrap();
         assert_eq!(result, "yes");
@@ -1962,6 +2049,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("hello world", &ctx).await.unwrap();
         assert_eq!(result, "hello world");
@@ -1985,6 +2073,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${unclosed", &ctx).await;
         assert!(result.is_err());
@@ -2004,6 +2093,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${foo.bar}", &ctx).await;
         assert!(result.is_err());
@@ -2086,6 +2176,7 @@ mod tests {
             host_os: "macos",
             inputs: &inputs,
             staged_inputs: None,
+            runtime_gate: None,
         };
 
         let result = resolve_template("${inputs.input_content_0:file(inputs/input-0.bin)}", &ctx)
@@ -2126,6 +2217,7 @@ mod tests {
             host_os: "macos",
             inputs: &BTreeMap::new(),
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("", &ctx).await.unwrap();
         assert_eq!(result, "");
@@ -2171,6 +2263,7 @@ mod tests {
             host_os: "macos",
             inputs: &inputs,
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${inputs.url}", &ctx).await.unwrap();
         assert_eq!(result, "https://example.com");
@@ -2191,6 +2284,7 @@ mod tests {
             host_os: "macos",
             inputs: &inputs,
             staged_inputs: None,
+            runtime_gate: None,
         };
         let result = resolve_template("${inputs.url}", &ctx).await;
         assert!(result.is_err());

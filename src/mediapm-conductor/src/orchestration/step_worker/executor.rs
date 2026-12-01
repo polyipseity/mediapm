@@ -94,6 +94,7 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
             host_os: std::env::consts::OS,
             inputs: &resolved_inputs_map,
             staged_inputs: None,
+            runtime_gate: Some(&request.runtime_gate),
         };
         let ResolvedCommandParts { parts, staged_inputs } =
             resolve_command_parts(&tool_spec.command_parts, &cmd_ctx).await?;
