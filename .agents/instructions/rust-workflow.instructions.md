@@ -16,7 +16,7 @@ Fast inner loop during edits; full/parity gates are checkpoints.
 
 - Inner loop: narrowest check — `cargo test -p <crate> <test_name>`, `cargo test-pkg <crate>`, `cargo clippy-pkg <crate>`, `cargo build-pkg <crate>`, targeted `cargo check`/`cargo fmt-check`/`cargo bin rumdl check`.
 - Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`; `test-doc-all` = doctests + rustdoc link gate. Pre-push: `cargo-check`, `clippy`, `test-runner test`, `test-runner doc`.
-- Disk: <1% free/out-of-space -> `cargo clean` here only; still <2% -> run this repo's `scripts/clean-mediapm-temp` janitor (sh/ps1) on its `mediapm-*` temp roots only, not general filesystem cleanup; still <2% -> clear this repo's `examples/outputs/` only; still <2% -> stop. Nothing else.
+- Disk: if >=1% free, continue. If <1% free/out-of-space: `cargo clean` here only; if still <2%, run `scripts/clean-mediapm-temp` janitor (sh/ps1) on `mediapm-*` temp roots only, not general cleanup; if still <2%, clear `examples/outputs/` only; if still <2%, stop and report. Nothing else.
 - `-D warnings` in CI and locally (`.cargo/config.toml` `[build] rustflags = ["-Dwarnings"]`); fix root cause, no bare suppression.
 - libtest args after `--`: `cargo test -p mediapm-utils --features progress -- --test-threads=8`.
 - Stale artifact: `passthrough_conductor_tool_run_help_is_routable` in `src/mediapm/src/main.rs`; `cargo clean -p mediapm -p mediapm-conductor`.
