@@ -1764,7 +1764,7 @@ Test names below come from the task reports for this slice. A by-design row name
 
 | Spec item | Test(s) | Status |
 | --- | --- | --- |
-| A direct-CAS copy returns a destination holding every byte, because the streamed `tokio::fs::File` is flushed before the handle drops | `attempt_materialization_copy_without_source_works`, `attempt_materialization_copy_streams_the_whole_payload` (unit, `src/mediapm/src/materializer/file_ops.rs`) | [covered] |
+| A direct-CAS copy returns a destination holding every byte, because the streamed file handle is flushed before the handle drops | `attempt_materialization_copy_without_source_works`, `attempt_materialization_copy_streams_the_whole_payload` (unit, `src/mediapm/src/materializer/file_ops.rs`) | [covered] |
 | The Windows CI ffmpeg install does not use the repository-optimized v2 query that returns 406 | the step's own `choco feature disable --name='usePackageRepositoryOptimizations'` line plus the `Get-Command` assertions after install; no gate can drive Chocolatey locally | [by-design]: the Windows runner is the only environment with Chocolatey, and the step asserts its own preconditions before installing |
 | Every login and logout outcome names the page or command that finishes the task, and status appends nothing | `login_and_logout_carry_setup_guidance_and_status_does_not` (unit, `src/mediapm/src/auth/service.rs`) | [covered] |
 | The AcoustID application key and user key are named with the page that issues each | `key_guidance_names_the_page_that_issues_each_key` (unit, `src/mediapm/src/auth/acoustid.rs`) | [covered] |
