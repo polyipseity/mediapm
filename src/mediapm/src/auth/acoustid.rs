@@ -782,13 +782,13 @@ mod tests {
     /// Restores `ENDPOINT_ENV` to `previous` on drop.
     ///
     /// Test scaffolding for seeding a pre-existing value before an
-    /// [`EndpointOverride`] is installed. The guard holds the process env lock
-    /// for its lifetime so concurrent env-mutating tests cannot observe a
-    /// half-restored value.
+    /// [`EndpointOverride`] is installed. The guard does not hold the process
+    /// env lock for its lifetime: it locks only around env mutations so a
+    /// nested `EndpointOverride` (which holds the lock for its lifetime) can
+    /// be installed while this guard is alive.
     #[cfg(debug_assertions)]
     struct RestoreEndpoint {
         previous: Option<OsString>,
-        _env_lock: parking_lot::MutexGuard<'static, ()>,
     }
 
     #[cfg(debug_assertions)]
@@ -796,8 +796,7 @@ mod tests {
         /// Restores `previous` on drop.
         #[expect(dead_code, reason = "constructor required by task brief; no current call site")]
         fn restore(previous: Option<OsString>) -> Self {
-            let _env_lock = crate::example_isolation::lock_process_env();
-            Self { previous, _env_lock }
+            Self { previous }
         }
 
         /// Captures the current value, installs `value`, and restores the
@@ -807,15 +806,15 @@ mod tests {
             let previous = std::env::var_os(ENDPOINT_ENV);
             // SAFETY: the process env lock is held for this write.
             unsafe { std::env::set_var(ENDPOINT_ENV, value) };
-            Self { previous, _env_lock }
+            Self { previous }
         }
     }
 
     #[cfg(debug_assertions)]
     impl Drop for RestoreEndpoint {
         fn drop(&mut self) {
-            // SAFETY: the guard still owns the process env lock; its fields
-            // are dropped only after this method returns.
+            let _env_lock = crate::example_isolation::lock_process_env();
+            // SAFETY: the process env lock is held for this restore.
             unsafe {
                 match &self.previous {
                     Some(value) => std::env::set_var(ENDPOINT_ENV, value),
