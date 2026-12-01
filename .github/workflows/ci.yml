@@ -96,7 +96,23 @@ jobs:
 
       - name: Install ffmpeg for the example tests (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The Community Repository answers the optimized v2 query
+          # (`$filter=(tolower(Id) eq '...')`) with 406, and run 46457618627 at
+          # 8eb33da0 failed here for that reason. `choco#1770` names this feature
+          # switch as the supported opt-out.
+          choco feature disable --name='usePackageRepositoryOptimizations'
+          if ($LASTEXITCODE -ne 0) { throw "choco feature disable exited $LASTEXITCODE" }
+          choco install ffmpeg --version=9.1.0 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg exited $LASTEXITCODE" }
+          foreach ($exe in 'ffmpeg','ffprobe') {
+            if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
+              throw "$exe was not installed onto PATH"
+            }
+          }
+          ffmpeg -version | Select-Object -First 1
 
       - name: Run tests
         run: cargo --locked test-all
