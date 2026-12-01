@@ -71,17 +71,17 @@ impl ConductorError {
 pub enum ShutdownError {
     /// The actor stopped with an error.
     #[error("shutdown failed: {0}")]
-    Stop(ConductorError),
+    Stop(Box<ConductorError>),
     /// The runtime tmp directory could not be removed.
     #[error("runtime tmp removal failed: {0}")]
-    TmpRemoval(ConductorError),
+    TmpRemoval(Box<ConductorError>),
     /// Both steps failed.
     #[error("shutdown failed ({stop}) and runtime tmp removal failed ({tmp})")]
     Both {
         /// Actor-stop failure.
-        stop: ConductorError,
+        stop: Box<ConductorError>,
         /// Tmp-removal failure.
-        tmp: ConductorError,
+        tmp: Box<ConductorError>,
     },
 }
 
@@ -94,16 +94,16 @@ impl ShutdownError {
     ) -> Option<Self> {
         match (stop, tmp) {
             (Ok(()), Ok(())) => None,
-            (Err(stop), Ok(())) => Some(Self::Stop(stop)),
-            (Ok(()), Err(tmp)) => Some(Self::TmpRemoval(tmp)),
-            (Err(stop), Err(tmp)) => Some(Self::Both { stop, tmp }),
+            (Err(stop), Ok(())) => Some(Self::Stop(Box::new(stop))),
+            (Ok(()), Err(tmp)) => Some(Self::TmpRemoval(Box::new(tmp))),
+            (Err(stop), Err(tmp)) => Some(Self::Both { stop: Box::new(stop), tmp: Box::new(tmp) }),
         }
     }
 
     /// Builds a `Both` variant from the two step failures.
     #[must_use]
     pub fn both(stop: ConductorError, tmp: ConductorError) -> Self {
-        Self::Both { stop, tmp }
+        Self::Both { stop: Box::new(stop), tmp: Box::new(tmp) }
     }
 }
 
