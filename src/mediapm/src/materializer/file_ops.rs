@@ -10,6 +10,8 @@
 use std::io;
 use std::path::Path;
 
+use tokio::io::AsyncWriteExt;
+
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 
 use crate::config::MaterializationMethod;
@@ -383,12 +385,18 @@ async fn attempt_materialization_method(
             if let Some(source) = source_path {
                 tokio::fs::copy(source, destination_path).await.map(|_| ())
             } else {
-                let dest_file = tokio::fs::File::create(destination_path).await?;
-                cas.get_to_writer(hash, dest_file).await.map_err(|error| {
+                let mut dest_file = tokio::fs::File::create(destination_path).await?;
+                cas.get_to_writer(hash, &mut dest_file).await.map_err(|error| {
                     io::Error::other(format!(
                         "reading CAS bytes for copy materialization failed: {error}"
                     ))
-                })
+                })?;
+                // `tokio::fs::File` has no `Drop`: dropping it while a write is
+                // in flight abandons that write (tokio-1.52.3 `src/fs/file.rs`
+                // lines 48-50). Flushing here is what makes the returned path
+                // hold every byte the CAS read produced, and it surfaces a
+                // write failure that `write_all` reported only as accepted.
+                dest_file.flush().await
             }
         }
     }
@@ -670,6 +678,12 @@ mod tests {
         assert_eq!(notices.len(), 0, "a hardlink across the mediapm layout reports no notice");
     }
 
+    /// A copy that streams from CAS must return a destination holding every
+    /// byte, not a file that exists and closed early.
+    ///
+    /// `tokio::fs::File` has no `Drop`, so a blocked write is abandoned when the
+    /// handle drops. The copy path therefore flushes and propagates write
+    /// errors before returning.
     #[tokio::test]
     async fn attempt_materialization_copy_without_source_works() {
         let dir = mediapm_utils::temp::output_dir().unwrap();
@@ -685,5 +699,25 @@ mod tests {
         assert!(dest.exists());
         let actual = tokio::fs::read_to_string(&dest).await.unwrap();
         assert_eq!(actual, "direct copy");
+    }
+
+    /// A large copy exceeds one write buffer, so the final chunk is still in
+    /// flight when a naive implementation returns. The destination must hold
+    /// the whole payload and its length must match.
+    #[tokio::test]
+    async fn attempt_materialization_copy_streams_the_whole_payload() {
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let cas = FileSystemCas::open(&dir.path().join("cas")).await.unwrap();
+        let payload: Vec<u8> = (0..300_000u32).map(|index| (index % 251) as u8).collect();
+        let hash = cas.put(Bytes::from(payload.clone())).await.unwrap();
+        let dest = dir.path().join("bulk_copy.bin");
+
+        attempt_materialization_method(MaterializationMethod::Copy, &cas, hash, None, &dest)
+            .await
+            .expect("direct copy of a large payload");
+
+        let actual = tokio::fs::read(&dest).await.expect("read the copied file");
+        assert_eq!(actual.len(), payload.len(), "the copy must not lose the final chunk");
+        assert_eq!(actual, payload, "the copied bytes must match the stored bytes");
     }
 }
