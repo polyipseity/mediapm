@@ -1352,16 +1352,14 @@ impl<C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Drop
             client.stop();
         }
         self.runtime_gate.close();
-        match std::fs::remove_dir_all(&self.storage_paths.conductor_tmp_dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::debug!(
-                    path = %self.storage_paths.conductor_tmp_dir.display(),
-                    %error,
-                    "could not remove the conductor runtime tmp dir on drop"
-                );
-            }
+        let path = &self.storage_paths.conductor_tmp_dir;
+        if let Err(error) = mediapm_utils::temp::remove_dir_all_with_retry(path) {
+            eprintln!("conductor runtime tmp root survived removal: {}: {error}", path.display());
+            tracing::debug!(
+                path = %path.display(),
+                %error,
+                "could not remove the conductor runtime tmp dir on drop"
+            );
         }
     }
 }

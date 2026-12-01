@@ -60,10 +60,19 @@ pub(crate) async fn remove_runtime_tmp_dir(conductor_tmp_dir: &Path) -> Result<(
     if !conductor_tmp_dir.is_dir() {
         return Ok(());
     }
-
-    tokio::fs::remove_dir_all(conductor_tmp_dir).await.map_err(|source| {
-        ConductorError::io("remove conductor runtime tmp dir", conductor_tmp_dir, source)
+    let path = conductor_tmp_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        mediapm_utils::temp::remove_dir_all_with_retry(&path)
+            .map_err(|source| ConductorError::io("remove conductor runtime tmp dir", &path, source))
     })
+    .await
+    .map_err(|source| {
+        ConductorError::io(
+            "remove conductor runtime tmp dir join",
+            conductor_tmp_dir,
+            std::io::Error::other(source),
+        )
+    })?
 }
 
 /// Materializes tool content map entries into the sandbox directory.
