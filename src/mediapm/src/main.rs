@@ -1146,7 +1146,7 @@ mod tests {
             };
             assert_eq!(offline, expected_offline, "argv: {argv:?}");
             assert_eq!(
-                mediapm::auth::cli::service_and_action(command),
+                mediapm::auth::cli::service_and_action(&command),
                 (expected_service, expected_action),
                 "argv: {argv:?}"
             );

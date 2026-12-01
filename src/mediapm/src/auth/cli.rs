@@ -41,8 +41,8 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
 ///
 /// All six pairs are explicit; there is no fallback.
 #[must_use]
-pub const fn service_and_action(command: AuthCommand) -> (AuthServiceId, AuthAction) {
-    let (service, action) = match command {
+pub const fn service_and_action(command: &AuthCommand) -> (AuthServiceId, AuthAction) {
+    let (service, action) = match *command {
         AuthCommand::Login { service } => (service, AuthAction::Login),
         AuthCommand::Status { service } => (service, AuthAction::Status),
         AuthCommand::Logout { service } => (service, AuthAction::Logout),
@@ -69,7 +69,7 @@ pub async fn run(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
 ) -> Result<AuthOutcome, AuthError> {
-    let (service, action) = service_and_action(invocation.command);
+    let (service, action) = service_and_action(&invocation.command);
     let runtime = AuthRuntime { auth_file, prompt };
     run_auth_action(service, action, AuthOptions { offline: invocation.offline }, &runtime).await
 }
@@ -120,7 +120,7 @@ mod tests {
         for (command, expected_service, expected_action) in cases {
             let label = format!("{command:?}");
             assert_eq!(
-                service_and_action(command),
+                service_and_action(&command),
                 (expected_service, expected_action),
                 "command: {label}"
             );

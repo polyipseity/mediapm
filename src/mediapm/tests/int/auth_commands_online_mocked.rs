@@ -131,7 +131,7 @@ fn parse_auth(args: &[&str]) -> (AuthServiceId, AuthAction, bool) {
     let Command::Auth { offline, command } = cli.command else {
         panic!("expected an auth command");
     };
-    let (service, action) = mediapm::auth::cli::service_and_action(command);
+    let (service, action) = mediapm::auth::cli::service_and_action(&command);
     (service, action, offline)
 }
 
