@@ -294,9 +294,8 @@ pub(crate) async fn mount_managed_tool_upstreams(mock: &MockUpstream) {
 ///
 /// Panics when the stub payload file cannot be read.
 ///
-/// The returned guard holds the process environment lock, so the caller must not
-/// already hold `example_isolation::env_lock()`: that mutex is not reentrant and
-/// nesting it deadlocks rather than failing.
+/// The returned guard holds the process environment lock; the lock is
+/// reentrant, so a caller already holding it does not deadlock.
 pub(crate) async fn mock_all_managed_tools() -> (MockUpstream, SeamGuard<'static>) {
     let mock = MockUpstream::start().await;
     mount_managed_tool_upstreams(&mock).await;

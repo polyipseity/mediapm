@@ -23,14 +23,14 @@
 //!   [`lock_process_env`] also guards.
 //!
 //! A caller that mutates the environment without a guard takes
-//! [`lock_process_env`] directly, and a caller that already holds that guard
-//! passes it to [`SeamGuard::borrowing`], never to [`SeamGuard::new`]: the mutex
-//! is not reentrant, so a second acquisition on one thread deadlocks.
+//! [`lock_process_env`] directly. A caller that already holds that guard may
+//! pass it to [`SeamGuard::borrowing`]; the lock is reentrant, so nested
+//! acquisition on the same thread is also safe.
 
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 
 /// Environment variable naming the GitHub REST API base URL.
 pub const GITHUB_API_BASE: &str = "MEDIAPM_GITHUB_API_BASE";
@@ -49,18 +49,16 @@ pub const ALL_SEAMS: [&str; 4] =
     [GITHUB_API_BASE, GITHUB_DOWNLOAD_BASE, MARTIN_RIEDL_BASE, JELLYFIN_BASE];
 
 /// This crate's process-wide lock serializing seam mutation.
-static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static ENV_LOCK: LazyLock<ReentrantMutex<()>> = LazyLock::new(|| ReentrantMutex::new(()));
 
 /// Borrows this crate's process-wide environment lock.
 ///
 /// Pass the result to [`SeamGuard::new`] or [`SeamGuard::all_seams`] when the
 /// consuming crate has no lock of its own. A crate that has one passes that
-/// instead, so no caller ever silently takes a second mutex. A caller that
-/// already holds the guard [`lock_process_env`] returned passes it to
-/// [`SeamGuard::borrowing`], never to [`SeamGuard::new`], which would take the
-/// same non-reentrant mutex again and deadlock.
+/// instead, so no caller ever silently takes a second mutex. The lock is
+/// reentrant, so a caller that already holds it may also re-acquire it.
 #[must_use]
-pub fn env_lock() -> &'static Mutex<()> {
+pub fn env_lock() -> &'static ReentrantMutex<()> {
     &ENV_LOCK
 }
 
@@ -69,7 +67,7 @@ pub fn env_lock() -> &'static Mutex<()> {
 /// The returned guard is held for as long as the caller keeps it, so a test
 /// that mutates the environment directly (rather than through a [`SeamGuard`])
 /// can scope its own mutation against every sibling in the same process.
-pub fn lock_process_env() -> MutexGuard<'static, ()> {
+pub fn lock_process_env() -> ReentrantMutexGuard<'static, ()> {
     ENV_LOCK.lock()
 }
 
@@ -87,8 +85,7 @@ pub fn seam_pairs(base: &str) -> Vec<(&'static str, String)> {
 /// A test that asserts on the environment *after* its guard has dropped needs
 /// this: without the lock a sibling's live guard could be installed while the
 /// assertion runs, which makes such an assertion fail intermittently under a
-/// threaded `cargo test`. Inside a live guard's scope the guard's own lock
-/// already covers the read, and taking this lock there would deadlock.
+/// threaded `cargo test`.
 #[cfg(test)]
 pub(crate) fn read_under_lock(name: &str) -> Option<OsString> {
     let _lock = ENV_LOCK.lock();
@@ -112,10 +109,6 @@ pub struct SeamGuard<'a> {
 
 /// The lock a [`SeamGuard`] keeps held, and whose release it is responsible for.
 ///
-/// The mutex is not reentrant, so a caller that already holds it cannot let the
-/// guard take it a second time: the guard borrows the caller's guard instead and
-/// leaves the release to it.
-///
 /// Neither variant's payload is ever read: it is held so the lock stays held for
 /// the guard's lifetime, and released by `Drop`.
 #[expect(
@@ -124,9 +117,9 @@ pub struct SeamGuard<'a> {
 )]
 enum HeldLock<'a> {
     /// Acquired by the guard that holds it.
-    Owned(MutexGuard<'a, ()>),
+    Owned(ReentrantMutexGuard<'a, ()>),
     /// Held by a caller, which releases it when its own guard drops.
-    Borrowed(&'a MutexGuard<'static, ()>),
+    Borrowed(&'a ReentrantMutexGuard<'static, ()>),
 }
 
 impl<'a> SeamGuard<'a> {
@@ -137,7 +130,7 @@ impl<'a> SeamGuard<'a> {
     /// wrong lock by omission. Pass [`env_lock`] when the consuming crate has
     /// no lock of its own.
     #[must_use]
-    pub fn new(lock: &'static Mutex<()>, vars: &[(&'static str, String)]) -> Self {
+    pub fn new(lock: &'static ReentrantMutex<()>, vars: &[(&'static str, String)]) -> Self {
         let guard = lock.lock();
         let restore = install(vars);
         Self { _lock: HeldLock::Owned(guard), restore }
@@ -145,24 +138,20 @@ impl<'a> SeamGuard<'a> {
 
     /// Installs `vars` while borrowing a lock the caller already holds.
     ///
-    /// The process lock is not reentrant: taking it a second time on one thread
-    /// deadlocks rather than failing, and a deadlock is indistinguishable from
-    /// the run's own timeout. A caller that holds it for a whole scope — the
-    /// offline demo's entry point holds it for a run, so the provider seams and
-    /// the stub chain's environment stay installed and serialized while the sync
-    /// runs — therefore hands this constructor the guard it has instead of
-    /// letting [`new`][Self::new] take the mutex again. The borrow keeps the
-    /// caller's guard from dropping before the restore, which is what puts the
-    /// restore before the release here as well.
+    /// The borrow keeps the caller's guard from dropping before the restore,
+    /// which is what puts the restore before the release here as well.
     #[must_use]
-    pub fn borrowing(held: &'a MutexGuard<'static, ()>, vars: &[(&'static str, String)]) -> Self {
+    pub fn borrowing(
+        held: &'a ReentrantMutexGuard<'static, ()>,
+        vars: &[(&'static str, String)],
+    ) -> Self {
         let restore = install(vars);
         Self { _lock: HeldLock::Borrowed(held), restore }
     }
 
     /// Installs every seam variable, all pointing at `base`, under `lock`.
     #[must_use]
-    pub fn all_seams(lock: &'static Mutex<()>, base: &str) -> Self {
+    pub fn all_seams(lock: &'static ReentrantMutex<()>, base: &str) -> Self {
         Self::new(lock, &seam_pairs(base))
     }
 }
@@ -223,9 +212,9 @@ mod tests {
 
     /// Installs `value` for `name` under the process lock.
     ///
-    /// The lock is released before this function returns, which is what lets
-    /// the caller construct a [`SeamGuard`] afterwards: the guard takes the
-    /// same non-reentrant mutex, so a caller that still held it would deadlock.
+    /// The lock is released before this function returns. The lock is
+    /// reentrant, so holding it across the guard construction would also be
+    /// safe, but releasing it keeps this helper independent.
     fn install_prior(name: &'static str, value: &str) {
         let lock = lock_process_env();
         // SAFETY: the lock is held for this write, and every reader that takes
@@ -303,12 +292,9 @@ mod tests {
 
     /// A guard can install under a lock its caller already holds.
     ///
-    /// This is the only shape that works for a caller that keeps the lock for a
-    /// whole run: [`lock_process_env`] is not reentrant, so a `SeamGuard::new`
-    /// here would deadlock instead of failing, and this test would hang rather
-    /// than report. The restore is asserted because a borrowed guard that only
-    /// borrowed would leave its variables behind for the caller's whole scope,
-    /// which reads as a sibling's seam rather than as this test's.
+    /// The restore is asserted because a borrowed guard that only borrowed
+    /// would leave its variables behind for the caller's whole scope, which
+    /// reads as a sibling's seam rather than as this test's.
     #[test]
     fn a_borrowed_guard_installs_and_restores_under_the_callers_lock() {
         install_prior(PROBE_BORROWED, "http://before.example");
@@ -360,15 +346,18 @@ mod tests {
     /// A guard holds the lock it was given for its whole lifetime and releases
     /// it on drop.
     ///
-    /// The mutex is private to this test, so neither `try_lock` can be
-    /// disturbed by a sibling: against a shared static the second assertion
-    /// would fail whenever any other test held it.
+    /// The mutex is private to this test, so neither probe can be disturbed by
+    /// a sibling: against a shared static the second assertion would fail
+    /// whenever any other test held it. The "held while alive" probe runs on a
+    /// different thread because the lock is reentrant on the same thread.
     #[test]
     fn a_guard_holds_its_lock_and_releases_it_on_drop() {
-        static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+        static TEST_LOCK: LazyLock<ReentrantMutex<()>> = LazyLock::new(|| ReentrantMutex::new(()));
 
         let guard = SeamGuard::new(&TEST_LOCK, &[]);
-        assert!(TEST_LOCK.try_lock().is_none(), "the guard must hold its lock while it is alive");
+        let held_by_other_thread =
+            std::thread::spawn(|| TEST_LOCK.try_lock().is_none()).join().expect("probe thread");
+        assert!(held_by_other_thread, "the guard must hold its lock while it is alive");
         drop(guard);
         assert!(TEST_LOCK.try_lock().is_some(), "the guard must release its lock on drop");
     }

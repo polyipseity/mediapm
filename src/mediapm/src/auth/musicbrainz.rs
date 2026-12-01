@@ -895,7 +895,7 @@ mod tests {
     struct CredentialEnvOverride {
         previous_id: Option<OsString>,
         previous_secret: Option<OsString>,
-        _env_lock: parking_lot::MutexGuard<'static, ()>,
+        _env_lock: parking_lot::ReentrantMutexGuard<'static, ()>,
     }
 
     impl Drop for CredentialEnvOverride {

@@ -13,7 +13,7 @@
 //! `object.type == "commit"` and `object.sha`, and the jellyfin index needs
 //! `href="latest-{N}.x/"` links for the numeric line comparison.
 
-use parking_lot::Mutex;
+use parking_lot::ReentrantMutex;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -80,7 +80,7 @@ impl MockUpstream {
     /// names it rather than silently taking a second one; pass
     /// [`seams::env_lock`] when the consuming crate has no lock of its own.
     #[must_use]
-    pub fn all_seams(&self, lock: &'static Mutex<()>) -> SeamGuard<'static> {
+    pub fn all_seams(&self, lock: &'static ReentrantMutex<()>) -> SeamGuard<'static> {
         SeamGuard::all_seams(lock, &self.server.uri())
     }
 

@@ -23,10 +23,11 @@ pub const CACHE_ROOT_ENV: &str = "MEDIAPM_EXAMPLE_CACHE_ROOT";
 /// tests that mutate env directly must hold it via [`lock_process_env`], so an
 /// env read inside a test can never observe another test's overrides or a
 /// guard's half-restored state.
-static ENV_LOCK: LazyLock<parking_lot::Mutex<()>> = LazyLock::new(|| parking_lot::Mutex::new(()));
+static ENV_LOCK: LazyLock<parking_lot::ReentrantMutex<()>> =
+    LazyLock::new(|| parking_lot::ReentrantMutex::new(()));
 
 /// Acquires the process-wide env lock for direct env mutation outside a guard.
-pub fn lock_process_env() -> parking_lot::MutexGuard<'static, ()> {
+pub fn lock_process_env() -> parking_lot::ReentrantMutexGuard<'static, ()> {
     ENV_LOCK.lock()
 }
 
@@ -39,7 +40,7 @@ pub fn lock_process_env() -> parking_lot::MutexGuard<'static, ()> {
 /// while reading the seam variables, so a seam guard taken under an independent
 /// mutex would race them.
 #[must_use]
-pub fn env_lock() -> &'static parking_lot::Mutex<()> {
+pub fn env_lock() -> &'static parking_lot::ReentrantMutex<()> {
     &ENV_LOCK
 }
 
@@ -86,7 +87,7 @@ pub struct IsolatedExampleRoots {
     previous_cache_root: Option<OsString>,
     // Declared last so it drops last: env restore and tempdir cleanup in
     // `Drop` run while the process-wide env lock is still held.
-    _env_lock: parking_lot::MutexGuard<'static, ()>,
+    _env_lock: parking_lot::ReentrantMutexGuard<'static, ()>,
 }
 
 impl IsolatedExampleRoots {

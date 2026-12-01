@@ -3693,7 +3693,9 @@ impl<'a> OfflineRun<'a> {
     ///
     /// Returns an error when the chain directory cannot be created, or when the
     /// caller's `PATH` cannot carry the chain's directory.
-    async fn mount(env_lock: &'a parking_lot::MutexGuard<'static, ()>) -> ExampleResult<Self> {
+    async fn mount(
+        env_lock: &'a parking_lot::ReentrantMutexGuard<'static, ()>,
+    ) -> ExampleResult<Self> {
         let chain_dir = mediapm_utils::temp::output_dir()
             .map_err(|error| format!("cannot create the stub chain directory: {error}"))?;
         let fixture =
@@ -5555,7 +5557,7 @@ mod tests {
     impl MainRunEnv {
         /// Installs the two roots, then runs `configure` for the run's knobs while
         /// the process env lock is still held.
-        fn install(configure: impl FnOnce(&parking_lot::MutexGuard<'static, ()>)) -> Self {
+        fn install(configure: impl FnOnce(&parking_lot::ReentrantMutexGuard<'static, ()>)) -> Self {
             let artifact = mediapm_utils::temp::output_dir().expect("create temp artifact root");
             let cache = mediapm_utils::temp::cache_dir().expect("create temp cache root");
             let env_lock = example_isolation::lock_process_env();
