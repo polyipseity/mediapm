@@ -548,6 +548,12 @@ async fn mount_acoustid(server: &MockServer, state: Arc<Mutex<AuthState>>) {
                 .query_pairs()
                 .map(|(key, value)| (key.into_owned(), value.into_owned()))
                 .collect();
+            for name in ["client", "user", "fingerprint"] {
+                let missing = form_value(&query, name).is_none_or(str::is_empty);
+                if missing {
+                    return ResponseTemplate::new(400).set_body_string(format!("missing {name}"));
+                }
+            }
             if !valid_acoustid_query(&query) {
                 return bad_request();
             }
@@ -895,6 +901,7 @@ mod tests {
             let mut query = url.query_pairs_mut();
             query
                 .append_pair("client", "probe-key")
+                .append_pair("user", "probe-user")
                 .append_pair("fingerprint", "1")
                 .append_pair("duration", "1")
                 .append_pair("meta", "recordings releases");
@@ -1089,5 +1096,28 @@ mod tests {
         let rotated_refresh =
             refreshed.refresh_token.as_deref().expect("refresh issued a refresh token");
         assert!(mock.revoke(rotated_refresh).await.revoked);
+    }
+
+    #[tokio::test]
+    async fn lookup_rejects_a_request_without_a_user_key() {
+        let mock = MockAuthServer::start().await;
+        let mut url = mock.acoustid_base_url();
+        url.query_pairs_mut().append_pair("client", "abc").append_pair("fingerprint", "AQAD");
+        let response = reqwest::get(url).await.expect("request");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(response.text().await.expect("body"), "missing user");
+    }
+
+    #[tokio::test]
+    async fn lookup_rejects_an_empty_fingerprint() {
+        let mock = MockAuthServer::start().await;
+        let mut url = mock.acoustid_base_url();
+        url.query_pairs_mut()
+            .append_pair("client", "abc")
+            .append_pair("user", "xyz")
+            .append_pair("fingerprint", "");
+        let response = reqwest::get(url).await.expect("request");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(response.text().await.expect("body"), "missing fingerprint");
     }
 }

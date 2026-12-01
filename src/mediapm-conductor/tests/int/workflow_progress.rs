@@ -1,7 +1,9 @@
 //! Workflow screen progress tests, validates the bars the conductor
 //! coordinator emits via `RecordingProgressTracker`.
 //!
-//! Every assertion uses exact `assert_eq!` on recorded `ProgressOp` sequences.
+//! Assertions use exact `assert_eq!` on recorded `ProgressOp` sequences, plus
+//! explicit count checks and containment assertions where the sequence alone
+//! cannot express the invariant.
 //! Tests are gated on `#[cfg(feature = "progress")]` for parity with the
 //! feature-gated production code path.
 
