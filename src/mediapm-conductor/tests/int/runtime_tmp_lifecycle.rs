@@ -258,8 +258,8 @@ async fn shutdown_removes_the_default_runtime_tmp_dir() {
 }
 
 /// A facade dropped without an awaited shutdown still leaves nothing behind:
-/// `Drop` closes the gate (so no worker can recreate a sandbox) and then
-/// removes the tree best-effort. This is the path a panicking test takes.
+/// `Drop` closes the gate so no worker can recreate a sandbox, then removes the
+/// tree best-effort. The unwind path reaches the same `Drop` code.
 #[tokio::test]
 async fn drop_removes_the_runtime_tmp_dir_after_closing_the_gate() {
     use mediapm_cas::InMemoryCas;

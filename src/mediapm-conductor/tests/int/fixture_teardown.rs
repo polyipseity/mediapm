@@ -25,19 +25,8 @@ fn every_fixture_owner_stops_its_conductor() {
     let mut offenders = Vec::new();
     for path in rust_sources(&tests_root) {
         let source = std::fs::read_to_string(&path).expect("read test source");
-        for chunk in test_chunks(&source) {
-            if chunk.contains("fixture-teardown-exempt:") {
-                continue;
-            }
-            let fixtures = chunk.matches("TestConductor::").count();
-            let stops = chunk.matches(".shutdown").count();
-            if fixtures > stops {
-                offenders.push(format!(
-                    "{}: {} builds {fixtures} fixture(s) and stops {stops}",
-                    path.display(),
-                    chunk_name(&chunk),
-                ));
-            }
+        for offender in offenders_in(&source) {
+            offenders.push(format!("{}: {offender}", path.display()));
         }
     }
     assert!(
@@ -45,6 +34,61 @@ fn every_fixture_owner_stops_its_conductor() {
         "a fixture owns the directory its conductor writes into, so it must be \
          stopped before the directory goes: {offenders:#?}",
     );
+}
+
+#[test]
+fn a_marker_without_a_reason_is_an_offender() {
+    let source = "// fixture-teardown-exempt:\nfn t() { TestConductor::new(); }";
+    let offenders = offenders_in(source);
+    assert_eq!(offenders.len(), 1);
+    assert!(offenders[0].contains("names no reason"));
+}
+
+/// Outcome of reading a chunk's teardown marker.
+enum Marker {
+    /// No marker at all: the scan applies.
+    Absent,
+    /// A marker that names a reason: the scan is waived.
+    Waived,
+    /// A marker with nothing after the colon: reported as an offender.
+    Bare,
+}
+
+fn marker(chunk: &str) -> Marker {
+    let Some((_, rest)) = chunk.split_once("fixture-teardown-exempt:") else {
+        return Marker::Absent;
+    };
+    if rest.lines().next().unwrap_or("").trim().is_empty() { Marker::Bare } else { Marker::Waived }
+}
+
+fn offenders_in(source: &str) -> Vec<String> {
+    let mut chunks = test_chunks(source);
+    if chunks.is_empty() {
+        chunks.push(source.to_owned());
+    }
+    let mut offenders = Vec::new();
+    for chunk in chunks {
+        match marker(&chunk) {
+            Marker::Waived => continue,
+            Marker::Bare => {
+                offenders.push(format!(
+                    "{} carries a bare fixture-teardown-exempt marker that names no reason",
+                    chunk_name(&chunk),
+                ));
+                continue;
+            }
+            Marker::Absent => {}
+        }
+        let fixtures = chunk.matches("TestConductor::").count();
+        let stops = chunk.matches(".shutdown").count();
+        if fixtures > stops {
+            offenders.push(format!(
+                "{} builds {fixtures} fixture(s) and stops {stops}",
+                chunk_name(&chunk),
+            ));
+        }
+    }
+    offenders
 }
 
 /// Collects every `.rs` file under `dir`, depth first.

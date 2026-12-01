@@ -19,7 +19,7 @@ use crate::api::{
 use crate::config::InstanceKeySecretConfig;
 use crate::config::documents::NickelDocument;
 use crate::config::versions;
-use crate::error::ConductorError;
+use crate::error::{ConductorError, ShutdownError};
 use crate::instance_key_secret::{
     InstanceKeySecretPolicy, ResolvedSecretMode, resolve_secret_mode,
 };
@@ -859,7 +859,7 @@ where
     /// # Panics
     ///
     /// Panics if the guard slot is poisoned.
-    pub async fn shutdown(&self) -> Result<(), ConductorError> {
+    pub async fn shutdown(&self) -> Result<(), ShutdownError> {
         let guard = self.background_maintenance.lock().expect("background maintenance lock").take();
         if let Some(guard) = guard {
             guard.shutdown().await;
@@ -876,7 +876,10 @@ where
             &self.storage_paths.conductor_tmp_dir,
         )
         .await;
-        shutdown_result.and(tmp_result)
+        match ShutdownError::from_steps(shutdown_result, tmp_result) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 

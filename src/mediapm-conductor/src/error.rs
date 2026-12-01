@@ -65,3 +65,65 @@ impl ConductorError {
         Self::Internal(format!("RPC call to '{service}' failed: {err}"))
     }
 }
+
+/// Why a conductor shutdown did not finish cleanly.
+#[derive(Debug, Error)]
+pub enum ShutdownError {
+    /// The actor stopped with an error.
+    #[error("shutdown failed: {0}")]
+    Stop(ConductorError),
+    /// The runtime tmp directory could not be removed.
+    #[error("runtime tmp removal failed: {0}")]
+    TmpRemoval(ConductorError),
+    /// Both steps failed.
+    #[error("shutdown failed ({stop}) and runtime tmp removal failed ({tmp})")]
+    Both {
+        /// Actor-stop failure.
+        stop: ConductorError,
+        /// Tmp-removal failure.
+        tmp: ConductorError,
+    },
+}
+
+impl ShutdownError {
+    /// Pairs the two step outcomes, returning `Ok` only when both succeeded.
+    #[must_use]
+    pub fn from_steps(
+        stop: Result<(), ConductorError>,
+        tmp: Result<(), ConductorError>,
+    ) -> Option<Self> {
+        match (stop, tmp) {
+            (Ok(()), Ok(())) => None,
+            (Err(stop), Ok(())) => Some(Self::Stop(stop)),
+            (Ok(()), Err(tmp)) => Some(Self::TmpRemoval(tmp)),
+            (Err(stop), Err(tmp)) => Some(Self::Both { stop, tmp }),
+        }
+    }
+
+    /// Builds a `Both` variant from the two step failures.
+    #[must_use]
+    pub fn both(stop: ConductorError, tmp: ConductorError) -> Self {
+        Self::Both { stop, tmp }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn shutdown_reports_both_failures_when_stop_and_tmp_removal_fail() {
+        let stop = ConductorError::Workflow("stop failed".to_owned());
+        let tmp = ConductorError::Io {
+            operation: "remove".to_owned(),
+            path: "tmp".into(),
+            source: io::Error::other("busy"),
+        };
+        let error = ShutdownError::both(stop, tmp);
+        assert_eq!(
+            error.to_string(),
+            "shutdown failed (stop failed) and runtime tmp removal failed (I/O error \"remove\" on `tmp`: busy)"
+        );
+    }
+}

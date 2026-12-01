@@ -57,6 +57,9 @@ pub enum MediaPmError {
     /// Error propagated from the conductor.
     #[error("conductor error: {0}")]
     Conductor(#[from] ConductorError),
+    /// Error propagated from conductor shutdown.
+    #[error("conductor shutdown error: {0}")]
+    ConductorShutdown(#[from] mediapm_conductor::ShutdownError),
     /// Conductor document I/O failure with operation context.
     #[error("conductor document error while {operation} at '{path}': {detail}")]
     ConductorDocument {
@@ -92,7 +95,7 @@ impl MediaPmError {
             Self::Serialization(_) => "MPM-E004",
             Self::Io { .. } => "MPM-E007",
             Self::ConductorDocument { .. } => "MPM-E008",
-            Self::Conductor(_) => "CND-",
+            Self::Conductor(_) | Self::ConductorShutdown(_) => "CND-",
         }
     }
 }

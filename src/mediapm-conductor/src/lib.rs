@@ -52,7 +52,7 @@ pub use config::{
     WorkflowSpec, WorkflowStepSpec, default_runtime_inherited_env_vars,
 };
 pub use derived_hash::DerivedHash;
-pub use error::ConductorError;
+pub use error::{ConductorError, ShutdownError};
 pub use instance_key::{
     INSTANCE_KEY_VERSION, MigratedKeyMaterial, MigratedV9Material, V7_INSTANCE_KEY_VERSION,
     V8_INSTANCE_KEY_VERSION, V8KeyMaterial, V9KeyMaterial, derive_instance_key,

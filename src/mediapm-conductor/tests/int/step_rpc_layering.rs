@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use crate::{RpcEnvGuard, TestConductor, doc_with_workflows, rpc_env_lock, workflow_with_steps};
 use mediapm_conductor::api::RunWorkflowOptions;
-use mediapm_conductor::{ConductorError, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec};
+use mediapm_conductor::{ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec};
 use mediapm_test_support::stub_tool_path;
 
 /// Asserts `result` failed with the RPC layer's own short timeout text.
@@ -36,7 +36,7 @@ use mediapm_test_support::stub_tool_path;
 /// timeout name the budget and the knobs applies to that arm alone, so this
 /// helper asserts both halves of the control-plane contract — the failure is a
 /// timeout, and it carries neither the budget nor the knob.
-fn assert_short_timeout_text(arm: &str, result: Result<(), ConductorError>) {
+fn assert_short_timeout_text<E: std::fmt::Display>(arm: &str, result: Result<(), E>) {
     let error = match result {
         Ok(()) => panic!("the {arm} arm must time out while the actor is busy"),
         Err(error) => error,
