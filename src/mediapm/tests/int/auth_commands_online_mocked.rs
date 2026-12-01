@@ -14,7 +14,7 @@ use mediapm::auth::service::{AuthAction, AuthEndpoints, AuthOptions, AuthRuntime
 use mediapm::auth::store::{
     AuthFile, AuthServices, MusicBrainzCredential, load_auth_file, save_auth_file,
 };
-use mediapm_cli::{AcoustidAuthCommand, AuthCommand, Cli, Command, MusicbrainzAuthCommand};
+use mediapm_cli::{Cli, Command};
 use mediapm_test_support::MockAuthServer;
 
 const CLIENT_ID: &str = "mock-library-client-id";
@@ -127,24 +127,7 @@ fn parse_auth(args: &[&str]) -> (AuthServiceId, AuthAction, bool) {
     let Command::Auth { offline, command } = cli.command else {
         panic!("expected an auth command");
     };
-    let (service, action) = match command {
-        AuthCommand::Musicbrainz { command } => (
-            AuthServiceId::Musicbrainz,
-            match command {
-                MusicbrainzAuthCommand::Login => AuthAction::Login,
-                MusicbrainzAuthCommand::Status => AuthAction::Status,
-                MusicbrainzAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
-        AuthCommand::Acoustid { command } => (
-            AuthServiceId::Acoustid,
-            match command {
-                AcoustidAuthCommand::Login => AuthAction::Login,
-                AcoustidAuthCommand::Status => AuthAction::Status,
-                AcoustidAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
-    };
+    let (service, action) = mediapm::auth::cli::service_and_action(command);
     (service, action, offline)
 }
 
@@ -236,7 +219,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     save_auth_file(&auth_file, &auth).expect("seed client credentials");
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &FailOnPrompt };
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "login"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "login", "musicbrainz"]);
     let browser = FakeBrowser::default();
     let login = endpoints
         .run(service, action, AuthOptions { offline }, &runtime, browser.opener())
@@ -248,7 +231,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     assert!(mock.saw_loopback_redirect(), "authorize must use the loopback listener");
     assert_eq!(mock.issued_token_count(), 1, "login exchanges one authorization code");
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "status"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "status", "musicbrainz"]);
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
     let status = closed
         .run(service, action, AuthOptions { offline }, &runtime, no_browser)
@@ -257,7 +240,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     assert!(status.message.contains("logged in"), "status must report the stored token");
     assert_eq!(mock.issued_token_count(), 1, "status must not call the token endpoint");
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "musicbrainz", "logout"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "musicbrainz"]);
     let logout = endpoints
         .run(service, action, AuthOptions { offline }, &runtime, no_browser)
         .await
@@ -281,7 +264,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     let prompt = QueuePrompt::new(ACOUSTID_KEY.to_owned(), ACOUSTID_USER_KEY.to_owned());
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "login"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "login", "acoustid"]);
     let login = endpoints
         .run(service, action, AuthOptions { offline }, &runtime, no_browser)
         .await
@@ -293,7 +276,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     assert_eq!(credential.api_key, ACOUSTID_KEY, "login must store the application key");
     assert_eq!(credential.user_api_key, ACOUSTID_USER_KEY, "login must store the user key");
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "status"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "status", "acoustid"]);
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
     let status = closed
         .run(service, action, AuthOptions { offline }, &runtime, no_browser)
@@ -302,7 +285,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     assert_eq!(status.message, "AcoustID: logged in");
     assert_eq!(mock.acoustid_probe_count(), 1, "status must not probe the key");
 
-    let (service, action, offline) = parse_auth(&["mediapm", "auth", "acoustid", "logout"]);
+    let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "acoustid"]);
     let logout = endpoints
         .run(service, action, AuthOptions { offline }, &runtime, no_browser)
         .await

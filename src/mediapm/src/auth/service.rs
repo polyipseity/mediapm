@@ -229,7 +229,7 @@ fn setup_guidance(service: AuthServiceId, action: AuthAction) -> Option<String> 
     match (service, action) {
         (AuthServiceId::Musicbrainz, AuthAction::Login) => Some(format!(
             "register the OAuth application at {}, with the callback URL {}, then check \
-             the result with 'mediapm auth musicbrainz status'",
+             the result with 'mediapm auth status musicbrainz'",
             super::musicbrainz::MUSICBRAINZ_APP_REGISTRATION_URL,
             super::musicbrainz::callback_uri(super::musicbrainz::MUSICBRAINZ_CALLBACK_PORT),
         )),
@@ -240,7 +240,7 @@ fn setup_guidance(service: AuthServiceId, action: AuthAction) -> Option<String> 
         )),
         (AuthServiceId::Acoustid, AuthAction::Login) => Some(format!(
             "register the application key at {} and copy the user key from {}; then check both \
-             with 'mediapm auth acoustid status', and 'mediapm auth acoustid logout' removes them",
+             with 'mediapm auth status acoustid', and 'mediapm auth logout acoustid' removes them",
             super::acoustid::ACOUSTID_APPLICATION_KEY_URL,
             super::acoustid::ACOUSTID_USER_KEY_URL,
         )),
@@ -422,7 +422,7 @@ mod tests {
             (AuthServiceId::Musicbrainz, AuthAction::Logout, MUSICBRAINZ_APP_REGISTRATION_URL),
             (AuthServiceId::Acoustid, AuthAction::Login, ACOUSTID_APPLICATION_KEY_URL),
             (AuthServiceId::Acoustid, AuthAction::Login, ACOUSTID_USER_KEY_URL),
-            (AuthServiceId::Acoustid, AuthAction::Login, "mediapm auth acoustid status"),
+            (AuthServiceId::Acoustid, AuthAction::Login, "mediapm auth status acoustid"),
             (AuthServiceId::Acoustid, AuthAction::Logout, ACOUSTID_USER_KEY_URL),
             (AuthServiceId::Acoustid, AuthAction::Logout, "no revocation step"),
         ];

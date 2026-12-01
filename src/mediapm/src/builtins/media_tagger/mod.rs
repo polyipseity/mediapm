@@ -116,7 +116,7 @@ mod tests {
         let error = result.expect_err("missing key on autodetect path must fail");
         assert!(
             error.to_string().contains(
-                "AcoustID identification is required but no AcoustID login is available (run 'mediapm auth acoustid login')"
+                "AcoustID identification is required but no AcoustID login is available (run 'mediapm auth login acoustid')"
             ),
             "expected gate-aware missing-key failure but got: {error:#}"
         );
@@ -1150,7 +1150,7 @@ async fn run_internal_media_tagger_impl(
             GateLabels {
                 service: "AcoustID",
                 disabled_flag: "--enable-logged-in-features-acoustid",
-                missing_login_hint: "no AcoustID login is available (run 'mediapm auth acoustid login')",
+                missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
             },
             || {
                 let credential = options.auth_file.as_deref().and_then(|path| {
@@ -1222,14 +1222,14 @@ async fn run_internal_media_tagger_impl(
 
     let Some(recording_mbid) = detected_recording_mbid else {
         bail!(
-            "could not resolve recording MBID (set --recording-mbid or run 'mediapm auth acoustid login')"
+            "could not resolve recording MBID (set --recording-mbid or run 'mediapm auth login acoustid')"
         );
     };
 
     let mb_labels = GateLabels {
         service: "MusicBrainz",
         disabled_flag: "--enable-logged-in-features-musicbrainz",
-        missing_login_hint: "no MusicBrainz login is available (run 'mediapm auth musicbrainz login')",
+        missing_login_hint: "no MusicBrainz login is available (run 'mediapm auth login musicbrainz')",
     };
     let want_user_genres = options.metadata_selection.include_user_genres
         || (options.use_genres && options.only_my_genres);

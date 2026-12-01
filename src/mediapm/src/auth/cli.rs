@@ -1,12 +1,12 @@
 //! Dispatches a parsed `mediapm auth` command through the shared auth service.
 //!
 //! The command types come from `mediapm-cli`, so this module adds no second
-//! enum: it maps the six parsed service/action pairs and runs them against the
+//! enum: it maps the parsed action/service pairs and runs them against the
 //! effective auth file with an injected secret prompt.
 
 use std::path::Path;
 
-use mediapm_cli::{AcoustidAuthCommand, AuthCommand, MusicbrainzAuthCommand};
+use mediapm_cli::{AuthCommand, AuthService};
 
 use super::error::AuthError;
 use super::prompt::SecretPrompt;
@@ -41,25 +41,19 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
 ///
 /// All six pairs are explicit; there is no fallback.
 #[must_use]
-pub fn service_and_action(command: AuthCommand) -> (AuthServiceId, AuthAction) {
-    match command {
-        AuthCommand::Musicbrainz { command } => (
-            AuthServiceId::Musicbrainz,
-            match command {
-                MusicbrainzAuthCommand::Login => AuthAction::Login,
-                MusicbrainzAuthCommand::Status => AuthAction::Status,
-                MusicbrainzAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
-        AuthCommand::Acoustid { command } => (
-            AuthServiceId::Acoustid,
-            match command {
-                AcoustidAuthCommand::Login => AuthAction::Login,
-                AcoustidAuthCommand::Status => AuthAction::Status,
-                AcoustidAuthCommand::Logout => AuthAction::Logout,
-            },
-        ),
-    }
+pub const fn service_and_action(command: AuthCommand) -> (AuthServiceId, AuthAction) {
+    let (service, action) = match command {
+        AuthCommand::Login { service } => (service, AuthAction::Login),
+        AuthCommand::Status { service } => (service, AuthAction::Status),
+        AuthCommand::Logout { service } => (service, AuthAction::Logout),
+    };
+    (
+        match service {
+            AuthService::Musicbrainz => AuthServiceId::Musicbrainz,
+            AuthService::Acoustid => AuthServiceId::Acoustid,
+        },
+        action,
+    )
 }
 
 /// Runs one parsed auth invocation against the effective auth file.
@@ -82,7 +76,7 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
-    use mediapm_cli::{AcoustidAuthCommand, AuthCommand, MusicbrainzAuthCommand};
+    use mediapm_cli::{AuthCommand, AuthService};
 
     use super::{AuthInvocation, run, service_and_action};
     use crate::auth::prompt::FixedPrompt;
@@ -93,32 +87,32 @@ mod tests {
     fn service_and_action_maps_every_command_pair() {
         let cases = [
             (
-                AuthCommand::Acoustid { command: AcoustidAuthCommand::Login },
+                AuthCommand::Login { service: AuthService::Acoustid },
                 AuthServiceId::Acoustid,
                 AuthAction::Login,
             ),
             (
-                AuthCommand::Acoustid { command: AcoustidAuthCommand::Status },
+                AuthCommand::Status { service: AuthService::Acoustid },
                 AuthServiceId::Acoustid,
                 AuthAction::Status,
             ),
             (
-                AuthCommand::Acoustid { command: AcoustidAuthCommand::Logout },
+                AuthCommand::Logout { service: AuthService::Acoustid },
                 AuthServiceId::Acoustid,
                 AuthAction::Logout,
             ),
             (
-                AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Login },
+                AuthCommand::Login { service: AuthService::Musicbrainz },
                 AuthServiceId::Musicbrainz,
                 AuthAction::Login,
             ),
             (
-                AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Status },
+                AuthCommand::Status { service: AuthService::Musicbrainz },
                 AuthServiceId::Musicbrainz,
                 AuthAction::Status,
             ),
             (
-                AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Logout },
+                AuthCommand::Logout { service: AuthService::Musicbrainz },
                 AuthServiceId::Musicbrainz,
                 AuthAction::Logout,
             ),
@@ -139,10 +133,8 @@ mod tests {
         let auth_file = dir.path().join("auth.json");
         let prompt =
             FixedPrompt::new(vec!["offline-cli-key".to_owned(), "offline-cli-user-key".to_owned()]);
-        let invocation = AuthInvocation::new(
-            true,
-            AuthCommand::Acoustid { command: AcoustidAuthCommand::Login },
-        );
+        let invocation =
+            AuthInvocation::new(true, AuthCommand::Login { service: AuthService::Acoustid });
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
 
@@ -164,10 +156,8 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let auth_file = dir.path().join("auth.json");
         let prompt = FixedPrompt::new(Vec::new());
-        let invocation = AuthInvocation::from((
-            true,
-            AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Status },
-        ));
+        let invocation =
+            AuthInvocation::from((true, AuthCommand::Status { service: AuthService::Musicbrainz }));
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 

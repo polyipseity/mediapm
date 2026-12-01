@@ -16,8 +16,8 @@
 //!   with the other examples through `--cache-root` / `MEDIAPM_EXAMPLE_CACHE_ROOT`.
 //!   Before provisioning it checks the credentials at the resolved auth file:
 //!   `--auth-file <path>`, then `MEDIAPM_AUTH_FILE`, then the repo-local
-//!   `<repo>/.mediapm/auth.json` written by `mediapm auth musicbrainz login` and
-//!   `mediapm auth acoustid login` from the repo root. It exits with the missing
+//!   `<repo>/.mediapm/auth.json` written by `mediapm auth login musicbrainz` and
+//!   `mediapm auth login acoustid` from the repo root. It exits with the missing
 //!   login commands rather than starting the workflow. `--skip-auth-preflight`
 //!   skips only that startup check — it never supplies credentials, and the
 //!   tagger gates still read the same file. The offline route has no logins to
@@ -143,8 +143,8 @@
 //! cargo run -p mediapm --example mediapm_demo_online
 //! # The online path: real providers, real binaries, real MusicBrainz. Nothing in a
 //! # gate reaches it; it downloads from YouTube and takes minutes.
-//! # Requires both `mediapm auth musicbrainz login` and
-//! # `mediapm auth acoustid login` from the repo root
+//! # Requires both `mediapm auth login musicbrainz` and
+//! # `mediapm auth login acoustid` from the repo root
 //! # (`<repo>/.mediapm/auth.json`), or `--auth-file <path>` /
 //! # `MEDIAPM_AUTH_FILE`; `--skip-auth-preflight` skips only the check.
 //! cargo run --package mediapm --example mediapm_demo_online -- --online
@@ -4315,12 +4315,12 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
     let mut missing = Vec::new();
     if !musicbrainz_logged_in {
         missing.push(format!(
-            "MusicBrainz login missing (run 'mediapm auth musicbrainz login' {LOGIN_GUIDANCE})"
+            "MusicBrainz login missing (run 'mediapm auth login musicbrainz' {LOGIN_GUIDANCE})"
         ));
     }
     if !acoustid_logged_in {
         missing.push(format!(
-            "AcoustID login missing (run 'mediapm auth acoustid login' {LOGIN_GUIDANCE})"
+            "AcoustID login missing (run 'mediapm auth login acoustid' {LOGIN_GUIDANCE})"
         ));
     }
     if missing.is_empty() {
@@ -4484,7 +4484,7 @@ mod tests {
     use mediapm::auth::prompt::SecretPrompt;
     use mediapm::example_isolation::{self, IsolatedExampleRoots};
     #[cfg(feature = "cli")]
-    use mediapm_cli::{AcoustidAuthCommand, AuthCommand};
+    use mediapm_cli::{AuthCommand, AuthService};
     use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec};
     use mediapm_example_support::{ExampleArgs, ExampleRoots, resolve_example_auth_file};
 
@@ -5021,13 +5021,13 @@ mod tests {
     #[test]
     fn auth_args_select_the_offline_acoustid_login() {
         let args = super::parse_auth_args(
-            ["auth", "--offline", "acoustid", "login"].map(std::ffi::OsString::from),
+            ["auth", "--offline", "login", "acoustid"].map(std::ffi::OsString::from),
         )
         .expect("the shared auth grammar must parse");
         let (offline, command) = args.into_parts();
         assert!(offline, "--offline must reach the auth service");
         assert!(
-            matches!(command, AuthCommand::Acoustid { command: AcoustidAuthCommand::Login }),
+            matches!(command, AuthCommand::Login { service: AuthService::Acoustid }),
             "the subcommand must be the binary's own AcoustID login"
         );
     }
@@ -5051,7 +5051,7 @@ mod tests {
             );
         }
 
-        let with_equals = ["--auth-file=auth", "auth", "--offline", "acoustid", "login"]
+        let with_equals = ["--auth-file=auth", "auth", "--offline", "login", "acoustid"]
             .map(std::ffi::OsString::from);
         assert_eq!(
             super::auth_token_index(&with_equals),
@@ -5099,7 +5099,7 @@ mod tests {
         assert_eq!(resolved, requested, "an explicit flag must name the shared path");
 
         let args = super::parse_auth_args(
-            ["auth", "--offline", "acoustid", "login"].map(std::ffi::OsString::from),
+            ["auth", "--offline", "login", "acoustid"].map(std::ffi::OsString::from),
         )
         .expect("the auth command must parse");
         let prompt = FixedSecretPrompt(RefCell::new(vec![
@@ -5180,7 +5180,7 @@ mod tests {
             .expect_err("a login-less online run must fail before tool sync");
         assert_eq!(
             error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed); AcoustID login missing (run 'mediapm auth acoustid login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth login musicbrainz' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed); AcoustID login missing (run 'mediapm auth login acoustid' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
         );
         assert!(!auth_file.exists(), "preflight must read the auth file, never create one");
     }
@@ -5212,7 +5212,7 @@ mod tests {
             .expect_err("a missing MusicBrainz login must fail preflight");
         assert_eq!(
             error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth musicbrainz login' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
+            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth login musicbrainz' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
         );
     }
 

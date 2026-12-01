@@ -1002,7 +1002,7 @@ async fn acoustid_key_comes_only_from_the_auth_file() {
     .expect_err("autodetect without a stored key must fail before decode");
     let message = format!("{error:#}");
     assert!(
-        message.contains("mediapm auth acoustid login"),
+        message.contains("mediapm auth login acoustid"),
         "the missing-key error must name the login command: {message}"
     );
     assert!(
@@ -1050,7 +1050,7 @@ async fn an_unreadable_auth_file_is_reported_at_the_acoustid_gate() {
     .expect_err("an unreadable auth file must not unlock autodetection");
     let message = format!("{error:#}");
     assert!(
-        message.contains("mediapm auth acoustid login"),
+        message.contains("mediapm auth login acoustid"),
         "the missing-key error must name the login command: {message}"
     );
 

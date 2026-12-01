@@ -9,7 +9,7 @@ Crate: `mediapm-example-support`
 - The auth file defaults to `<repo>/.mediapm/auth.json` only when the resolved workspace root is inside the repo discovered from the example manifest dir. Otherwise the caller must pass `--auth-file` or set `MEDIAPM_AUTH_FILE`.
 - `Drop` removes only roots this struct created; caller-supplied roots survive untouched. `--keep` prints only the roots it created and leaves them for the caller.
 - `ExampleRoots::resolve_without_auth(args, manifest_dir)` resolves roots the same way, ignores `--auth-file`, `MEDIAPM_AUTH_FILE`, and repo discovery, and sets `auth_file` to `<workspace_root>/.mediapm/auth.json`.
-- `auth::AuthArgs` parses `mediapm auth <service> <action>` with `mediapm_cli`'s enums. `into_parts()` yields `(offline, AuthCommand)`; dispatch belongs to `mediapm::auth::cli`.
+- `auth::AuthArgs` parses `mediapm auth <action> <service>` with `mediapm_cli`'s enums. `into_parts()` yields `(offline, AuthCommand)`; dispatch belongs to `mediapm::auth::cli`.
 
 ## Boundaries
 

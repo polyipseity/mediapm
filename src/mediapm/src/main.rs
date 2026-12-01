@@ -1033,7 +1033,7 @@ fn passthrough_requests_help_or_version(args: &[String]) -> bool {
 mod tests {
     use clap::{CommandFactory, Parser};
     use mediapm::MediaPmPaths;
-    use mediapm_cli::AuthCommand;
+    use mediapm_cli::{AuthCommand, AuthService};
     use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -1103,37 +1103,37 @@ mod tests {
     fn auth_cli_parses_every_service_action_with_the_offline_flag() {
         let cases = [
             (
-                vec!["mediapm", "auth", "--offline", "acoustid", "login"],
+                vec!["mediapm", "auth", "--offline", "login", "acoustid"],
                 true,
                 mediapm::auth::service::AuthServiceId::Acoustid,
                 mediapm::auth::service::AuthAction::Login,
             ),
             (
-                vec!["mediapm", "auth", "acoustid", "status"],
+                vec!["mediapm", "auth", "status", "acoustid"],
                 false,
                 mediapm::auth::service::AuthServiceId::Acoustid,
                 mediapm::auth::service::AuthAction::Status,
             ),
             (
-                vec!["mediapm", "auth", "acoustid", "logout"],
+                vec!["mediapm", "auth", "logout", "acoustid"],
                 false,
                 mediapm::auth::service::AuthServiceId::Acoustid,
                 mediapm::auth::service::AuthAction::Logout,
             ),
             (
-                vec!["mediapm", "auth", "--offline", "musicbrainz", "login"],
+                vec!["mediapm", "auth", "--offline", "login", "musicbrainz"],
                 true,
                 mediapm::auth::service::AuthServiceId::Musicbrainz,
                 mediapm::auth::service::AuthAction::Login,
             ),
             (
-                vec!["mediapm", "auth", "musicbrainz", "status"],
+                vec!["mediapm", "auth", "status", "musicbrainz"],
                 false,
                 mediapm::auth::service::AuthServiceId::Musicbrainz,
                 mediapm::auth::service::AuthAction::Status,
             ),
             (
-                vec!["mediapm", "auth", "--offline", "musicbrainz", "logout"],
+                vec!["mediapm", "auth", "--offline", "logout", "musicbrainz"],
                 true,
                 mediapm::auth::service::AuthServiceId::Musicbrainz,
                 mediapm::auth::service::AuthAction::Logout,
@@ -1155,12 +1155,12 @@ mod tests {
 
     #[test]
     fn offline_flag_parses_at_the_auth_level() {
-        let parsed = Cli::try_parse_from(["mediapm", "auth", "--offline", "acoustid", "login"])
+        let parsed = Cli::try_parse_from(["mediapm", "auth", "--offline", "login", "acoustid"])
             .expect("auth-level offline flag must parse");
         match parsed.command {
             Command::Auth { offline, command } => {
                 assert!(offline);
-                assert!(matches!(command, AuthCommand::Acoustid { .. }));
+                assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }));
             }
             _ => panic!("expected auth command"),
         }
@@ -1173,8 +1173,8 @@ mod tests {
             "--auth-file",
             "/tmp/custom-auth.json",
             "auth",
-            "acoustid",
             "status",
+            "acoustid",
         ])
         .expect("auth file flag must parse");
         assert_eq!(parsed.auth_file, Some(std::path::PathBuf::from("/tmp/custom-auth.json")));

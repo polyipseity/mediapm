@@ -3,7 +3,7 @@
 use clap::Parser;
 use mediapm_cli::AuthCommand;
 
-/// Parsed `mediapm auth <service> <action>` invocation.
+/// Parsed `mediapm auth <action> <service>` invocation.
 #[derive(Debug, Parser)]
 #[command(name = "auth", about = "Authentication commands for upstream services")]
 pub struct AuthArgs {

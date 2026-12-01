@@ -43,10 +43,10 @@ pub const MUSICBRAINZ_OAUTH_SCOPES: &str =
 #[derive(Debug, Error)]
 pub enum MusicBrainzAuthError {
     /// No user token is stored.
-    #[error("not logged in to MusicBrainz; run 'mediapm auth musicbrainz login'")]
+    #[error("not logged in to MusicBrainz; run 'mediapm auth login musicbrainz'")]
     NotLoggedIn,
     /// Refresh token was rejected and the stored record must be cleared.
-    #[error("MusicBrainz login expired; run 'mediapm auth musicbrainz login' again")]
+    #[error("MusicBrainz login expired; run 'mediapm auth login musicbrainz' again")]
     LoginExpired,
     /// HTTP client could not be obtained.
     #[error("MusicBrainz HTTP client unavailable: {message}")]
@@ -136,7 +136,7 @@ fn credentials(auth_file: &Path) -> Result<(String, String), AuthError> {
 fn missing_credentials_error() -> AuthError {
     let callback = callback_uri(MUSICBRAINZ_CALLBACK_PORT);
     AuthError::Service(format!(
-        "MusicBrainz client credentials are missing; run 'mediapm auth musicbrainz login' and register the callback URL {callback} at {MUSICBRAINZ_APP_REGISTRATION_URL}"
+        "MusicBrainz client credentials are missing; run 'mediapm auth login musicbrainz' and register the callback URL {callback} at {MUSICBRAINZ_APP_REGISTRATION_URL}"
     ))
 }
 
@@ -154,7 +154,7 @@ fn no_token_to_revoke_error() -> AuthError {
 
 fn not_logged_in_error() -> AuthError {
     AuthError::Service(
-        "not logged in to MusicBrainz; run 'mediapm auth musicbrainz login'".to_owned(),
+        "not logged in to MusicBrainz; run 'mediapm auth login musicbrainz'".to_owned(),
     )
 }
 
@@ -997,7 +997,7 @@ mod tests {
         let missing = dir.path().join("missing-auth.json");
         let error = credentials(&missing).expect_err("no credential source besides the auth file");
         assert!(
-            error.to_string().contains("mediapm auth musicbrainz login"),
+            error.to_string().contains("mediapm auth login musicbrainz"),
             "the error must name the login command: {error}"
         );
     }
@@ -1030,7 +1030,7 @@ mod tests {
         let error = credentials(&missing).expect_err("no credential source besides the auth file");
         let message = error.to_string();
         assert!(
-            message.contains("mediapm auth musicbrainz login"),
+            message.contains("mediapm auth login musicbrainz"),
             "the error must name the login command: {message}"
         );
         assert!(

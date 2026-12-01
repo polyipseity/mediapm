@@ -469,40 +469,42 @@ pub enum GlobalToolCacheCommand {
 /// Authentication commands for upstream services.
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
-    /// `MusicBrainz` OAuth authentication.
-    Musicbrainz {
-        /// `MusicBrainz` auth subcommand selector.
-        #[command(subcommand)]
-        command: MusicbrainzAuthCommand,
+    /// Log in to a service.
+    Login {
+        /// Service to log in to.
+        service: AuthService,
     },
-    /// `AcoustID` API key authentication.
-    Acoustid {
-        /// `AcoustID` auth subcommand selector.
-        #[command(subcommand)]
-        command: AcoustidAuthCommand,
+    /// Report whether a service is logged in.
+    Status {
+        /// Service to inspect.
+        service: AuthService,
+    },
+    /// Log out of a service.
+    Logout {
+        /// Service to log out of.
+        service: AuthService,
     },
 }
 
-/// `AcoustID` authentication subcommands.
-#[derive(Debug, Subcommand)]
-pub enum AcoustidAuthCommand {
-    /// Store an `AcoustID` API key supplied by a hidden prompt.
-    Login,
-    /// Show whether an `AcoustID` API key is stored.
-    Status,
-    /// Remove the stored `AcoustID` API key.
-    Logout,
+impl AuthCommand {
+    /// Service this command targets.
+    #[must_use]
+    pub const fn service(&self) -> AuthService {
+        match self {
+            Self::Login { service } | Self::Status { service } | Self::Logout { service } => {
+                *service
+            }
+        }
+    }
 }
 
-/// `MusicBrainz` OAuth subcommands.
-#[derive(Debug, Subcommand)]
-pub enum MusicbrainzAuthCommand {
-    /// Log in to `MusicBrainz` via OAuth (opens a browser).
-    Login,
-    /// Show `MusicBrainz` OAuth login status.
-    Status,
-    /// Log out of `MusicBrainz` and revoke the stored token.
-    Logout,
+/// Upstream service an auth command targets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum AuthService {
+    /// `MusicBrainz` OAuth.
+    Musicbrainz,
+    /// `AcoustID` API keys.
+    Acoustid,
 }
 
 /// Builtin command implementations exposed by the `mediapm` executable.
@@ -717,4 +719,28 @@ pub struct SyncArgs {
 #[must_use]
 pub fn command() -> clap::Command {
     Cli::command()
+}
+
+#[cfg(test)]
+mod auth_shape_tests {
+    use clap::Parser;
+
+    use crate::{AuthService, Cli, Command};
+
+    #[test]
+    fn auth_takes_the_action_before_the_service() {
+        let cli = Cli::parse_from(["mediapm", "auth", "login", "musicbrainz"]);
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(!offline);
+        assert_eq!(command.service(), AuthService::Musicbrainz);
+    }
+
+    #[test]
+    fn auth_rejects_the_retired_service_first_order() {
+        let error = Cli::try_parse_from(["mediapm", "auth", "musicbrainz", "login"])
+            .expect_err("the service-first order is not a command");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
 }

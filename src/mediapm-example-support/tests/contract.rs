@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use clap::error::ErrorKind;
-use mediapm_cli::{AcoustidAuthCommand, AuthCommand, MusicbrainzAuthCommand};
+use mediapm_cli::{AuthCommand, AuthService};
 use mediapm_example_support::auth::AuthArgs;
 use mediapm_example_support::{ExampleArgs, ExampleRoots, resolve_example_auth_file};
 use mediapm_utils::temp::{ManagedTempDir, output_dir, remove_dir_all_with_retry};
@@ -413,30 +413,24 @@ fn keep_preserves_created_roots_and_prints_them() {
 
 fn assert_auth_command(label: &str, command: &AuthCommand) {
     match label {
-        "musicbrainz-login" => assert!(matches!(
-            command,
-            AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Login }
-        )),
-        "musicbrainz-status" => assert!(matches!(
-            command,
-            AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Status }
-        )),
-        "musicbrainz-logout" => assert!(matches!(
-            command,
-            AuthCommand::Musicbrainz { command: MusicbrainzAuthCommand::Logout }
-        )),
-        "acoustid-login" => assert!(matches!(
-            command,
-            AuthCommand::Acoustid { command: AcoustidAuthCommand::Login }
-        )),
-        "acoustid-status" => assert!(matches!(
-            command,
-            AuthCommand::Acoustid { command: AcoustidAuthCommand::Status }
-        )),
-        "acoustid-logout" => assert!(matches!(
-            command,
-            AuthCommand::Acoustid { command: AcoustidAuthCommand::Logout }
-        )),
+        "musicbrainz-login" => {
+            assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }))
+        }
+        "musicbrainz-status" => {
+            assert!(matches!(command, AuthCommand::Status { service: AuthService::Musicbrainz }))
+        }
+        "musicbrainz-logout" => {
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }))
+        }
+        "acoustid-login" => {
+            assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }))
+        }
+        "acoustid-status" => {
+            assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }))
+        }
+        "acoustid-logout" => {
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }))
+        }
         other => panic!("unknown auth fixture label: {other}"),
     }
 }
@@ -444,12 +438,12 @@ fn assert_auth_command(label: &str, command: &AuthCommand) {
 #[test]
 fn auth_args_parse_all_six_service_action_pairs() {
     let cases = [
-        ("musicbrainz-login", &["auth", "musicbrainz", "login"][..]),
-        ("musicbrainz-status", &["auth", "musicbrainz", "status"][..]),
-        ("musicbrainz-logout", &["auth", "musicbrainz", "logout"][..]),
-        ("acoustid-login", &["auth", "acoustid", "login"][..]),
-        ("acoustid-status", &["auth", "acoustid", "status"][..]),
-        ("acoustid-logout", &["auth", "acoustid", "logout"][..]),
+        ("musicbrainz-login", &["auth", "login", "musicbrainz"][..]),
+        ("musicbrainz-status", &["auth", "status", "musicbrainz"][..]),
+        ("musicbrainz-logout", &["auth", "logout", "musicbrainz"][..]),
+        ("acoustid-login", &["auth", "login", "acoustid"][..]),
+        ("acoustid-status", &["auth", "status", "acoustid"][..]),
+        ("acoustid-logout", &["auth", "logout", "acoustid"][..]),
     ];
 
     for (label, argv) in cases {
@@ -461,24 +455,24 @@ fn auth_args_parse_all_six_service_action_pairs() {
 
 #[test]
 fn auth_offline_flag_is_returned_by_into_parts() {
-    let (offline, command) = AuthArgs::try_parse_from(["auth", "--offline", "acoustid", "status"])
+    let (offline, command) = AuthArgs::try_parse_from(["auth", "--offline", "status", "acoustid"])
         .expect("offline auth argv")
         .into_parts();
 
     assert!(offline);
-    assert!(matches!(command, AuthCommand::Acoustid { command: AcoustidAuthCommand::Status }));
+    assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }));
 }
 
 #[test]
 fn unknown_auth_service_is_rejected() {
-    let error = AuthArgs::try_parse_from(["auth", "bogus", "login"])
+    let error = AuthArgs::try_parse_from(["auth", "login", "bogus"])
         .expect_err("unknown service must not parse");
-    assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
+    assert_eq!(error.kind(), ErrorKind::InvalidValue);
 }
 
 #[test]
 fn unknown_auth_action_is_rejected() {
-    let error = AuthArgs::try_parse_from(["auth", "musicbrainz", "bogus"])
+    let error = AuthArgs::try_parse_from(["auth", "bogus", "musicbrainz"])
         .expect_err("unknown action must not parse");
     assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
 }

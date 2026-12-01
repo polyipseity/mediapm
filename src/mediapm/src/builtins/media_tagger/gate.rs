@@ -254,7 +254,7 @@ mod tests {
         let labels = GateLabels {
             service: "AcoustID",
             disabled_flag: "--enable-logged-in-features-acoustid",
-            missing_login_hint: "no AcoustID login is available (run 'mediapm auth acoustid login')",
+            missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
         };
         let outcome = resolve_gate(true, Need::Required("AcoustID identification"), labels, || {
             AuthState::LoggedOut
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(
             outcome,
             GateOutcome::Fail {
-                message: "AcoustID identification is required but no AcoustID login is available (run 'mediapm auth acoustid login')"
+                message: "AcoustID identification is required but no AcoustID login is available (run 'mediapm auth login acoustid')"
                     .to_string(),
             }
         );
@@ -273,7 +273,7 @@ mod tests {
         let labels = GateLabels {
             service: "MusicBrainz",
             disabled_flag: "--enable-logged-in-features-musicbrainz",
-            missing_login_hint: "no MusicBrainz login is available (run 'mediapm auth musicbrainz login')",
+            missing_login_hint: "no MusicBrainz login is available (run 'mediapm auth login musicbrainz')",
         };
         let wanted =
             resolve_gate(true, Need::Optional("user genres"), labels, || AuthState::LoggedOut);
