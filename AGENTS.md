@@ -8,7 +8,7 @@
 
 ## Core Contract
 
-- Read code/config before documenting; keep this file short, detail in focused instructions with narrow `applyTo`.
+- Read code/config first; keep this file short, detail in narrow `applyTo` instructions.
 - Engineering: pure core/imperative shell, incremental, async I/O, `ractor`, strong types, deterministic serde. Baseline `ractor`, `blake3`, `futures`/`async-trait`, `tracing`, `serde`.
 - No `Option` in user config; serde defaults in `src/mediapm/src/config/defaults.rs`. NEVER `git reset`; use `git revert` or `git restore`.
 - Pointers in `.agents/instructions/`: `mediapm-architecture`, `rust-workflow`, `sdd-tdd`, `state-and-versioning`, `tool-provisioning`, `temp-and-paths`, `workflow-runtime`.
@@ -22,10 +22,10 @@
 
 ## Workflow and Policy
 
-- SDD/TDD spec-first/test-first; coverage in `.agents/coverage-matrix.md`; plans in gitignored `.pi/plans/`, never `docs/`.
+- SDD/TDD spec-first/test-first; coverage in `.agents/coverage-matrix.md`; plans in gitignored `.pi/plans/`, never `docs/`; never commit `.superpowers/`, no `git add -f`.
 - Validation: fast inner loop, full/parity gates at checkpoints; source of truth `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `.github/workflows/ci.yml`, `prek.toml`, `rust-workflow.instructions.md`.
 - Dependencies: minimal explicit deps; remove unused; put optional behavior behind features; use `default-features = false` for internal cross-crate deps unless required; validate feature matrices.
 - CLI/API parity: CLI through library/API entry points, no capability gaps; test parsing + API execution.
 - Commits `type(scope): subject`; scope is crate/tool, never `mediapm: ...`.
-- Persisted schema/wire/domain-separator/key versions are integers (`v1->v2->v3`), dotted revisions banned; SemVer/upstream tags out of scope (`state-and-versioning.instructions.md`).
+- Persisted schema/wire/domain-separator/key versions are integers (`v1->v2->v3`), dotted revisions banned; SemVer/upstream tags out of scope.
 - Newlines Markdown/shell LF, PowerShell/batch CRLF; no JS package-manager manifests/lockfiles.
