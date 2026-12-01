@@ -10,6 +10,10 @@ pub const MUSICBRAINZ_LOGIN_HELP: &str = concat!(
     "After login, check with 'mediapm auth status musicbrainz'.",
 );
 
+/// Notice printed before an offline `MusicBrainz` login.
+pub const MUSICBRAINZ_OFFLINE_LOGIN_NOTICE: &str =
+    "--offline has no separate MusicBrainz validation step; the OAuth exchange still runs.";
+
 /// Help printed before an `AcoustID` login collects anything.
 pub const ACOUSTID_LOGIN_HELP: &str = concat!(
     "AcoustID login needs two keys.\n",

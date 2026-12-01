@@ -779,22 +779,45 @@ mod tests {
         assert!(credentials(&path).expect("credentials").is_none());
     }
 
-    /// Restores `ENDPOINT_ENV` to `previous` under the process env lock.
+    /// Restores `ENDPOINT_ENV` to `previous` on drop.
     ///
     /// Test scaffolding for seeding a pre-existing value before an
-    /// [`EndpointOverride`] is installed; it takes no lock until drop, so the
-    /// two guards never nest a non-reentrant mutex acquisition.
+    /// [`EndpointOverride`] is installed. The guard holds the process env lock
+    /// for its lifetime so concurrent env-mutating tests cannot observe a
+    /// half-restored value.
     #[cfg(debug_assertions)]
-    struct RestoreEndpoint(Option<OsString>);
+    struct RestoreEndpoint {
+        previous: Option<OsString>,
+        _env_lock: parking_lot::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(debug_assertions)]
+    impl RestoreEndpoint {
+        /// Restores `previous` on drop.
+        #[expect(dead_code, reason = "constructor required by task brief; no current call site")]
+        fn restore(previous: Option<OsString>) -> Self {
+            let _env_lock = crate::example_isolation::lock_process_env();
+            Self { previous, _env_lock }
+        }
+
+        /// Captures the current value, installs `value`, and restores the
+        /// captured value on drop.
+        fn install_for_test(value: &str) -> Self {
+            let _env_lock = crate::example_isolation::lock_process_env();
+            let previous = std::env::var_os(ENDPOINT_ENV);
+            // SAFETY: the process env lock is held for this write.
+            unsafe { std::env::set_var(ENDPOINT_ENV, value) };
+            Self { previous, _env_lock }
+        }
+    }
 
     #[cfg(debug_assertions)]
     impl Drop for RestoreEndpoint {
         fn drop(&mut self) {
-            let _lock = crate::example_isolation::lock_process_env();
-            // SAFETY: the process env lock is held for this restore, and no
-            // other guard can be alive when this drop runs.
+            // SAFETY: the guard still owns the process env lock; its fields
+            // are dropped only after this method returns.
             unsafe {
-                match &self.0 {
+                match &self.previous {
                     Some(value) => std::env::set_var(ENDPOINT_ENV, value),
                     None => std::env::remove_var(ENDPOINT_ENV),
                 }
@@ -862,14 +885,7 @@ mod tests {
     #[test]
     fn endpoint_override_restores_preexisting_value() {
         const PRIOR: &str = "http://caller.invalid";
-        let ambient = {
-            let _lock = crate::example_isolation::lock_process_env();
-            let ambient = std::env::var_os(ENDPOINT_ENV);
-            // SAFETY: the process env lock is held for this write.
-            unsafe { std::env::set_var(ENDPOINT_ENV, PRIOR) };
-            ambient
-        };
-        let _restore_ambient = RestoreEndpoint(ambient);
+        let _restore_ambient = RestoreEndpoint::install_for_test(PRIOR);
 
         let override_env = EndpointOverride::install("http://inside.invalid");
         assert_eq!(override_env.previous, Some(OsString::from(PRIOR)));
@@ -882,11 +898,12 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn endpoint_override_restores_preexisting_value_on_panic() {
-        let ambient = {
-            let _lock = crate::example_isolation::lock_process_env();
-            std::env::var_os(ENDPOINT_ENV)
-        };
+    fn endpoint_override_restores_the_value_the_guard_installed_after_a_panic() {
+        // `RestoreEndpoint` installs the value under the process env lock and
+        // restores the ambient one on drop, so the assertion never compares
+        // against a value another test could have changed between two reads.
+        let _ambient = RestoreEndpoint::install_for_test("http://caller.invalid");
+
         let result = std::panic::catch_unwind(|| {
             let _override = EndpointOverride::install("http://panic.invalid");
             assert_eq!(endpoint(), "http://panic.invalid");
@@ -895,6 +912,10 @@ mod tests {
         assert!(result.is_err(), "the intentionally panicking scope must unwind");
 
         let _lock = crate::example_isolation::lock_process_env();
-        assert_eq!(std::env::var_os(ENDPOINT_ENV), ambient);
+        assert_eq!(
+            std::env::var_os(ENDPOINT_ENV),
+            Some(OsString::from("http://caller.invalid")),
+            "the panic path must restore the value that was installed"
+        );
     }
 }

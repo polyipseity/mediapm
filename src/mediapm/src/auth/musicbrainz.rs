@@ -15,7 +15,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::error::AuthError;
-use super::notices::{MUSICBRAINZ_LOGIN_HELP, MUSICBRAINZ_LOGOUT_HELP};
+use super::notices::{
+    MUSICBRAINZ_LOGIN_HELP, MUSICBRAINZ_LOGOUT_HELP, MUSICBRAINZ_OFFLINE_LOGIN_NOTICE,
+};
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{
@@ -523,6 +525,9 @@ async fn login_with_base(
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
     prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
+    if offline {
+        prompt.write_notice(MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)?;
+    }
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
     let mut credential = auth.services.musicbrainz.take().unwrap_or(MusicBrainzCredential {
         client_id: String::new(),
@@ -543,12 +548,6 @@ async fn login_with_base(
     credential.token = None;
     auth.services.musicbrainz = Some(credential);
     save_auth_file(auth_file, &auth)?;
-
-    if offline {
-        tracing::info!(
-            "--offline has no separate MusicBrainz validation step; OAuth exchange still runs"
-        );
-    }
 
     let token = perform_oauth_login(&config, callback_port, open_browser_fn)
         .await
@@ -861,7 +860,6 @@ mod tests {
     use crate::auth::service::AuthRuntime;
     use crate::auth::store::{AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzToken};
     use mediapm_test_support::MockMusicBrainz;
-    use tracing::instrument::WithSubscriber;
     use wiremock::{Mock, ResponseTemplate};
 
     fn sample_token(expires_at_unix: u64) -> MusicBrainzToken {
@@ -887,23 +885,6 @@ mod tests {
             token,
         });
         auth
-    }
-
-    /// Collects formatted tracing output for one scoped subscriber.
-    ///
-    /// Reuses the in-memory writer shape of the existing scoped capture in
-    /// `src/mediapm/src/metadata_cache.rs`; no global subscriber is installed.
-    #[derive(Clone)]
-    struct CollectedLogs(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for CollectedLogs {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("log buffer").write(bytes)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 
     /// Holds the process env lock while conflicting credential env values are
@@ -957,6 +938,9 @@ mod tests {
             let notice = match text {
                 crate::auth::notices::MUSICBRAINZ_LOGIN_HELP => {
                     crate::auth::notices::MUSICBRAINZ_LOGIN_HELP
+                }
+                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE => {
+                    crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE
                 }
                 crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP => {
                     crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP
@@ -1127,14 +1111,6 @@ mod tests {
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let browser_path = path.clone();
-        let collected = CollectedLogs(Arc::new(Mutex::new(Vec::new())));
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer({
-                let sink = collected.clone();
-                move || sink.clone()
-            })
-            .with_max_level(tracing::Level::INFO)
-            .finish();
         let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
             let stored =
                 load_auth_file(&browser_path).expect("browser reads auth file").expect("present");
@@ -1153,27 +1129,19 @@ mod tests {
             });
             Ok(())
         })
-        .with_subscriber(subscriber)
         .await
         .expect("login");
 
-        let logged = String::from_utf8(collected.0.lock().expect("log buffer").clone())
-            .expect("captured logs are UTF-8");
-        let expected_line =
-            "--offline has no separate MusicBrainz validation step; OAuth exchange still runs";
-        assert!(
-            logged.lines().any(|line| line.ends_with(expected_line)),
-            "offline login must log exactly {expected_line:?}; captured: {logged}"
-        );
-
-        let events = prompt.events.into_inner();
+        let events = prompt.events.borrow().clone();
         assert_eq!(
             events,
             vec![
                 PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP),
+                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE),
                 PromptEvent::Secret("MusicBrainz client ID: "),
                 PromptEvent::Secret("MusicBrainz client secret: "),
-            ]
+            ],
+            "setup help, offline notice, then the two prompts"
         );
         assert!(!outcome.message.contains("prompted-secret"));
         let stored = load_auth_file(&path).expect("load").expect("stored");
@@ -1217,6 +1185,49 @@ mod tests {
         );
     }
 
+    /// The offline notice is user guidance and must reach the prompt, not the log.
+    ///
+    /// A `tracing` assertion here reads a thread-local subscriber across an
+    /// `.await`, so whether the line is captured depends on which worker the task
+    /// resumed on: it failed under the parallel `login_` filter and passed alone.
+    #[tokio::test]
+    async fn login_prints_the_offline_notice_before_asking_for_any_credential() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
+
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let events = prompt.events.borrow().clone();
+        assert_eq!(
+            events.first(),
+            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)),
+            "setup help comes first"
+        );
+        assert!(
+            events.contains(&PromptEvent::Notice(
+                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE
+            )),
+            "the offline notice must reach the prompt: {events:?}"
+        );
+    }
+
     #[tokio::test]
     async fn login_asks_for_the_client_id_before_the_secret() {
         let mock = MockMusicBrainz::start().await;
@@ -1243,17 +1254,21 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
-        assert_eq!(events.len(), 3, "one notice and two prompts: {events:?}");
+        assert_eq!(events.len(), 4, "setup help, offline notice, and two prompts: {events:?}");
         assert!(matches!(
             events[0],
             PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)
         ));
+        assert!(matches!(
+            events[1],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)
+        ));
         assert!(
-            matches!(&events[1], PromptEvent::Secret(label) if label.contains("client ID")),
+            matches!(&events[2], PromptEvent::Secret(label) if label.contains("client ID")),
             "the client ID comes first: {events:?}"
         );
         assert!(
-            matches!(&events[2], PromptEvent::Secret(label) if label.contains("client secret")),
+            matches!(&events[3], PromptEvent::Secret(label) if label.contains("client secret")),
             "the secret comes second: {events:?}"
         );
     }
@@ -1284,7 +1299,13 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
-        assert_eq!(events, vec![PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)]);
+        assert_eq!(
+            events,
+            vec![
+                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP),
+                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE),
+            ]
+        );
     }
 
     /// Pins that a rejected token exchange names the service without echoing
