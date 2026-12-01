@@ -152,7 +152,10 @@ fn cannot_revoke_error() -> AuthError {
 
 /// Explains that credentials exist but there is no token to revoke.
 fn no_token_to_revoke_error() -> AuthError {
-    AuthError::Service("no user token to revoke; use --offline to remove locally".to_owned())
+    AuthError::Service(
+        "the stored credentials hold no token to revoke; use --offline to remove them locally"
+            .to_owned(),
+    )
 }
 
 fn not_logged_in_error() -> AuthError {
@@ -575,11 +578,21 @@ async fn login_with_base(
     callback_port: Option<u16>,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
+    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
+    if let Some(token) = auth.services.musicbrainz.as_ref().and_then(|record| record.token.as_ref())
+    {
+        if !token.is_expired(current_unix_time()) {
+            return Err(super::service::already_logged_in_error(
+                "MusicBrainz",
+                token.username.as_deref(),
+                "mediapm auth logout musicbrainz",
+            ));
+        }
+    }
     prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
     if offline {
         prompt.write_notice(MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)?;
     }
-    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
     let mut credential = auth.services.musicbrainz.take().unwrap_or(MusicBrainzCredential {
         client_id: String::new(),
         client_secret: String::new(),
@@ -651,17 +664,22 @@ async fn logout_with_base(
     offline: bool,
     base_url: &str,
 ) -> Result<AuthOutcome, AuthError> {
+    let stored = load_auth_file(auth_file)?.and_then(|auth| auth.services.musicbrainz);
+    let Some(credential) = stored else {
+        return Err(super::service::already_logged_out_error(
+            "MusicBrainz",
+            "mediapm auth login musicbrainz",
+        ));
+    };
     prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
     if offline {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-        return Ok(AuthOutcome {
-            message: "MusicBrainz: removed local record without revocation".to_owned(),
-        });
+        let outcome = match credential.token {
+            Some(_) => "MusicBrainz: removed local record without revocation",
+            None => "MusicBrainz: removed stored credentials; no token to revoke",
+        };
+        return Ok(AuthOutcome { message: outcome.to_owned() });
     }
-    let Some(credential) = load_auth_file(auth_file)?.and_then(|auth| auth.services.musicbrainz)
-    else {
-        return Err(cannot_revoke_error());
-    };
     let Some(token) = credential.token.as_ref() else {
         return Err(no_token_to_revoke_error());
     };
@@ -942,6 +960,11 @@ mod tests {
             token,
         });
         auth
+    }
+
+    /// A closed port the refusal must reach no network code to use.
+    fn unused_base() -> &'static str {
+        "http://127.0.0.1:1"
     }
 
     /// Holds the process env lock while conflicting credential env values are
@@ -1569,6 +1592,79 @@ mod tests {
         assert!(!message.contains("access-token"), "access token leaked: {message}");
     }
 
+    /// A second login on a live token is refused and names the account and the
+    /// way out, instead of overwriting a grant the user did not ask to replace.
+    #[tokio::test]
+    async fn login_refuses_a_live_token_and_names_the_account() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
+        auth.services
+            .musicbrainz
+            .as_mut()
+            .expect("record")
+            .token
+            .as_mut()
+            .expect("token")
+            .username = Some("alice".to_owned());
+        save_auth_file(&path, &auth).expect("seed logged-in state");
+
+        let prompt = RecordingPrompt::new(Vec::new());
+        let error = login_with_base(&path, &prompt, true, &unused_base(), Some(0), |_| Ok(()))
+            .await
+            .expect_err("a live token must refuse a second login");
+
+        let message = error.to_string();
+        assert!(message.contains("already logged in"), "{message}");
+        assert!(message.contains("alice"), "the error must name the account: {message}");
+        assert!(
+            message.contains("mediapm auth logout musicbrainz"),
+            "the error must name the way out: {message}"
+        );
+        assert!(prompt.events.borrow().is_empty(), "a refused login prompts for nothing");
+        let stored = load_auth_file(&path).expect("load").expect("stored");
+        assert_eq!(
+            stored.services.musicbrainz.expect("record").token.expect("token").access_token,
+            "access-token",
+            "the stored grant must be untouched"
+        );
+    }
+
+    /// An expired token is not a live login, so a re-login is allowed.
+    #[tokio::test]
+    async fn login_allows_a_relogin_after_the_token_expired() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-2", Some("refresh-2"), 3600, "profile").await;
+        mock.mount_oauth_userinfo("alice").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() - 1))))
+            .expect("seed expired token");
+
+        let prompt = RecordingPrompt::new(Vec::new());
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("an expired token permits a re-login");
+
+        let stored = load_auth_file(&path).expect("load").expect("stored");
+        assert_eq!(
+            stored.services.musicbrainz.expect("record").token.expect("token").access_token,
+            "access-2"
+        );
+    }
+
     #[tokio::test]
     async fn logout_revokes_and_deletes_file() {
         let mock = MockMusicBrainz::start().await;
@@ -1650,15 +1746,52 @@ mod tests {
         assert!(loaded.services.musicbrainz.is_none());
     }
 
+    /// A logout with nothing stored says so instead of reporting a revocation.
+    #[tokio::test]
+    async fn logout_refuses_when_nothing_is_stored() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(Vec::new());
+
+        let error = logout(&path, &prompt, true).await.expect_err("nothing to log out of");
+
+        let message = error.to_string();
+        assert!(message.contains("already logged out"), "{message}");
+        assert!(message.contains("mediapm auth login musicbrainz"), "{message}");
+    }
+
+    /// Credentials without a token are not a login, so logout removes them and
+    /// says no token was revoked rather than refusing.
+    #[tokio::test]
+    async fn logout_removes_credentials_that_hold_no_token() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
+
+        let prompt = RecordingPrompt::new(Vec::new());
+        let outcome = logout(&path, &prompt, true).await.expect("credentials are removable");
+
+        assert!(
+            outcome.message.contains("no token to revoke"),
+            "the outcome must not claim a revocation: {}",
+            outcome.message
+        );
+        let stored = load_auth_file(&path).expect("load");
+        assert!(
+            stored.is_none_or(|auth| auth.services.musicbrainz.is_none()),
+            "the credential record is gone"
+        );
+    }
+
     #[tokio::test]
     async fn online_logout_without_stored_credentials_errors() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let missing = dir.path().join("missing-auth.json");
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
-        let error = logout(&missing, &prompt, false).await.expect_err("no credential fallback");
+        let error = logout(&missing, &prompt, false).await.expect_err("nothing stored");
         assert_eq!(
             error.to_string(),
-            "cannot revoke without stored client credentials; use --offline to remove locally"
+            "already logged out of MusicBrainz; run 'mediapm auth login musicbrainz' to sign in"
         );
 
         let credentials_only = dir.path().join("credentials-only.json");
@@ -1666,7 +1799,10 @@ mod tests {
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let error =
             logout(&credentials_only, &prompt, false).await.expect_err("no token to revoke");
-        assert_eq!(error.to_string(), "no user token to revoke; use --offline to remove locally");
+        assert_eq!(
+            error.to_string(),
+            "the stored credentials hold no token to revoke; use --offline to remove them locally"
+        );
     }
 
     fn authorize_param(url: &str, key: &str) -> String {

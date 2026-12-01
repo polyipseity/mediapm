@@ -214,6 +214,24 @@ fn with_offline_notice(outcome: AuthOutcome, offline: bool, absent_step: &str) -
     }
 }
 
+/// Explains that a live token already exists for the named service.
+pub(super) fn already_logged_in_error(
+    service: &str,
+    account: Option<&str>,
+    logout_command: &str,
+) -> AuthError {
+    let who = match account {
+        Some(name) => format!(" to {name}"),
+        None => String::new(),
+    };
+    AuthError::Service(format!("already logged in{who} to {service}; run '{logout_command}' first"))
+}
+
+/// Explains that there is nothing stored to remove for the named service.
+pub(super) fn already_logged_out_error(service: &str, login_command: &str) -> AuthError {
+    AuthError::Service(format!("already logged out of {service}; run '{login_command}' to sign in"))
+}
+
 /// Runs one service/action pair against the effective auth file.
 ///
 /// # Errors

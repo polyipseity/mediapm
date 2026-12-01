@@ -243,6 +243,15 @@ async fn login_with_endpoint(
     offline: bool,
     endpoint: &str,
 ) -> Result<AuthOutcome, AuthError> {
+    if let Some(stored) = load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid) {
+        if !stored.api_key.trim().is_empty() && !stored.user_api_key.trim().is_empty() {
+            return Err(super::service::already_logged_in_error(
+                "AcoustID",
+                None,
+                "mediapm auth logout acoustid",
+            ));
+        }
+    }
     prompt.write_notice(ACOUSTID_LOGIN_HELP)?;
     let api_key = prompt.read_secret("AcoustID application API key: ")?;
     let user_api_key = prompt.read_secret("AcoustID user API key: ")?;
@@ -286,6 +295,13 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
 ///
 /// Returns [`AuthError`] when the prompt, auth file read, decode, or save fails.
 pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome, AuthError> {
+    let stored = load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid);
+    if stored.is_none() {
+        return Err(super::service::already_logged_out_error(
+            "AcoustID",
+            "mediapm auth login acoustid",
+        ));
+    }
     prompt.write_notice(ACOUSTID_LOGOUT_HELP)?;
     remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
     Ok(AuthOutcome {
@@ -777,6 +793,48 @@ mod tests {
         let outcome = logout(&path, &prompt).expect("logout");
         assert!(outcome.message.contains("logged out"));
         assert!(credentials(&path).expect("credentials").is_none());
+    }
+
+    /// Both keys stored is a finished login, so a second one is refused.
+    #[tokio::test]
+    async fn login_refuses_when_both_keys_are_stored() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(
+            &path,
+            &AuthFile {
+                services: AuthServices {
+                    musicbrainz: None,
+                    acoustid: Some(AcoustIdCredential {
+                        api_key: "application".to_owned(),
+                        user_api_key: "user".to_owned(),
+                    }),
+                },
+            },
+        )
+        .expect("seed keys");
+
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let error =
+            login(&path, &prompt, true).await.expect_err("stored keys must refuse a second login");
+
+        let message = error.to_string();
+        assert!(message.contains("already logged in"), "{message}");
+        assert!(message.contains("mediapm auth logout acoustid"), "{message}");
+    }
+
+    /// Nothing stored is already logged out.
+    #[tokio::test]
+    async fn logout_refuses_when_nothing_is_stored() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+
+        let error = logout(&path, &prompt).expect_err("nothing to log out of");
+
+        let message = error.to_string();
+        assert!(message.contains("already logged out"), "{message}");
+        assert!(message.contains("mediapm auth login acoustid"), "{message}");
     }
 
     /// Restores `ENDPOINT_ENV` to `previous` on drop.
