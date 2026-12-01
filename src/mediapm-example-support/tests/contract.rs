@@ -417,7 +417,10 @@ fn assert_auth_command(label: &str, command: &AuthCommand) {
             assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }));
         }
         "musicbrainz-status" => {
-            assert!(matches!(command, AuthCommand::Status { service: AuthService::Musicbrainz }));
+            assert!(matches!(
+                command,
+                AuthCommand::Status { service: Some(AuthService::Musicbrainz) }
+            ));
         }
         "musicbrainz-logout" => {
             assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }));
@@ -426,7 +429,10 @@ fn assert_auth_command(label: &str, command: &AuthCommand) {
             assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }));
         }
         "acoustid-status" => {
-            assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }));
+            assert!(matches!(
+                command,
+                AuthCommand::Status { service: Some(AuthService::Acoustid) }
+            ));
         }
         "acoustid-logout" => {
             assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
@@ -460,7 +466,7 @@ fn auth_offline_flag_is_returned_by_into_parts() {
         .into_parts();
 
     assert!(offline);
-    assert!(matches!(command, AuthCommand::Status { service: AuthService::Acoustid }));
+    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
 }
 
 #[test]

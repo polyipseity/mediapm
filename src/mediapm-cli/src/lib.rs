@@ -474,28 +474,16 @@ pub enum AuthCommand {
         /// Service to log in to.
         service: AuthService,
     },
-    /// Report whether a service is logged in.
+    /// Report whether a service, or every service, is logged in.
     Status {
-        /// Service to inspect.
-        service: AuthService,
+        /// Service to inspect; omitted reports all of them.
+        service: Option<AuthService>,
     },
     /// Log out of a service.
     Logout {
         /// Service to log out of.
         service: AuthService,
     },
-}
-
-impl AuthCommand {
-    /// Service this command targets.
-    #[must_use]
-    pub const fn service(&self) -> AuthService {
-        match self {
-            Self::Login { service } | Self::Status { service } | Self::Logout { service } => {
-                *service
-            }
-        }
-    }
 }
 
 /// Upstream service an auth command targets.
@@ -725,7 +713,7 @@ pub fn command() -> clap::Command {
 mod auth_shape_tests {
     use clap::Parser;
 
-    use crate::{AuthService, Cli, Command};
+    use crate::{AuthCommand, AuthService, Cli, Command};
 
     #[test]
     fn auth_takes_the_action_before_the_service() {
@@ -734,7 +722,37 @@ mod auth_shape_tests {
             panic!("auth subcommand expected");
         };
         assert!(!offline);
-        assert_eq!(command.service(), AuthService::Musicbrainz);
+        assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }));
+    }
+
+    #[test]
+    fn auth_status_accepts_no_service_and_parses_to_none() {
+        let cli = Cli::parse_from(["mediapm", "auth", "status"]);
+        let Command::Auth { command, .. } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(
+            matches!(command, AuthCommand::Status { service: None }),
+            "a bare status must target every service: {command:?}"
+        );
+    }
+
+    #[test]
+    fn auth_status_still_accepts_one_service() {
+        let cli = Cli::parse_from(["mediapm", "auth", "status", "acoustid"]);
+        let Command::Auth { command, .. } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+    }
+
+    #[test]
+    fn auth_login_and_logout_still_require_a_service() {
+        for action in ["login", "logout"] {
+            let error = Cli::try_parse_from(["mediapm", "auth", action])
+                .expect_err("login and logout name one service");
+            assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument, "{action}");
+        }
     }
 
     #[test]

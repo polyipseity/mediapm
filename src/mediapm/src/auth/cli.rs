@@ -37,94 +37,109 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
     }
 }
 
-/// Maps each parsed auth subcommand to the service and action the API runs.
+/// Maps a parsed auth command to the pairs the API runs.
 ///
-/// All six pairs are explicit; there is no fallback.
+/// Login and logout name one service; a bare status names both, `MusicBrainz`
+/// first, so the printed order is stable across runs.
 #[must_use]
-pub const fn service_and_action(command: &AuthCommand) -> (AuthServiceId, AuthAction) {
-    let (service, action) = match *command {
-        AuthCommand::Login { service } => (service, AuthAction::Login),
-        AuthCommand::Status { service } => (service, AuthAction::Status),
-        AuthCommand::Logout { service } => (service, AuthAction::Logout),
+pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)> {
+    let to_id = |service: AuthService| match service {
+        AuthService::Musicbrainz => AuthServiceId::Musicbrainz,
+        AuthService::Acoustid => AuthServiceId::Acoustid,
     };
-    (
-        match service {
-            AuthService::Musicbrainz => AuthServiceId::Musicbrainz,
-            AuthService::Acoustid => AuthServiceId::Acoustid,
-        },
-        action,
-    )
+    match command {
+        AuthCommand::Login { service } => vec![(to_id(*service), AuthAction::Login)],
+        AuthCommand::Logout { service } => vec![(to_id(*service), AuthAction::Logout)],
+        AuthCommand::Status { service: Some(service) } => {
+            vec![(to_id(*service), AuthAction::Status)]
+        }
+        AuthCommand::Status { service: None } => vec![
+            (AuthServiceId::Musicbrainz, AuthAction::Status),
+            (AuthServiceId::Acoustid, AuthAction::Status),
+        ],
+    }
 }
 
 /// Runs one parsed auth invocation against the effective auth file.
 ///
-/// The service action owns all prompting, credential storage, and remote calls;
-/// this function only forwards the parsed command and the `--offline` switch.
-///
 /// # Errors
 ///
-/// Returns the error from the selected service action.
+/// Returns the first failing service action, naming the service the caller
+/// sees; a later target runs only when every earlier one succeeded.
 pub async fn run(
     invocation: AuthInvocation,
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
 ) -> Result<AuthOutcome, AuthError> {
-    let (service, action) = service_and_action(&invocation.command);
+    let options = AuthOptions { offline: invocation.offline };
     let runtime = AuthRuntime { auth_file, prompt };
-    run_auth_action(service, action, AuthOptions { offline: invocation.offline }, &runtime).await
+    let mut messages = Vec::new();
+    for (service, action) in command_targets(&invocation.command) {
+        let outcome = run_auth_action(service, action, options, &runtime).await?;
+        messages.push(outcome.message);
+    }
+    Ok(AuthOutcome { message: messages.join("\n") })
 }
 
 #[cfg(test)]
 mod tests {
     use mediapm_cli::{AuthCommand, AuthService};
 
-    use super::{AuthInvocation, run, service_and_action};
+    use super::{AuthInvocation, command_targets, run};
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::service::{AuthAction, AuthServiceId};
     use crate::auth::store::load_auth_file;
 
     #[test]
-    fn service_and_action_maps_every_command_pair() {
-        let cases = [
-            (
-                AuthCommand::Login { service: AuthService::Acoustid },
-                AuthServiceId::Acoustid,
-                AuthAction::Login,
-            ),
-            (
-                AuthCommand::Status { service: AuthService::Acoustid },
-                AuthServiceId::Acoustid,
-                AuthAction::Status,
-            ),
-            (
-                AuthCommand::Logout { service: AuthService::Acoustid },
-                AuthServiceId::Acoustid,
-                AuthAction::Logout,
-            ),
+    fn command_targets_maps_every_command() {
+        use AuthAction::{Login, Logout, Status};
+
+        let cases = vec![
             (
                 AuthCommand::Login { service: AuthService::Musicbrainz },
-                AuthServiceId::Musicbrainz,
-                AuthAction::Login,
-            ),
-            (
-                AuthCommand::Status { service: AuthService::Musicbrainz },
-                AuthServiceId::Musicbrainz,
-                AuthAction::Status,
+                vec![(AuthServiceId::Musicbrainz, Login)],
             ),
             (
                 AuthCommand::Logout { service: AuthService::Musicbrainz },
-                AuthServiceId::Musicbrainz,
-                AuthAction::Logout,
+                vec![(AuthServiceId::Musicbrainz, Logout)],
+            ),
+            (
+                AuthCommand::Login { service: AuthService::Acoustid },
+                vec![(AuthServiceId::Acoustid, Login)],
+            ),
+            (
+                AuthCommand::Logout { service: AuthService::Acoustid },
+                vec![(AuthServiceId::Acoustid, Logout)],
+            ),
+            (
+                AuthCommand::Status { service: Some(AuthService::Acoustid) },
+                vec![(AuthServiceId::Acoustid, Status)],
+            ),
+            (
+                AuthCommand::Status { service: None },
+                vec![(AuthServiceId::Musicbrainz, Status), (AuthServiceId::Acoustid, Status)],
             ),
         ];
-        for (command, expected_service, expected_action) in cases {
+        for (command, expected) in cases {
             let label = format!("{command:?}");
-            assert_eq!(
-                service_and_action(&command),
-                (expected_service, expected_action),
-                "command: {label}"
-            );
+            assert_eq!(command_targets(&command), expected, "command: {label}");
         }
+    }
+
+    /// A bare status reports one line per service, in a stable order.
+    #[tokio::test]
+    async fn run_prints_one_line_per_service_for_a_bare_status() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        let invocation = AuthInvocation::new(false, AuthCommand::Status { service: None });
+
+        let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
+
+        assert_eq!(
+            outcome.message,
+            concat!("MusicBrainz: not logged in\n", "AcoustID: not logged in",)
+        );
     }
 
     #[tokio::test]
@@ -156,8 +171,10 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let auth_file = dir.path().join("auth.json");
         let prompt = FixedPrompt::new(Vec::new());
-        let invocation =
-            AuthInvocation::from((true, AuthCommand::Status { service: AuthService::Musicbrainz }));
+        let invocation = AuthInvocation::from((
+            true,
+            AuthCommand::Status { service: Some(AuthService::Musicbrainz) },
+        ));
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 
