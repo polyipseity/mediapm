@@ -10,6 +10,7 @@ use mediapm_conductor::http::client::shared_http_client;
 use serde::{Deserialize, Serialize};
 
 use super::error::AuthError;
+use super::notices::{ACOUSTID_LOGIN_HELP, ACOUSTID_LOGOUT_HELP};
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{AcoustIdCredential, load_auth_file, remove_service, save_auth_file};
@@ -242,6 +243,7 @@ async fn login_with_endpoint(
     offline: bool,
     endpoint: &str,
 ) -> Result<AuthOutcome, AuthError> {
+    prompt.write_notice(ACOUSTID_LOGIN_HELP)?;
     let api_key = prompt.read_secret("AcoustID application API key: ")?;
     let user_api_key = prompt.read_secret("AcoustID user API key: ")?;
     let probe_outcome = if offline {
@@ -282,8 +284,9 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
 ///
 /// # Errors
 ///
-/// Returns [`AuthError`] when the auth file cannot be read, decoded, or saved.
-pub fn logout(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
+/// Returns [`AuthError`] when the prompt, auth file read, decode, or save fails.
+pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome, AuthError> {
+    prompt.write_notice(ACOUSTID_LOGOUT_HELP)?;
     remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
     Ok(AuthOutcome {
         message: format!(
@@ -326,21 +329,41 @@ mod tests {
         server
     }
 
-    /// Keeps the label passed to each hidden prompt for a login-order check.
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    enum PromptEvent {
+        Notice(&'static str),
+        Secret(&'static str),
+    }
+
+    /// Keeps the notice and label passed to each prompt for an ordering check.
     struct RecordingPrompt {
         secrets: RefCell<Vec<String>>,
-        labels: RefCell<Vec<&'static str>>,
+        events: RefCell<Vec<PromptEvent>>,
     }
 
     impl RecordingPrompt {
         fn new(secrets: Vec<String>) -> Self {
-            Self { secrets: RefCell::new(secrets), labels: RefCell::new(Vec::new()) }
+            Self { secrets: RefCell::new(secrets), events: RefCell::new(Vec::new()) }
         }
     }
 
     impl SecretPrompt for RecordingPrompt {
+        fn write_notice(&self, text: &str) -> Result<(), AuthError> {
+            let notice = match text {
+                crate::auth::notices::ACOUSTID_LOGIN_HELP => {
+                    crate::auth::notices::ACOUSTID_LOGIN_HELP
+                }
+                crate::auth::notices::ACOUSTID_LOGOUT_HELP => {
+                    crate::auth::notices::ACOUSTID_LOGOUT_HELP
+                }
+                _ => panic!("unexpected notice: {text}"),
+            };
+            self.events.borrow_mut().push(PromptEvent::Notice(notice));
+            Ok(())
+        }
+
         fn read_secret(&self, label: &'static str) -> Result<String, AuthError> {
-            self.labels.borrow_mut().push(label);
+            self.events.borrow_mut().push(PromptEvent::Secret(label));
             let mut secrets = self.secrets.borrow_mut();
             let secret = secrets.remove(0);
             if secret.trim().is_empty() {
@@ -400,13 +423,40 @@ mod tests {
             .await
             .expect("login reads both secrets");
 
-        let labels = prompt.labels.into_inner();
-        assert_eq!(labels.len(), 2, "both secrets come from the hidden prompt seam");
+        let events = prompt.events.into_inner();
+        assert_eq!(events.len(), 3, "one notice and two secrets: {events:?}");
         assert!(
-            labels[0].contains("application"),
-            "first label names the application key: {labels:?}"
+            matches!(events[1], PromptEvent::Secret(label) if label.contains("application")),
+            "first label names the application key: {events:?}"
         );
-        assert!(labels[1].contains("user"), "second label names the user key: {labels:?}");
+        assert!(
+            matches!(events[2], PromptEvent::Secret(label) if label.contains("user")),
+            "second label names the user key: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn login_prints_the_key_pages_before_asking_for_any_key() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let prompt = RecordingPrompt::new(vec!["app".to_owned(), "user".to_owned()]);
+        login_with_endpoint(&dir.path().join("auth.json"), &prompt, true, "http://127.0.0.1:1")
+            .await
+            .expect("offline login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(
+            events.first(),
+            Some(&PromptEvent::Notice(crate::auth::notices::ACOUSTID_LOGIN_HELP)),
+            "the help text must precede the first prompt"
+        );
+        assert!(
+            matches!(events.get(1), Some(PromptEvent::Secret(label)) if label.contains("application")),
+            "the application key is asked first: {events:?}"
+        );
+        assert!(
+            matches!(events.get(2), Some(PromptEvent::Secret(label)) if label.contains("user")),
+            "the user key is asked second: {events:?}"
+        );
     }
 
     #[tokio::test]
@@ -723,7 +773,8 @@ mod tests {
         );
         assert!(!format!("{auth:?}").contains("top-secret-user"));
 
-        let outcome = logout(&path).expect("logout");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let outcome = logout(&path, &prompt).expect("logout");
         assert!(outcome.message.contains("logged out"));
         assert!(credentials(&path).expect("credentials").is_none());
     }

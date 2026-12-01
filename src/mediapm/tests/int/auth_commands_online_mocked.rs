@@ -26,6 +26,10 @@ const ACOUSTID_USER_KEY: &str = "mock-acoustid-user-key";
 struct FailOnPrompt;
 
 impl SecretPrompt for FailOnPrompt {
+    fn write_notice(&self, _text: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
+
     fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
         Err(AuthError::EmptySecret)
     }
@@ -189,6 +193,10 @@ impl QueuePrompt {
 }
 
 impl SecretPrompt for QueuePrompt {
+    fn write_notice(&self, _text: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
+
     fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
         let secret = self.secrets.borrow_mut().remove(0);
         let trimmed = secret.trim();

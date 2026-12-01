@@ -13,8 +13,6 @@ use mediapm::auth::service::{
 };
 use mediapm::auth::store::load_auth_file;
 
-const OFFLINE_STATUS_NOTICE: &str = " (--offline has no separate remote step)";
-
 /// Feeds queued secrets to auth actions without a terminal.
 struct IntegrationPrompt {
     secrets: RefCell<Vec<String>>,
@@ -27,6 +25,10 @@ impl IntegrationPrompt {
 }
 
 impl SecretPrompt for IntegrationPrompt {
+    fn write_notice(&self, _text: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
+
     fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
         let secret = self.secrets.borrow_mut().remove(0);
         let trimmed = secret.trim();
@@ -64,12 +66,7 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
 
     let status =
         run_auth_action(service, AuthAction::Status, options, &runtime).await.expect("status");
-    assert_eq!(
-        status.message.strip_suffix(OFFLINE_STATUS_NOTICE).expect("offline status notice"),
-        "AcoustID: logged in",
-        "status must keep the exact base message and append the offline notice: {}",
-        status.message
-    );
+    assert_eq!(status.message, "AcoustID: logged in");
     assert!(!status.message.contains(SECRET), "status leaked the key: {}", status.message);
 
     let outcome =

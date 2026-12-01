@@ -161,9 +161,6 @@ mod tests {
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 
-        assert_eq!(
-            outcome.message,
-            "MusicBrainz: not logged in (--offline has no separate remote step)"
-        );
+        assert_eq!(outcome.message, "MusicBrainz: not logged in");
     }
 }

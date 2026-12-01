@@ -12,6 +12,13 @@ use super::error::AuthError;
 
 /// Reads one secret without echoing it to the user.
 pub trait SecretPrompt {
+    /// Writes explanatory text to the prompt target before any secret is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AuthError::Service`] when the text cannot be written.
+    fn write_notice(&self, text: &str) -> Result<(), AuthError>;
+
     /// Writes `label` to the prompt target and returns the trimmed secret.
     ///
     /// # Errors
@@ -46,6 +53,16 @@ impl Default for ConsoleSecretPrompt {
 }
 
 impl SecretPrompt for ConsoleSecretPrompt {
+    fn write_notice(&self, text: &str) -> Result<(), AuthError> {
+        self.term.write_str(text).map_err(|source| {
+            AuthError::Service(format!("failed to write prompt notice: {source}"))
+        })?;
+        self.term.write_str("\n").map_err(|source| {
+            AuthError::Service(format!("failed to write prompt notice: {source}"))
+        })?;
+        Ok(())
+    }
+
     fn read_secret(&self, label: &'static str) -> Result<String, AuthError> {
         self.term.write_str(label).map_err(|source| {
             AuthError::Service(format!("failed to write secret prompt: {source}"))
@@ -78,6 +95,10 @@ impl FixedPrompt {
 
 #[cfg(test)]
 impl SecretPrompt for FixedPrompt {
+    fn write_notice(&self, _text: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
+
     fn read_secret(&self, _label: &'static str) -> Result<String, AuthError> {
         let mut secrets = self.secrets.borrow_mut();
         if secrets.is_empty() {

@@ -13,6 +13,7 @@ pub mod acoustid;
 pub mod cli;
 pub mod error;
 pub mod musicbrainz;
+pub mod notices;
 pub mod prompt;
 pub mod service;
 pub mod store;

@@ -162,12 +162,12 @@ impl AuthEndpointOverrides {
                 .await?
             }
             (AuthServiceId::Musicbrainz, AuthAction::Status) => {
-                let outcome = super::musicbrainz::status(runtime.auth_file)?;
-                with_offline_notice(outcome, options.offline, "remote")
+                super::musicbrainz::status(runtime.auth_file)?
             }
             (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
                 super::musicbrainz::logout_with_endpoints(
                     runtime.auth_file,
+                    runtime.prompt,
                     options.offline,
                     &self.endpoints,
                 )
@@ -183,15 +183,14 @@ impl AuthEndpointOverrides {
                 .await?
             }
             (AuthServiceId::Acoustid, AuthAction::Status) => {
-                let outcome = super::acoustid::status(runtime.auth_file)?;
-                with_offline_notice(outcome, options.offline, "remote")
+                super::acoustid::status(runtime.auth_file)?
             }
             (AuthServiceId::Acoustid, AuthAction::Logout) => {
-                let outcome = super::acoustid::logout(runtime.auth_file)?;
+                let outcome = super::acoustid::logout(runtime.auth_file, runtime.prompt)?;
                 with_offline_notice(outcome, options.offline, "revocation")
             }
         };
-        Ok(with_setup_guidance(outcome, service, action))
+        Ok(outcome)
     }
 }
 
@@ -215,56 +214,6 @@ fn with_offline_notice(outcome: AuthOutcome, offline: bool, absent_step: &str) -
     }
 }
 
-/// Returns the setup or teardown steps a login or logout cannot perform itself.
-///
-/// A login stores what a remote consent screen or a registration page issues,
-/// and a logout cannot auto-revoke an `AcoustID` key. Naming those steps next to
-/// the outcome is what lets a reader finish the task; they never appear for
-/// [`AuthAction::Status`], which only reports what is already stored.
-///
-/// Every URL comes from the constant that already owns it, so a registration
-/// page that moves is corrected in one place. No credential can reach the
-/// output: nothing here reads the auth file.
-fn setup_guidance(service: AuthServiceId, action: AuthAction) -> Option<String> {
-    match (service, action) {
-        (AuthServiceId::Musicbrainz, AuthAction::Login) => Some(format!(
-            "register the OAuth application at {}, with the callback URL {}, then check \
-             the result with 'mediapm auth status musicbrainz'",
-            super::musicbrainz::MUSICBRAINZ_APP_REGISTRATION_URL,
-            super::musicbrainz::callback_uri(super::musicbrainz::MUSICBRAINZ_CALLBACK_PORT),
-        )),
-        (AuthServiceId::Musicbrainz, AuthAction::Logout) => Some(format!(
-            "the stored refresh token is revoked first; delete the application at {} to revoke \
-             access granted before it",
-            super::musicbrainz::MUSICBRAINZ_APP_REGISTRATION_URL,
-        )),
-        (AuthServiceId::Acoustid, AuthAction::Login) => Some(format!(
-            "register the application key at {} and copy the user key from {}; then check both \
-             with 'mediapm auth status acoustid', and 'mediapm auth logout acoustid' removes them",
-            super::acoustid::ACOUSTID_APPLICATION_KEY_URL,
-            super::acoustid::ACOUSTID_USER_KEY_URL,
-        )),
-        (AuthServiceId::Acoustid, AuthAction::Logout) => Some(format!(
-            "the record is removed locally; there is no revocation step, and the keys stay valid \
-             until they are replaced at {}",
-            super::acoustid::ACOUSTID_USER_KEY_URL,
-        )),
-        (_, AuthAction::Status) => None,
-    }
-}
-
-/// Appends [`setup_guidance`] to an outcome when the action has such a step.
-fn with_setup_guidance(
-    outcome: AuthOutcome,
-    service: AuthServiceId,
-    action: AuthAction,
-) -> AuthOutcome {
-    let Some(guidance) = setup_guidance(service, action) else {
-        return outcome;
-    };
-    AuthOutcome { message: format!("{}\n{guidance}", outcome.message) }
-}
-
 /// Runs one service/action pair against the effective auth file.
 ///
 /// # Errors
@@ -282,39 +231,32 @@ pub async fn run_auth_action(
             super::musicbrainz::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Status) => {
-            let outcome = super::musicbrainz::status(runtime.auth_file)?;
-            with_offline_notice(outcome, options.offline, "remote")
+            super::musicbrainz::status(runtime.auth_file)?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
-            super::musicbrainz::logout(runtime.auth_file, options.offline).await?
+            super::musicbrainz::logout(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Login) => {
             super::acoustid::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Status) => {
-            let outcome = super::acoustid::status(runtime.auth_file)?;
-            with_offline_notice(outcome, options.offline, "remote")
+            super::acoustid::status(runtime.auth_file)?
         }
         (AuthServiceId::Acoustid, AuthAction::Logout) => {
-            let outcome = super::acoustid::logout(runtime.auth_file)?;
+            let outcome = super::acoustid::logout(runtime.auth_file, runtime.prompt)?;
             with_offline_notice(outcome, options.offline, "revocation")
         }
     };
-    Ok(with_setup_guidance(outcome, service, action))
+    Ok(outcome)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AuthAction, AuthOptions, AuthOutcome, AuthRuntime, AuthServiceId, run_auth_action,
-        with_setup_guidance,
-    };
+    use super::{AuthAction, AuthOptions, AuthRuntime, AuthServiceId, run_auth_action};
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::store::{
         AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, save_auth_file,
     };
-
-    const OFFLINE_STATUS_NOTICE: &str = "(--offline has no separate remote step)";
 
     #[test]
     fn auth_service_ids_use_the_wire_keys() {
@@ -322,143 +264,81 @@ mod tests {
         assert_eq!(AuthServiceId::Acoustid.as_str(), "acoustid");
     }
 
+    /// Status is a read of stored state; `--offline` must not change its text.
     #[tokio::test]
-    async fn musicbrainz_status_reports_offline_notice_without_secrets() {
-        const SECRET: &str = "musicbrainz-client-secret-that-must-not-leak";
+    async fn status_outcome_is_unchanged_by_offline() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
-        let auth_file = dir.path().join("auth.json");
-        let auth = AuthFile {
+        let prompt = FixedPrompt::new(Vec::new());
+
+        let musicbrainz_file = dir.path().join("musicbrainz-auth.json");
+        let musicbrainz_auth = AuthFile {
             services: AuthServices {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "client-id".to_owned(),
-                    client_secret: SECRET.to_owned(),
+                    client_secret: "musicbrainz-secret-that-must-not-leak".to_owned(),
                     token: None,
                 }),
                 ..AuthServices::default()
             },
         };
-        save_auth_file(&auth_file, &auth).expect("seed");
-        let prompt = FixedPrompt::new(Vec::new());
-        let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
-        let base = "MusicBrainz: credentials configured; no user token";
-
-        let online = run_auth_action(
+        save_auth_file(&musicbrainz_file, &musicbrainz_auth).expect("seed");
+        let musicbrainz_runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
+        let musicbrainz_online = run_auth_action(
             AuthServiceId::Musicbrainz,
             AuthAction::Status,
             AuthOptions { offline: false },
-            &runtime,
+            &musicbrainz_runtime,
         )
         .await
         .expect("online status");
-        assert_eq!(online.message, base);
-
-        let offline = run_auth_action(
+        let musicbrainz_offline = run_auth_action(
             AuthServiceId::Musicbrainz,
             AuthAction::Status,
             AuthOptions { offline: true },
-            &runtime,
+            &musicbrainz_runtime,
         )
         .await
         .expect("offline status");
-        assert_eq!(offline.message, format!("{base} {OFFLINE_STATUS_NOTICE}"));
-        assert!(!offline.message.contains(SECRET), "status leaked the secret: {}", offline.message);
-    }
+        assert_eq!(musicbrainz_offline.message, musicbrainz_online.message);
+        assert!(
+            !musicbrainz_offline.message.contains("musicbrainz-secret-that-must-not-leak"),
+            "status leaked the secret: {}",
+            musicbrainz_offline.message
+        );
 
-    #[tokio::test]
-    async fn acoustid_status_reports_offline_notice_without_secrets() {
-        const SECRET: &str = "acoustid-key-that-must-not-leak";
-        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
-        let auth_file = dir.path().join("auth.json");
-        let auth = AuthFile {
+        let acoustid_file = dir.path().join("acoustid-auth.json");
+        let acoustid_auth = AuthFile {
             services: AuthServices {
                 acoustid: Some(AcoustIdCredential {
-                    api_key: SECRET.to_owned(),
+                    api_key: "acoustid-key-that-must-not-leak".to_owned(),
                     user_api_key: "acoustid-user-key-that-must-not-leak".to_owned(),
                 }),
                 ..AuthServices::default()
             },
         };
-        save_auth_file(&auth_file, &auth).expect("seed");
-        let prompt = FixedPrompt::new(Vec::new());
-        let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
-        let base = "AcoustID: logged in";
-
-        let online = run_auth_action(
+        save_auth_file(&acoustid_file, &acoustid_auth).expect("seed");
+        let acoustid_runtime = AuthRuntime { auth_file: &acoustid_file, prompt: &prompt };
+        let acoustid_online = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
             AuthOptions { offline: false },
-            &runtime,
+            &acoustid_runtime,
         )
         .await
         .expect("online status");
-        assert_eq!(online.message, base);
-
-        let offline = run_auth_action(
+        let acoustid_offline = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
             AuthOptions { offline: true },
-            &runtime,
+            &acoustid_runtime,
         )
         .await
         .expect("offline status");
-        assert_eq!(offline.message, format!("{base} {OFFLINE_STATUS_NOTICE}"));
-        assert!(!offline.message.contains(SECRET), "status leaked the key: {}", offline.message);
-    }
-
-    /// Every login and logout names the page or command that supplies what it
-    /// stores or removes; status is a read of existing state and appends
-    /// nothing.
-    #[test]
-    fn login_and_logout_carry_setup_guidance_and_status_does_not() {
-        use crate::auth::acoustid::{ACOUSTID_APPLICATION_KEY_URL, ACOUSTID_USER_KEY_URL};
-        use crate::auth::musicbrainz::{
-            MUSICBRAINZ_APP_REGISTRATION_URL, MUSICBRAINZ_CALLBACK_PORT, callback_uri,
-        };
-
-        let callback = callback_uri(MUSICBRAINZ_CALLBACK_PORT);
-        let cases = [
-            (AuthServiceId::Musicbrainz, AuthAction::Login, MUSICBRAINZ_APP_REGISTRATION_URL),
-            (AuthServiceId::Musicbrainz, AuthAction::Login, callback.as_str()),
-            (AuthServiceId::Musicbrainz, AuthAction::Logout, MUSICBRAINZ_APP_REGISTRATION_URL),
-            (AuthServiceId::Acoustid, AuthAction::Login, ACOUSTID_APPLICATION_KEY_URL),
-            (AuthServiceId::Acoustid, AuthAction::Login, ACOUSTID_USER_KEY_URL),
-            (AuthServiceId::Acoustid, AuthAction::Login, "mediapm auth status acoustid"),
-            (AuthServiceId::Acoustid, AuthAction::Logout, ACOUSTID_USER_KEY_URL),
-            (AuthServiceId::Acoustid, AuthAction::Logout, "no revocation step"),
-        ];
-        for (service, action, wanted) in cases {
-            let outcome =
-                with_setup_guidance(AuthOutcome { message: "x".to_string() }, service, action);
-            assert!(
-                outcome.message.contains(wanted),
-                "{service:?} {action:?} guidance must name {wanted}: {}",
-                outcome.message
-            );
-        }
-
-        // A login that names the user-key page but not the application-key page
-        // sends a reader to a page that cannot issue the key it asks for.
-        let login = with_setup_guidance(
-            AuthOutcome { message: "x".to_string() },
-            AuthServiceId::Acoustid,
-            AuthAction::Login,
-        );
+        assert_eq!(acoustid_offline.message, acoustid_online.message);
         assert!(
-            login.message.contains(ACOUSTID_APPLICATION_KEY_URL),
-            "acoustid login must name the application-key page: {}",
-            login.message
+            !acoustid_offline.message.contains("acoustid-key-that-must-not-leak"),
+            "status leaked the key: {}",
+            acoustid_offline.message
         );
-
-        for service in [AuthServiceId::Musicbrainz, AuthServiceId::Acoustid] {
-            let outcome = with_setup_guidance(
-                AuthOutcome { message: "unchanged".to_string() },
-                service,
-                AuthAction::Status,
-            );
-            assert_eq!(
-                outcome.message, "unchanged",
-                "{service:?} status is a read and must add no guidance"
-            );
-        }
     }
 }

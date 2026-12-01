@@ -5071,6 +5071,10 @@ mod tests {
 
     #[cfg(feature = "cli")]
     impl SecretPrompt for FixedSecretPrompt {
+        fn write_notice(&self, _text: &str) -> Result<(), mediapm::auth::error::AuthError> {
+            Ok(())
+        }
+
         fn read_secret(
             &self,
             _label: &'static str,

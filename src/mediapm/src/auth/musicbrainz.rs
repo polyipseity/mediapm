@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::error::AuthError;
+use super::notices::{MUSICBRAINZ_LOGIN_HELP, MUSICBRAINZ_LOGOUT_HELP};
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{
@@ -521,6 +522,7 @@ async fn login_with_base(
     callback_port: Option<u16>,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
+    prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
     let mut credential = auth.services.musicbrainz.take().unwrap_or(MusicBrainzCredential {
         client_id: String::new(),
@@ -565,32 +567,36 @@ async fn login_with_base(
 ///
 /// # Errors
 ///
-/// Returns [`AuthError`] when revocation is impossible without stored
-/// credentials, revocation fails, or the auth file cannot be read, decoded,
-/// or saved.
-pub async fn logout(auth_file: &Path, offline: bool) -> Result<AuthOutcome, AuthError> {
-    logout_with_base(auth_file, offline, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL).await
+/// Returns [`AuthError`] when the prompt, revocation, or storage fails.
+pub async fn logout(
+    auth_file: &Path,
+    prompt: &dyn SecretPrompt,
+    offline: bool,
+) -> Result<AuthOutcome, AuthError> {
+    logout_with_base(auth_file, prompt, offline, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL).await
 }
 
 /// Same as [`logout`] against a local revocation endpoint.
 ///
 /// # Errors
 ///
-/// Returns [`AuthError`] when revocation is impossible, fails, or storage
-/// fails.
+/// Returns [`AuthError`] when the prompt, revocation, or storage fails.
 pub async fn logout_with_endpoints(
     auth_file: &Path,
+    prompt: &dyn SecretPrompt,
     offline: bool,
     endpoints: &AuthEndpoints,
 ) -> Result<AuthOutcome, AuthError> {
-    logout_with_base(auth_file, offline, endpoints.musicbrainz_base.as_str()).await
+    logout_with_base(auth_file, prompt, offline, endpoints.musicbrainz_base.as_str()).await
 }
 
 async fn logout_with_base(
     auth_file: &Path,
+    prompt: &dyn SecretPrompt,
     offline: bool,
     base_url: &str,
 ) -> Result<AuthOutcome, AuthError> {
+    prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
     if offline {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
         return Ok(AuthOutcome {
@@ -928,21 +934,41 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    enum PromptEvent {
+        Notice(&'static str),
+        Secret(&'static str),
+    }
+
     #[derive(Debug)]
     struct RecordingPrompt {
         secrets: RefCell<Vec<String>>,
-        labels: RefCell<Vec<&'static str>>,
+        events: RefCell<Vec<PromptEvent>>,
     }
 
     impl RecordingPrompt {
         fn new(secrets: Vec<String>) -> Self {
-            Self { secrets: RefCell::new(secrets), labels: RefCell::new(Vec::new()) }
+            Self { secrets: RefCell::new(secrets), events: RefCell::new(Vec::new()) }
         }
     }
 
     impl SecretPrompt for RecordingPrompt {
+        fn write_notice(&self, text: &str) -> Result<(), AuthError> {
+            let notice = match text {
+                crate::auth::notices::MUSICBRAINZ_LOGIN_HELP => {
+                    crate::auth::notices::MUSICBRAINZ_LOGIN_HELP
+                }
+                crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP => {
+                    crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP
+                }
+                _ => panic!("unexpected notice: {text}"),
+            };
+            self.events.borrow_mut().push(PromptEvent::Notice(notice));
+            Ok(())
+        }
+
         fn read_secret(&self, label: &'static str) -> Result<String, AuthError> {
-            self.labels.borrow_mut().push(label);
+            self.events.borrow_mut().push(PromptEvent::Secret(label));
             let mut secrets = self.secrets.borrow_mut();
             let secret = secrets.remove(0);
             if secret.trim().is_empty() {
@@ -1140,9 +1166,14 @@ mod tests {
             "offline login must log exactly {expected_line:?}; captured: {logged}"
         );
 
+        let events = prompt.events.into_inner();
         assert_eq!(
-            *prompt.labels.borrow(),
-            ["MusicBrainz client ID: ", "MusicBrainz client secret: "]
+            events,
+            vec![
+                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP),
+                PromptEvent::Secret("MusicBrainz client ID: "),
+                PromptEvent::Secret("MusicBrainz client secret: "),
+            ]
         );
         assert!(!outcome.message.contains("prompted-secret"));
         let stored = load_auth_file(&path).expect("load").expect("stored");
@@ -1152,6 +1183,38 @@ mod tests {
         let token = credential.token.expect("token");
         assert_eq!(token.access_token, "access-1");
         assert_eq!(token.refresh_token.as_deref(), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn login_prints_the_setup_help_before_asking_for_any_credential() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
+
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(
+            events.first(),
+            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)),
+            "the help text must precede the first prompt"
+        );
     }
 
     /// Pins that a rejected token exchange names the service without echoing
@@ -1294,7 +1357,9 @@ mod tests {
         let path = dir.path().join("auth.json");
         save_auth_file(&path, &seeded_auth(Some(sample_token(1_790_000_000)))).expect("seed");
 
-        let outcome = logout_with_base(&path, false, &mock.server().uri()).await.expect("logout");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let outcome =
+            logout_with_base(&path, &prompt, false, &mock.server().uri()).await.expect("logout");
         assert!(outcome.message.contains("revoked"));
 
         let requests = mock.server().received_requests().await.expect("request log");
@@ -1327,7 +1392,8 @@ mod tests {
         let seeded = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
         save_auth_file(&path, &seeded).expect("seed");
 
-        let error = logout_with_base(&path, false, &mock.server().uri())
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let error = logout_with_base(&path, &prompt, false, &mock.server().uri())
             .await
             .expect_err("a failed revocation must not claim success");
         let AuthError::Service(message) = &error else {
@@ -1356,7 +1422,8 @@ mod tests {
             token: Some(sample_token(1_790_000_000)),
         });
         save_auth_file(&path, &auth).expect("seed");
-        let outcome = logout(&path, true).await.expect("offline logout");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let outcome = logout(&path, &prompt, true).await.expect("offline logout");
         assert!(outcome.message.contains("without revocation"));
         let loaded = load_auth_file(&path).unwrap().unwrap();
         assert!(loaded.services.musicbrainz.is_none());
@@ -1366,7 +1433,8 @@ mod tests {
     async fn online_logout_without_stored_credentials_errors() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let missing = dir.path().join("missing-auth.json");
-        let error = logout(&missing, false).await.expect_err("no credential fallback");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let error = logout(&missing, &prompt, false).await.expect_err("no credential fallback");
         assert_eq!(
             error.to_string(),
             "cannot revoke without stored client credentials; use --offline to remove locally"
@@ -1374,7 +1442,9 @@ mod tests {
 
         let credentials_only = dir.path().join("credentials-only.json");
         save_auth_file(&credentials_only, &seeded_auth(None)).expect("seed");
-        let error = logout(&credentials_only, false).await.expect_err("no token to revoke");
+        let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
+        let error =
+            logout(&credentials_only, &prompt, false).await.expect_err("no token to revoke");
         assert_eq!(error.to_string(), "no user token to revoke; use --offline to remove locally");
     }
 
