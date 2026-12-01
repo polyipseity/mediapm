@@ -401,10 +401,15 @@ async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tre
         error.to_string().contains("could not link its payload"),
         "the refusal must name the staging: {error}"
     );
+    let entries = std::fs::read_dir(&sandbox)
+        .expect("the sandbox is readable after the refusal")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the sandbox entries are readable after the refusal");
     assert!(
-        !sandbox.join("ffmpeg").exists(),
-        "a refused link must leave no file behind: {}",
-        sandbox.display()
+        entries.is_empty(),
+        "a refused link must leave no file behind in {}: {:?}",
+        sandbox.display(),
+        entries.iter().map(|entry| entry.file_name()).collect::<Vec<_>>()
     );
 }
 
