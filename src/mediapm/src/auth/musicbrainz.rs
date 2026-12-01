@@ -1217,6 +1217,76 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn login_asks_for_the_client_id_before_the_secret() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(events.len(), 3, "one notice and two prompts: {events:?}");
+        assert!(matches!(
+            events[0],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)
+        ));
+        assert!(
+            matches!(&events[1], PromptEvent::Secret(label) if label.contains("client ID")),
+            "the client ID comes first: {events:?}"
+        );
+        assert!(
+            matches!(&events[2], PromptEvent::Secret(label) if label.contains("client secret")),
+            "the secret comes second: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn login_skips_a_prompt_for_credentials_already_stored() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(None)).expect("seed");
+        let prompt = RecordingPrompt::new(vec![]);
+
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(events, vec![PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)]);
+    }
+
     /// Pins that a rejected token exchange names the service without echoing
     /// the credentials supplied to the prompt.
     #[tokio::test]
