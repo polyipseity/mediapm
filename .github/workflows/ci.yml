@@ -113,6 +113,7 @@ jobs:
             }
           }
           ffmpeg -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version exited $LASTEXITCODE" }
 
       - name: Run tests
         run: cargo --locked test-all

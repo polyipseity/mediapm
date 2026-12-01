@@ -114,10 +114,10 @@ pub enum ProbeOutcome {
     ApplicationKeyAccepted,
 }
 
-/// Maps an `AcoustID` error code to the message that names the failing key.
+/// Maps an `AcoustID` error code to the message naming the failing key.
 ///
-/// Both keys are parsed before the fingerprint is decoded, so code 3 proves the
-/// application key was accepted.
+/// Only the failure codes reach this function. Code 3 is the "no match for
+/// this fingerprint" answer and is classified as a success by the caller.
 fn classify_probe_error(code: u32, message: &str) -> AuthError {
     match code {
         ERROR_INVALID_APPLICATION_KEY => AuthError::Service(format!(
