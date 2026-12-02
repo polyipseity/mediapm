@@ -52,9 +52,9 @@ The `save` policy lives in `mediapm-architecture.instructions.md`; materialized 
 
 ## Managed tool provisioning
 
-- Tools `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `sd` (presets), `media-tagger` (host builtin, no payload), `import` (builtin provider, no preset).
-- Content-addressed all-platform provisioning; sync fail-fast, writes nothing on failure. Conductor id distinct; cache keys use it; `canonical_version` includes direct SameStep segments.
-- User cache `<os-cache-dir>/mediapm/cache/`, workspace `<mediapm_dir>/tools/`; tests isolate. Companion deps `deps/{mediapm_tool_id}/{os}/{filename}` use `build_raw_os_conditional_selector`, not `build_os_conditional_selector` (`tool-provisioning.instructions.md`).
+- Tools `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `sd` (presets), `media-tagger` (host builtin, no payload), `import` (builtin provider, no preset); details in `tool-provisioning.instructions.md`.
+- Content-addressed all-platform provisioning. Conductor id distinct; cache keys use it; `canonical_version` includes direct SameStep segments.
+- Companion deps `deps/{mediapm_tool_id}/{os}/{filename}` use `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
 
 ## Host builtin: media-tagger
 

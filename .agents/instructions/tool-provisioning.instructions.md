@@ -21,7 +21,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Identity and composite version
 
-- `content_map_hash(&content_map)` (`serde_json::to_string` -> blake3 hex) sole hash for `ToolRegistryEntry.content_map_hash`, keys, skip; key `"{name}@{hash}"` or bare name.
+- `content_map_hash(&content_map)` (`serde_json::to_string` -> blake3 hex) sole hash for keys and skip; key `"{name}@{hash}"` or bare name.
 - `content_map ⊆ external_data` enforced on NCL encode/decode; hashes in `generated_doc.external_data`.
 - `canonical_version` exact equality, persisted composite = version + SameStep segments (direct-only/non-transitive). `compute_composite_canonical_version()` (`sync/mod.rs`) sole compute/compare/store source (skip, resolved/no-payload, `logical_tool_requires_sync`).
 - Same-step deps inlined under `deps/<mediapm_tool_id>/...` before `content_map_hash`; inlined `deps/` skipped by generated dotenv vars.
@@ -31,7 +31,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 - `PreResolveOutcome::Resolved`/`Skip`; `provision_entry` (`sync/mod.rs`) wraps `fetch_and_import_tool_payload` (`sync/provision.rs`) with pre-resolve, errors, progress; entries parallel via `buffer_unordered`.
 - Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (extract/repack/CAS import, os-conditional selector, per-source bars).
-- Bars from conductor callbacks, on demand, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve. Metadata TTL creation-anchored, never `touch()`; resolve/fetch bars set cached/skipped suffix before finish.
+- Bars from conductor callbacks, on demand, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve. Metadata TTL creation-anchored, never `touch()`.
 - Payload: content map, os exec paths, human/canonical version, provenance; provision cache keyed by conductor id.
 
 ## Provider dispatch
@@ -66,8 +66,8 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Conductor instance-key switches
 
-Five conductor switches take booleans only and never carry secret bytes: `MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT`, `MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET`. The use pair and the config document combine restrictively. The format switch turns on generated-format and entropy checks on the secret file. Force-generate replaces the secret only when state records no verifier; force-disable permits unkeyed mode only with the file gone, overriding a stored verifier. A stored verifier that disagrees with the file fails the boot.
+Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT`, `MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET`. Use pair and config combine restrictively; key/secret semantics in `src/mediapm-conductor/AGENTS.md`.
 
 ## Testing and pointers
 
-Hermetic tests: no real user cache; `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT` + temp dirs; no `default_mediapm_user_download_cache_root().is_none()` guard; cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm/src/conductor_bridge/sync/{mod.rs,pool/*,provision.rs,lifecycle.rs}`, `src/mediapm/src/conductor_bridge/documents.rs`, `src/mediapm-conductor/src/provision/*`, `src/mediapm/src/tools/provider/{mod.rs,*.rs}`, `src/mediapm-conductor/src/tools/provider/mod.rs`, `src/mediapm/src/tools/preset/{mod.rs,*.rs}`, `src/mediapm/src/tools/workflows/{mod.rs,*.rs}`, `src/mediapm/src/tools/dependency.rs`, `src/mediapm/src/config/mod.rs`, `src/mediapm-conductor/src/http/`, `src/mediapm-conductor-builtins/import/src/lib.rs`.
+Hermetic tests: no real user cache; `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT` + temp dirs; cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm/src/conductor_bridge/sync/`, `src/mediapm/src/conductor_bridge/documents.rs`, `src/mediapm-conductor/src/provision/`, `src/mediapm/src/tools/{provider,preset,workflows}/`, `src/mediapm/src/tools/dependency.rs`, `src/mediapm/src/config/mod.rs`, `src/mediapm-conductor/src/http/`.

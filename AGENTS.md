@@ -24,6 +24,7 @@
 
 - SDD/TDD spec-first/test-first; coverage in `.agents/coverage-matrix.md`; plans in gitignored `.pi/plans/`, never `docs/`; never commit `.superpowers/`, no `git add -f`.
 - Validation: fast inner loop, full/parity gates at checkpoints; source of truth `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `.github/workflows/ci.yml`, `prek.toml`, `rust-workflow.instructions.md`.
+- Disk: if >=1% free, continue. If <1% free/out-of-space: `cargo clean` here only; if still <2%, run `scripts/clean-mediapm-temp` janitor (sh/ps1) on `mediapm-*` temp roots only, not general cleanup; if still <2%, clear `examples/outputs/` only; if still <2%, stop and report. Nothing else.
 - Dependencies: minimal explicit deps; remove unused; put optional behavior behind features; use `default-features = false` for internal cross-crate deps unless required; validate feature matrices.
 - CLI/API parity: CLI through library/API entry points, no capability gaps; test parsing + API execution.
 - Commits `type(scope): subject`; scope is crate/tool, never `mediapm: ...`.

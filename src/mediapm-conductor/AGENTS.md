@@ -4,7 +4,7 @@
 
 ## Scope and entry points
 
-- Source: `Cargo.toml`, `src/{lib,main,cli,api,conductor_impl}.rs`, `src/{config,state,orchestration,provision,tools}/`, `src/gc.rs`, `src/defaults.rs`.
+- Source: `src/` modules `config`, `state`, `orchestration`, `provision`, `tools`, plus `gc.rs`, `defaults.rs`, and CLI/API/conductor entry points.
 - CLI/API parity: handlers call `ConductorApi`/`Conductor`, same validation/mutation semantics; only args/formatting differ.
 - No indicatif in library: progress via `RunWorkflowOptions.progress_group`/`progress_sender`, `WorkflowStepEvent`; rules in `workflow-runtime.instructions.md`.
 
@@ -47,7 +47,7 @@ Single-writer discipline, no stale lock takeover; facade state gate for read-mod
 
 ## Build, test, and change discipline
 
-`cargo test-pkg mediapm-conductor`, `cargo test -p mediapm-conductor <test_name>`, `cargo clippy-pkg mediapm-conductor`, `cargo build-pkg mediapm-conductor`; gates `rust-workflow.instructions.md`, isolation `temp-and-paths.instructions.md`/`examples-and-demos.instructions.md`. Minimal edits; update focused docs/tests.
+`cargo test-pkg mediapm-conductor`, focused `cargo test -p mediapm-conductor <test_name>`, `cargo clippy-pkg mediapm-conductor`, `cargo build-pkg mediapm-conductor`; gates in `rust-workflow.instructions.md`.
 
 ## Key references
 

@@ -23,9 +23,9 @@ Source `src/mediapm-cas/src/api.rs`, `error.rs`, `hash.rs`.
 
 Source `src/mediapm-cas/src/config.rs`, `defaults.rs`, `storage/in_memory.rs`, `storage/file_system.rs`.
 
-- `InMemoryCas`: `CasStore<InMemoryWal, InMemoryMetadataStore, InMemoryBlobStore>`; `FileSystemCas`: `CasStore<FileWal, FileSystemMetadataStore, FileSystemBlobStore>`, `open()` two-layer fail-fast lock (`DashMap` + `try_lock_owned`, `fs4` file), canonicalized paths.
-- `ConfiguredCas` enum dispatch; `CasConfig` = `storage_locator: CasStorageLocator` + `integrity: CasIntegrityConfig`; `from_locator`, `from_locator_with_options`, `open()`. Types `InMemory`/`FileSystem` via `CasStorageLocator::{InMemory, FileSystem{path}}`, `CasIntegrityConfig { verify_on_read }`, `CasLocatorParseOptions`, `VerifyTriggerStrategy::{Always, Modified, Sample{denominator}, Stale{timeout}}`. Tunables in `defaults.rs` (`WAL_INLINE_LIMIT`, `DELTA_COMPRESSION_BUDGET`, `DELTA_BASE_WINDOW_LIMIT`, `DELTA_TARGET_WINDOW_LIMIT`, `CACHE_*`, `WAL_MAX_SEGMENT_SIZE`, `OBJECT_STREAM_BUFFER_SIZE`), never duplicated.
-- Public `api`, `config`, `defaults`, `error`, `hash`, `storage`, `background`, feature `cli`, re-exports `lib.rs`; internal `delta/`, `io_gate`, `verify`; storage `store.rs` (`CasStore<J,I,B>` blanket `Deref`), `wal/` (`mem_wal`, `file_wal`, versioned), `blob_store/`, `metadata_store/`, `read_view.rs`, `pending_ops.rs`, `bg_engine.rs`, `reconstructed_cache.rs`, `directory_lock.rs`; codecs under `delta/versions/`, outsiders use `delta::versions`.
+- `InMemoryCas`/`FileSystemCas` are `CasStore<...>` wrappers; `FileSystemCas::open()` takes two-layer fail-fast lock (`DashMap` + `try_lock_owned`, `fs4` file) on canonicalized paths.
+- `ConfiguredCas` enum dispatch; `CasConfig` = `CasStorageLocator` + `CasIntegrityConfig`; `from_locator`/`from_locator_with_options`/`open()`. `VerifyTriggerStrategy`: `Always`, `Modified`, `Sample{denominator}`, `Stale{timeout}`. Tunables in `defaults.rs` (`WAL_INLINE_LIMIT`, `DELTA_COMPRESSION_BUDGET`, `DELTA_BASE_WINDOW_LIMIT`, `DELTA_TARGET_WINDOW_LIMIT`, `CACHE_*`, `WAL_MAX_SEGMENT_SIZE`, `OBJECT_STREAM_BUFFER_SIZE`), never duplicated.
+- Public modules re-exported from `lib.rs` (incl. `background`, feature `cli`); internal `delta/` (codecs in `delta/versions/`, outsiders use `delta::versions`), `io_gate`, `verify`; storage split across `store.rs`, `wal/`, `blob_store/`, `metadata_store/`, `read_view.rs`, `pending_ops.rs`, `bg_engine.rs`, `reconstructed_cache.rs`, `directory_lock.rs`.
 
 ## Data flow
 

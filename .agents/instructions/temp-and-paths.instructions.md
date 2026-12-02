@@ -25,21 +25,21 @@ Roots are RAII `ManagedTempDir`, bound locally for full scope. Runtime roots are
 
 ## CAS temp root removal
 
-A `mediapm-output-*` root holding a `mediapm-cas` store may be removed once the last `FileSystemCas` drops. `FileSystemCas::drop` cancels the WAL consumer and closes the mutation gate (`mediapm_cas::io_gate`; `Arc` token in `Drop`), so `create_dir_all` cannot resurrect the tree after in-flight mutations finish and later ones are refused. The conductor uses `mediapm_utils::dir_gate::DirGate` for the same class of mutations at its runtime root. Lease directory-entry operations (creation, write-plus-rename) through `CasIoGate::run`; open-handle writes/reads need no lease; never hold a lease across `.await` (`close` can deadlock on `current_thread`). Tests must not rely on tuple order: `common::open_file_cas` returns `FileCasFixture` whose fields drop the store before its `ManagedTempDir`.
+A `mediapm-output-*` root holding a CAS store may be removed once the last `FileSystemCas` drops. `FileSystemCas::drop` cancels the WAL consumer and closes the mutation gate (`mediapm_cas::io_gate`, `Arc` token in `Drop`), so `create_dir_all` cannot resurrect the tree. The conductor uses `mediapm_utils::dir_gate::DirGate` for the same class at its runtime root. Lease directory-entry ops (create, write-plus-rename) through `CasIoGate::run`; open-handle writes/reads need no lease; never hold a lease across `.await` (`close` can deadlock on `current_thread`). Tests must not rely on tuple order: `common::open_file_cas` returns `FileCasFixture` whose fields drop store before its `ManagedTempDir`.
 
 ## Janitor contract
 
 Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Default root `$TMPDIR` (`/tmp` unset) for sh, `[System.IO.Path]::GetTempPath()` for ps1. Sweep depth-1 `mediapm-*` only; never touch `<os-cache>/mediapm/cache/`.
 
-- `--dry-run`: `would remove:` lines + count, exit 0, no removal. Real run probes first: a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exits 1, and prints no `removed:` lines. Otherwise clear readonly, retry 6x/40 ms (`remove_dir_all_with_retry`), print `removed:` lines + count. A survivor prints `failed to remove: <path>`, the sweep continues, and exit is 1 with `<N> director(ies) could not be removed`.
-- No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it. POSIX spelling `C:/...`, not `C:\...`.
-- Self-match: tests seed dirs in a nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), because `find -maxdepth 1 -name 'mediapm-*'` matches the sandbox root. Root via `--root`, never env; twins stay identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
+- `--dry-run`: `would remove:` lines + count, exit 0, no removal. Real run probes first; a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exits 1, no `removed:` lines. Otherwise clear readonly, retry 6x/40 ms (`remove_dir_all_with_retry`), print `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
+- No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it. POSIX spelling `C:/...`.
+- Self-match: tests seed dirs in nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), because depth-1 `mediapm-*` matches the sandbox root. Root via `--root`, never env; twins identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
 
 ## Gates and authoring
 
 Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner/src/gates/tempdir.rs`), then janitor dry-run (`scripts/test-runner/src/gates/janitor.rs`); non-zero nextest returns first.
 
-- `tempfile::tempdir(`/`.prefix(` only in `src/mediapm-utils/src/temp.rs`; readonly trees need `mediapm_utils::temp::remove_dir_all_with_retry` (plain `remove_dir_all` fails), also used by `ManagedTempDir` drop.
+- Readonly trees need `mediapm_utils::temp::remove_dir_all_with_retry` (plain `remove_dir_all` fails); also used by `ManagedTempDir` drop.
 
 ## Env overrides and isolation
 
