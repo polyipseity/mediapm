@@ -144,10 +144,31 @@ impl MockMusicBrainz {
 
     /// Mounts an OAuth userinfo endpoint naming `username`.
     ///
-    /// `GET /oauth2/userinfo` answers `{"sub": <editor name>, "profile": ...,
-    /// "metabrainz_user_id": ...}` for a bearer token carrying the `profile`
-    /// scope, which is the field the login stores as the account name.
+    /// The real endpoint requires `POST`: the gateway in front of
+    /// `musicbrainz.org/oauth2/userinfo` answers `GET` with an HTML challenge
+    /// page, so only `POST` reaches the application `OAuth2.pm` handler. This
+    /// mock therefore answers `POST /oauth2/userinfo` with
+    /// `{"sub": <editor name>, "profile": ..., "metabrainz_user_id": ...}` for a
+    /// bearer token carrying the `profile` scope, which is the field the login
+    /// stores as the account name.
     pub async fn mount_oauth_userinfo(&self, username: &str) {
+        Mock::given(method("POST"))
+            .and(path("/oauth2/userinfo"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sub": username,
+                "profile": format!("https://musicbrainz.org/user/{username}"),
+                "metabrainz_user_id": 1,
+            })))
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Mounts a `GET`-only userinfo endpoint naming `username`.
+    ///
+    /// The real gateway serves this shape on `GET` as an HTML challenge page,
+    /// so a client that reads it would learn the wrong thing. Tests use this to
+    /// prove the login does not read an identity from a `GET` response.
+    pub async fn mount_oauth_userinfo_get_only(&self, username: &str) {
         Mock::given(method("GET"))
             .and(path("/oauth2/userinfo"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

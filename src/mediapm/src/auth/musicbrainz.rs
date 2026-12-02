@@ -325,6 +325,11 @@ pub async fn exchange_authorization_code(
 
 /// Reads the account name the access token belongs to, if the server answers.
 ///
+/// The verb is required: the gateway in front of `musicbrainz.org/oauth2/userinfo`
+/// answers `GET` with an HTML challenge page, so only `POST` reaches the
+/// `OAuth2.pm` handler. `POST` carries no body; the name comes from the bearer
+/// token.
+///
 /// Answers `None` for every failure on purpose: the grant is already made, so a
 /// missing display name must not cost the user a login. The caller reports the
 /// absence instead of inventing a name.
@@ -345,7 +350,7 @@ async fn fetch_account_username(
             return None;
         }
     };
-    let response = match client.get(&endpoint).bearer_auth(access_token).send().await {
+    let response = match client.post(&endpoint).bearer_auth(access_token).send().await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(%error, "MusicBrainz userinfo lookup failed");
@@ -1350,6 +1355,76 @@ mod tests {
         let token = credential.session.expect("session").token;
         assert_eq!(token.access_token, "access-1");
         assert_eq!(token.refresh_token.as_deref(), Some("refresh-1"));
+    }
+
+    /// The real userinfo endpoint is POST; a GET answer must not be read as an identity.
+    #[tokio::test]
+    async fn login_reads_the_account_name_from_a_post_userinfo_response() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+        mock.mount_oauth_userinfo("alice").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
+
+        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        assert_eq!(
+            outcome.message, "MusicBrainz: logged in; account: alice; scopes: profile",
+            "the login message must name the account"
+        );
+        let stored = load_auth_file(&path).expect("load").expect("stored");
+        let token = stored.services.musicbrainz.expect("record").session.expect("session").token;
+        assert_eq!(token.username.as_deref(), Some("alice"));
+    }
+
+    #[tokio::test]
+    async fn login_does_not_read_an_identity_from_a_get_only_userinfo_endpoint() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+        mock.mount_oauth_userinfo_get_only("alice").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
+
+        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        assert_eq!(
+            outcome.message, "MusicBrainz: logged in; account name unavailable; scopes: profile",
+            "a GET-only userinfo endpoint must not be read as an identity"
+        );
+        let stored = load_auth_file(&path).expect("load").expect("stored");
+        let token = stored.services.musicbrainz.expect("record").session.expect("session").token;
+        assert_eq!(token.access_token, "access-1", "the grant survives an unread identity");
+        assert_eq!(token.username, None, "an identity read from GET must not be stored");
     }
 
     /// A login stores the account name the userinfo endpoint reports.
