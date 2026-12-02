@@ -245,7 +245,8 @@ async fn login_with_endpoint(
     offline: bool,
     endpoint: &str,
 ) -> Result<AuthOutcome, AuthError> {
-    if let Some(stored) = load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid)
+    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
+    if let Some(stored) = auth.services.acoustid.as_ref()
         && !stored.api_key.trim().is_empty()
         && !stored.user_api_key.trim().is_empty()
     {
@@ -263,7 +264,6 @@ async fn login_with_endpoint(
     } else {
         Some(validate_api_keys(endpoint, &api_key, &user_api_key).await?)
     };
-    let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
     auth.services.acoustid = Some(AcoustIdCredential { api_key, user_api_key });
     save_auth_file(auth_file, &auth)?;
     let message = match probe_outcome {
@@ -885,13 +885,6 @@ mod tests {
 
     #[cfg(debug_assertions)]
     impl RestoreEndpoint {
-        /// Restores `previous` on drop.
-        #[expect(dead_code, reason = "constructor required by task brief; no current call site")]
-        fn restore(previous: Option<OsString>) -> Self {
-            let env_lock = crate::example_isolation::lock_process_env();
-            Self { previous, _env_lock: env_lock }
-        }
-
         /// Captures the current value, installs `value`, and restores the
         /// captured value on drop.
         fn install_for_test(value: &str) -> Self {
