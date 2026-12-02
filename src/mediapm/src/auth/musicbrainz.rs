@@ -32,8 +32,9 @@ pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str = "https://metabrainz.org/profi
 
 /// Fixed loopback port used by production logins.
 ///
-/// The callback URI includes this port, so users can register one exact
-/// redirect URI instead of a new one for every ephemeral bind.
+/// The callback URI includes this port, so the redirect stays stable and
+/// greppable for the installed-application flow. MetaBrainz registration of
+/// that callback URI is not required.
 pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
 
 /// OAuth scopes mediapm requests. Each `musicbrainz:*` scope grants both
@@ -215,8 +216,7 @@ fn revoke_endpoint(base_url: &str) -> String {
 
 /// Renders the exact loopback redirect URI for a callback port.
 ///
-/// Visible to the sibling auth modules so the guidance a login prints names the
-/// same URI the flow sends to the authorization server.
+/// Used by the OAuth flow as the fixed loopback redirect URI.
 pub(crate) fn callback_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
 }
