@@ -294,7 +294,7 @@ mod tests {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "client-id".to_owned(),
                     client_secret: "musicbrainz-secret-that-must-not-leak".to_owned(),
-                    token: None,
+                    session: None,
                 }),
                 ..AuthServices::default()
             },

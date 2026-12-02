@@ -4310,7 +4310,7 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
     let musicbrainz_logged_in = auth
         .as_ref()
         .and_then(|auth| auth.services.musicbrainz.as_ref())
-        .and_then(|credential| credential.token.as_ref())
+        .and_then(|credential| credential.session.as_ref().map(|session| &session.token))
         .is_some_and(|token| !token.is_expired(now_unix) || token.refresh_token.is_some());
     let acoustid_logged_in = auth.as_ref().is_some_and(|auth| auth.services.acoustid.is_some());
 
@@ -5154,14 +5154,16 @@ mod tests {
                 musicbrainz: Some(mediapm::auth::store::MusicBrainzCredential {
                     client_id: "demo-client".to_owned(),
                     client_secret: "demo-client-secret".to_owned(),
-                    token: Some(mediapm::auth::store::MusicBrainzToken {
-                        access_token: "demo-access-token".to_owned(),
-                        refresh_token: None,
-                        // 2100-01-01: safely beyond any real run's clock.
-                        expires_at_unix: 4_102_444_800,
-                        scopes: vec!["tag".to_owned()],
-                        token_type: "Bearer".to_owned(),
-                        username: Some("demo-user".to_owned()),
+                    session: Some(mediapm::auth::store::MusicBrainzSession {
+                        token: mediapm::auth::store::MusicBrainzToken {
+                            access_token: "demo-access-token".to_owned(),
+                            refresh_token: None,
+                            // 2100-01-01: safely beyond any real run's clock.
+                            expires_at_unix: 4_102_444_800,
+                            scopes: vec!["tag".to_owned()],
+                            token_type: "Bearer".to_owned(),
+                            username: Some("demo-user".to_owned()),
+                        },
                     }),
                 }),
                 acoustid: Some(mediapm::auth::store::AcoustIdCredential {

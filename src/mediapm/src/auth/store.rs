@@ -25,15 +25,22 @@ pub struct AuthServices {
     pub acoustid: Option<AcoustIdCredential>,
 }
 
-/// `MusicBrainz` OAuth client credentials and optional user token.
+/// `MusicBrainz` OAuth client credentials and optional user session.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MusicBrainzCredential {
     /// OAuth client identifier.
     pub client_id: String,
     /// OAuth client secret.
     pub client_secret: String,
-    /// User token, absent until login completes.
-    pub token: Option<MusicBrainzToken>,
+    /// User session, absent until login completes.
+    pub session: Option<MusicBrainzSession>,
+}
+
+/// Stored `MusicBrainz` session: a token that is mandatory while the session exists.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MusicBrainzSession {
+    /// Access, refresh, and metadata for the authenticated user.
+    pub token: MusicBrainzToken,
 }
 
 /// Stored `MusicBrainz` OAuth token.
@@ -99,8 +106,14 @@ impl fmt::Debug for MusicBrainzCredential {
         f.debug_struct("MusicBrainzCredential")
             .field("client_id", &self.client_id)
             .field("client_secret", &"[REDACTED]")
-            .field("token", &self.token)
+            .field("session", &self.session.as_ref().map(|_| "present"))
             .finish()
+    }
+}
+
+impl fmt::Debug for MusicBrainzSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MusicBrainzSession").field("token", &self.token).finish()
     }
 }
 
@@ -392,7 +405,7 @@ mod tests {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "id".to_owned(),
                     client_secret: "secret".to_owned(),
-                    token: None,
+                    session: None,
                 }),
                 acoustid: Some(AcoustIdCredential {
                     api_key: "key".to_owned(),

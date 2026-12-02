@@ -50,7 +50,7 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
     auth.services.musicbrainz = Some(MusicBrainzCredential {
         client_id: CLIENT_ID.to_owned(),
         client_secret: CLIENT_SECRET.to_owned(),
-        token: None,
+        session: None,
     });
     save_auth_file(&auth_file, &auth).expect("seed client credentials");
 
@@ -85,8 +85,9 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
         .services
         .musicbrainz
         .expect("stored record")
+        .session
+        .expect("stored session")
         .token
-        .expect("stored token")
         .refresh_token
         .expect("issued refresh token");
     assert!(
@@ -99,9 +100,10 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
         .musicbrainz
         .as_mut()
         .expect("stored record")
-        .token
+        .session
         .as_mut()
-        .expect("stored token")
+        .expect("stored session")
+        .token
         .expires_at_unix = 0;
     save_auth_file(&auth_file, &auth).expect("expire stored token");
 
@@ -114,8 +116,9 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
         .services
         .musicbrainz
         .expect("stored record")
+        .session
+        .expect("refreshed session")
         .token
-        .expect("refreshed token")
         .refresh_token
         .expect("rotated refresh token");
     assert!(next_refresh != first_refresh, "refresh must replace the refresh token");
@@ -222,7 +225,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     auth.services.musicbrainz = Some(MusicBrainzCredential {
         client_id: CLIENT_ID.to_owned(),
         client_secret: CLIENT_SECRET.to_owned(),
-        token: None,
+        session: None,
     });
     save_auth_file(&auth_file, &auth).expect("seed client credentials");
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &FailOnPrompt };

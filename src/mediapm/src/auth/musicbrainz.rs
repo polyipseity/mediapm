@@ -21,7 +21,8 @@ use super::notices::{
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{
-    MusicBrainzCredential, MusicBrainzToken, load_auth_file, remove_service, save_auth_file,
+    MusicBrainzCredential, MusicBrainzSession, MusicBrainzToken, load_auth_file, remove_service,
+    save_auth_file,
 };
 
 /// Default `MusicBrainz` OAuth base URL.
@@ -472,9 +473,10 @@ async fn ensure_access_token_with_base(
     let Some(mut credential) = auth.services.musicbrainz else {
         return Err(not_logged_in_error());
     };
-    let Some(token) = credential.token.clone() else {
+    let Some(session) = credential.session.clone() else {
         return Err(not_logged_in_error());
     };
+    let token = session.token;
     if !token.is_expired(current_unix_time()) {
         return Ok(token.access_token);
     }
@@ -487,7 +489,7 @@ async fn ensure_access_token_with_base(
     match refresh_access_token(&config, &refresh_token).await {
         Ok((refreshed, _rotated)) => {
             let access_token = refreshed.access_token.clone();
-            credential.token = Some(refreshed);
+            credential.session = Some(MusicBrainzSession { token: refreshed });
             auth.services.musicbrainz = Some(credential);
             save_auth_file(auth_file, &auth)?;
             Ok(access_token)
@@ -510,9 +512,10 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     else {
         return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
     };
-    let message = match credential.token {
+    let message = match credential.session {
         None => "MusicBrainz: credentials configured; no user token".to_owned(),
-        Some(token) => {
+        Some(session) => {
+            let token = session.token;
             let state = if token.is_expired(current_unix_time()) { "expired" } else { "logged in" };
             let scopes = if token.scopes.is_empty() {
                 "(no scopes)".to_owned()
@@ -579,7 +582,11 @@ async fn login_with_base(
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
-    if let Some(token) = auth.services.musicbrainz.as_ref().and_then(|record| record.token.as_ref())
+    if let Some(token) = auth
+        .services
+        .musicbrainz
+        .as_ref()
+        .and_then(|record| record.session.as_ref().map(|session| &session.token))
         && !token.is_expired(current_unix_time())
     {
         return Err(super::service::already_logged_in_error(
@@ -595,7 +602,7 @@ async fn login_with_base(
     let mut credential = auth.services.musicbrainz.take().unwrap_or(MusicBrainzCredential {
         client_id: String::new(),
         client_secret: String::new(),
-        token: None,
+        session: None,
     });
     if credential.client_id.trim().is_empty() {
         credential.client_id = prompt.read_secret("MusicBrainz client ID: ")?;
@@ -608,7 +615,7 @@ async fn login_with_base(
         client_id: credential.client_id.clone(),
         client_secret: credential.client_secret.clone(),
     };
-    credential.token = None;
+    credential.session = None;
     auth.services.musicbrainz = Some(credential);
     save_auth_file(auth_file, &auth)?;
 
@@ -623,7 +630,7 @@ async fn login_with_base(
     };
     let message = format!("MusicBrainz: logged in; {account}; scopes: {scopes}");
     let credential = auth.services.musicbrainz.as_mut().expect("credentials saved above");
-    credential.token = Some(token);
+    credential.session = Some(MusicBrainzSession { token });
     save_auth_file(auth_file, &auth)?;
     Ok(AuthOutcome { message })
 }
@@ -673,15 +680,16 @@ async fn logout_with_base(
     prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
     if offline {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-        let outcome = match credential.token {
+        let outcome = match credential.session {
             Some(_) => "MusicBrainz: removed local record without revocation",
             None => "MusicBrainz: removed stored credentials; no token to revoke",
         };
         return Ok(AuthOutcome { message: outcome.to_owned() });
     }
-    let Some(token) = credential.token.as_ref() else {
+    let Some(session) = credential.session.as_ref() else {
         return Err(no_token_to_revoke_error());
     };
+    let token = &session.token;
     if credential.client_id.trim().is_empty() || credential.client_secret.trim().is_empty() {
         return Err(cannot_revoke_error());
     }
@@ -931,7 +939,9 @@ mod tests {
     use crate::auth::error::AuthError;
     use crate::auth::prompt::SecretPrompt;
     use crate::auth::service::AuthRuntime;
-    use crate::auth::store::{AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzToken};
+    use crate::auth::store::{
+        AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzSession, MusicBrainzToken,
+    };
     use mediapm_test_support::MockMusicBrainz;
     use wiremock::{Mock, ResponseTemplate};
 
@@ -956,7 +966,7 @@ mod tests {
         auth.services.musicbrainz = Some(MusicBrainzCredential {
             client_id: "stored-id".to_owned(),
             client_secret: "stored-secret".to_owned(),
-            token,
+            session: token.map(|token| MusicBrainzSession { token }),
         });
         auth
     }
@@ -1158,7 +1168,7 @@ mod tests {
         auth.services.musicbrainz = Some(MusicBrainzCredential {
             client_id: "id".to_owned(),
             client_secret: "secret".to_owned(),
-            token: Some(sample_token(1_790_000_000)),
+            session: Some(MusicBrainzSession { token: sample_token(1_790_000_000) }),
         });
         save_auth_file(&path, &auth).expect("save");
         assert_eq!(load_auth_file(&path).unwrap().unwrap(), auth);
@@ -1213,7 +1223,7 @@ mod tests {
             let credential = stored.services.musicbrainz.expect("credentials saved before browser");
             assert_eq!(credential.client_id, "prompted-id");
             assert_eq!(credential.client_secret, "prompted-secret");
-            assert!(credential.token.is_none(), "no token before the exchange");
+            assert!(credential.session.is_none(), "no token before the exchange");
 
             let url = url.to_owned();
             std::thread::spawn(move || {
@@ -1244,7 +1254,7 @@ mod tests {
         let credential = stored.services.musicbrainz.expect("record");
         assert_eq!(credential.client_id, "prompted-id");
         assert_eq!(credential.client_secret, "prompted-secret");
-        let token = credential.token.expect("token");
+        let token = credential.session.expect("session").token;
         assert_eq!(token.access_token, "access-1");
         assert_eq!(token.refresh_token.as_deref(), Some("refresh-1"));
     }
@@ -1276,7 +1286,7 @@ mod tests {
         .expect("login");
 
         let stored = load_auth_file(&path).expect("load").expect("stored");
-        let token = stored.services.musicbrainz.expect("record").token.expect("token");
+        let token = stored.services.musicbrainz.expect("record").session.expect("session").token;
         assert_eq!(token.username.as_deref(), Some("alice"));
         assert!(
             outcome.message.contains("alice"),
@@ -1312,7 +1322,7 @@ mod tests {
         .expect("login");
 
         let stored = load_auth_file(&path).expect("load").expect("stored");
-        let token = stored.services.musicbrainz.expect("record").token.expect("token");
+        let token = stored.services.musicbrainz.expect("record").session.expect("session").token;
         assert_eq!(token.access_token, "access-1", "the grant survives a userinfo failure");
         assert_eq!(token.username, None, "an unread name is absent, not invented");
         assert!(
@@ -1529,7 +1539,12 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         let mut expired = seeded_auth(Some(sample_token(current_unix_time().saturating_sub(10))));
-        if let Some(token) = expired.services.musicbrainz.as_mut().and_then(|c| c.token.as_mut()) {
+        if let Some(token) = expired
+            .services
+            .musicbrainz
+            .as_mut()
+            .and_then(|c| c.session.as_mut().map(|s| &mut s.token))
+        {
             token.refresh_token = Some("refresh-1".to_owned());
         }
         save_auth_file(&path, &expired).expect("save");
@@ -1542,7 +1557,7 @@ mod tests {
         let credential = stored.services.musicbrainz.expect("record");
         assert_eq!(credential.client_id, "stored-id");
         assert_eq!(credential.client_secret, "stored-secret");
-        let token = credential.token.expect("token");
+        let token = credential.session.expect("session").token;
         assert_eq!(token.access_token, "access-2");
         assert_eq!(token.refresh_token.as_deref(), Some("refresh-2"));
     }
@@ -1561,7 +1576,12 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         let mut expired = seeded_auth(Some(sample_token(current_unix_time().saturating_sub(10))));
-        if let Some(token) = expired.services.musicbrainz.as_mut().and_then(|c| c.token.as_mut()) {
+        if let Some(token) = expired
+            .services
+            .musicbrainz
+            .as_mut()
+            .and_then(|c| c.session.as_mut().map(|s| &mut s.token))
+        {
             token.refresh_token = Some("refresh-1".to_owned());
         }
         save_auth_file(&path, &expired).expect("save");
@@ -1593,7 +1613,12 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         let mut expired = seeded_auth(Some(sample_token(current_unix_time().saturating_sub(10))));
-        if let Some(token) = expired.services.musicbrainz.as_mut().and_then(|c| c.token.as_mut()) {
+        if let Some(token) = expired
+            .services
+            .musicbrainz
+            .as_mut()
+            .and_then(|c| c.session.as_mut().map(|s| &mut s.token))
+        {
             token.refresh_token = Some("refresh-1".to_owned());
         }
         save_auth_file(&path, &expired).expect("save");
@@ -1619,9 +1644,10 @@ mod tests {
             .musicbrainz
             .as_mut()
             .expect("record")
-            .token
+            .session
             .as_mut()
-            .expect("token")
+            .expect("session")
+            .token
             .username = Some("alice".to_owned());
         save_auth_file(&path, &auth).expect("seed logged-in state");
 
@@ -1640,7 +1666,14 @@ mod tests {
         assert!(prompt.events.borrow().is_empty(), "a refused login prompts for nothing");
         let stored = load_auth_file(&path).expect("load").expect("stored");
         assert_eq!(
-            stored.services.musicbrainz.expect("record").token.expect("token").access_token,
+            stored
+                .services
+                .musicbrainz
+                .expect("record")
+                .session
+                .expect("session")
+                .token
+                .access_token,
             "access-token",
             "the stored grant must be untouched"
         );
@@ -1676,7 +1709,14 @@ mod tests {
 
         let stored = load_auth_file(&path).expect("load").expect("stored");
         assert_eq!(
-            stored.services.musicbrainz.expect("record").token.expect("token").access_token,
+            stored
+                .services
+                .musicbrainz
+                .expect("record")
+                .session
+                .expect("session")
+                .token
+                .access_token,
             "access-2"
         );
     }
@@ -1752,7 +1792,7 @@ mod tests {
         auth.services.musicbrainz = Some(MusicBrainzCredential {
             client_id: "id".to_owned(),
             client_secret: "secret".to_owned(),
-            token: Some(sample_token(1_790_000_000)),
+            session: Some(MusicBrainzSession { token: sample_token(1_790_000_000) }),
         });
         save_auth_file(&path, &auth).expect("seed");
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
@@ -1926,7 +1966,7 @@ mod tests {
         assert!(error.to_string().contains("/callback2"), "path must be reported: {error}");
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.token.is_none(), "unexpected path must not store a token");
+        assert!(credential.session.is_none(), "unexpected path must not store a token");
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -1968,7 +2008,7 @@ mod tests {
         assert!(error.to_string().contains("access_denied"), "denial must be reported: {error}");
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.token.is_none(), "denied login must not store a token");
+        assert!(credential.session.is_none(), "denied login must not store a token");
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -2010,7 +2050,7 @@ mod tests {
         assert!(error.to_string().contains("state mismatch"), "mismatch must be reported: {error}");
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.token.is_none(), "mismatched state must not store a token");
+        assert!(credential.session.is_none(), "mismatched state must not store a token");
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -2056,7 +2096,7 @@ mod tests {
         );
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.token.is_none(), "rejected verifier must not store a token");
+        assert!(credential.session.is_none(), "rejected verifier must not store a token");
         let requests = mock.server().received_requests().await.expect("request log");
         let exchange = requests
             .iter()
@@ -2092,7 +2132,7 @@ mod tests {
 
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("record");
-        let token = credential.token.expect("refreshed token");
+        let token = credential.session.expect("session").token;
         assert_eq!(token.access_token, "access-refreshed");
         assert_eq!(token.refresh_token.as_deref(), Some("refresh-next"));
     }
@@ -2135,7 +2175,7 @@ mod tests {
         );
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("record");
-        let token = credential.token.expect("token");
+        let token = credential.session.expect("session").token;
         assert_eq!(token.scopes, ["profile", "tag"]);
         let reported = status(&path).expect("status").message;
         assert_eq!(reported, format!("MusicBrainz: logged in; scopes: {granted}"));

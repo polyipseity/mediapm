@@ -20,16 +20,18 @@
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 use serde::Deserialize;
 
 use super::error::AuthError;
 use super::store::{
-    AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzToken,
+    AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzSession,
+    MusicBrainzToken,
 };
 
 /// The single auth file schema version this build reads and writes.
-pub(super) const AUTH_FILE_VERSION: u32 = 3;
+pub(super) const AUTH_FILE_VERSION: u32 = 4;
 
 /// Version field read before selecting a wire schema.
 #[derive(Deserialize)]
@@ -42,7 +44,7 @@ struct VersionOnly {
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::UnknownVersion`] for any version outside 1 to 3 and
+/// Returns [`AuthError::UnknownVersion`] for any version outside 1 to 4 and
 /// [`AuthError::Decode`] for malformed or unexpected records.
 pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
     let declared: VersionOnly = serde_json::from_slice(bytes)
@@ -51,15 +53,22 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
         1 => {
             let old: v1::AuthFileV1 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            v3::AuthFileV3::from(migrate_v1_to_v2(old))
+            v4::AuthFileV4::from(v3::AuthFileV3::from(migrate_v1_to_v2(old)))
         }
         2 => {
             let old: v2::AuthFileV2 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            v3::AuthFileV3::from(old)
+            v4::AuthFileV4::from(v3::AuthFileV3::from(old))
         }
-        AUTH_FILE_VERSION => serde_json::from_slice(bytes)
-            .map_err(|source| AuthError::Decode { detail: source.to_string() })?,
+        3 => {
+            let old: v3::AuthFileV3 = serde_json::from_slice(bytes)
+                .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
+            v4::AuthFileV4::from(old)
+        }
+        AUTH_FILE_VERSION => serde_json::from_slice(bytes).map_err(|source| {
+            session_without_token_error(bytes)
+                .unwrap_or_else(|| AuthError::Decode { detail: source.to_string() })
+        })?,
         other => return Err(AuthError::UnknownVersion(other)),
     };
     Ok(AuthFile {
@@ -67,13 +76,15 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
             musicbrainz: wire.services.musicbrainz.map(|service| MusicBrainzCredential {
                 client_id: service.client_id,
                 client_secret: service.client_secret,
-                token: service.token.map(|token| MusicBrainzToken {
-                    access_token: token.access_token,
-                    refresh_token: token.refresh_token,
-                    expires_at_unix: token.expires_at_unix,
-                    scopes: token.scopes,
-                    token_type: token.token_type,
-                    username: token.username,
+                session: service.session.map(|session| MusicBrainzSession {
+                    token: MusicBrainzToken {
+                        access_token: session.token.access_token,
+                        refresh_token: session.token.refresh_token,
+                        expires_at_unix: session.token.expires_at_unix,
+                        scopes: session.token.scopes,
+                        token_type: session.token.token_type,
+                        username: session.token.username,
+                    },
                 }),
             }),
             acoustid: wire.services.acoustid.map(|service| AcoustIdCredential {
@@ -81,6 +92,25 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
                 user_api_key: service.user_api_key,
             }),
         },
+    })
+}
+
+/// Returns a targeted decode error when a v4 record declares a session with no token.
+///
+/// A session without a token is unrepresentable in the domain model, so the
+/// wire shape rejects it and this helper names the command that creates a
+/// valid session.
+fn session_without_token_error(bytes: &[u8]) -> Option<AuthError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let session = value.get("services")?.get("musicbrainz")?.get("session")?;
+    let session = session.as_object()?;
+    if session.contains_key("token") {
+        return None;
+    }
+    Some(AuthError::Decode {
+        detail: "MusicBrainz session is missing a token; run 'mediapm auth login musicbrainz' \
+                 to create a valid session"
+            .to_owned(),
     })
 }
 
@@ -112,28 +142,30 @@ fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
     }
 }
 
-/// Encodes domain types as pretty version-3 JSON terminated by a newline.
+/// Encodes domain types as pretty version-4 JSON terminated by a newline.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError::Encode`] if serialization fails.
 pub(super) fn encode(auth: &AuthFile) -> Result<Vec<u8>, AuthError> {
-    let wire = v3::AuthFileV3 {
+    let wire = v4::AuthFileV4 {
         version: AUTH_FILE_VERSION,
-        services: v3::ServicesV3 {
-            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v3::MusicBrainzV3 {
+        services: v4::ServicesV4 {
+            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v4::MusicBrainzV4 {
                 client_id: service.client_id.clone(),
                 client_secret: service.client_secret.clone(),
-                token: service.token.as_ref().map(|token| v3::MusicBrainzTokenV3 {
-                    access_token: token.access_token.clone(),
-                    refresh_token: token.refresh_token.clone(),
-                    expires_at_unix: token.expires_at_unix,
-                    scopes: token.scopes.clone(),
-                    token_type: token.token_type.clone(),
-                    username: token.username.clone(),
+                session: service.session.as_ref().map(|session| v4::MusicBrainzSessionV4 {
+                    token: v4::MusicBrainzTokenV4 {
+                        access_token: session.token.access_token.clone(),
+                        refresh_token: session.token.refresh_token.clone(),
+                        expires_at_unix: session.token.expires_at_unix,
+                        scopes: session.token.scopes.clone(),
+                        token_type: session.token.token_type.clone(),
+                        username: session.token.username.clone(),
+                    },
                 }),
             }),
-            acoustid: auth.services.acoustid.as_ref().map(|service| v3::AcoustIdV3 {
+            acoustid: auth.services.acoustid.as_ref().map(|service| v4::AcoustIdV4 {
                 api_key: service.api_key.clone(),
                 user_api_key: service.user_api_key.clone(),
             }),
@@ -151,8 +183,10 @@ mod tests {
 
     #[test]
     fn auth_decode_rejects_an_unknown_version() {
-        let error = decode(br#"{"version":4,"services":{}}"#).expect_err("version 4 must fail");
-        assert!(matches!(error, AuthError::UnknownVersion(4)), "{error:?}");
+        let error = decode(br#"{"version":5,"services":{}}"#).expect_err("version 5 must fail");
+        assert!(matches!(error, AuthError::UnknownVersion(5)), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("versions 1 to 4"), "{message}");
     }
 
     #[test]
@@ -194,13 +228,15 @@ mod tests {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "client-id-value".to_owned(),
                     client_secret: "client-secret-value".to_owned(),
-                    token: Some(MusicBrainzToken {
-                        access_token: "access-value".to_owned(),
-                        refresh_token: Some("refresh-value".to_owned()),
-                        expires_at_unix: 1_790_000_000,
-                        scopes: vec!["profile".to_owned()],
-                        token_type: "Bearer".to_owned(),
-                        username: None,
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access-value".to_owned(),
+                            refresh_token: Some("refresh-value".to_owned()),
+                            expires_at_unix: 1_790_000_000,
+                            scopes: vec!["profile".to_owned()],
+                            token_type: "Bearer".to_owned(),
+                            username: None,
+                        },
                     }),
                 }),
                 acoustid: Some(AcoustIdCredential {
@@ -225,29 +261,31 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_file_migrates_to_v3_without_an_account_name() {
+    fn a_v2_file_migrates_without_an_account_name() {
         let bytes = br#"{"version":2,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"a","expires_at_unix":10}}}}"#;
         let auth = decode(bytes).expect("a v2 file still loads");
-        let token = auth.services.musicbrainz.expect("record").token.expect("token");
-        assert_eq!(token.username, None, "a v2 file never recorded an account name");
-        assert_eq!(token.access_token, "a");
+        let session = auth.services.musicbrainz.expect("record").session.expect("session");
+        assert_eq!(session.token.username, None, "a v2 file never recorded an account name");
+        assert_eq!(session.token.access_token, "a");
     }
 
     #[test]
-    fn a_v3_record_round_trips_the_account_name() {
-        assert_eq!(AUTH_FILE_VERSION, 3, "the account name is a v3 field");
+    fn a_v4_record_round_trips_the_account_name() {
+        assert_eq!(AUTH_FILE_VERSION, 4, "the session shape is a v4 field");
         let auth = AuthFile {
             services: AuthServices {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "id".to_owned(),
                     client_secret: "secret".to_owned(),
-                    token: Some(MusicBrainzToken {
-                        access_token: "a".to_owned(),
-                        refresh_token: None,
-                        expires_at_unix: 10,
-                        scopes: Vec::new(),
-                        token_type: "Bearer".to_owned(),
-                        username: Some("alice".to_owned()),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "a".to_owned(),
+                            refresh_token: None,
+                            expires_at_unix: 10,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_owned(),
+                            username: Some("alice".to_owned()),
+                        },
                     }),
                 }),
                 acoustid: None,
@@ -255,5 +293,61 @@ mod tests {
         };
         let bytes = encode(&auth).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), auth);
+    }
+
+    #[test]
+    fn a_v3_file_with_a_token_decodes_to_a_session() {
+        let bytes = concat!(
+            r#"{"version":3,"services":{"musicbrainz":{"client_id":"id","#,
+            r#""client_secret":"secret","token":{"access_token":"a","#,
+            r#""refresh_token":"r","expires_at_unix":10,"scopes":["profile"],"#,
+            r#""token_type":"Bearer","username":"alice"}}}}"#,
+        )
+        .as_bytes();
+        let auth = decode(bytes).expect("v3 with token decodes");
+        let session = auth.services.musicbrainz.expect("record").session.expect("session");
+        assert_eq!(session.token.access_token, "a");
+        assert_eq!(session.token.refresh_token.as_deref(), Some("r"));
+        assert_eq!(session.token.expires_at_unix, 10);
+        assert_eq!(session.token.scopes, vec!["profile".to_owned()]);
+        assert_eq!(session.token.username.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn a_v3_file_with_a_null_token_decodes_to_no_session() {
+        let bytes = br#"{"version":3,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":null}}}"#;
+        let auth = decode(bytes).expect("v3 with null token decodes");
+        let credential = auth.services.musicbrainz.expect("record");
+        assert_eq!(credential.session, None);
+    }
+
+    #[test]
+    fn a_v4_session_without_a_token_is_a_decode_error_naming_login() {
+        let bytes = concat!(
+            r#"{"version":4,"services":{"musicbrainz":{"client_id":"id","#,
+            r#""client_secret":"secret","session":{}}}}"#,
+        )
+        .as_bytes();
+        let error = decode(bytes).expect_err("session without token must fail");
+        let message = error.to_string();
+        assert!(
+            message.contains("mediapm auth login musicbrainz"),
+            "decode error must name the login command: {message}"
+        );
+    }
+
+    #[test]
+    fn v1_and_v2_files_still_decode_through_the_chain() {
+        let v1 = br#"{"version":1,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"a","expires_at_unix":10}}}}"#;
+        let v1_auth = decode(v1).expect("v1 decodes");
+        let v1_session = v1_auth.services.musicbrainz.expect("record").session.expect("session");
+        assert_eq!(v1_session.token.access_token, "a");
+        assert_eq!(v1_session.token.username, None);
+
+        let v2 = br#"{"version":2,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"b","expires_at_unix":20}}}}"#;
+        let v2_auth = decode(v2).expect("v2 decodes");
+        let v2_session = v2_auth.services.musicbrainz.expect("record").session.expect("session");
+        assert_eq!(v2_session.token.access_token, "b");
+        assert_eq!(v2_session.token.username, None);
     }
 }
