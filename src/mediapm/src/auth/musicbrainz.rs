@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use super::error::AuthError;
 use super::notices::{
-    MUSICBRAINZ_LOGIN_HELP, MUSICBRAINZ_LOGOUT_HELP, MUSICBRAINZ_OFFLINE_LOGIN_NOTICE,
+    MUSICBRAINZ_LOGOUT_HELP, MUSICBRAINZ_OFFLINE_LOGIN_NOTICE, musicbrainz_login_help,
 };
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
@@ -51,43 +51,45 @@ pub const MUSICBRAINZ_OAUTH_SCOPES: &str = "profile tag rating collection";
 #[derive(Debug, Error)]
 pub enum MusicBrainzAuthError {
     /// No user token is stored.
-    #[error("not logged in to MusicBrainz; run 'mediapm auth login musicbrainz'")]
+    #[error("You are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.")]
     NotLoggedIn,
     /// Refresh token was rejected and the stored record must be cleared.
-    #[error("MusicBrainz login expired; run 'mediapm auth login musicbrainz' again")]
+    #[error("Your MusicBrainz login expired. Run `mediapm auth login musicbrainz`.")]
     LoginExpired,
     /// HTTP client could not be obtained.
-    #[error("MusicBrainz HTTP client unavailable: {message}")]
+    #[error("Could not create the MusicBrainz HTTP client. Run `mediapm auth login musicbrainz`.")]
     HttpClient {
         /// Error message.
         message: String,
     },
     /// HTTP request failed.
-    #[error("MusicBrainz HTTP request failed: {message}")]
+    #[error("The MusicBrainz request failed. Run `mediapm auth login musicbrainz`.")]
     HttpRequest {
         /// Error message.
         message: String,
     },
     /// Token endpoint returned an unexpected response.
-    #[error("MusicBrainz token endpoint error: {message}")]
+    #[error("MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`.")]
     TokenEndpoint {
         /// Error message.
         message: String,
     },
     /// OAuth callback flow failed.
-    #[error("MusicBrainz OAuth callback failed: {message}")]
+    #[error("The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`.")]
     Callback {
         /// Error message.
         message: String,
     },
     /// The authorization server returned an error.
-    #[error("MusicBrainz OAuth authorization failed: {message}")]
+    #[error("MusicBrainz did not authorize the login. Run `mediapm auth login musicbrainz`.")]
     Authorization {
         /// Error message.
         message: String,
     },
     /// The loopback server could not bind the named port.
-    #[error("failed to bind MusicBrainz OAuth loopback listener on 127.0.0.1:{port}: {source}")]
+    #[error(
+        "Could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+    )]
     BindLoopback {
         /// Loopback port that could not be bound.
         port: u16,
@@ -96,7 +98,9 @@ pub enum MusicBrainzAuthError {
         source: std::io::Error,
     },
     /// Opening the browser failed.
-    #[error("failed to open browser for MusicBrainz login: {message}")]
+    #[error(
+        "Could not open a browser for MusicBrainz login. Run `mediapm auth login musicbrainz`."
+    )]
     OpenBrowser {
         /// Error message.
         message: String,
@@ -142,22 +146,22 @@ fn credentials(auth_file: &Path) -> Result<(String, String), AuthError> {
 }
 
 fn missing_credentials_error() -> AuthError {
-    AuthError::Service(format!(
-        "MusicBrainz client credentials are missing; run 'mediapm auth login musicbrainz' and \
-         create an Installed application at {MUSICBRAINZ_APP_REGISTRATION_URL}"
-    ))
+    AuthError::Service(
+        "MusicBrainz client credentials are missing. Run `mediapm auth login musicbrainz`."
+            .to_owned(),
+    )
 }
 
 fn cannot_revoke_error() -> AuthError {
     AuthError::Service(
-        "cannot revoke without stored client credentials; use --offline to remove locally"
+        "Cannot revoke MusicBrainz without stored client credentials. Run `mediapm auth logout musicbrainz --offline`."
             .to_owned(),
     )
 }
 
 fn not_logged_in_error() -> AuthError {
     AuthError::Service(
-        "not logged in to MusicBrainz; run 'mediapm auth login musicbrainz'".to_owned(),
+        "You are not logged in to MusicBrainz. Run `mediapm auth login musicbrainz`.".to_owned(),
     )
 }
 
@@ -542,14 +546,14 @@ fn resolve_musicbrainz_callback_port_from(
             let value = raw.trim();
             value.parse::<u16>().map_err(|_| {
                 AuthError::Service(format!(
-                    "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be a port number between 0 and 65535, got '{value}'"
+                    "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                 ))
             })
         }
         Err(std::env::VarError::NotPresent) => Ok(MUSICBRAINZ_CALLBACK_PORT),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err(AuthError::Service(format!("{MUSICBRAINZ_CALLBACK_PORT_ENV} must be valid UTF-8")))
-        }
+        Err(std::env::VarError::NotUnicode(_)) => Err(AuthError::Service(format!(
+            "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be valid UTF-8. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+        ))),
     }
 }
 
@@ -637,8 +641,7 @@ async fn login_with_base(
             })
         })?
         .port();
-    prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
-    prompt.write_notice(&format!("This login will listen on {}.", callback_uri(bound_port)))?;
+    prompt.write_notice(&musicbrainz_login_help(&callback_uri(bound_port)))?;
     if offline {
         prompt.write_notice(MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)?;
     }
@@ -745,7 +748,7 @@ async fn logout_with_base(
     // message and keep the record for a retry or an explicit offline removal.
     revoke_token(&config, &revoked).await.map_err(|_| {
         AuthError::Service(
-            "MusicBrainz revocation failed; local record kept for retry or use --offline to remove it"
+            "MusicBrainz revocation failed. Run `mediapm auth logout musicbrainz --offline` to remove the local record."
                 .to_owned(),
         )
     })?;
@@ -1071,14 +1074,16 @@ mod tests {
     impl SecretPrompt for RecordingPrompt {
         fn write_notice(&self, text: &str) -> Result<(), AuthError> {
             let known = [
-                crate::auth::notices::MUSICBRAINZ_LOGIN_HELP,
                 crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE,
                 crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP,
             ];
-            let is_callback_notice = text
-                .starts_with("This login will listen on http://127.0.0.1:")
-                && text.ends_with("/callback.");
-            assert!(known.contains(&text) || is_callback_notice, "unexpected notice: {text}");
+            let is_musicbrainz_login_help = text.starts_with("To log in to MusicBrainz:\n")
+                && text.contains("mediapm will listen on http://127.0.0.1:")
+                && text.ends_with(" for this login.");
+            assert!(
+                known.contains(&text) || is_musicbrainz_login_help,
+                "unexpected notice: {text}"
+            );
             self.events.borrow_mut().push(PromptEvent::Notice(text.to_owned()));
             Ok(())
         }
@@ -1092,6 +1097,21 @@ mod tests {
             }
             Ok(secret)
         }
+    }
+
+    fn musicbrainz_login_help_for_notice(notice: &str) -> String {
+        let prefix = "mediapm will listen on http://127.0.0.1:";
+        let suffix = "/callback for this login.";
+        let start = notice
+            .find(prefix)
+            .unwrap_or_else(|| panic!("login help missing callback URI: {notice}"))
+            + prefix.len();
+        let end = notice[start..]
+            .find(suffix)
+            .unwrap_or_else(|| panic!("login help missing callback URI suffix: {notice}"))
+            + start;
+        let port: u16 = notice[start..end].parse().expect("callback port");
+        crate::auth::notices::musicbrainz_login_help(&format!("http://127.0.0.1:{port}/callback"))
     }
 
     #[test]
@@ -1151,23 +1171,19 @@ mod tests {
             .expect_err("bad env value must error");
         assert_eq!(
             error.to_string(),
-            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT must be a port number between 0 and 65535, got 'not-a-port'"
+            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT must be a port number between 0 and 65535. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
         );
     }
 
-    /// The missing-credentials error names the login command and the page, and
-    /// asks for no callback URI, because an installed application needs none.
+    /// The missing-credentials error is one plain sentence plus the login command.
     #[test]
-    fn credentials_error_names_the_login_command_and_the_registration_page() {
+    fn credentials_error_names_the_login_command() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let error = credentials(&dir.path().join("absent-auth.json"))
             .expect_err("a missing record has no credentials");
-        let message = error.to_string();
-        assert!(message.contains("mediapm auth login musicbrainz"), "{message}");
-        assert!(message.contains(MUSICBRAINZ_APP_REGISTRATION_URL), "{message}");
-        assert!(
-            !message.contains("callback"),
-            "the error must not ask for a callback to be registered: {message}"
+        assert_eq!(
+            error.to_string(),
+            "MusicBrainz client credentials are missing. Run `mediapm auth login musicbrainz`."
         );
     }
 
@@ -1216,13 +1232,9 @@ mod tests {
         let missing = dir.path().join("missing-auth.json");
         let error = credentials(&missing).expect_err("no credential source besides the auth file");
         let message = error.to_string();
-        assert!(
-            message.contains("mediapm auth login musicbrainz"),
-            "the error must name the login command: {message}"
-        );
-        assert!(
-            message.contains(MUSICBRAINZ_APP_REGISTRATION_URL),
-            "the error must name the registration URL: {message}"
+        assert_eq!(
+            message,
+            "MusicBrainz client credentials are missing. Run `mediapm auth login musicbrainz`."
         );
         drop(override_env);
 
@@ -1319,25 +1331,17 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.borrow().clone();
+        assert_eq!(events.len(), 4, "setup help, offline notice, then two prompts: {events:?}");
+        let PromptEvent::Notice(help) = &events[0] else {
+            panic!("expected login help notice: {events:?}");
+        };
+        assert_eq!(help, &musicbrainz_login_help_for_notice(help));
         assert_eq!(
-            events.len(),
-            5,
-            "setup help, callback URI, offline notice, then two prompts: {events:?}"
-        );
-        assert_eq!(
-            events[0],
-            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
-        );
-        assert!(
-            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
-            "the callback URI notice must name the resolved loopback listener: {events:?}"
-        );
-        assert_eq!(
-            events[2],
+            events[1],
             PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
         );
-        assert_eq!(events[3], PromptEvent::Secret("MusicBrainz client ID: "));
-        assert_eq!(events[4], PromptEvent::Secret("MusicBrainz client secret: "));
+        assert_eq!(events[2], PromptEvent::Secret("MusicBrainz client ID: "));
+        assert_eq!(events[3], PromptEvent::Secret("MusicBrainz client secret: "));
         assert!(!outcome.message.contains("prompted-secret"));
         let stored = load_auth_file(&path).expect("load").expect("stored");
         let credential = stored.services.musicbrainz.expect("record");
@@ -1446,9 +1450,12 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
+        let Some(PromptEvent::Notice(help)) = events.first() else {
+            panic!("expected login help notice: {events:?}");
+        };
         assert_eq!(
-            events.first(),
-            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())),
+            help,
+            &musicbrainz_login_help_for_notice(help),
             "the help text must precede the first prompt"
         );
     }
@@ -1483,11 +1490,10 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.borrow().clone();
-        assert_eq!(
-            events.first(),
-            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())),
-            "setup help comes first"
-        );
+        let Some(PromptEvent::Notice(help)) = events.first() else {
+            panic!("expected login help notice: {events:?}");
+        };
+        assert_eq!(help, &musicbrainz_login_help_for_notice(help), "setup help comes first");
         assert!(
             events.contains(&PromptEvent::Notice(
                 crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned()
@@ -1522,29 +1528,21 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
+        assert_eq!(events.len(), 4, "setup help, offline notice, and two prompts: {events:?}");
+        let PromptEvent::Notice(help) = &events[0] else {
+            panic!("expected login help notice: {events:?}");
+        };
+        assert_eq!(help, &musicbrainz_login_help_for_notice(help));
         assert_eq!(
-            events.len(),
-            5,
-            "setup help, callback URI, offline notice, and two prompts: {events:?}"
-        );
-        assert_eq!(
-            events[0],
-            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
-        );
-        assert!(
-            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
-            "the callback URI notice must name the resolved loopback listener: {events:?}"
-        );
-        assert_eq!(
-            events[2],
+            events[1],
             PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
         );
         assert!(
-            matches!(&events[3], PromptEvent::Secret(label) if label.contains("client ID")),
+            matches!(&events[2], PromptEvent::Secret(label) if label.contains("client ID")),
             "the client ID comes first: {events:?}"
         );
         assert!(
-            matches!(&events[4], PromptEvent::Secret(label) if label.contains("client secret")),
+            matches!(&events[3], PromptEvent::Secret(label) if label.contains("client secret")),
             "the secret comes second: {events:?}"
         );
     }
@@ -1575,17 +1573,13 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
-        assert_eq!(events.len(), 3, "setup help, callback URI, offline notice: {events:?}");
+        assert_eq!(events.len(), 2, "setup help and offline notice: {events:?}");
+        let PromptEvent::Notice(help) = &events[0] else {
+            panic!("expected login help notice: {events:?}");
+        };
+        assert_eq!(help, &musicbrainz_login_help_for_notice(help));
         assert_eq!(
-            events[0],
-            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
-        );
-        assert!(
-            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
-            "the callback URI notice must name the resolved loopback listener: {events:?}"
-        );
-        assert_eq!(
-            events[2],
+            events[1],
             PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
         );
     }
@@ -1622,12 +1616,10 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
-        assert_eq!(
-            events[1],
-            PromptEvent::Notice(format!(
-                "This login will listen on http://127.0.0.1:{port}/callback."
-            ))
-        );
+        let expected = crate::auth::notices::musicbrainz_login_help(&format!(
+            "http://127.0.0.1:{port}/callback"
+        ));
+        assert_eq!(events[0], PromptEvent::Notice(expected));
     }
 
     /// `AuthEndpointOverrides::run` must apply `options.callback_port` for
@@ -1675,12 +1667,10 @@ mod tests {
             .expect("fake browser thread");
 
         let events = prompt.events.into_inner();
-        assert_eq!(
-            events[1],
-            PromptEvent::Notice(format!(
-                "This login will listen on http://127.0.0.1:{port}/callback."
-            ))
-        );
+        let expected = crate::auth::notices::musicbrainz_login_help(&format!(
+            "http://127.0.0.1:{port}/callback"
+        ));
+        assert_eq!(events[0], PromptEvent::Notice(expected));
     }
 
     /// Pins that a rejected token exchange names the service without echoing
@@ -1752,8 +1742,10 @@ mod tests {
         .await
         .expect_err("a failed token exchange must fail login");
         let message = error.to_string();
-        assert!(message.contains("MusicBrainz"), "{message}");
-        assert!(message.contains("token endpoint"), "{message}");
+        assert_eq!(
+            message,
+            "MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`."
+        );
         assert!(!message.contains("prompted-id"), "client id leaked: {message}");
         assert!(!message.contains("prompted-secret"), "client secret leaked: {message}");
     }
@@ -1860,7 +1852,10 @@ mod tests {
             .await
             .expect_err("failed refresh must surface");
         let message = error.to_string();
-        assert!(message.contains("token endpoint"), "{message}");
+        assert_eq!(
+            message,
+            "MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`."
+        );
         assert!(!message.contains("stored-secret"), "client secret leaked: {message}");
         assert!(!message.contains("refresh-1"), "refresh token leaked: {message}");
         assert!(!message.contains("access-token"), "access token leaked: {message}");
@@ -2007,7 +2002,7 @@ mod tests {
         };
         assert_eq!(
             message,
-            "MusicBrainz revocation failed; local record kept for retry or use --offline to remove it"
+            "MusicBrainz revocation failed. Run `mediapm auth logout musicbrainz --offline` to remove the local record."
         );
         assert!(!message.contains("stored-secret"), "client secret leaked: {message}");
         assert!(!message.contains("access-token"), "access token leaked: {message}");
@@ -2080,7 +2075,7 @@ mod tests {
         let error = logout(&missing, &prompt, false).await.expect_err("nothing stored");
         assert_eq!(
             error.to_string(),
-            "already logged out of MusicBrainz; run 'mediapm auth login musicbrainz' to sign in"
+            "You are already logged out of MusicBrainz. Run `mediapm auth login musicbrainz`."
         );
 
         let credentials_only = dir.path().join("credentials-only.json");
@@ -2200,7 +2195,10 @@ mod tests {
             .expect("fake browser thread");
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
-        assert!(error.to_string().contains("/callback2"), "path must be reported: {error}");
+        assert_eq!(
+            error.to_string(),
+            "The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
+        );
         assert_eq!(
             std::fs::read(&path).ok(),
             before,
@@ -2245,7 +2243,10 @@ mod tests {
             .expect("fake browser thread");
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
-        assert!(error.to_string().contains("access_denied"), "denial must be reported: {error}");
+        assert_eq!(
+            error.to_string(),
+            "MusicBrainz did not authorize the login. Run `mediapm auth login musicbrainz`."
+        );
         assert_eq!(
             std::fs::read(&path).ok(),
             before,
@@ -2290,7 +2291,10 @@ mod tests {
             .expect("fake browser thread");
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
-        assert!(error.to_string().contains("state mismatch"), "mismatch must be reported: {error}");
+        assert_eq!(
+            error.to_string(),
+            "The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`."
+        );
         assert_eq!(
             std::fs::read(&path).ok(),
             before,
@@ -2336,9 +2340,9 @@ mod tests {
             .expect("fake browser thread");
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
-        assert!(
-            error.to_string().contains("token endpoint"),
-            "rejection must be reported: {error}"
+        assert_eq!(
+            error.to_string(),
+            "MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`."
         );
         assert_eq!(
             std::fs::read(&path).ok(),

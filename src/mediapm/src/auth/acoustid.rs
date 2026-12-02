@@ -82,8 +82,6 @@ struct ProbeQuery<'a> {
 struct ProbeError {
     /// Numeric code from `acoustid.api.errors`.
     code: u32,
-    /// Human-readable message, forwarded verbatim to the user.
-    message: String,
 }
 
 /// Lookup response shape: either `{"status":"ok",...}` or an error object.
@@ -118,23 +116,22 @@ pub enum ProbeOutcome {
 ///
 /// Only the failure codes reach this function. Code 3 is the "no match for
 /// this fingerprint" answer and is classified as a success by the caller.
-fn classify_probe_error(code: u32, message: &str) -> AuthError {
+fn classify_probe_error(code: u32) -> AuthError {
     match code {
-        ERROR_INVALID_APPLICATION_KEY => AuthError::Service(format!(
-            "AcoustID rejected the application API key (code 4: {message}); register one at \
-             {ACOUSTID_APPLICATION_KEY_URL}"
-        )),
-        ERROR_INVALID_USER_KEY => AuthError::Service(format!(
-            "AcoustID rejected the user API key (code 6: {message}); copy your own key from \
-             {ACOUSTID_USER_KEY_URL}"
-        )),
-        ERROR_USER_KEY_REQUIRED => AuthError::Service(format!(
-            "AcoustID requires a user API key for lookups (code 21: {message}); copy your own key \
-             from {ACOUSTID_USER_KEY_URL}"
-        )),
-        other => {
-            AuthError::Service(format!("AcoustID rejected the request (code {other}: {message})"))
-        }
+        ERROR_INVALID_APPLICATION_KEY => AuthError::Service(
+            "AcoustID rejected the application API key. Run `mediapm auth login acoustid`."
+                .to_owned(),
+        ),
+        ERROR_INVALID_USER_KEY => AuthError::Service(
+            "AcoustID rejected the user API key. Run `mediapm auth login acoustid`.".to_owned(),
+        ),
+        ERROR_USER_KEY_REQUIRED => AuthError::Service(
+            "AcoustID needs a user API key for lookups. Run `mediapm auth login acoustid`."
+                .to_owned(),
+        ),
+        _ => AuthError::Service(
+            "AcoustID rejected the request. Run `mediapm auth login acoustid`.".to_owned(),
+        ),
     }
 }
 
@@ -158,8 +155,11 @@ pub async fn validate_api_keys(
     application_key: &str,
     user_key: &str,
 ) -> Result<ProbeOutcome, AuthError> {
-    let http_client = shared_http_client().map_err(|error| {
-        AuthError::Service(format!("AcoustID HTTP client unavailable: {error}"))
+    let http_client = shared_http_client().map_err(|_error| {
+        AuthError::Service(
+            "Could not create the AcoustID HTTP client. Run `mediapm auth login acoustid`."
+                .to_owned(),
+        )
     })?;
     let response = http_client
         .get(endpoint)
@@ -174,35 +174,37 @@ pub async fn validate_api_keys(
         .send()
         .await
         .map_err(|error| {
-            let error = error.without_url();
-            AuthError::Service(format!("AcoustID request failed: {error}"))
+            let _error = error.without_url();
+            AuthError::Service(
+                "The AcoustID request failed. Run `mediapm auth login acoustid`.".to_owned(),
+            )
         })?;
     // AcoustID explains a rejection in JSON with a 4xx status. Reading the
     // body first keeps that explanation alive; `error_for_status` would
     // throw it away.
-    let status = response.status();
-    let payload = response
-        .text()
-        .await
-        .map_err(|error| AuthError::Service(format!("AcoustID response body failed: {error}")))?;
-    let decoded = serde_json::from_str::<ProbeResponse>(&payload).map_err(|error| {
-        AuthError::Service(format!(
-            "AcoustID returned HTTP {status} with an unreadable body: {error}"
-        ))
+    let payload = response.text().await.map_err(|_error| {
+        AuthError::Service(
+            "Could not read the AcoustID response. Run `mediapm auth login acoustid`.".to_owned(),
+        )
+    })?;
+    let decoded = serde_json::from_str::<ProbeResponse>(&payload).map_err(|_error| {
+        AuthError::Service(
+            "AcoustID returned an unreadable response. Run `mediapm auth login acoustid`."
+                .to_owned(),
+        )
     })?;
     if decoded.status.eq_ignore_ascii_case("ok") {
         return Ok(ProbeOutcome::BothKeysAccepted);
     }
     let Some(error) = decoded.error else {
-        return Err(AuthError::Service(format!(
-            "AcoustID rejected the API key with status '{}' and HTTP {status}",
-            decoded.status
-        )));
+        return Err(AuthError::Service(
+            "AcoustID rejected the key. Run `mediapm auth login acoustid`.".to_owned(),
+        ));
     };
     if error.code == ERROR_INVALID_FINGERPRINT {
         return Ok(ProbeOutcome::ApplicationKeyAccepted);
     }
-    Err(classify_probe_error(error.code, &error.message))
+    Err(classify_probe_error(error.code))
 }
 
 /// Prompts for an `AcoustID` API key, optionally probes it, and stores it.
@@ -502,10 +504,11 @@ mod tests {
         let error = validate_api_keys(&server.uri(), "bad-key", "user-key")
             .await
             .expect_err("code 4 must fail");
-        let text = error.to_string();
-        assert!(text.contains("application"), "message names the application key: {text}");
-        assert!(text.contains("invalid API key"), "message carries the server text: {text}");
-        assert!(!text.contains("bad-key"), "message never carries the key: {text}");
+        assert_eq!(
+            error.to_string(),
+            "AcoustID rejected the application API key. Run `mediapm auth login acoustid`."
+        );
+        assert!(!error.to_string().contains("bad-key"), "probe key leaked into error: {error}");
     }
 
     #[tokio::test]
@@ -518,14 +521,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unrecognized_code_surfaces_the_server_message() {
+    async fn an_unrecognized_code_returns_a_clear_error() {
         let server = acoustid_error(99, "something new").await;
         let error = validate_api_keys(&server.uri(), "key", "user-key")
             .await
             .expect_err("unknown code must fail");
-        let text = error.to_string();
-        assert!(text.contains("something new"), "server text survives: {text}");
-        assert!(text.contains("99"), "code survives: {text}");
+        assert_eq!(
+            error.to_string(),
+            "AcoustID rejected the request. Run `mediapm auth login acoustid`."
+        );
+        assert!(!error.to_string().contains("key"), "probe key leaked into error: {error}");
     }
 
     #[tokio::test]
@@ -534,10 +539,11 @@ mod tests {
         let error = validate_api_keys(&server.uri(), "app-key", "user-key")
             .await
             .expect_err("code 6 must fail");
-        let text = error.to_string();
-        assert!(text.contains("user API key"), "message names the user key: {text}");
-        assert!(text.contains("invalid user API key"), "server text survives: {text}");
-        assert!(!text.contains("app-key"), "message never carries the key: {text}");
+        assert_eq!(
+            error.to_string(),
+            "AcoustID rejected the user API key. Run `mediapm auth login acoustid`."
+        );
+        assert!(!error.to_string().contains("app-key"), "probe key leaked into error: {error}");
     }
 
     #[tokio::test]
@@ -546,10 +552,11 @@ mod tests {
         let error = validate_api_keys(&server.uri(), "app-key", "user-key")
             .await
             .expect_err("code 21 must fail");
-        let text = error.to_string();
-        assert!(text.contains("requires a user API key"), "message names the rule: {text}");
-        assert!(text.contains("user key required"), "server text survives: {text}");
-        assert!(!text.contains("app-key"), "message never carries the key: {text}");
+        assert_eq!(
+            error.to_string(),
+            "AcoustID needs a user API key for lookups. Run `mediapm auth login acoustid`."
+        );
+        assert!(!error.to_string().contains("app-key"), "probe key leaked into error: {error}");
     }
 
     /// Chromaprint is optional, so this guard runs only with `media-tagger`.
@@ -575,19 +582,30 @@ mod tests {
     }
 
     /// The application key and the user key are issued on different pages, and
-    /// a reader sent to the wrong one cannot get the key the message asks for.
+    /// the login help names the page that issues each key.
     #[test]
     fn key_guidance_names_the_page_that_issues_each_key() {
         assert_eq!(ACOUSTID_APPLICATION_KEY_URL, "https://acoustid.org/new-application");
         assert_eq!(ACOUSTID_USER_KEY_URL, "https://acoustid.org/api-key");
 
-        let error = classify_probe_error(4, "invalid API key");
-        let message = error.to_string();
+        let help = crate::auth::notices::ACOUSTID_LOGIN_HELP;
         assert!(
-            message.contains(ACOUSTID_APPLICATION_KEY_URL),
-            "code 4 must send the reader to the application-key page: {message}"
+            help.contains(ACOUSTID_APPLICATION_KEY_URL),
+            "login help must name the application-key page: {help}"
         );
-        assert!(!message.contains("/api-key"), "code 4 is not about the user key page: {message}");
+        assert!(
+            help.contains(ACOUSTID_USER_KEY_URL),
+            "login help must name the user-key page: {help}"
+        );
+
+        assert_eq!(
+            classify_probe_error(4).to_string(),
+            "AcoustID rejected the application API key. Run `mediapm auth login acoustid`."
+        );
+        assert_eq!(
+            classify_probe_error(6).to_string(),
+            "AcoustID rejected the user API key. Run `mediapm auth login acoustid`."
+        );
     }
 
     #[tokio::test]
@@ -627,9 +645,10 @@ mod tests {
             .await
             .expect_err("probe must fail");
         let message = error.to_string();
-        assert!(message.contains("rejected the application API key"), "{message}");
-        assert!(message.contains("code 4: invalid API key"), "{message}");
-        assert!(message.contains(super::ACOUSTID_APPLICATION_KEY_URL), "{message}");
+        assert_eq!(
+            message,
+            "AcoustID rejected the application API key. Run `mediapm auth login acoustid`."
+        );
         assert!(!message.contains(PROBE_KEY), "probe key leaked into error: {message}");
         assert!(!message.contains("probe-user-key"), "user key leaked into error: {message}");
     }
@@ -651,7 +670,7 @@ mod tests {
             .await
             .expect_err("non-ok status must fail");
         let message = error.to_string();
-        assert!(message.contains("status 'error' and HTTP 200 OK"), "{message}");
+        assert_eq!(message, "AcoustID rejected the key. Run `mediapm auth login acoustid`.");
         assert!(!message.contains(KEY), "probe key leaked into error: {message}");
     }
 
@@ -693,7 +712,10 @@ mod tests {
             .await
             .expect_err("malformed JSON must fail");
         let message = error.to_string();
-        assert!(message.contains("unreadable body"), "{message}");
+        assert_eq!(
+            message,
+            "AcoustID returned an unreadable response. Run `mediapm auth login acoustid`."
+        );
         assert!(!message.contains(KEY), "probe key leaked into JSON error: {message}");
     }
 

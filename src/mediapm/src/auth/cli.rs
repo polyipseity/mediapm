@@ -202,7 +202,7 @@ mod tests {
             .expect_err("callback port must be rejected for AcoustID");
         assert_eq!(
             error.to_string(),
-            "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+            "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
         );
     }
 }

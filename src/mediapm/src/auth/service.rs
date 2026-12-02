@@ -183,7 +183,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::Acoustid, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+                        "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
                             .to_owned(),
                     ));
                 }
@@ -234,15 +234,17 @@ pub(super) fn already_logged_in_error(
     logout_command: &str,
 ) -> AuthError {
     let who = match account {
-        Some(name) => format!(" to {name}"),
+        Some(name) => format!(" as {name}"),
         None => String::new(),
     };
-    AuthError::Service(format!("already logged in{who} to {service}; run '{logout_command}' first"))
+    AuthError::Service(format!(
+        "You are already logged in to {service}{who}. Run `{logout_command}`."
+    ))
 }
 
 /// Explains that there is nothing stored to remove for the named service.
 pub(super) fn already_logged_out_error(service: &str, login_command: &str) -> AuthError {
-    AuthError::Service(format!("already logged out of {service}; run '{login_command}' to sign in"))
+    AuthError::Service(format!("You are already logged out of {service}. Run `{login_command}`."))
 }
 
 /// Runs one service/action pair against the effective auth file.
@@ -276,7 +278,7 @@ pub async fn run_auth_action(
         (AuthServiceId::Acoustid, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+                    "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
                         .to_owned(),
                 ));
             }
@@ -412,7 +414,7 @@ mod tests {
             .expect_err("AcoustID login must reject callback_port");
         assert_eq!(
             error.to_string(),
-            "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+            "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
         );
     }
 
