@@ -149,6 +149,31 @@ pub fn is_managed_path(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with(MEDIAPM_TEMP_PREFIX))
 }
 
+/// Preserves the underlying removal error as the source of a retry failure.
+///
+/// `io::Error::new(kind, message)` would keep the kind but drop
+/// `raw_os_error()` and the source chain. Wrapping the original error keeps
+/// both reachable through `io::Error::source()` while the display still names
+/// the attempt count and budget.
+#[derive(Debug)]
+struct RemovalFailed {
+    attempts: usize,
+    budget_ms: u64,
+    source: io::Error,
+}
+
+impl std::fmt::Display for RemovalFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (after {} attempts over {}ms)", self.source, self.attempts, self.budget_ms)
+    }
+}
+
+impl std::error::Error for RemovalFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// Removes a directory tree with readonly-bit clearing and bounded retries.
 ///
 /// A tree a Windows process still holds (a step child whose working directory is
@@ -194,10 +219,7 @@ pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
     match last_error {
         Some(error) => {
             let budget_ms = (ATTEMPTS - 1) as u64 * BACKOFF_MS;
-            Err(io::Error::new(
-                error.kind(),
-                format!("{error} (after {ATTEMPTS} attempts over {budget_ms}ms)"),
-            ))
+            Err(io::Error::other(RemovalFailed { attempts: ATTEMPTS, budget_ms, source: error }))
         }
         None => Ok(()),
     }
@@ -405,6 +427,47 @@ mod tests {
         unlocker.join().expect("unlocker thread");
 
         assert!(!victim.exists(), "the victim tree must be gone after the retry succeeds");
+    }
+
+    /// A removal that exhausts its retry budget keeps the underlying OS error.
+    ///
+    /// The formatted message names the attempt count and budget, but callers
+    /// and diagnostics still need the original `raw_os_error()` through the
+    /// source chain.
+    #[cfg(unix)]
+    #[test]
+    fn removal_failure_keeps_the_underlying_os_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = output_dir().expect("output dir");
+        let parent = root.path().join("locked-parent");
+        let victim = parent.join("sandbox");
+        fs::create_dir_all(victim.join("nested")).expect("create the victim tree");
+        fs::write(victim.join("nested").join("payload"), b"payload").expect("write payload");
+
+        let mut parent_permissions = fs::metadata(&parent).expect("parent metadata").permissions();
+        parent_permissions.set_readonly(true);
+        fs::set_permissions(&parent, parent_permissions).expect("lock the parent");
+
+        let error = remove_dir_all_with_retry(&victim).expect_err("locked parent must fail");
+
+        let permissions = std::fs::Permissions::from_mode(0o755);
+        fs::set_permissions(&parent, permissions).expect("unlock the parent for cleanup");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("after 50 attempts over 4900ms"),
+            "message must name the attempt count and budget: {message}"
+        );
+        let source = std::error::Error::source(&error)
+            .expect("the removal failure must preserve the underlying error as its source");
+        let inner = source
+            .downcast_ref::<io::Error>()
+            .expect("the preserved source must be the underlying io::Error");
+        assert!(
+            inner.raw_os_error().is_some(),
+            "the underlying OS error code must remain reachable through the source chain: {inner:?}"
+        );
     }
 
     /// Collects every `mediapm-*` glob stem (trailing `*`) from a janitor
