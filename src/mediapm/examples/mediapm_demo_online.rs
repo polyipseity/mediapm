@@ -797,6 +797,43 @@ fn reset_output_root(
     Ok((root.clone(), None))
 }
 
+/// Artifact-path lines printed when a run fails and the durable root is kept.
+fn retained_failure_root_messages(output_root: &Path) -> Vec<String> {
+    vec![
+        format!("[demo_online] retained artifact root on failure: {}", output_root.display()),
+        format!(
+            "[demo_online] manifest (if written): {}",
+            output_root.join("manifest.json").display()
+        ),
+        format!(
+            "[demo_online] hierarchy root (if materialized): {}",
+            output_root.join("media").display()
+        ),
+    ]
+}
+
+#[cfg(test)]
+thread_local! {
+    static RETAINED_FAILURE_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Forgets a fallback temp root on failure and prints retained artifact paths.
+fn report_retained_failure_root(
+    output_root: &Path,
+    fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>,
+) {
+    if let Some(guard) = fallback_output.take() {
+        std::mem::forget(guard);
+    }
+    let lines = retained_failure_root_messages(output_root);
+    #[cfg(test)]
+    RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
+    for line in lines {
+        eprintln!("{line}");
+    }
+}
+
 fn is_share_violation_remove_error(error: &(dyn Error + 'static)) -> bool {
     error.downcast_ref::<std::io::Error>().is_some_and(|io_error| {
         io_error.kind() == std::io::ErrorKind::PermissionDenied
@@ -4078,18 +4115,7 @@ async fn run_online_demo(
     let (paths, probe_cache_file) = match outcome {
         Ok(values) => values,
         Err(error) => {
-            if let Some(guard) = fallback_output.take() {
-                std::mem::forget(guard);
-            }
-            eprintln!("[demo_online] retained artifact root on failure: {}", output_root.display());
-            eprintln!(
-                "[demo_online] manifest (if written): {}",
-                output_root.join("manifest.json").display()
-            );
-            eprintln!(
-                "[demo_online] hierarchy root (if materialized): {}",
-                output_root.join("media").display()
-            );
+            report_retained_failure_root(&output_root, &mut fallback_output);
             return Err(error);
         }
     };
@@ -4104,18 +4130,7 @@ async fn run_online_demo(
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
     if !probe_cache_file.is_file() {
-        if let Some(guard) = fallback_output.take() {
-            std::mem::forget(guard);
-        }
-        eprintln!("[demo_online] retained artifact root on failure: {}", output_root.display());
-        eprintln!(
-            "[demo_online] manifest (if written): {}",
-            output_root.join("manifest.json").display()
-        );
-        eprintln!(
-            "[demo_online] hierarchy root (if materialized): {}",
-            output_root.join("media").display()
-        );
+        report_retained_failure_root(&output_root, &mut fallback_output);
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -4636,7 +4651,7 @@ mod tests {
     /// A failing run must leave the durable default root on disk so artifacts can
     /// be inspected. The root is wiped at start but is never deleted on drop.
     #[test]
-    fn demo_online_failing_run_leaves_default_durable_root() {
+    fn demo_online_default_durable_root_survives_drop_after_reset() {
         let temp = mediapm_utils::temp::output_dir().expect("temp durable root parent");
         let durable_root = temp.path().join("demo-online");
         std::fs::create_dir_all(&durable_root).expect("create durable root");
@@ -4660,8 +4675,61 @@ mod tests {
 
         assert!(
             artifact.exists(),
-            "a failing run must leave the durable default root and its artifacts on disk"
+            "a durable default root and its artifacts must survive after roots are dropped"
         );
+    }
+
+    /// A failing demo run through `run_online_demo` must keep the durable default
+    /// root and emit the retained-artifact path contract on stderr.
+    #[tokio::test]
+    async fn demo_online_failing_run_leaves_default_durable_root() {
+        let temp = mediapm_utils::temp::output_dir().expect("temp durable root parent");
+        let durable_root = temp.path().join("demo-online");
+        std::fs::create_dir_all(&durable_root).expect("create durable root");
+        let stale = durable_root.join("stale.txt");
+        std::fs::write(&stale, b"stale").expect("seed stale file");
+
+        let mut args = super::DemoArgs::default();
+        args.example.workspace_root = Some(durable_root.clone());
+        let roots = ExampleRoots::resolve_without_auth(
+            &args.example,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve durable roots");
+
+        let bad_auth = temp.path().join("bad-auth.json");
+        std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
+
+        super::RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().clear());
+        let error = super::run_online_demo(
+            super::ToolRoute::RealUpstream,
+            None,
+            &roots,
+            std::time::Duration::from_secs(1),
+            false,
+            Some(&bad_auth),
+            false,
+        )
+        .await
+        .expect_err("malformed online auth should fail the demo run");
+
+        assert!(
+            error.to_string().contains("online demo preflight could not read"),
+            "failure should come from the preflight seam: {error}"
+        );
+        assert!(!stale.exists(), "default durable root is wiped at the start of a failing run");
+        assert!(durable_root.exists(), "failing run must leave the durable default root on disk");
+
+        let expected = super::retained_failure_root_messages(&durable_root);
+        super::RETAINED_FAILURE_LINES.with(|buf| {
+            let emitted = buf.borrow();
+            for line in &expected {
+                assert!(
+                    emitted.iter().any(|entry| entry == line),
+                    "failing run must emit retained artifact path line {line:?}; got {emitted:?}"
+                );
+            }
+        });
     }
 
     /// An explicit workspace root is caller-owned and must never be deleted by
