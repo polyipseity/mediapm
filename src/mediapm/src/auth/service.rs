@@ -183,7 +183,7 @@ impl AuthEndpointOverrides {
             (AuthServiceId::Acoustid, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
-                        "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
+                        "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                             .to_owned(),
                     ));
                 }
@@ -278,7 +278,7 @@ pub async fn run_auth_action(
         (AuthServiceId::Acoustid, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
-                    "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
+                    "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
                         .to_owned(),
                 ));
             }
@@ -414,7 +414,7 @@ mod tests {
             .expect_err("AcoustID login must reject callback_port");
         assert_eq!(
             error.to_string(),
-            "The --callback-port flag is only supported by `mediapm auth login musicbrainz`."
+            "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
         );
     }
 
