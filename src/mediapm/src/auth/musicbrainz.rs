@@ -33,7 +33,7 @@ pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str = "https://metabrainz.org/profi
 /// Fixed loopback port used by production logins.
 ///
 /// The callback URI includes this port, so the redirect stays stable and
-/// greppable for the installed-application flow. MetaBrainz registration of
+/// greppable for the installed-application flow. `MetaBrainz` registration of
 /// that callback URI is not required.
 pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
 
@@ -580,14 +580,13 @@ async fn login_with_base(
 ) -> Result<AuthOutcome, AuthError> {
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
     if let Some(token) = auth.services.musicbrainz.as_ref().and_then(|record| record.token.as_ref())
+        && !token.is_expired(current_unix_time())
     {
-        if !token.is_expired(current_unix_time()) {
-            return Err(super::service::already_logged_in_error(
-                "MusicBrainz",
-                token.username.as_deref(),
-                "mediapm auth logout musicbrainz",
-            ));
-        }
+        return Err(super::service::already_logged_in_error(
+            "MusicBrainz",
+            token.username.as_deref(),
+            "mediapm auth logout musicbrainz",
+        ));
     }
     prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
     if offline {
@@ -1613,7 +1612,7 @@ mod tests {
         save_auth_file(&path, &auth).expect("seed logged-in state");
 
         let prompt = RecordingPrompt::new(Vec::new());
-        let error = login_with_base(&path, &prompt, true, &unused_base(), Some(0), |_| Ok(()))
+        let error = login_with_base(&path, &prompt, true, unused_base(), Some(0), |_| Ok(()))
             .await
             .expect_err("a live token must refuse a second login");
 

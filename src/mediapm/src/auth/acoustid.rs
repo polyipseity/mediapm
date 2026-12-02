@@ -243,14 +243,15 @@ async fn login_with_endpoint(
     offline: bool,
     endpoint: &str,
 ) -> Result<AuthOutcome, AuthError> {
-    if let Some(stored) = load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid) {
-        if !stored.api_key.trim().is_empty() && !stored.user_api_key.trim().is_empty() {
-            return Err(super::service::already_logged_in_error(
-                "AcoustID",
-                None,
-                "mediapm auth logout acoustid",
-            ));
-        }
+    if let Some(stored) = load_auth_file(auth_file)?.and_then(|auth| auth.services.acoustid)
+        && !stored.api_key.trim().is_empty()
+        && !stored.user_api_key.trim().is_empty()
+    {
+        return Err(super::service::already_logged_in_error(
+            "AcoustID",
+            None,
+            "mediapm auth logout acoustid",
+        ));
     }
     prompt.write_notice(ACOUSTID_LOGIN_HELP)?;
     let api_key = prompt.read_secret("AcoustID application API key: ")?;
@@ -854,18 +855,18 @@ mod tests {
         /// Restores `previous` on drop.
         #[expect(dead_code, reason = "constructor required by task brief; no current call site")]
         fn restore(previous: Option<OsString>) -> Self {
-            let _env_lock = crate::example_isolation::lock_process_env();
-            Self { previous, _env_lock }
+            let env_lock = crate::example_isolation::lock_process_env();
+            Self { previous, _env_lock: env_lock }
         }
 
         /// Captures the current value, installs `value`, and restores the
         /// captured value on drop.
         fn install_for_test(value: &str) -> Self {
-            let _env_lock = crate::example_isolation::lock_process_env();
+            let env_lock = crate::example_isolation::lock_process_env();
             let previous = std::env::var_os(ENDPOINT_ENV);
             // SAFETY: the process env lock is held for this write.
             unsafe { std::env::set_var(ENDPOINT_ENV, value) };
-            Self { previous, _env_lock }
+            Self { previous, _env_lock: env_lock }
         }
     }
 

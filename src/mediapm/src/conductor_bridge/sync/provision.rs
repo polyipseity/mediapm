@@ -555,10 +555,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn fetch_and_import_rejects_unknown_tool() {
         let _env = lock_process_env();
         let _cas = new_in_memory_cas();
@@ -674,10 +670,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn fetch_and_import_ytdlp_full_pipeline() {
         let _env = lock_process_env();
         // Full 3-phase pipeline (resolve → fetch → process) for a tool
@@ -821,10 +813,6 @@ mod tests {
     /// macOS-only sources keep the fetch on the local wiremock server and off
     /// the real `FFmpeg-Builds` endpoints.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's martin-riedl/jellyfin seam reads against their mutation scope"
-    )]
     async fn fetch_leg_rewrite_reaches_payload_canonical_version() {
         let cas = new_in_memory_cas();
         let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");

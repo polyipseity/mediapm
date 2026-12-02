@@ -4338,10 +4338,6 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
 ///
 /// Returns whatever the run reports; a conductor-layer timeout is turned into
 /// the watchdog notice and exit code 124 by the caller.
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the lock the stub-chain branch holds serializes process env mutation, not shared data: the seams and the chain's names are process-global, so they have to stay installed and unreplaced for the whole sync"
-)]
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
     // Under `cargo test` the harness owns argv and the embedded test calls

@@ -1058,10 +1058,6 @@ mod tests {
     use crate::example_isolation::lock_process_env;
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_routes_all_tools() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -1166,10 +1162,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test against sibling tests that mutate the seam variables; its unknown-tool path returns before reading one"
-    )]
     async fn resolve_tool_fetch_rejects_unknown() {
         let _env = lock_process_env();
         let result =
@@ -1331,10 +1323,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_ffmpeg_leaves_version_and_vcs_hash_none() {
         let _env = lock_process_env();
         // Regression: ffmpeg's resolved_version and resolved_vcs_hash must stay
@@ -1381,10 +1369,6 @@ mod tests {
     /// metadata only — the leg comes from the seeded permalink entry, not the
     /// network.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_ffmpeg_threads_the_leg_into_the_permalink_identities() {
         let _env = lock_process_env();
         let (cache, _tmp) = seed_metadata_cache("ffmpeg").await;
@@ -1421,10 +1405,6 @@ mod tests {
     /// Seeded metadata only — the tag comes from the seeded `FFmpeg-Builds` entry, not
     /// the network.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_ffmpeg_threads_the_autobuild_tag_into_the_alias_identities() {
         let _env = lock_process_env();
         let (cache, _tmp) = seed_metadata_cache("ffmpeg").await;
@@ -1452,10 +1432,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test against sibling tests that mutate the seam variables; the media-tagger arm resolves from build-time constants and reads none"
-    )]
     async fn resolve_tool_fetch_media_tagger_leaves_tag_none() {
         let _env = lock_process_env();
         // Regression: media-tagger's resolved_tag must stay None by design
@@ -1487,10 +1463,6 @@ mod tests {
     /// fallback contract, so a resolve that failed here would take ffmpeg down
     /// for a document the chain can do without.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_ffmpeg_falls_back_to_the_aliases_without_an_asset_list() {
         let _env = lock_process_env();
         let server = wiremock::MockServer::start().await;
@@ -1578,10 +1550,6 @@ mod tests {
     /// aliases. The rest of the cache is warm and the resolve still succeeds,
     /// which is what makes this a partial cache rather than a failed resolve.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_ffmpeg_reports_uncached_when_one_lookup_misses() {
         let _env = lock_process_env();
         let server = wiremock::MockServer::start().await;
@@ -1644,10 +1612,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_tool_fetch_each_fetched_tool_covers_three_oses() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -1736,10 +1700,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     #[expect(
         clippy::too_many_lines,
         reason = "integration-style test seeds metadata caches and asserts concrete URLs for all tools"
@@ -1913,10 +1873,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn resolve_latest_github_tag_round_trip() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -1946,10 +1902,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     #[expect(
         clippy::too_many_lines,
         reason = "integration-style test resolves and asserts exact URLs for all managed tools"
@@ -2228,10 +2180,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test against sibling tests that mutate the seam variables; the media-tagger arm resolves from build-time constants and reads none"
-    )]
     async fn resolve_tool_fetch_media_tagger_canonical_is_git_hash() {
         let _env = lock_process_env();
         let (_, metadata) =
@@ -2252,10 +2200,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn resolve_canonical_version_is_deterministic() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2329,10 +2273,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() and github_download_base() reads against the MEDIAPM_GITHUB_API_BASE and MEDIAPM_GITHUB_DOWNLOAD_BASE seam mutation scopes"
-    )]
     async fn all_fetch_providers_have_size_hint_bytes() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2419,10 +2359,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn resolve_latest_github_tag_fallthrough_on_stale_latest() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2450,10 +2386,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads, which build the releases-list cache key it seeds, against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn resolve_latest_autobuild_tag_returns_cached() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2478,10 +2410,6 @@ mod tests {
     /// is picked from it, proving the URL is built from `github_api_base()`
     /// and not a hardcoded host.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve of github_api_base(); the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_latest_autobuild_tag_routes_through_the_github_api_base_seam() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -2523,10 +2451,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-    )]
     async fn resolve_latest_github_tag_returns_tag_and_hash() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
@@ -2724,10 +2648,6 @@ mod tests {
     /// the host. So this resolves every managed tool and fails on the first
     /// URL that still names `github.com`, naming the tool and the URL.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the process env lock scopes this test's own MEDIAPM_GITHUB_DOWNLOAD_BASE mutation and serializes its github_api_base() and github_download_base() reads against sibling mutations"
-    )]
     async fn every_latest_payload_url_is_built_from_the_download_seam() {
         let _env = lock_process_env();
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();

@@ -124,10 +124,6 @@ fn assert_overall_position_reaches_total(
 /// a host builtin's bytes are the runner mediapm already runs. The overall bar
 /// adds 1.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-)]
 async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let _env = lock_process_env();
     let tmp = mediapm_utils::temp::output_dir().unwrap();
@@ -271,10 +267,6 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
 /// media-tagger draws the `[res]` alone because there is nothing to fetch or
 /// process for a tool whose bytes are the runner mediapm runs.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-)]
 async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() {
     let _env = lock_process_env();
     let tmp = mediapm_utils::temp::output_dir().unwrap();
@@ -385,10 +377,6 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
 /// `reconcile_desired_tools` twice with the same seeded cache must
 /// produce identical generated-document bytes and bar-operation multisets.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the process env lock serializes this test's github_api_base() reads against the MEDIAPM_GITHUB_API_BASE seam mutation scope"
-)]
 #[expect(
     clippy::too_many_lines,
     reason = "the determinism contract is the comparison itself: both runs, the document-byte equality, and the bar-multiset equality must stay visible together so a future edit cannot quietly compare only one of the two artifacts"

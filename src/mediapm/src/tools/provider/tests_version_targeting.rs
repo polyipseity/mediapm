@@ -77,10 +77,6 @@ async fn mock_lightweight_tag_release(
 /// whatever `latest` currently points at — with the resolved commit hash as
 /// the canonical version.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-)]
 async fn exact_tag_fetches_release_assets_and_builds_pinned_urls() {
     let server = MockServer::start().await;
     mock_lightweight_tag_release(
@@ -140,10 +136,6 @@ async fn exact_tag_fetches_release_assets_and_builds_pinned_urls() {
 /// tag, the missing pattern, and the OS slot — so a pin typo or an upstream
 /// asset rename is diagnosable without opening the API by hand.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-)]
 async fn exact_tag_missing_asset_names_the_unfilled_slot() {
     let server = MockServer::start().await;
     // The linux asset is deliberately absent.
@@ -222,10 +214,6 @@ async fn ffmpeg_builds_pinned_ffmpeg_is_refused_with_the_retention_reason() {
 /// instead. The release document itself is served, isolating the refusal to
 /// the ref dereference.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-)]
 async fn pinned_tag_with_a_non_dereferenceable_ref_is_refused() {
     let server = MockServer::start().await;
     let tag = "2025.07.15";
@@ -282,10 +270,6 @@ async fn pinned_tag_with_a_non_dereferenceable_ref_is_refused() {
 /// The mock's `expect(1)` on both endpoints is the proof: had the cache been
 /// served, neither would have been contacted.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-)]
 async fn stale_tag_as_hash_cache_entry_triggers_reresolve_and_refusal() {
     let server = MockServer::start().await;
     let tag = "2025.07.15";

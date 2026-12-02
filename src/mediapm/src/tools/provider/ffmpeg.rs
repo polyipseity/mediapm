@@ -1200,10 +1200,6 @@ mod tests {
     /// target and caches it under the permalink URL (the same key the fetch
     /// phase caches its bytes under); the second resolve is a cache hit.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_macos_leg_serves_the_probed_build_id_then_the_cache() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1272,10 +1268,6 @@ mod tests {
     /// The probe therefore walks the same method the fetch walks, and carries a
     /// one-byte `Range` so the redirect target is known without the payload.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_macos_leg_reads_the_redirect_target_from_a_get_only_source() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1330,10 +1322,6 @@ mod tests {
     /// canonical version if the primary serves later. With no resolved
     /// fallback the leg is the explicit unresolved sentinel.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_macos_leg_falls_back_to_the_jellyfin_version_when_the_probe_fails() {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1410,10 +1398,6 @@ mod tests {
     /// architecture's pointer file; the resolved URLs name the archives the
     /// repository currently serves, and the second resolve is a cache hit.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_jellyfin_macos_fallback_reads_the_newest_line_then_the_cache() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1506,10 +1490,6 @@ mod tests {
     /// An unreadable index is not a failure: the macOS chain drops to its
     /// martin-riedl candidates rather than aborting the resolve.
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "the env lock must serialize the whole set-seam -> await -> unset-seam resolve; the guard is Send and this is the documented MEDIAPM_* test-seam mutation-scope rule"
-    )]
     async fn resolve_jellyfin_macos_fallback_degrades_when_the_index_is_unreadable() {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
