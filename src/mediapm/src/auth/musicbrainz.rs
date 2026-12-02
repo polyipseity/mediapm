@@ -137,9 +137,9 @@ fn credentials(auth_file: &Path) -> Result<(String, String), AuthError> {
 }
 
 fn missing_credentials_error() -> AuthError {
-    let callback = callback_uri(MUSICBRAINZ_CALLBACK_PORT);
     AuthError::Service(format!(
-        "MusicBrainz client credentials are missing; run 'mediapm auth login musicbrainz' and register the callback URL {callback} at {MUSICBRAINZ_APP_REGISTRATION_URL}"
+        "MusicBrainz client credentials are missing; run 'mediapm auth login musicbrainz' and \
+         create an Installed application at {MUSICBRAINZ_APP_REGISTRATION_URL}"
     ))
 }
 
@@ -827,7 +827,7 @@ pub fn receive_loopback_callback(
     Ok(callback)
 }
 
-/// Binds the production loopback listener on the fixed registerable port.
+/// Binds the production loopback listener on the fixed loopback port.
 ///
 /// # Errors
 ///
@@ -1052,25 +1052,28 @@ mod tests {
         assert_ne!(pair.challenge, "");
     }
 
-    /// Production must bind one fixed loopback port so the exact redirect URI
-    /// (`http://127.0.0.1:<port>/callback`) can be registered at `MetaBrainz`.
+    /// The flow binds one fixed loopback port, so the redirect is stable and
+    /// greppable. Registration is not a requirement, so nothing asserts one.
     #[test]
-    fn production_callback_uri_is_fixed_and_registerable() {
+    fn production_callback_uri_names_the_fixed_loopback_port() {
         let listener = bind_loopback_listener().expect("production loopback listener");
-        let address = listener.local_addr().expect("bound address");
-        let callback = format!("http://127.0.0.1:{}/callback", address.port());
-        assert_eq!(callback, "http://127.0.0.1:49311/callback");
+        let port = listener.local_addr().expect("bound address").port();
+        assert_eq!(callback_uri(port), "http://127.0.0.1:49311/callback");
     }
 
+    /// The missing-credentials error names the login command and the page, and
+    /// asks for no callback URI, because an installed application needs none.
     #[test]
-    fn credentials_error_names_the_registerable_callback_url() {
+    fn credentials_error_names_the_login_command_and_the_registration_page() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
-        let error = credentials(&dir.path().join("missing-auth.json"))
-            .expect_err("no credential source besides the auth file");
+        let error = credentials(&dir.path().join("absent-auth.json"))
+            .expect_err("a missing record has no credentials");
         let message = error.to_string();
+        assert!(message.contains("mediapm auth login musicbrainz"), "{message}");
+        assert!(message.contains(MUSICBRAINZ_APP_REGISTRATION_URL), "{message}");
         assert!(
-            message.contains("http://127.0.0.1:49311/callback"),
-            "the error must name the callback URL to register: {message}"
+            !message.contains("callback"),
+            "the error must not ask for a callback to be registered: {message}"
         );
     }
 

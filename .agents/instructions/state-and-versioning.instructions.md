@@ -26,7 +26,7 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Credentials outside state
 
-Versioned `auth.json` (default `<runtime_root>/auth.json`, full override `runtime.paths.auth_file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v1 closed records `services.musicbrainz`/`services.acoustid`. Missing file = all logged out, missing record = one service logged out; unknown fields/services, malformed JSON, non-integer/unknown version are errors. Outside runtime root user-managed (gitignore covers default). Writes via `*.json.tmp` rename, `0600` Unix, `Debug` redaction; Windows ACL out of scope. Not workflow state: no state/config/conductor-state/instance-key bump, migration, or Nickel contract change.
+Versioned `auth.json` (default `<runtime_root>/auth.json`, full override `runtime.paths.auth_file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v3 closed records `services.musicbrainz`/`services.acoustid`; `musicbrainz` carries an optional account name, and v1/v2 files migrate on read. Missing file = all logged out, missing record = one service logged out; unknown fields/services, malformed JSON, non-integer/unknown version are errors. Outside runtime root user-managed (gitignore covers default). Writes via `*.json.tmp` rename, `0600` Unix, `Debug` redaction; Windows ACL out of scope. Not workflow state: no state/config/conductor-state/instance-key bump, migration, or Nickel contract change.
 
 ## mediapm state shape
 
