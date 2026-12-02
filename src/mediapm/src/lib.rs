@@ -61,17 +61,17 @@ pub use config::versions::{
     validate_v6_document, validate_v7_document,
 };
 pub use config::{
-    ConfigPayloadStaging, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
-    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, ManagedFileRecord,
-    MaterializationMethod, MediaMetadataRegexTransform, MediaMetadataValue,
-    MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaPmDocument, MediaPmState,
-    MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool, OutputCaptureKind,
-    OutputSaveConfig, OutputVariantValue, PayloadStaging, PlatformInheritedEnvVars, PlaylistFormat,
-    PlaylistItemRef, PlaylistOutputMode, SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement,
-    TransformInputValue, VerifyStrategy, YtDlpOutputKind, YtDlpOutputVariantConfig,
-    flatten_hierarchy_value, load_mediapm_document, load_mediapm_state_document,
-    nest_hierarchy_value, regex_variant_selector, save_mediapm_document,
-    save_mediapm_state_document,
+    ConfigPayloadStaging, DiscId, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
+    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, Isrc, Iswc,
+    ManagedFileRecord, MaterializationMethod, Mbid, MediaIdentifiers, MediaMetadataRegexTransform,
+    MediaMetadataValue, MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaPmDocument,
+    MediaPmState, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
+    MusicbrainzIdentity, OutputCaptureKind, OutputSaveConfig, OutputVariantValue, PayloadStaging,
+    PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode,
+    SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement, TransformInputValue, VerifyStrategy,
+    YtDlpOutputKind, YtDlpOutputVariantConfig, flatten_hierarchy_value, load_mediapm_document,
+    load_mediapm_state_document, nest_hierarchy_value, regex_variant_selector,
+    save_mediapm_document, save_mediapm_state_document,
 };
 pub use error::MediaPmError;
 pub use global::{

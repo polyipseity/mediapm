@@ -647,6 +647,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         if let Some(d) = description.filter(|s| !s.is_empty()) {
             source.description = d.to_string();
         }
+        source.validate_identity_combinations().map_err(MediaPmError::Workflow)?;
 
         document.media.insert(media_id.clone(), source);
 

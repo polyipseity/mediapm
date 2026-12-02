@@ -1157,6 +1157,10 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
+        discid = {
+          kind = "string",
+          required = false,
+        },
         embed_only_one_front_image = {
           kind = "string",
           required = false,
@@ -1201,6 +1205,14 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
+        isrc = {
+          kind = "string",
+          required = false,
+        },
+        iswc = {
+          kind = "string",
+          required = false,
+        },
         join_genres = {
           kind = "string",
           required = false,
@@ -1214,6 +1226,26 @@ managed tool content root for sd
           required = false,
         },
         musicbrainz_endpoint = {
+          kind = "string",
+          required = false,
+        },
+        musicbrainz_identity = {
+          kind = "string",
+          required = false,
+        },
+        musicbrainz_recording_id = {
+          kind = "string",
+          required = false,
+        },
+        musicbrainz_release_group_id = {
+          kind = "string",
+          required = false,
+        },
+        musicbrainz_release_id = {
+          kind = "string",
+          required = false,
+        },
+        musicbrainz_track_id = {
           kind = "string",
           required = false,
         },
@@ -1237,15 +1269,7 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
-        recording_mbid = {
-          kind = "string",
-          required = false,
-        },
         release_ars = {
-          kind = "string",
-          required = false,
-        },
-        release_mbid = {
           kind = "string",
           required = false,
         },
@@ -1825,8 +1849,8 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           inputs = {
             ffmpeg_bin = "ffmpeg",
             input_content = "${step_output.step-2-0-rsgain-audio-to-audio.output_content}",
-            recording_mbid = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
-            release_mbid = "",
+            musicbrainz_identity = "explicit",
+            musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
             write_all_images = "false",
           },
           max_retries = 0,

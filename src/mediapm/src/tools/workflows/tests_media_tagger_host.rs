@@ -135,6 +135,13 @@ fn tagging_document(musicbrainz_endpoint: &str, source_hash: mediapm_cas::Hash) 
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::Explicit,
+                identifiers: crate::config::MediaIdentifiers {
+                    musicbrainz_recording_id: Some(
+                        crate::config::Mbid::parse(RECORDING_MBID).expect("valid recording MBID"),
+                    ),
+                    ..crate::config::MediaIdentifiers::default()
+                },
                 // The media's own variant is the seeded source, so the
                 // synthesized step binds its content input to that hash — what
                 // a real library looks like, even though this run drops the
@@ -145,7 +152,7 @@ fn tagging_document(musicbrainz_endpoint: &str, source_hash: mediapm_cas::Hash) 
                     input_variants: vec!["default".to_string()],
                     output_variants: BTreeMap::from([(VARIANT.to_string(), output_variant)]),
                     options: BTreeMap::from([
-                        ("recording_mbid".to_string(), option(RECORDING_MBID)),
+                        ("musicbrainz_recording_id".to_string(), option(RECORDING_MBID)),
                         ("musicbrainz_endpoint".to_string(), option(musicbrainz_endpoint)),
                         ("write_all_images".to_string(), option("false")),
                         ("include_user_genres".to_string(), option("false")),
