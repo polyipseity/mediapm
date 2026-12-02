@@ -21,7 +21,7 @@ pub struct AuthFile {
 /// Closed set of services stored in an [`AuthFile`].
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AuthServices {
-    /// `MusicBrainz` client credentials and optional user token.
+    /// `MusicBrainz` client credentials and an optional user session.
     pub musicbrainz: Option<MusicBrainzCredential>,
     /// `AcoustID` API credential.
     pub acoustid: Option<AcoustIdCredential>,

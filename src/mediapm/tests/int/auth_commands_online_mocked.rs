@@ -338,3 +338,123 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
     assert!(stored.services.acoustid.is_none(), "logout must remove the local key");
 }
+
+#[tokio::test]
+async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
+    async fn assert_callback_port(
+        mock: &MockAuthServer,
+        endpoints: AuthEndpoints,
+        args: &[&str],
+        expected_port: u16,
+    ) {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let mut auth = AuthFile::default();
+        auth.services.musicbrainz = Some(MusicBrainzCredential {
+            client_id: CLIENT_ID.to_owned(),
+            client_secret: CLIENT_SECRET.to_owned(),
+            session: None,
+        });
+        save_auth_file(&auth_file, &auth).expect("seed client credentials");
+        let runtime = AuthRuntime { auth_file: &auth_file, prompt: &FailOnPrompt };
+        let cli = Cli::try_parse_from(args).expect("valid auth CLI invocation");
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("expected an auth command");
+        };
+        let (service, action) = mediapm::auth::cli::command_targets(&command)[0];
+        let callback_port = match &command {
+            mediapm_cli::AuthCommand::Login { callback_port, .. } => *callback_port,
+            _ => panic!("expected a login command"),
+        };
+        let endpoints = AuthRuntime::with_endpoints(endpoints);
+        let browser = FakeBrowser::default();
+        endpoints
+            .run(
+                service,
+                action,
+                AuthOptions { offline, callback_port },
+                &runtime,
+                browser.opener(),
+            )
+            .await
+            .expect("mocked login");
+        browser.join();
+        let redirect_uri = mock
+            .last_authorize_redirect_uri()
+            .expect("the authorize request must record a redirect URI");
+        let redirect = reqwest::Url::parse(&redirect_uri).expect("redirect URI parses");
+        assert_eq!(
+            redirect.port(),
+            Some(expected_port),
+            "the authorize request must carry the requested callback port: {redirect_uri}"
+        );
+    }
+
+    let flag_port = {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        port
+    };
+    let flag_port_arg = flag_port.to_string();
+    let flag_mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
+    assert_callback_port(
+        &flag_mock,
+        AuthEndpoints {
+            musicbrainz_base: flag_mock.musicbrainz_base_url(),
+            acoustid_base: flag_mock.acoustid_base_url(),
+            callback_port: None,
+        },
+        &["mediapm", "auth", "login", "musicbrainz", "--callback-port", &flag_port_arg],
+        flag_port,
+    )
+    .await;
+
+    let env_port = {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        port
+    };
+    struct RestoreEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: this test holds the process env lock while restoring the
+            // previous value.
+            unsafe {
+                match &self.0 {
+                    Some(value) => std::env::set_var(
+                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                        value,
+                    ),
+                    None => std::env::remove_var(
+                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                    ),
+                }
+            }
+        }
+    }
+    let _env_lock = mediapm::example_isolation::lock_process_env();
+    let previous = std::env::var_os(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+    // SAFETY: this test holds the process env lock, so no other test observes
+    // a half-updated process environment.
+    unsafe {
+        std::env::set_var(
+            mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+            env_port.to_string(),
+        );
+    }
+    let _restore = RestoreEnv(previous);
+    let env_mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
+    assert_callback_port(
+        &env_mock,
+        AuthEndpoints {
+            musicbrainz_base: env_mock.musicbrainz_base_url(),
+            acoustid_base: env_mock.acoustid_base_url(),
+            callback_port: None,
+        },
+        &["mediapm", "auth", "login", "musicbrainz"],
+        env_port,
+    )
+    .await;
+}

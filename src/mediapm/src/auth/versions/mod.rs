@@ -135,7 +135,8 @@ fn wire_cache_to_domain(
     Ok(domain)
 }
 
-/// Returns a targeted decode error when a v5 record declares a session with no token.
+/// Returns a targeted decode error when a v4 or v5 record declares a session
+/// with no token.
 ///
 /// A session without a token is unrepresentable in the domain model, so the
 /// wire shape rejects it and this helper names the command that creates a
@@ -148,8 +149,7 @@ fn session_without_token_error(bytes: &[u8]) -> Option<AuthError> {
         return None;
     }
     Some(AuthError::Decode {
-        detail: "MusicBrainz session is missing a token; run 'mediapm auth login musicbrainz' \
-                 to create a valid session"
+        detail: "MusicBrainz session is missing a token; run 'mediapm auth login musicbrainz'"
             .to_owned(),
     })
 }
@@ -450,10 +450,13 @@ mod tests {
         )
         .as_bytes();
         let error = decode(bytes).expect_err("session without token must fail");
-        let message = error.to_string();
         assert!(
-            message.contains("mediapm auth login musicbrainz"),
-            "decode error must name the login command: {message}"
+            matches!(
+                &error,
+                AuthError::Decode { detail }
+                    if detail == "MusicBrainz session is missing a token; run 'mediapm auth login musicbrainz'"
+            ),
+            "{error:?}"
         );
     }
 
@@ -465,10 +468,13 @@ mod tests {
         )
         .as_bytes();
         let error = decode(bytes).expect_err("session without token must fail");
-        let message = error.to_string();
         assert!(
-            message.contains("mediapm auth login musicbrainz"),
-            "decode error must name the login command: {message}"
+            matches!(
+                &error,
+                AuthError::Decode { detail }
+                    if detail == "MusicBrainz session is missing a token; run 'mediapm auth login musicbrainz'"
+            ),
+            "{error:?}"
         );
     }
 

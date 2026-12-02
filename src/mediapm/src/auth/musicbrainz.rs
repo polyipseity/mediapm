@@ -58,34 +58,19 @@ pub enum MusicBrainzAuthError {
     LoginExpired,
     /// HTTP client could not be obtained.
     #[error("Could not create the MusicBrainz HTTP client. Run `mediapm auth login musicbrainz`.")]
-    HttpClient {
-        /// Error message.
-        message: String,
-    },
+    HttpClient,
     /// HTTP request failed.
     #[error("The MusicBrainz request failed. Run `mediapm auth login musicbrainz`.")]
-    HttpRequest {
-        /// Error message.
-        message: String,
-    },
+    HttpRequest,
     /// Token endpoint returned an unexpected response.
     #[error("MusicBrainz rejected the token request. Run `mediapm auth login musicbrainz`.")]
-    TokenEndpoint {
-        /// Error message.
-        message: String,
-    },
+    TokenEndpoint,
     /// OAuth callback flow failed.
     #[error("The MusicBrainz login callback failed. Run `mediapm auth login musicbrainz`.")]
-    Callback {
-        /// Error message.
-        message: String,
-    },
+    Callback,
     /// The authorization server returned an error.
     #[error("MusicBrainz did not authorize the login. Run `mediapm auth login musicbrainz`.")]
-    Authorization {
-        /// Error message.
-        message: String,
-    },
+    Authorization,
     /// The loopback server could not bind the named port.
     #[error(
         "Could not listen on 127.0.0.1:{port} for the MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
@@ -101,10 +86,7 @@ pub enum MusicBrainzAuthError {
     #[error(
         "Could not open a browser for MusicBrainz login. Run `mediapm auth login musicbrainz`."
     )]
-    OpenBrowser {
-        /// Error message.
-        message: String,
-    },
+    OpenBrowser,
 }
 
 impl std::fmt::Debug for MusicBrainzOAuthConfig {
@@ -277,14 +259,14 @@ async fn post_token_form(
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<reqwest::Response, MusicBrainzAuthError> {
-    let client = mediapm_conductor::http::client::shared_http_client()
-        .map_err(|err| MusicBrainzAuthError::HttpClient { message: err.to_string() })?;
-    client
-        .post(endpoint)
-        .form(form)
-        .send()
-        .await
-        .map_err(|err| MusicBrainzAuthError::HttpRequest { message: err.to_string() })
+    let client = mediapm_conductor::http::client::shared_http_client().map_err(|err| {
+        tracing::warn!(error = %err, "could not create the MusicBrainz HTTP client");
+        MusicBrainzAuthError::HttpClient
+    })?;
+    client.post(endpoint).form(form).send().await.map_err(|err| {
+        tracing::warn!(error = %err, "MusicBrainz token form request failed");
+        MusicBrainzAuthError::HttpRequest
+    })
 }
 
 /// Exchanges an authorization code for tokens.
@@ -309,15 +291,17 @@ pub async fn exchange_authorization_code(
     ];
     let response = post_token_form(&endpoint, &form).await?;
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|err| MusicBrainzAuthError::HttpRequest { message: err.to_string() })?;
+    let body = response.text().await.map_err(|err| {
+        tracing::warn!(error = %err, "MusicBrainz token exchange response could not be read");
+        MusicBrainzAuthError::HttpRequest
+    })?;
     if !status.is_success() {
-        return Err(MusicBrainzAuthError::TokenEndpoint { message: format!("status {status}") });
+        tracing::warn!(%status, "MusicBrainz token endpoint rejected the exchange");
+        return Err(MusicBrainzAuthError::TokenEndpoint);
     }
     let token: TokenResponse = serde_json::from_str(&body).map_err(|err| {
-        MusicBrainzAuthError::TokenEndpoint { message: format!("invalid token response: {err}") }
+        tracing::warn!(error = %err, "MusicBrainz token endpoint returned an invalid response");
+        MusicBrainzAuthError::TokenEndpoint
     })?;
     Ok(token_response_to_token(token, current_unix_time()))
 }
@@ -443,18 +427,20 @@ pub async fn refresh_access_token(
     ];
     let response = post_token_form(&endpoint, &form).await?;
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|err| MusicBrainzAuthError::HttpRequest { message: err.to_string() })?;
+    let body = response.text().await.map_err(|err| {
+        tracing::warn!(error = %err, "MusicBrainz refresh response could not be read");
+        MusicBrainzAuthError::HttpRequest
+    })?;
     if status == reqwest::StatusCode::BAD_REQUEST {
         return Err(MusicBrainzAuthError::LoginExpired);
     }
     if !status.is_success() {
-        return Err(MusicBrainzAuthError::TokenEndpoint { message: format!("status {status}") });
+        tracing::warn!(%status, "MusicBrainz token endpoint rejected the refresh");
+        return Err(MusicBrainzAuthError::TokenEndpoint);
     }
     let token: TokenResponse = serde_json::from_str(&body).map_err(|err| {
-        MusicBrainzAuthError::TokenEndpoint { message: format!("invalid token response: {err}") }
+        tracing::warn!(error = %err, "MusicBrainz refresh response was invalid");
+        MusicBrainzAuthError::TokenEndpoint
     })?;
     let rotated = token.refresh_token.is_some();
     let mut auth = token_response_to_token(token, current_unix_time());
@@ -483,9 +469,11 @@ pub async fn revoke_token(
     if response.status().is_success() || response.status() == reqwest::StatusCode::BAD_REQUEST {
         return Ok(());
     }
-    Err(MusicBrainzAuthError::TokenEndpoint {
-        message: format!("revoke status {}", response.status()),
-    })
+    tracing::warn!(
+        status = %response.status(),
+        "MusicBrainz token revocation was rejected"
+    );
+    Err(MusicBrainzAuthError::TokenEndpoint)
 }
 
 /// Ensures a valid access token is available, reading and writing only the
@@ -912,12 +900,12 @@ impl std::fmt::Debug for OAuthCallback {
 pub fn parse_oauth_callback(request_target: &str) -> Result<OAuthCallback, MusicBrainzAuthError> {
     let parsed =
         reqwest::Url::parse(&format!("http://127.0.0.1{request_target}")).map_err(|err| {
-            MusicBrainzAuthError::Callback { message: format!("invalid callback request: {err}") }
+            tracing::warn!(error = %err, "invalid MusicBrainz OAuth callback request");
+            MusicBrainzAuthError::Callback
         })?;
     if parsed.path() != "/callback" {
-        return Err(MusicBrainzAuthError::Callback {
-            message: format!("unexpected callback path: {}", parsed.path()),
-        });
+        tracing::warn!(path = parsed.path(), "unexpected MusicBrainz OAuth callback path");
+        return Err(MusicBrainzAuthError::Callback);
     }
     let mut code = None;
     let mut state = None;
@@ -934,13 +922,16 @@ pub fn parse_oauth_callback(request_target: &str) -> Result<OAuthCallback, Music
     }
     if let Some(err) = error {
         let detail = error_description.unwrap_or(err);
-        return Err(MusicBrainzAuthError::Authorization { message: detail });
+        tracing::warn!(detail = %detail, "MusicBrainz authorization returned an error");
+        return Err(MusicBrainzAuthError::Authorization);
     }
-    let code = code.ok_or_else(|| MusicBrainzAuthError::Callback {
-        message: "missing code in OAuth callback".to_owned(),
+    let code = code.ok_or_else(|| {
+        tracing::warn!("MusicBrainz OAuth callback missing code");
+        MusicBrainzAuthError::Callback
     })?;
-    let state = state.ok_or_else(|| MusicBrainzAuthError::Callback {
-        message: "missing state in OAuth callback".to_owned(),
+    let state = state.ok_or_else(|| {
+        tracing::warn!("MusicBrainz OAuth callback missing state");
+        MusicBrainzAuthError::Callback
     })?;
     Ok(OAuthCallback { code, state })
 }
@@ -955,8 +946,9 @@ pub fn receive_loopback_callback(
     expected_state: &str,
     timeout: std::time::Duration,
 ) -> Result<OAuthCallback, MusicBrainzAuthError> {
-    listener.set_nonblocking(true).map_err(|source| MusicBrainzAuthError::Callback {
-        message: format!("failed to configure callback listener: {source}"),
+    listener.set_nonblocking(true).map_err(|source| {
+        tracing::warn!(error = %source, "failed to configure MusicBrainz callback listener");
+        MusicBrainzAuthError::Callback
     })?;
     let deadline = std::time::Instant::now() + timeout;
     let (mut stream, _) = loop {
@@ -964,31 +956,32 @@ pub fn receive_loopback_callback(
             Ok(pair) => break pair,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() >= deadline {
-                    return Err(MusicBrainzAuthError::Callback {
-                        message: "timed out waiting for OAuth callback".to_owned(),
-                    });
+                    tracing::warn!("timed out waiting for MusicBrainz OAuth callback");
+                    return Err(MusicBrainzAuthError::Callback);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(source) => {
-                return Err(MusicBrainzAuthError::Callback {
-                    message: format!("failed to accept callback connection: {source}"),
-                });
+                tracing::warn!(error = %source, "failed to accept MusicBrainz callback connection");
+                return Err(MusicBrainzAuthError::Callback);
             }
         }
     };
-    stream.set_nonblocking(false).map_err(|source| MusicBrainzAuthError::Callback {
-        message: format!("failed to configure callback stream: {source}"),
+    stream.set_nonblocking(false).map_err(|source| {
+        tracing::warn!(error = %source, "failed to configure MusicBrainz callback stream");
+        MusicBrainzAuthError::Callback
     })?;
     let _ = stream
         .set_read_timeout(Some(deadline.saturating_duration_since(std::time::Instant::now())));
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line).map_err(|source| MusicBrainzAuthError::Callback {
-        message: format!("failed to read callback request: {source}"),
+    reader.read_line(&mut request_line).map_err(|source| {
+        tracing::warn!(error = %source, "failed to read MusicBrainz callback request");
+        MusicBrainzAuthError::Callback
     })?;
     let target = request_line.split_whitespace().nth(1).ok_or_else(|| {
-        MusicBrainzAuthError::Callback { message: "malformed callback request".to_owned() }
+        tracing::warn!("malformed MusicBrainz callback request");
+        MusicBrainzAuthError::Callback
     })?;
     let result = parse_oauth_callback(target);
     let (status, body) = match &result {
@@ -1003,7 +996,8 @@ pub fn receive_loopback_callback(
     let _ = stream.flush();
     let callback = result?;
     if callback.state != expected_state {
-        return Err(MusicBrainzAuthError::Callback { message: "OAuth state mismatch".to_owned() });
+        tracing::warn!("MusicBrainz OAuth state mismatch");
+        return Err(MusicBrainzAuthError::Callback);
     }
     Ok(callback)
 }
@@ -1061,7 +1055,10 @@ pub fn open_browser(url: &str) -> Result<(), MusicBrainzAuthError> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|err| MusicBrainzAuthError::OpenBrowser { message: err.to_string() })
+        .map_err(|err| {
+            tracing::warn!(error = %err, "could not open browser for MusicBrainz login");
+            MusicBrainzAuthError::OpenBrowser
+        })
 }
 
 /// Runs the PKCE loopback exchange and returns the token; storage belongs to
@@ -1081,8 +1078,9 @@ async fn perform_oauth_login(
 ) -> Result<MusicBrainzToken, MusicBrainzAuthError> {
     let bound_port = listener
         .local_addr()
-        .map_err(|err| MusicBrainzAuthError::Callback {
-            message: format!("failed to read loopback listener address: {err}"),
+        .map_err(|err| {
+            tracing::warn!(error = %err, "failed to read MusicBrainz loopback listener address");
+            MusicBrainzAuthError::Callback
         })?
         .port();
     let redirect_uri = callback_uri(bound_port);
@@ -1099,8 +1097,9 @@ async fn perform_oauth_login(
         receive_loopback_callback(&listener, &expected_state, std::time::Duration::from_secs(300))
     })
     .await
-    .map_err(|err| MusicBrainzAuthError::Callback {
-        message: format!("callback task failed: {err}"),
+    .map_err(|err| {
+        tracing::warn!(error = %err, "MusicBrainz callback task failed");
+        MusicBrainzAuthError::Callback
     })??;
 
     exchange_authorization_code(config, &callback.code, &redirect_uri, &pkce.verifier).await
@@ -2283,7 +2282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn online_logout_without_stored_credentials_errors() {
+    async fn logout_reports_nothing_stored_and_removes_a_credential_only_record() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let missing = dir.path().join("missing-auth.json");
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());

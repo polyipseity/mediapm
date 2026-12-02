@@ -388,6 +388,12 @@ impl MockAuthServer {
         self.state.lock().authorizations.iter().any(|authorization| authorization.redirected)
     }
 
+    /// The redirect URI carried by the most recent successful authorize request.
+    #[must_use]
+    pub fn last_authorize_redirect_uri(&self) -> Option<String> {
+        self.state.lock().authorization_redirect_uri.clone()
+    }
+
     /// The most recently issued refresh token.
     ///
     /// # Panics
