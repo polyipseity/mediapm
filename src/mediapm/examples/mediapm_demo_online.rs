@@ -752,13 +752,32 @@ fn display_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-/// Wipes only a workspace this invocation created. A caller-supplied root is
-/// created when missing but is otherwise left intact.
+/// The durable workspace root for the demo: a repo-local path that survives
+/// failure so artifacts can be inspected after a broken run.
+fn default_demo_output_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("outputs").join("demo-online")
+}
+
+/// Whether the workspace root came from `--workspace-root` or
+/// `MEDIAPM_EXAMPLE_OUTPUT_ROOT`, meaning the caller owns it and the demo must
+/// never delete it.
+fn user_supplied_workspace_root(args: &ExampleArgs) -> bool {
+    args.workspace_root.is_some()
+        || std::env::var_os(mediapm_example_support::OUTPUT_ROOT_ENV).is_some()
+}
+
+/// Wipes the workspace root at the start of a run unless the caller supplied it.
+///
+/// A user-supplied root (`--workspace-root` / `MEDIAPM_EXAMPLE_OUTPUT_ROOT`) is
+/// created when missing but otherwise left intact. The default durable repo root
+/// and owned temp roots are wiped first so every run starts clean; on failure the
+/// root is still left on disk for inspection.
 fn reset_output_root(
     roots: &ExampleRoots,
+    user_supplied_workspace: bool,
 ) -> ExampleResult<(PathBuf, Option<mediapm_utils::temp::ManagedTempDir>)> {
     let root = &roots.workspace_root;
-    if roots.owns_workspace()
+    if !user_supplied_workspace
         && root.exists()
         && let Err(error) = example_isolation::remove_dir_all_with_retry(root)
     {
@@ -3861,6 +3880,7 @@ async fn run_online_demo(
     sync_timeout: Duration,
     skip_auth_preflight: bool,
     auth_file_flag: Option<&Path>,
+    user_supplied_workspace: bool,
 ) -> ExampleResult<DemoRunPaths> {
     debug_assert_eq!(
         route.is_online(),
@@ -3868,6 +3888,18 @@ async fn run_online_demo(
         "the chain handle is present exactly when the route is the stub chain, so the run reads \
          one decision rather than two that could disagree"
     );
+
+    let (output_root, mut fallback_output) = match reset_output_root(roots, user_supplied_workspace)
+    {
+        Ok(values) => values,
+        Err(error) => {
+            eprintln!(
+                "[demo_online] retained artifact root on failure: {}",
+                roots.workspace_root.display()
+            );
+            return Err(error);
+        }
+    };
 
     // Every early error leaves the demo body as this one result. The service
     // stays outside the body so shutdown runs once whether the result is Ok
@@ -3879,7 +3911,7 @@ async fn run_online_demo(
             .with_writer(std::io::stderr)
             .try_init();
 
-        let (root, _fallback_output) = reset_output_root(roots)?;
+        let root = output_root.clone();
         let workspace_root = root.clone();
         let auth_file = online_auth_file(route, skip_auth_preflight, auth_file_flag)?;
         let runtime_storage = demo_runtime_storage(roots, auth_file.as_deref());
@@ -4043,7 +4075,24 @@ async fn run_online_demo(
     // A shutdown failure cannot replace the error that ended the run. A
     // successful run has no other error to report, so that one propagates.
     let outcome = reconcile_result_with_shutdown(result, shutdown);
-    let (paths, probe_cache_file) = outcome?;
+    let (paths, probe_cache_file) = match outcome {
+        Ok(values) => values,
+        Err(error) => {
+            if let Some(guard) = fallback_output.take() {
+                std::mem::forget(guard);
+            }
+            eprintln!("[demo_online] retained artifact root on failure: {}", output_root.display());
+            eprintln!(
+                "[demo_online] manifest (if written): {}",
+                output_root.join("manifest.json").display()
+            );
+            eprintln!(
+                "[demo_online] hierarchy root (if materialized): {}",
+                output_root.join("media").display()
+            );
+            return Err(error);
+        }
+    };
 
     // S2's demo clause: the materializer's probe answers through the
     // service's workspace `MetadataCache` (this demo calls no
@@ -4055,6 +4104,18 @@ async fn run_online_demo(
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
     if !probe_cache_file.is_file() {
+        if let Some(guard) = fallback_output.take() {
+            std::mem::forget(guard);
+        }
+        eprintln!("[demo_online] retained artifact root on failure: {}", output_root.display());
+        eprintln!(
+            "[demo_online] manifest (if written): {}",
+            output_root.join("manifest.json").display()
+        );
+        eprintln!(
+            "[demo_online] hierarchy root (if materialized): {}",
+            output_root.join("media").display()
+        );
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -4366,7 +4427,11 @@ async fn main() -> ExampleResult<()> {
         return run_auth_command(auth, &auth_file, &prompt).await;
     }
 
-    let args = parse_demo_args(tokens)?;
+    let mut args = parse_demo_args(tokens)?;
+    let user_supplied_workspace = user_supplied_workspace_root(&args.example);
+    if !user_supplied_workspace {
+        args.example.workspace_root = Some(default_demo_output_root());
+    }
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
     println!("workspace root: {}", roots.workspace_root.display());
@@ -4420,6 +4485,7 @@ async fn main() -> ExampleResult<()> {
                 sync_timeout,
                 args.skip_auth_preflight,
                 args.example.auth_file.as_deref(),
+                user_supplied_workspace,
             )
             .await
         }
@@ -4441,6 +4507,7 @@ async fn main() -> ExampleResult<()> {
                         sync_timeout,
                         args.skip_auth_preflight,
                         args.example.auth_file.as_deref(),
+                        user_supplied_workspace,
                     )
                     .await
                 }
@@ -4507,13 +4574,123 @@ mod tests {
         std::fs::write(&sentinel, b"caller data").expect("seed caller sentinel");
         let roots = test_roots();
 
-        super::reset_output_root(&roots).expect("reset caller-owned workspace root");
+        super::reset_output_root(&roots, true).expect("reset caller-owned workspace root");
 
         assert_eq!(
             std::fs::read(&sentinel).expect("caller sentinel must survive reset"),
             b"caller data",
             "reset_output_root must not delete a caller-supplied root"
         );
+    }
+
+    /// The default demo workspace is the repo-local durable output path, not a
+    /// temp dir. It is wiped at start of a run but never owned as a
+    /// `ManagedTempDir`, so a failing run leaves it on disk.
+    #[test]
+    fn demo_online_default_workspace_root_resolves_to_repo_demo_output_path() {
+        let _env_lock = example_isolation::lock_process_env();
+        let previous_output = std::env::var_os(mediapm_example_support::OUTPUT_ROOT_ENV);
+        // SAFETY: the process env lock is held for the full test.
+        unsafe {
+            std::env::remove_var(mediapm_example_support::OUTPUT_ROOT_ENV);
+        }
+
+        let args = super::DemoArgs::default();
+        let user_supplied = super::user_supplied_workspace_root(&args.example);
+        assert!(
+            !user_supplied,
+            "no --workspace-root and no MEDIAPM_EXAMPLE_OUTPUT_ROOT means the demo uses its durable default"
+        );
+
+        let expected = std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples")
+                .join("outputs")
+                .join("demo-online"),
+        )
+        .expect("absolute default demo output root");
+        assert_eq!(super::default_demo_output_root(), expected);
+
+        let mut resolved_args = args;
+        resolved_args.example.workspace_root = Some(super::default_demo_output_root());
+        let roots = ExampleRoots::resolve_without_auth(
+            &resolved_args.example,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve default demo roots");
+
+        // SAFETY: the same lock covers the restore.
+        unsafe {
+            match previous_output {
+                Some(value) => {
+                    std::env::set_var(mediapm_example_support::OUTPUT_ROOT_ENV, value);
+                }
+                None => std::env::remove_var(mediapm_example_support::OUTPUT_ROOT_ENV),
+            }
+        }
+
+        assert_eq!(roots.workspace_root, expected);
+        assert!(!roots.owns_workspace(), "the durable repo default must not be a ManagedTempDir");
+    }
+
+    /// A failing run must leave the durable default root on disk so artifacts can
+    /// be inspected. The root is wiped at start but is never deleted on drop.
+    #[test]
+    fn demo_online_failing_run_leaves_default_durable_root() {
+        let temp = mediapm_utils::temp::output_dir().expect("temp durable root parent");
+        let durable_root = temp.path().join("demo-online");
+        std::fs::create_dir_all(&durable_root).expect("create durable root");
+        let stale = durable_root.join("stale.txt");
+        std::fs::write(&stale, b"stale").expect("seed stale file");
+
+        let mut args = super::DemoArgs::default();
+        args.example.workspace_root = Some(durable_root.clone());
+        let roots = ExampleRoots::resolve_without_auth(
+            &args.example,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve durable roots");
+
+        super::reset_output_root(&roots, false).expect("reset default durable root");
+        assert!(!stale.exists(), "default durable root is wiped at the start of a run");
+
+        let artifact = durable_root.join("manifest.json");
+        std::fs::write(&artifact, b"{}").expect("write artifact");
+        drop(roots);
+
+        assert!(
+            artifact.exists(),
+            "a failing run must leave the durable default root and its artifacts on disk"
+        );
+    }
+
+    /// An explicit workspace root is caller-owned and must never be deleted by
+    /// the demo, even on reset.
+    #[test]
+    fn demo_online_explicit_workspace_root_is_never_deleted() {
+        let temp = mediapm_utils::temp::output_dir().expect("temp explicit root");
+        let explicit_root = temp.path().join("caller-output");
+        std::fs::create_dir_all(&explicit_root).expect("create explicit root");
+        let sentinel = explicit_root.join("caller-sentinel.txt");
+        std::fs::write(&sentinel, b"caller data").expect("seed sentinel");
+
+        let mut args = super::DemoArgs::default();
+        args.example.workspace_root = Some(explicit_root.clone());
+        let roots = ExampleRoots::resolve_without_auth(
+            &args.example,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("resolve explicit roots");
+
+        super::reset_output_root(&roots, true).expect("reset explicit root");
+
+        assert_eq!(
+            std::fs::read(&sentinel).expect("explicit sentinel must survive reset"),
+            b"caller data",
+            "explicit workspace root must never be deleted"
+        );
+        drop(roots);
+        assert!(sentinel.exists(), "explicit workspace root must survive after roots are dropped");
     }
 
     /// Stands in for the live yt-dlp provider title, which the run reads from `sidecars/info.json`.
