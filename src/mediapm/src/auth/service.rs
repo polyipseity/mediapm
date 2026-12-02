@@ -389,7 +389,7 @@ mod tests {
         );
     }
 
-    /// `AuthEndpointOverrides::run` must reject `callback_port` for AcoustID
+    /// `AuthEndpointOverrides::run` must reject `callback_port` for `AcoustID`
     /// login with the same clear message as the normal dispatch path.
     #[tokio::test]
     async fn endpoint_overrides_run_rejects_callback_port_for_acoustid_login() {
@@ -418,20 +418,10 @@ mod tests {
         );
     }
 
-    /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read only by the MusicBrainz
-    /// login path; AcoustID dispatch must not reject it.
+    /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read only by the `MusicBrainz`
+    /// login path; `AcoustID` dispatch must not reject it.
     #[tokio::test]
     async fn acoustid_dispatch_ignores_musicbrainz_callback_port_env() {
-        let _env_lock = crate::example_isolation::lock_process_env();
-        let previous = std::env::var_os(crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
-        // SAFETY: this test holds the process env lock, so no other test
-        // observes a half-updated process environment.
-        unsafe {
-            std::env::set_var(
-                crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                "not-a-port",
-            );
-        }
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -449,6 +439,17 @@ mod tests {
                     }
                 }
             }
+        }
+
+        let _env_lock = crate::example_isolation::lock_process_env();
+        let previous = std::env::var_os(crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+        // SAFETY: this test holds the process env lock, so no other test
+        // observes a half-updated process environment.
+        unsafe {
+            std::env::set_var(
+                crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                "not-a-port",
+            );
         }
         let _restore = Restore(previous);
 

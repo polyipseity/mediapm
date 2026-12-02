@@ -473,7 +473,7 @@ pub enum AuthCommand {
     Login {
         /// Service to log in to.
         service: AuthService,
-        /// Loopback callback port for the MusicBrainz browser flow.
+        /// Loopback callback port for the `MusicBrainz` browser flow.
         ///
         /// Honoured only for `musicbrainz`; `acoustid` rejects it. When unset,
         /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the fixed default

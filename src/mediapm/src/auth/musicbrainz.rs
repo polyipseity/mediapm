@@ -1623,7 +1623,7 @@ mod tests {
     }
 
     /// `AuthEndpointOverrides::run` must apply `options.callback_port` for
-    /// MusicBrainz login; the CLI flag wins over the endpoint override.
+    /// `MusicBrainz` login; the CLI flag wins over the endpoint override.
     #[tokio::test]
     async fn endpoint_overrides_run_applies_option_callback_port_for_musicbrainz_login() {
         let mock = MockMusicBrainz::start().await;
