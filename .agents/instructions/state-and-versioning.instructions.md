@@ -26,7 +26,7 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Credentials outside state
 
-Versioned `auth.json` (default `<runtime_root>/auth.json`, override `runtime.paths.auth_file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v4 closed records `services.musicbrainz`/`services.acoustid`; `musicbrainz` has credentials plus optional `session: { token }` (token mandatory in session); v1-v3 migrate on read (v3 null token -> `session: None`), v4 session without token is a decode error. Missing file = all logged out, missing record = one service logged out; unknown fields/services, malformed JSON, non-integer/unknown version are errors. Outside runtime root, gitignore-covered, `*.json.tmp` rename, `0600` Unix, `Debug` redaction; Windows ACL out of scope. Not workflow state.
+Versioned `auth.json` (default `<runtime_root>/auth.json`, override `runtime.paths.auth_file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v5 closed records for services plus a typed-key `cache` (`expires_at_unix` per entry); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; a v5 unknown key, wrong-shaped cache value, or session without token is a decode error, as are unknown fields/services, malformed JSON, or unknown/non-integer version. Missing file = all logged out, missing record = one service logged out. Outside runtime root, gitignore-covered, `*.json.tmp` rename, `0600` Unix, `Debug` redaction; Windows ACL out of scope. Not workflow state.
 
 ## mediapm state shape
 
