@@ -6,9 +6,22 @@
 #[cfg(test)]
 use std::cell::RefCell;
 
-use console::Term;
+use console::{Term, style};
 
 use super::error::AuthError;
+
+fn format_notice(text: &str) -> String {
+    if let Some((first, rest)) = text.split_once('\n') {
+        format!("{}\n{}", style(first).bold(), rest)
+    } else {
+        style(text).bold().to_string()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn format_notice_for_test(text: &str) -> String {
+    format_notice(text)
+}
 
 /// Reads one secret without echoing it to the user.
 pub trait SecretPrompt {
@@ -54,7 +67,7 @@ impl Default for ConsoleSecretPrompt {
 
 impl SecretPrompt for ConsoleSecretPrompt {
     fn write_notice(&self, text: &str) -> Result<(), AuthError> {
-        self.term.write_str(text).map_err(|source| {
+        self.term.write_str(&format_notice(text)).map_err(|source| {
             AuthError::Service(format!("failed to write prompt notice: {source}"))
         })?;
         self.term.write_str("\n").map_err(|source| {
@@ -121,7 +134,7 @@ impl std::fmt::Debug for FixedPrompt {
 
 #[cfg(test)]
 mod tests {
-    use super::{FixedPrompt, SecretPrompt};
+    use super::{FixedPrompt, SecretPrompt, format_notice_for_test};
 
     #[test]
     fn fixed_prompt_returns_secrets_in_order() {
@@ -129,5 +142,39 @@ mod tests {
         assert_eq!(prompt.read_secret("client id").unwrap(), "id");
         assert_eq!(prompt.read_secret("client secret").unwrap(), "secret");
         assert!(!format!("{prompt:?}").contains("secret"));
+    }
+
+    /// A captured notice has bold around only the first line when colour is
+    /// enabled.
+    ///
+    /// `nextest` runs each test in its own process, so the global console
+    /// colour switch cannot leak to a sibling.
+    #[test]
+    fn write_notice_bolds_only_the_first_line() {
+        let previous = console::colors_enabled();
+        console::set_colors_enabled(true);
+        let formatted = format_notice_for_test("first\nsecond\nthird");
+        console::set_colors_enabled(previous);
+
+        let first_newline = formatted.find('\n').expect("first newline");
+        let first_line = &formatted[..first_newline];
+        let rest = &formatted[first_newline + 1..];
+        assert!(first_line.contains("\x1b[1m"), "first line must be bold: {formatted:?}");
+        assert!(!rest.contains("\x1b["), "rest must be unchanged: {formatted:?}");
+        assert_eq!(rest, "second\nthird");
+    }
+
+    /// With colour disabled, a notice is returned unchanged.
+    ///
+    /// `nextest` runs each test in its own process, so the global console
+    /// colour switch cannot leak to a sibling.
+    #[test]
+    fn write_notice_is_unchanged_without_colour() {
+        let previous = console::colors_enabled();
+        console::set_colors_enabled(false);
+        let formatted = format_notice_for_test("first\nsecond");
+        console::set_colors_enabled(previous);
+
+        assert_eq!(formatted, "first\nsecond");
     }
 }

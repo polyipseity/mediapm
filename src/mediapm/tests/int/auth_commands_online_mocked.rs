@@ -73,7 +73,7 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
     let handle = browser_thread.lock().expect("browser handle slot").take().expect("opener ran");
     handle.join().expect("fake browser thread");
 
-    assert!(outcome.message.contains("logged in"), "login outcome must report success");
+    assert!(outcome.render_plain().contains("logged in"), "login outcome must report success");
     assert!(mock.saw_pkce_challenge(), "authorize must carry a PKCE challenge");
     assert!(mock.saw_loopback_redirect(), "authorize must redirect to the loopback listener");
     assert_eq!(mock.issued_token_count(), 1, "login exchanges one authorization code");
@@ -241,11 +241,11 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .await
         .expect("CLI login");
     browser.join();
-    assert!(login.message.contains("logged in"), "login must report success");
+    assert!(login.render_plain().contains("logged in"), "login must report success");
     assert!(
-        login.message.contains("mock-user"),
+        login.render_plain().contains("mock-user"),
         "login must report the identity from the mock userinfo endpoint: {}",
-        login.message
+        login.render_plain()
     );
     assert!(mock.saw_pkce_challenge(), "authorize must carry a PKCE challenge");
     assert!(mock.saw_loopback_redirect(), "authorize must use the loopback listener");
@@ -257,9 +257,9 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .await
         .expect("status against the mock endpoint");
     assert!(
-        status.message.contains("mock-user"),
+        status.render_plain().contains("mock-user"),
         "status must report the cached identity: {}",
-        status.message
+        status.render_plain()
     );
     assert_eq!(
         mock.userinfo_request_count(),
@@ -274,9 +274,9 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .await
         .expect("status must still work when the refresh endpoint is unreachable");
     assert!(
-        status.message.contains("logged in"),
+        status.render_plain().contains("logged in"),
         "a failed refresh must not make status fail: {}",
-        status.message
+        status.render_plain()
     );
     assert_eq!(mock.issued_token_count(), 1, "status must not call the token endpoint");
 
@@ -285,7 +285,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("CLI logout");
-    assert!(logout.message.contains("revoked"), "logout must report revocation");
+    assert!(logout.render_plain().contains("revoked"), "logout must report revocation");
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
     assert!(stored.services.musicbrainz.is_none(), "logout must remove the local record");
 }
@@ -309,7 +309,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("CLI login");
-    assert!(login.message.contains("validated"), "login must report a validated key");
+    assert!(login.render_plain().contains("validated"), "login must report a validated key");
     assert_eq!(mock.acoustid_probe_count(), 1, "login probes the key once");
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
     let credential = stored.services.acoustid.expect("stored credential");
@@ -322,7 +322,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("status must work without reaching the endpoint");
-    assert_eq!(status.message, "AcoustID: logged in");
+    assert_eq!(status.render_plain(), "\u{2713} AcoustID: logged in");
     assert_eq!(mock.acoustid_probe_count(), 1, "status must not probe the key");
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "acoustid"]);
@@ -331,7 +331,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .await
         .expect("CLI logout");
     assert!(
-        logout.message.contains("https://acoustid.org/api-key"),
+        logout.render_plain().contains("https://acoustid.org/api-key"),
         "logout must direct the user to the API-key page"
     );
     assert_eq!(mock.acoustid_probe_count(), 1, "logout must not call the service");

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::error::AuthError;
 use super::notices::{ACOUSTID_LOGIN_HELP, ACOUSTID_LOGOUT_HELP};
 use super::prompt::SecretPrompt;
-use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
+use super::service::{AuthEndpoints, AuthOutcome, AuthReport, AuthReportEntry, AuthServiceId};
 use super::store::{AcoustIdCredential, load_auth_file, remove_service, save_auth_file};
 
 /// Canonical `AcoustID` lookup endpoint.
@@ -277,7 +277,7 @@ async fn login_with_endpoint(
                 .to_owned()
         }
     };
-    Ok(AuthOutcome { message })
+    Ok(AuthOutcome::Message(message))
 }
 
 /// Reports whether the auth file holds an `AcoustID` key, without printing it.
@@ -287,8 +287,13 @@ async fn login_with_endpoint(
 /// Returns [`AuthError`] when the auth file cannot be read or decoded.
 pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     let logged_in = load_auth_file(auth_file)?.is_some_and(|auth| auth.services.acoustid.is_some());
-    let message = if logged_in { "AcoustID: logged in" } else { "AcoustID: not logged in" };
-    Ok(AuthOutcome { message: message.to_owned() })
+    Ok(AuthOutcome::Report(AuthReport {
+        entries: vec![AuthReportEntry {
+            service: AuthServiceId::Acoustid,
+            logged_in,
+            details: Vec::new(),
+        }],
+    }))
 }
 
 /// Removes the stored `AcoustID` key. There is no remote revocation step; the
@@ -307,12 +312,10 @@ pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome
     }
     prompt.write_notice(ACOUSTID_LOGOUT_HELP)?;
     remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
-    Ok(AuthOutcome {
-        message: format!(
-            "AcoustID: logged out locally; the keys stay valid until they are replaced at \
-             {ACOUSTID_USER_KEY_URL}"
-        ),
-    })
+    Ok(AuthOutcome::Message(format!(
+        "AcoustID: logged out locally; the keys stay valid until they are replaced at \
+         {ACOUSTID_USER_KEY_URL}"
+    )))
 }
 
 /// Returns the stored `AcoustID` credential, or `None` when not logged in.
@@ -493,8 +496,8 @@ mod tests {
             .expect("code 3 accepts the application key");
 
         assert_eq!(
-            outcome.message,
-            "AcoustID application API key accepted; the dummy fingerprint was rejected; both keys stored"
+            outcome.render_plain(),
+            "\u{2713} AcoustID application API key accepted; the dummy fingerprint was rejected; both keys stored"
         );
     }
 
@@ -728,7 +731,7 @@ mod tests {
             "offline-user-key".to_owned(),
         ]);
         let outcome = login(&path, &prompt, true).await.expect("offline login");
-        assert!(outcome.message.contains("stored without validation"));
+        assert!(outcome.render_plain().contains("stored without validation"));
         let stored = credentials(&path).expect("load").expect("present");
         assert_eq!(stored.api_key, "offline-key");
         assert_eq!(stored.user_api_key, "offline-user-key");
@@ -753,7 +756,10 @@ mod tests {
             crate::auth::prompt::FixedPrompt::new(vec![KEY.to_owned(), USER_KEY.to_owned()]);
         let outcome =
             login_with_endpoint(&path, &prompt, false, &server.uri()).await.expect("online login");
-        assert_eq!(outcome.message, "AcoustID application and user API keys validated and stored");
+        assert_eq!(
+            outcome.render_plain(),
+            "\u{2713} AcoustID application and user API keys validated and stored"
+        );
         let stored = credentials(&path).expect("credentials").expect("present");
         assert_eq!(stored.api_key, KEY);
         assert_eq!(stored.user_api_key, USER_KEY);
@@ -790,7 +796,10 @@ mod tests {
     fn status_credentials_and_logout_use_only_the_auth_file() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        assert_eq!(status(&path).expect("status").message, "AcoustID: not logged in");
+        assert_eq!(
+            status(&path).expect("status").render_plain(),
+            "\u{2013} AcoustID: not logged in"
+        );
         assert!(credentials(&path).expect("credentials").is_none());
 
         let auth = AuthFile {
@@ -805,7 +814,7 @@ mod tests {
         };
         save_auth_file(&path, &auth).expect("seed");
         let outcome = status(&path).expect("status");
-        assert_eq!(outcome.message, "AcoustID: logged in");
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
         assert!(!format!("{outcome:?}").contains("top-secret"));
         assert_eq!(
             credentials(&path).expect("credentials").expect("present").api_key,
@@ -815,7 +824,7 @@ mod tests {
 
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let outcome = logout(&path, &prompt).expect("logout");
-        assert!(outcome.message.contains("logged out"));
+        assert!(outcome.render_plain().contains("logged out"));
         assert!(credentials(&path).expect("credentials").is_none());
     }
 

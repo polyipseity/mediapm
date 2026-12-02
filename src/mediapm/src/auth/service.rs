@@ -9,6 +9,8 @@
 
 use std::path::Path;
 
+use console::style;
+use mediapm_utils::report::StatusIcon;
 use reqwest::Url;
 
 use super::error::AuthError;
@@ -31,6 +33,15 @@ impl AuthServiceId {
         match self {
             Self::Musicbrainz => "musicbrainz",
             Self::Acoustid => "acoustid",
+        }
+    }
+
+    /// Returns the human-facing service label used in status output.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Musicbrainz => "MusicBrainz",
+            Self::Acoustid => "AcoustID",
         }
     }
 }
@@ -213,23 +224,165 @@ impl AuthEndpointOverrides {
 }
 
 /// Result of an auth action, safe to print verbatim.
+///
+/// A `Message` is one success line; a `Report` is the structured status block.
+/// Neither variant may carry a secret value, so the derived `Debug` is safe.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AuthOutcome {
-    /// Human-readable outcome containing no secret value.
-    pub message: String,
+pub enum AuthOutcome {
+    /// One-line success message rendered with the success glyph.
+    Message(String),
+    /// Structured per-service status report.
+    Report(AuthReport),
+}
+
+impl AuthOutcome {
+    /// Renders the outcome as plain text with glyphs and no ANSI escapes.
+    #[must_use]
+    pub fn render_plain(&self) -> String {
+        match self {
+            Self::Message(text) => {
+                if starts_with_status_glyph(text) {
+                    text.clone()
+                } else {
+                    format!("{} {text}", StatusIcon::Success.glyph())
+                }
+            }
+            Self::Report(report) => report.render_plain(),
+        }
+    }
+
+    /// Renders the outcome with terminal styling.
+    ///
+    /// `console` degrades styled output when colour is disabled, so callers do
+    /// not branch on colour support themselves.
+    #[must_use]
+    pub fn render_styled(&self) -> String {
+        match self {
+            Self::Message(text) => {
+                if starts_with_status_glyph(text) {
+                    text.clone()
+                } else {
+                    format!("{} {text}", StatusIcon::Success.styled_glyph())
+                }
+            }
+            Self::Report(report) => report.render_styled(),
+        }
+    }
+}
+
+/// Structured status output for one or more auth services.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthReport {
+    /// Per-service entries in the order they should be displayed.
+    pub entries: Vec<AuthReportEntry>,
+}
+
+impl AuthReport {
+    /// Renders every entry as plain text joined by newlines.
+    #[must_use]
+    pub fn render_plain(&self) -> String {
+        self.entries.iter().map(AuthReportEntry::render_plain).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Renders every entry with terminal styling joined by newlines.
+    #[must_use]
+    pub fn render_styled(&self) -> String {
+        self.entries.iter().map(AuthReportEntry::render_styled).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// One service's status inside an [`AuthReport`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthReportEntry {
+    /// Service whose status is reported.
+    pub service: AuthServiceId,
+    /// Whether the service currently has stored credentials/session state.
+    pub logged_in: bool,
+    /// Ordered key/value details rendered on the second line.
+    pub details: Vec<(&'static str, String)>,
+}
+
+impl AuthReportEntry {
+    fn status_icon(&self) -> StatusIcon {
+        if self.logged_in { StatusIcon::Success } else { StatusIcon::NoChange }
+    }
+
+    fn status_text(&self) -> &'static str {
+        if self.logged_in { "logged in" } else { "not logged in" }
+    }
+
+    fn detail_plain(&self) -> Option<String> {
+        if self.details.is_empty() {
+            return None;
+        }
+        let pairs = self
+            .details
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        Some(format!("    {pairs}"))
+    }
+
+    /// Renders this entry as plain text with no ANSI escapes.
+    #[must_use]
+    pub fn render_plain(&self) -> String {
+        let mut line = format!(
+            "{} {}: {}",
+            self.status_icon().glyph(),
+            self.service.label(),
+            self.status_text()
+        );
+        if let Some(details) = self.detail_plain() {
+            line.push('\n');
+            line.push_str(&details);
+        }
+        line
+    }
+
+    /// Renders this entry with terminal styling.
+    #[must_use]
+    pub fn render_styled(&self) -> String {
+        let mut line = format!(
+            "{} {}: {}",
+            self.status_icon().styled_glyph(),
+            style(self.service.label()).bold(),
+            self.status_text()
+        );
+        if !self.details.is_empty() {
+            let pairs = self
+                .details
+                .iter()
+                .map(|(key, value)| format!("{}: {value}", style(*key).bold()))
+                .collect::<Vec<_>>()
+                .join("  ");
+            line.push('\n');
+            line.push_str("    ");
+            line.push_str(&pairs);
+        }
+        line
+    }
+}
+
+fn starts_with_status_glyph(text: &str) -> bool {
+    [StatusIcon::Success, StatusIcon::NoChange, StatusIcon::Warning, StatusIcon::Error]
+        .into_iter()
+        .any(|icon| text.starts_with(&format!("{} ", icon.glyph())))
 }
 
 /// Appends the shared `--offline` notice when an action has no remote step.
 ///
-/// Both `message` and `absent_step` are caller-controlled fixed strings, so
-/// no credential value can enter the notice.
+/// Both the outcome text and `absent_step` are caller-controlled fixed
+/// strings, so no credential value can enter the notice.
 fn with_offline_notice(outcome: AuthOutcome, offline: bool, absent_step: &str) -> AuthOutcome {
     if !offline {
         return outcome;
     }
-    AuthOutcome {
-        message: format!("{} (--offline has no separate {absent_step} step)", outcome.message),
-    }
+    let text = match outcome {
+        AuthOutcome::Message(text) => text,
+        AuthOutcome::Report(report) => report.render_plain(),
+    };
+    AuthOutcome::Message(format!("{text} (--offline has no separate {absent_step} step)"))
 }
 
 /// Explains that a live token already exists for the named service.
@@ -303,7 +456,8 @@ pub async fn run_auth_action(
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthAction, AuthEndpoints, AuthOptions, AuthRuntime, AuthServiceId, run_auth_action,
+        AuthAction, AuthEndpoints, AuthOptions, AuthOutcome, AuthReport, AuthReportEntry,
+        AuthRuntime, AuthServiceId, run_auth_action,
     };
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::store::{
@@ -317,7 +471,7 @@ mod tests {
         assert_eq!(AuthServiceId::Acoustid.as_str(), "acoustid");
     }
 
-    /// `--offline` keeps a stored MusicBrainz identity, while an online status
+    /// `--offline` keeps a stored `MusicBrainz` identity, while an online status
     /// refreshes an expired one through the endpoint seam.
     #[tokio::test]
     async fn musicbrainz_status_uses_cached_offline_and_refreshes_online() {
@@ -331,115 +485,107 @@ mod tests {
             acoustid_base: mock.acoustid_base_url(),
             callback_port: Some(0),
         };
-
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let prompt = FixedPrompt::new(Vec::new());
 
         let musicbrainz_file = dir.path().join("musicbrainz-auth.json");
-        let musicbrainz_auth = AuthFile {
-            services: AuthServices {
-                musicbrainz: Some(MusicBrainzCredential {
-                    client_id: "client-id".to_owned(),
-                    client_secret: "musicbrainz-secret-that-must-not-leak".to_owned(),
-                    session: Some(MusicBrainzSession {
-                        token: MusicBrainzToken {
-                            access_token: "access-token".to_owned(),
-                            refresh_token: Some("refresh-token".to_owned()),
-                            expires_at_unix: u64::MAX,
-                            scopes: vec!["profile".to_owned()],
-                            token_type: "Bearer".to_owned(),
-                        },
+        save_auth_file(
+            &musicbrainz_file,
+            &AuthFile {
+                services: AuthServices {
+                    musicbrainz: Some(MusicBrainzCredential {
+                        client_id: "client-id".to_owned(),
+                        client_secret: "musicbrainz-secret-that-must-not-leak".to_owned(),
+                        session: Some(MusicBrainzSession {
+                            token: MusicBrainzToken {
+                                access_token: "access-token".to_owned(),
+                                refresh_token: Some("refresh-token".to_owned()),
+                                expires_at_unix: u64::MAX,
+                                scopes: vec!["profile".to_owned()],
+                                token_type: "Bearer".to_owned(),
+                            },
+                        }),
                     }),
-                }),
-                ..AuthServices::default()
+                    ..AuthServices::default()
+                },
+                cache: crate::auth::store::AuthCache {
+                    musicbrainz_identity: Some(CacheEntry {
+                        value: MusicBrainzIdentity { username: "stored-user".to_owned() },
+                        expires_at_unix: 0,
+                    }),
+                },
             },
-            cache: crate::auth::store::AuthCache {
-                musicbrainz_identity: Some(CacheEntry {
-                    value: MusicBrainzIdentity { username: "stored-user".to_owned() },
-                    expires_at_unix: 0,
-                }),
-            },
+        )
+        .expect("seed");
+        let endpoint_runtime = AuthRuntime::with_endpoints(endpoints);
+
+        let status = |offline| {
+            let runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
+            let endpoint_runtime = &endpoint_runtime;
+            async move {
+                endpoint_runtime
+                    .run(
+                        AuthServiceId::Musicbrainz,
+                        AuthAction::Status,
+                        AuthOptions { offline, callback_port: None },
+                        &runtime,
+                        |_url| panic!("status must not open a browser"),
+                    )
+                    .await
+                    .expect("status")
+            }
         };
-        save_auth_file(&musicbrainz_file, &musicbrainz_auth).expect("seed");
-        let runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
-        let endpoint_runtime = AuthRuntime::with_endpoints(endpoints.clone());
-
-        let offline = endpoint_runtime
-            .run(
-                AuthServiceId::Musicbrainz,
-                AuthAction::Status,
-                AuthOptions { offline: true, callback_port: None },
-                &runtime,
-                |_url| panic!("offline status must not open a browser"),
-            )
-            .await
-            .expect("offline status");
-        let online = endpoint_runtime
-            .run(
-                AuthServiceId::Musicbrainz,
-                AuthAction::Status,
-                AuthOptions { offline: false, callback_port: None },
-                &runtime,
-                |_url| panic!("status must not open a browser"),
-            )
-            .await
-            .expect("online status");
-
+        let offline_plain = status(true).await.render_plain();
+        let online_plain = status(false).await.render_plain();
+        assert!(offline_plain.contains("stored-user"), "offline kept name: {offline_plain}");
+        assert!(online_plain.contains("fetched-user"), "online refreshed: {online_plain}");
         assert!(
-            offline.message.contains("stored-user"),
-            "offline status must keep the stored name: {}",
-            offline.message
+            !offline_plain.contains("musicbrainz-secret-that-must-not-leak"),
+            "offline leaked: {offline_plain}"
         );
         assert!(
-            online.message.contains("fetched-user"),
-            "online status must report the refreshed name: {}",
-            online.message
-        );
-        assert!(
-            !offline.message.contains("musicbrainz-secret-that-must-not-leak"),
-            "offline status leaked the secret: {}",
-            offline.message
-        );
-        assert!(
-            !online.message.contains("musicbrainz-secret-that-must-not-leak"),
-            "online status leaked the secret: {}",
-            online.message
+            !online_plain.contains("musicbrainz-secret-that-must-not-leak"),
+            "online leaked: {online_plain}"
         );
 
         let acoustid_file = dir.path().join("acoustid-auth.json");
-        let acoustid_auth = AuthFile {
-            services: AuthServices {
-                acoustid: Some(AcoustIdCredential {
-                    api_key: "acoustid-key-that-must-not-leak".to_owned(),
-                    user_api_key: "acoustid-user-key-that-must-not-leak".to_owned(),
-                }),
-                ..AuthServices::default()
+        save_auth_file(
+            &acoustid_file,
+            &AuthFile {
+                services: AuthServices {
+                    acoustid: Some(AcoustIdCredential {
+                        api_key: "acoustid-key-that-must-not-leak".to_owned(),
+                        user_api_key: "acoustid-user-key-that-must-not-leak".to_owned(),
+                    }),
+                    ..AuthServices::default()
+                },
+                ..AuthFile::default()
             },
-            ..AuthFile::default()
-        };
-        save_auth_file(&acoustid_file, &acoustid_auth).expect("seed");
+        )
+        .expect("seed");
         let acoustid_runtime = AuthRuntime { auth_file: &acoustid_file, prompt: &prompt };
+        let acoustid_opts = |offline| AuthOptions { offline, callback_port: None };
         let acoustid_online = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
-            AuthOptions { offline: false, callback_port: None },
+            acoustid_opts(false),
             &acoustid_runtime,
         )
         .await
-        .expect("online status");
+        .expect("online");
         let acoustid_offline = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
-            AuthOptions { offline: true, callback_port: None },
+            acoustid_opts(true),
             &acoustid_runtime,
         )
         .await
-        .expect("offline status");
-        assert_eq!(acoustid_offline.message, acoustid_online.message);
+        .expect("offline");
+        let acoustid_plain = acoustid_offline.render_plain();
+        assert_eq!(acoustid_plain, acoustid_online.render_plain());
         assert!(
-            !acoustid_offline.message.contains("acoustid-key-that-must-not-leak"),
-            "status leaked the key: {}",
-            acoustid_offline.message
+            !acoustid_plain.contains("acoustid-key-that-must-not-leak"),
+            "status leaked the key: {acoustid_plain}"
         );
     }
 
@@ -522,10 +668,10 @@ mod tests {
         )
         .await
         .expect("AcoustID login dispatch must not reject MusicBrainz callback-port env");
+        let login_plain = login.render_plain();
         assert!(
-            !login.message.contains("callback-port"),
-            "unexpected callback-port failure: {}",
-            login.message
+            !login_plain.contains("callback-port"),
+            "unexpected callback-port failure: {login_plain}",
         );
 
         // Status: reads stored state only.
@@ -540,10 +686,10 @@ mod tests {
         )
         .await
         .expect("AcoustID status dispatch must not reject MusicBrainz callback-port env");
+        let status_plain = status.render_plain();
         assert!(
-            !status.message.contains("callback-port"),
-            "unexpected callback-port failure: {}",
-            status.message
+            !status_plain.contains("callback-port"),
+            "unexpected callback-port failure: {status_plain}",
         );
 
         // Logout: no stored credentials returns the normal already-logged-out
@@ -563,5 +709,122 @@ mod tests {
             !logout_error.to_string().contains("callback-port"),
             "unexpected callback-port failure: {logout_error}"
         );
+    }
+
+    /// A status report renders the two-line block shape described by the auth
+    /// rendering spec.
+    #[test]
+    fn render_plain_matches_the_two_line_status_block() {
+        let outcome = AuthOutcome::Report(AuthReport {
+            entries: vec![
+                AuthReportEntry {
+                    service: AuthServiceId::Musicbrainz,
+                    logged_in: true,
+                    details: vec![
+                        ("account", "alice".to_owned()),
+                        ("scopes", "profile tag rating collection".to_owned()),
+                    ],
+                },
+                AuthReportEntry {
+                    service: AuthServiceId::Acoustid,
+                    logged_in: false,
+                    details: Vec::new(),
+                },
+            ],
+        });
+
+        assert_eq!(
+            outcome.render_plain(),
+            concat!(
+                "\u{2713} MusicBrainz: logged in\n",
+                "    account: alice  scopes: profile tag rating collection\n",
+                "\u{2013} AcoustID: not logged in",
+            )
+        );
+    }
+
+    /// A logged-in report entry with no details renders as one line.
+    #[test]
+    fn render_plain_matches_a_logged_in_service_without_details() {
+        let outcome = AuthOutcome::Report(AuthReport {
+            entries: vec![AuthReportEntry {
+                service: AuthServiceId::Acoustid,
+                logged_in: true,
+                details: Vec::new(),
+            }],
+        });
+
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
+    }
+
+    /// Single-line success messages get the success glyph in plain rendering.
+    #[test]
+    fn render_plain_wraps_a_message_with_the_success_glyph() {
+        let outcome =
+            AuthOutcome::Message("MusicBrainz: logged in; account name unavailable".to_owned());
+
+        assert_eq!(
+            outcome.render_plain(),
+            "\u{2713} MusicBrainz: logged in; account name unavailable"
+        );
+    }
+
+    /// Styled rendering degrades to the plain rendering when colour is
+    /// disabled.
+    ///
+    /// `nextest` runs each test in its own process, so the global console
+    /// colour switch cannot leak to a sibling.
+    #[test]
+    fn render_styled_strips_to_the_plain_rendering() {
+        let previous_stdout = console::colors_enabled();
+        let previous_stderr = console::colors_enabled_stderr();
+        console::set_colors_enabled(false);
+        console::set_colors_enabled_stderr(false);
+
+        let outcome = AuthOutcome::Report(AuthReport {
+            entries: vec![AuthReportEntry {
+                service: AuthServiceId::Musicbrainz,
+                logged_in: true,
+                details: vec![("account", "alice".to_owned())],
+            }],
+        });
+
+        let plain = outcome.render_plain();
+        let styled = outcome.render_styled();
+
+        console::set_colors_enabled(previous_stdout);
+        console::set_colors_enabled_stderr(previous_stderr);
+
+        assert_eq!(styled, plain);
+    }
+
+    /// Styled rendering adds ANSI escapes for the service label when colour is
+    /// enabled.
+    ///
+    /// `nextest` runs each test in its own process, so the global console
+    /// colour switch cannot leak to a sibling.
+    #[test]
+    fn render_styled_adds_ansi_for_the_service_label() {
+        let previous_stdout = console::colors_enabled();
+        let previous_stderr = console::colors_enabled_stderr();
+        console::set_colors_enabled(true);
+        console::set_colors_enabled_stderr(true);
+
+        let outcome = AuthOutcome::Report(AuthReport {
+            entries: vec![AuthReportEntry {
+                service: AuthServiceId::Musicbrainz,
+                logged_in: true,
+                details: vec![("account", "alice".to_owned())],
+            }],
+        });
+
+        let plain = outcome.render_plain();
+        let styled = outcome.render_styled();
+
+        console::set_colors_enabled(previous_stdout);
+        console::set_colors_enabled_stderr(previous_stderr);
+
+        assert!(styled.contains("\x1b["), "styled output should contain ANSI escapes: {styled:?}");
+        assert_ne!(styled, plain);
     }
 }

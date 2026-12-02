@@ -19,7 +19,7 @@ use super::notices::{
     MUSICBRAINZ_LOGOUT_HELP, MUSICBRAINZ_OFFLINE_LOGIN_NOTICE, musicbrainz_login_help,
 };
 use super::prompt::SecretPrompt;
-use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
+use super::service::{AuthEndpoints, AuthOutcome, AuthReport, AuthReportEntry, AuthServiceId};
 use super::store::{
     AuthFile, CacheEntry, MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession,
     MusicBrainzToken, load_auth_file, remove_service, save_auth_file,
@@ -349,26 +349,24 @@ async fn resolve_identity(
     }
     if offline {
         return stored
-            .map(|entry| ResolvedIdentity::Cached(entry.value))
-            .unwrap_or(ResolvedIdentity::Unavailable);
+            .map_or(ResolvedIdentity::Unavailable, |entry| ResolvedIdentity::Cached(entry.value));
     }
     match fetch_account_username(config, access_token).await {
         Some(username) => ResolvedIdentity::Fetched(MusicBrainzIdentity { username }),
-        None => match stored {
-            Some(entry) => {
+        None => {
+            if let Some(entry) = stored {
                 tracing::warn!(
                     username = %entry.value.username,
                     "MusicBrainz identity refresh failed; keeping the stored account name"
                 );
                 ResolvedIdentity::Cached(entry.value)
-            }
-            None => {
+            } else {
                 tracing::warn!(
                     "MusicBrainz identity lookup failed and no stored name is available"
                 );
                 ResolvedIdentity::Unavailable
             }
-        },
+        }
     }
 }
 
@@ -585,13 +583,13 @@ async fn status_with_base(
     base_url: &str,
 ) -> Result<AuthOutcome, AuthError> {
     let Some(mut auth) = load_auth_file(auth_file)? else {
-        return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
+        return Ok(musicbrainz_status_report(false, Vec::new()));
     };
     let Some(credential) = auth.services.musicbrainz.as_ref() else {
-        return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
+        return Ok(musicbrainz_status_report(false, Vec::new()));
     };
     let Some(session) = credential.session.as_ref() else {
-        return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
+        return Ok(musicbrainz_status_report(false, Vec::new()));
     };
     let token = session.token.clone();
     let config = MusicBrainzOAuthConfig {
@@ -618,19 +616,23 @@ async fn status_with_base(
     if changed {
         save_auth_file(auth_file, &auth)?;
     }
-    let mut message = "MusicBrainz: logged in".to_owned();
-    if let Some(name) = account_name.as_deref() {
-        message.push_str("; account: ");
-        message.push_str(name);
+    let mut details = Vec::new();
+    if let Some(name) = account_name {
+        details.push(("account", name));
     }
     let scopes =
         if token.scopes.is_empty() { "(no scopes)".to_owned() } else { token.scopes.join(" ") };
-    message.push_str("; scopes: ");
-    message.push_str(&scopes);
+    details.push(("scopes", scopes));
     if token.is_expired(now_unix) {
-        message.push_str("; token expired");
+        details.push(("token", "expired".to_owned()));
     }
-    Ok(AuthOutcome { message })
+    Ok(musicbrainz_status_report(true, details))
+}
+
+fn musicbrainz_status_report(logged_in: bool, details: Vec<(&'static str, String)>) -> AuthOutcome {
+    AuthOutcome::Report(AuthReport {
+        entries: vec![AuthReportEntry { service: AuthServiceId::Musicbrainz, logged_in, details }],
+    })
 }
 
 fn resolve_musicbrainz_callback_port(flag: Option<u16>) -> Result<u16, AuthError> {
@@ -802,7 +804,7 @@ async fn login_with_base(
     credential.session = Some(MusicBrainzSession { token });
     auth.services.musicbrainz = Some(credential);
     save_auth_file(auth_file, &auth)?;
-    Ok(AuthOutcome { message })
+    Ok(AuthOutcome::Message(message))
 }
 
 /// Logs out: revokes the stored token unless `--offline`, then removes the
@@ -850,15 +852,15 @@ async fn logout_with_base(
     prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
     if credential.session.is_none() {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-        return Ok(AuthOutcome {
-            message: "MusicBrainz: removed local record; no token to revoke".to_owned(),
-        });
+        return Ok(AuthOutcome::Message(
+            "MusicBrainz: removed local record; no token to revoke".to_owned(),
+        ));
     }
     if offline {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-        return Ok(AuthOutcome {
-            message: "MusicBrainz: removed local record without revocation".to_owned(),
-        });
+        return Ok(AuthOutcome::Message(
+            "MusicBrainz: removed local record without revocation".to_owned(),
+        ));
     }
     let session = credential.session.as_ref().expect("session presence checked above");
     let token = &session.token;
@@ -880,7 +882,7 @@ async fn logout_with_base(
         )
     })?;
     remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-    Ok(AuthOutcome { message: "MusicBrainz: revoked token and removed local record".to_owned() })
+    Ok(AuthOutcome::Message("MusicBrainz: revoked token and removed local record".to_owned()))
 }
 
 /// Parsed OAuth callback query.
@@ -1396,13 +1398,13 @@ mod tests {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         assert_eq!(
-            status(&path, true).await.expect("status").message,
-            "MusicBrainz: not logged in"
+            status(&path, true).await.expect("status").render_plain(),
+            "\u{2013} MusicBrainz: not logged in"
         );
 
         save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
-        let status_without_token = status(&path, true).await.expect("status").message;
-        assert_eq!(status_without_token, "MusicBrainz: not logged in");
+        let status_without_token = status(&path, true).await.expect("status").render_plain();
+        assert_eq!(status_without_token, "\u{2013} MusicBrainz: not logged in");
         assert!(!status_without_token.contains("stored-secret"));
 
         let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
@@ -1411,20 +1413,26 @@ mod tests {
             expires_at_unix: u64::MAX,
         });
         save_auth_file(&path, &auth).expect("seed token");
-        let status_with_token = status(&path, true).await.expect("status").message;
+        let status_with_token = status(&path, true).await.expect("status").render_plain();
         assert_eq!(
             status_with_token,
-            "MusicBrainz: logged in; account: alice; scopes: profile tag rating collection"
+            concat!(
+                "\u{2713} MusicBrainz: logged in\n",
+                "    account: alice  scopes: profile tag rating collection",
+            )
         );
         assert!(!status_with_token.contains("stored-secret"));
         assert!(!status_with_token.contains("access-token"));
 
         save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() - 1))))
             .expect("seed expired token");
-        let expired_status = status(&path, true).await.expect("status").message;
+        let expired_status = status(&path, true).await.expect("status").render_plain();
         assert_eq!(
             expired_status,
-            "MusicBrainz: logged in; scopes: profile tag rating collection; token expired"
+            concat!(
+                "\u{2713} MusicBrainz: logged in\n",
+                "    scopes: profile tag rating collection  token: expired",
+            )
         );
     }
 
@@ -1476,7 +1484,7 @@ mod tests {
         );
         assert_eq!(events[2], PromptEvent::Secret("MusicBrainz client ID: "));
         assert_eq!(events[3], PromptEvent::Secret("MusicBrainz client secret: "));
-        assert!(!outcome.message.contains("prompted-secret"));
+        assert!(!outcome.render_plain().contains("prompted-secret"));
         let stored = load_auth_file(&path).expect("load").expect("stored");
         let credential = stored.services.musicbrainz.expect("record");
         assert_eq!(credential.client_id, "prompted-id");
@@ -1513,7 +1521,8 @@ mod tests {
         .expect("login");
 
         assert_eq!(
-            outcome.message, "MusicBrainz: logged in; account: alice; scopes: profile",
+            outcome.render_plain(),
+            "\u{2713} MusicBrainz: logged in; account: alice; scopes: profile",
             "the login message must name the account"
         );
         let stored = load_auth_file(&path).expect("load").expect("stored");
@@ -1547,7 +1556,8 @@ mod tests {
         .expect("login");
 
         assert_eq!(
-            outcome.message, "MusicBrainz: logged in; account name unavailable; scopes: profile",
+            outcome.render_plain(),
+            "\u{2713} MusicBrainz: logged in; account name unavailable; scopes: profile",
             "a GET-only userinfo endpoint must not be read as an identity"
         );
         let stored = load_auth_file(&path).expect("load").expect("stored");
@@ -1589,9 +1599,9 @@ mod tests {
         let entry = stored.cache.musicbrainz_identity.as_ref().expect("the account name is cached");
         assert_eq!(entry.value.username, "alice");
         assert!(
-            outcome.message.contains("alice"),
+            outcome.render_plain().contains("alice"),
             "the login message must name the account: {}",
-            outcome.message
+            outcome.render_plain()
         );
     }
 
@@ -1629,9 +1639,9 @@ mod tests {
             "an unread name is absent, not invented"
         );
         assert!(
-            outcome.message.contains("account name unavailable"),
+            outcome.render_plain().contains("account name unavailable"),
             "the message must say the name was not read: {}",
-            outcome.message
+            outcome.render_plain()
         );
     }
 
@@ -2166,7 +2176,7 @@ mod tests {
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let outcome =
             logout_with_base(&path, &prompt, false, &mock.server().uri()).await.expect("logout");
-        assert!(outcome.message.contains("revoked"));
+        assert!(outcome.render_plain().contains("revoked"));
 
         let requests = mock.server().received_requests().await.expect("request log");
         let revoke = requests
@@ -2230,7 +2240,7 @@ mod tests {
         save_auth_file(&path, &auth).expect("seed");
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let outcome = logout(&path, &prompt, true).await.expect("offline logout");
-        assert!(outcome.message.contains("without revocation"));
+        assert!(outcome.render_plain().contains("without revocation"));
         let loaded = load_auth_file(&path).unwrap().unwrap();
         assert!(loaded.services.musicbrainz.is_none());
     }
@@ -2261,9 +2271,9 @@ mod tests {
         let outcome = logout(&path, &prompt, true).await.expect("credentials are removable");
 
         assert!(
-            outcome.message.contains("no token to revoke"),
+            outcome.render_plain().contains("no token to revoke"),
             "the outcome must not claim a revocation: {}",
-            outcome.message
+            outcome.render_plain()
         );
         let stored = load_auth_file(&path).expect("load");
         assert!(
@@ -2289,7 +2299,10 @@ mod tests {
         let outcome = logout(&credentials_only, &prompt, false)
             .await
             .expect("credential-only record should be removed");
-        assert_eq!(outcome.message, "MusicBrainz: removed local record; no token to revoke");
+        assert_eq!(
+            outcome.render_plain(),
+            "\u{2713} MusicBrainz: removed local record; no token to revoke"
+        );
         let stored = load_auth_file(&credentials_only).expect("load");
         assert!(
             stored.is_none_or(|auth| auth.services.musicbrainz.is_none()),
@@ -2627,15 +2640,15 @@ mod tests {
             .expect("fake browser thread");
 
         assert_eq!(
-            outcome.message,
-            format!("MusicBrainz: logged in; account name unavailable; scopes: {granted}")
+            outcome.render_plain(),
+            format!("\u{2713} MusicBrainz: logged in; account name unavailable; scopes: {granted}")
         );
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("record");
         let token = credential.session.expect("session").token;
         assert_eq!(token.scopes, ["profile", "tag"]);
-        let reported = status(&path, false).await.expect("status").message;
-        assert_eq!(reported, format!("MusicBrainz: logged in; scopes: {granted}"));
+        let reported = status(&path, false).await.expect("status").render_plain();
+        assert_eq!(reported, format!("\u{2713} MusicBrainz: logged in\n    scopes: {granted}"));
         assert!(!reported.contains("rating"), "ungranted scope leaked: {reported}");
         assert!(!reported.contains("collection"), "ungranted scope leaked: {reported}");
     }
@@ -2664,9 +2677,9 @@ mod tests {
         let after = current_unix_time();
 
         assert!(
-            outcome.message.contains("bob"),
+            outcome.render_plain().contains("bob"),
             "status must report the refreshed account name: {}",
-            outcome.message
+            outcome.render_plain()
         );
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let entry = stored.cache.musicbrainz_identity.as_ref().expect("identity cached");
@@ -2708,9 +2721,9 @@ mod tests {
 
         let outcome = status_with_endpoints(&path, false, &endpoints).await.expect("status");
         assert!(
-            outcome.message.contains("alice"),
+            outcome.render_plain().contains("alice"),
             "fresh cached identity must be reported without a request: {}",
-            outcome.message
+            outcome.render_plain()
         );
         assert_eq!(
             mock.userinfo_request_count(),
@@ -2738,9 +2751,9 @@ mod tests {
 
         let outcome = status_with_endpoints(&path, true, &endpoints).await.expect("status");
         assert!(
-            outcome.message.contains("stale-alice"),
+            outcome.render_plain().contains("stale-alice"),
             "offline status must keep the stored name: {}",
-            outcome.message
+            outcome.render_plain()
         );
 
         let stored = load_auth_file(&path).expect("load").expect("auth file");
@@ -2761,7 +2774,7 @@ mod tests {
         let path = dir.path().join("auth.json");
 
         let outcome = status_with_endpoints(&path, false, &endpoints).await.expect("status");
-        assert_eq!(outcome.message, "MusicBrainz: not logged in");
+        assert_eq!(outcome.render_plain(), "\u{2013} MusicBrainz: not logged in");
     }
 
     #[tokio::test]
@@ -2801,9 +2814,9 @@ mod tests {
             "a failed identity lookup must not create a cache entry"
         );
         assert!(
-            outcome.message.contains("account name unavailable"),
+            outcome.render_plain().contains("account name unavailable"),
             "the message must say the name was not read: {}",
-            outcome.message
+            outcome.render_plain()
         );
     }
 
@@ -2856,14 +2869,14 @@ mod tests {
             .expect("login as different user");
 
         assert!(
-            outcome.message.contains("bob"),
+            outcome.render_plain().contains("bob"),
             "login must report the freshly looked-up account, not a previous cache: {}",
-            outcome.message
+            outcome.render_plain()
         );
         assert!(
-            !outcome.message.contains("alice"),
+            !outcome.render_plain().contains("alice"),
             "login must not leak a previous account name: {}",
-            outcome.message
+            outcome.render_plain()
         );
         let stored = load_auth_file(&path).expect("load").expect("stored after login");
         let entry =

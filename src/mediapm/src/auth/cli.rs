@@ -11,7 +11,7 @@ use mediapm_cli::{AuthCommand, AuthService};
 use super::error::AuthError;
 use super::prompt::SecretPrompt;
 use super::service::{
-    AuthAction, AuthOptions, AuthOutcome, AuthRuntime, AuthServiceId, run_auth_action,
+    AuthAction, AuthOptions, AuthOutcome, AuthReport, AuthRuntime, AuthServiceId, run_auth_action,
 };
 
 /// One parsed auth command and the offline switch that accompanied it.
@@ -77,12 +77,43 @@ pub async fn run(
     };
     let options = AuthOptions { offline: invocation.offline, callback_port };
     let runtime = AuthRuntime { auth_file, prompt };
-    let mut messages = Vec::new();
+    let mut outcomes = Vec::new();
     for (service, action) in command_targets(&invocation.command) {
         let outcome = run_auth_action(service, action, options, &runtime).await?;
-        messages.push(outcome.message);
+        outcomes.push(outcome);
     }
-    Ok(AuthOutcome { message: messages.join("\n") })
+    merge_outcomes(outcomes)
+}
+
+fn merge_outcomes(outcomes: Vec<AuthOutcome>) -> Result<AuthOutcome, AuthError> {
+    if outcomes.iter().all(|outcome| matches!(outcome, AuthOutcome::Report(_))) {
+        let mut entries = Vec::new();
+        for outcome in outcomes {
+            match outcome {
+                AuthOutcome::Report(report) => entries.extend(report.entries),
+                AuthOutcome::Message(_) => {
+                    return Err(AuthError::Service(
+                        "internal auth dispatch mixed report and message outcomes".to_owned(),
+                    ));
+                }
+            }
+        }
+        return Ok(AuthOutcome::Report(AuthReport { entries }));
+    }
+    if outcomes.iter().all(|outcome| matches!(outcome, AuthOutcome::Message(_))) {
+        let messages = outcomes
+            .into_iter()
+            .map(|outcome| match outcome {
+                AuthOutcome::Message(text) => text,
+                AuthOutcome::Report(report) => report.render_plain(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(AuthOutcome::Message(messages));
+    }
+    let messages =
+        outcomes.into_iter().map(|outcome| outcome.render_plain()).collect::<Vec<_>>().join("\n");
+    Ok(AuthOutcome::Message(messages))
 }
 
 #[cfg(test)]
@@ -91,7 +122,7 @@ mod tests {
 
     use super::{AuthInvocation, command_targets, run};
     use crate::auth::prompt::FixedPrompt;
-    use crate::auth::service::{AuthAction, AuthServiceId};
+    use crate::auth::service::{AuthAction, AuthOutcome, AuthServiceId};
     use crate::auth::store::load_auth_file;
 
     #[test]
@@ -130,6 +161,27 @@ mod tests {
         }
     }
 
+    /// Status targets always produce report outcomes, never single-line messages.
+    #[tokio::test]
+    async fn status_targets_yield_report_outcomes() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        for command in [
+            AuthCommand::Status { service: Some(AuthService::Musicbrainz) },
+            AuthCommand::Status { service: Some(AuthService::Acoustid) },
+            AuthCommand::Status { service: None },
+        ] {
+            let outcome = run(AuthInvocation::new(false, command), &auth_file, &prompt)
+                .await
+                .expect("status");
+            assert!(
+                matches!(outcome, AuthOutcome::Report(_)),
+                "status must yield a report: {outcome:?}"
+            );
+        }
+    }
+
     /// A bare status reports one line per service, in a stable order.
     #[tokio::test]
     async fn run_prints_one_line_per_service_for_a_bare_status() {
@@ -141,9 +193,31 @@ mod tests {
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 
         assert_eq!(
-            outcome.message,
-            concat!("MusicBrainz: not logged in\n", "AcoustID: not logged in",)
+            outcome.render_plain(),
+            concat!("\u{2013} MusicBrainz: not logged in\n", "\u{2013} AcoustID: not logged in",)
         );
+    }
+
+    /// A bare status merges report entries in stable MusicBrainz-then-AcoustID
+    /// order.
+    #[tokio::test]
+    async fn a_bare_status_report_keeps_the_service_order() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        let invocation = AuthInvocation::new(false, AuthCommand::Status { service: None });
+
+        let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
+
+        match outcome {
+            AuthOutcome::Report(report) => {
+                let services = report.entries.iter().map(|entry| entry.service).collect::<Vec<_>>();
+                assert_eq!(services, vec![AuthServiceId::Musicbrainz, AuthServiceId::Acoustid]);
+            }
+            AuthOutcome::Message(message) => {
+                panic!("bare status should return a merged report, got message: {message}")
+            }
+        }
     }
 
     #[tokio::test]
@@ -159,12 +233,12 @@ mod tests {
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
 
+        let plain = outcome.render_plain();
         assert!(
-            outcome
-                .message
-                .starts_with("AcoustID application and user API keys stored without validation"),
-            "offline login must report stored-without-validation; got: {}",
-            outcome.message
+            plain.starts_with(
+                "\u{2713} AcoustID application and user API keys stored without validation"
+            ),
+            "offline login must report stored-without-validation; got: {plain}",
         );
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         let credential = stored.services.acoustid.expect("credential");
@@ -184,7 +258,7 @@ mod tests {
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 
-        assert_eq!(outcome.message, "MusicBrainz: not logged in");
+        assert_eq!(outcome.render_plain(), "\u{2013} MusicBrainz: not logged in");
     }
 
     #[tokio::test]

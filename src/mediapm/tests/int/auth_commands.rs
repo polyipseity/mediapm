@@ -53,11 +53,15 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
 
     let login =
         run_auth_action(service, AuthAction::Login, options, &runtime).await.expect("login");
-    assert!(!login.message.contains(SECRET), "login outcome leaked the key: {}", login.message);
     assert!(
-        !login.message.contains(USER_SECRET),
+        !login.render_plain().contains(SECRET),
+        "login outcome leaked the key: {}",
+        login.render_plain()
+    );
+    assert!(
+        !login.render_plain().contains(USER_SECRET),
         "login outcome leaked the user key: {}",
-        login.message
+        login.render_plain()
     );
     let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
     let credential = stored.services.acoustid.expect("stored credential");
@@ -66,20 +70,24 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
 
     let status =
         run_auth_action(service, AuthAction::Status, options, &runtime).await.expect("status");
-    assert_eq!(status.message, "AcoustID: logged in");
-    assert!(!status.message.contains(SECRET), "status leaked the key: {}", status.message);
+    assert_eq!(status.render_plain(), "\u{2713} AcoustID: logged in");
+    assert!(
+        !status.render_plain().contains(SECRET),
+        "status leaked the key: {}",
+        status.render_plain()
+    );
 
     let outcome =
         run_auth_action(service, AuthAction::Logout, options, &runtime).await.expect("logout");
     assert!(
-        outcome.message.contains("--offline has no separate revocation step"),
+        outcome.render_plain().contains("--offline has no separate revocation step"),
         "offline logout must explain the missing revocation step: {}",
-        outcome.message
+        outcome.render_plain()
     );
     assert!(
-        !outcome.message.contains(SECRET),
+        !outcome.render_plain().contains(SECRET),
         "logout outcome leaked the key: {}",
-        outcome.message
+        outcome.render_plain()
     );
 
     let loaded = load_auth_file(&auth_file).expect("load").expect("auth file");

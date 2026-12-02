@@ -4252,7 +4252,7 @@ async fn run_auth_command(
     let (offline, command) = args.into_parts();
     let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
     let outcome = mediapm::auth::cli::run(invocation, auth_file, prompt).await?;
-    println!("{}", outcome.message);
+    println!("{}", outcome.render_styled());
     Ok(())
 }
 

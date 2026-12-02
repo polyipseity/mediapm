@@ -716,11 +716,17 @@ async fn main_cli() -> anyhow::Result<()> {
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
             let prompt = mediapm::auth::prompt::ConsoleSecretPrompt::new();
-            let outcome = mediapm::auth::cli::run(invocation, &paths.auth_file, &prompt)
-                .await
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            println!("{}", outcome.message);
-            Ok(())
+            match mediapm::auth::cli::run(invocation, &paths.auth_file, &prompt).await {
+                Ok(outcome) => {
+                    println!("{}", outcome.render_styled());
+                    Ok(())
+                }
+                Err(error) => {
+                    print_error(error);
+                    // No service is alive in this arm, so exiting skips no required drop.
+                    std::process::exit(1);
+                }
+            }
         }
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "mediapm", &mut std::io::stdout());
