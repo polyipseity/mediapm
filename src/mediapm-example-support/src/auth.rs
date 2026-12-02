@@ -8,7 +8,7 @@ use mediapm_cli::AuthCommand;
 #[command(name = "auth", about = "Authentication commands for upstream services")]
 pub struct AuthArgs {
     /// Skip remote validation or revocation for this auth action.
-    #[arg(long)]
+    #[arg(long, global = true)]
     offline: bool,
     /// Auth service and action selected from the binary's own command definition.
     #[command(subcommand)]

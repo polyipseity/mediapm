@@ -70,12 +70,16 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
 
     let status =
         run_auth_action(service, AuthAction::Status, options, &runtime).await.expect("status");
-    assert_eq!(status.render_plain(), "\u{2713} AcoustID: logged in");
+    let status_plain = status.render_plain();
     assert!(
-        !status.render_plain().contains(SECRET),
-        "status leaked the key: {}",
-        status.render_plain()
+        status_plain.contains("\u{2713} AcoustID: logged in"),
+        "status must report the logged-in state: {status_plain}"
     );
+    assert!(
+        status_plain.contains("--offline has no separate validation step"),
+        "offline status must explain the missing validation step: {status_plain}"
+    );
+    assert!(!status_plain.contains(SECRET), "status leaked the key: {status_plain}");
 
     let outcome =
         run_auth_action(service, AuthAction::Logout, options, &runtime).await.expect("logout");
@@ -92,4 +96,48 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
 
     let loaded = load_auth_file(&auth_file).expect("load").expect("auth file");
     assert!(loaded.services.acoustid.is_none());
+}
+
+/// An offline AcoustID status must report the missing validation step without
+/// leaking stored credentials.
+#[tokio::test]
+async fn acoustid_status_offline_prints_validation_notice() {
+    const SECRET: &str = "status-key-that-must-not-leak";
+    const USER_SECRET: &str = "status-user-key-that-must-not-leak";
+
+    let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+    let auth_file = dir.path().join("auth.json");
+    mediapm::auth::store::save_auth_file(
+        &auth_file,
+        &mediapm::auth::store::AuthFile {
+            services: mediapm::auth::store::AuthServices {
+                acoustid: Some(mediapm::auth::store::AcoustIdCredential {
+                    api_key: SECRET.to_owned(),
+                    user_api_key: USER_SECRET.to_owned(),
+                }),
+                ..mediapm::auth::store::AuthServices::default()
+            },
+            ..mediapm::auth::store::AuthFile::default()
+        },
+    )
+    .expect("seed auth file");
+
+    let prompt = IntegrationPrompt::new(Vec::new());
+    let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
+    let outcome = run_auth_action(
+        AuthServiceId::Acoustid,
+        AuthAction::Status,
+        AuthOptions { offline: true, callback_port: None },
+        &runtime,
+    )
+    .await
+    .expect("offline status");
+
+    let plain = outcome.render_plain();
+    assert!(
+        plain.contains("--offline has no separate validation step"),
+        "offline status must explain the missing validation step: {plain}"
+    );
+    assert!(!plain.contains(SECRET), "status leaked the application key: {plain}");
+    assert!(!plain.contains(USER_SECRET), "status leaked the user key: {plain}");
 }

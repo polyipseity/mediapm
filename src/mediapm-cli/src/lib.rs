@@ -226,7 +226,7 @@ pub enum Command {
     /// Authentication commands for upstream services.
     Auth {
         /// Skip remote validation or revocation for this auth action.
-        #[arg(long)]
+        #[arg(long, global = true)]
         offline: bool,
         /// Auth subcommand selector.
         #[command(subcommand)]
@@ -763,6 +763,40 @@ mod auth_shape_tests {
                 .expect_err("login and logout name one service");
             assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument, "{action}");
         }
+    }
+
+    #[test]
+    fn auth_trailing_offline_flag_is_parsed() {
+        let cli = Cli::parse_from(["mediapm", "auth", "status", "--offline"]);
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(offline);
+        assert!(matches!(command, AuthCommand::Status { service: None }));
+
+        let cli = Cli::parse_from(["mediapm", "auth", "status", "acoustid", "--offline"]);
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(offline);
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+
+        let cli = Cli::parse_from(["mediapm", "auth", "login", "acoustid", "--offline"]);
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(offline);
+        assert!(matches!(
+            command,
+            AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+        ));
+
+        let cli = Cli::parse_from(["mediapm", "auth", "logout", "acoustid", "--offline"]);
+        let Command::Auth { offline, command } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(offline);
+        assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
     }
 
     #[test]

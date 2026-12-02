@@ -1176,6 +1176,64 @@ mod tests {
     }
 
     #[test]
+    fn auth_trailing_offline_flag_is_parsed() {
+        let cases = [
+            (
+                vec!["mediapm", "auth", "status", "--offline"],
+                mediapm_cli::AuthCommand::Status { service: None },
+            ),
+            (
+                vec!["mediapm", "auth", "status", "acoustid", "--offline"],
+                mediapm_cli::AuthCommand::Status {
+                    service: Some(mediapm_cli::AuthService::Acoustid),
+                },
+            ),
+            (
+                vec!["mediapm", "auth", "login", "acoustid", "--offline"],
+                mediapm_cli::AuthCommand::Login {
+                    service: mediapm_cli::AuthService::Acoustid,
+                    callback_port: None,
+                },
+            ),
+            (
+                vec!["mediapm", "auth", "logout", "acoustid", "--offline"],
+                mediapm_cli::AuthCommand::Logout { service: mediapm_cli::AuthService::Acoustid },
+            ),
+        ];
+        for (argv, expected_command) in cases {
+            let parsed = Cli::try_parse_from(argv.clone()).expect("trailing offline must parse");
+            let Command::Auth { offline, command } = parsed.command else {
+                panic!("expected auth command for {argv:?}");
+            };
+            assert!(offline, "argv: {argv:?}");
+            assert_eq!(
+                std::mem::discriminant(&command),
+                std::mem::discriminant(&expected_command),
+                "argv: {argv:?}"
+            );
+            // Verify the parsed command matches the expected shape.
+            match (&command, &expected_command) {
+                (
+                    mediapm_cli::AuthCommand::Status { service: got },
+                    mediapm_cli::AuthCommand::Status { service: want },
+                ) => assert_eq!(got, want, "argv: {argv:?}"),
+                (
+                    mediapm_cli::AuthCommand::Login { service: got_s, callback_port: got_p },
+                    mediapm_cli::AuthCommand::Login { service: want_s, callback_port: want_p },
+                ) => {
+                    assert_eq!(got_s, want_s, "argv: {argv:?}");
+                    assert_eq!(got_p, want_p, "argv: {argv:?}");
+                }
+                (
+                    mediapm_cli::AuthCommand::Logout { service: got },
+                    mediapm_cli::AuthCommand::Logout { service: want },
+                ) => assert_eq!(got, want, "argv: {argv:?}"),
+                _ => panic!("unexpected command shape for {argv:?}: {command:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn auth_file_cli_flag_is_wired() {
         let parsed = Cli::try_parse_from([
             "mediapm",

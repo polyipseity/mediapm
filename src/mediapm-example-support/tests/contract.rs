@@ -476,6 +476,30 @@ fn auth_offline_flag_is_returned_by_into_parts() {
 }
 
 #[test]
+fn auth_offline_flag_trailing_form_is_accepted() {
+    let (offline, command) = AuthArgs::try_parse_from(["auth", "status", "acoustid", "--offline"])
+        .expect("offline auth argv")
+        .into_parts();
+    assert!(offline);
+    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+
+    let (offline, command) = AuthArgs::try_parse_from(["auth", "login", "acoustid", "--offline"])
+        .expect("offline auth argv")
+        .into_parts();
+    assert!(offline);
+    assert!(matches!(
+        command,
+        AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+    ));
+
+    let (offline, command) = AuthArgs::try_parse_from(["auth", "logout", "acoustid", "--offline"])
+        .expect("offline auth argv")
+        .into_parts();
+    assert!(offline);
+    assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
+}
+
+#[test]
 fn unknown_auth_service_is_rejected() {
     let error = AuthArgs::try_parse_from(["auth", "login", "bogus"])
         .expect_err("unknown service must not parse");

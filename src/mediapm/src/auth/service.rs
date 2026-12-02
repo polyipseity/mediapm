@@ -443,7 +443,8 @@ pub async fn run_auth_action(
             super::acoustid::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Status) => {
-            super::acoustid::status(runtime.auth_file)?
+            let outcome = super::acoustid::status(runtime.auth_file)?;
+            with_offline_notice(outcome, options.offline, "validation")
         }
         (AuthServiceId::Acoustid, AuthAction::Logout) => {
             let outcome = super::acoustid::logout(runtime.auth_file, runtime.prompt)?;
@@ -586,11 +587,23 @@ mod tests {
         )
         .await
         .expect("offline");
-        let acoustid_plain = acoustid_offline.render_plain();
-        assert_eq!(acoustid_plain, acoustid_online.render_plain());
+        let online_plain = acoustid_online.render_plain();
+        let offline_plain = acoustid_offline.render_plain();
         assert!(
-            !acoustid_plain.contains("acoustid-key-that-must-not-leak"),
-            "status leaked the key: {acoustid_plain}"
+            offline_plain.contains("--offline has no separate validation step"),
+            "offline status must explain the missing validation step: {offline_plain}"
+        );
+        assert!(
+            !online_plain.contains("--offline has no separate validation step"),
+            "online status must not carry the offline validation notice: {online_plain}"
+        );
+        assert!(
+            !offline_plain.contains("acoustid-key-that-must-not-leak"),
+            "offline status leaked the key: {offline_plain}"
+        );
+        assert!(
+            !online_plain.contains("acoustid-key-that-must-not-leak"),
+            "online status leaked the key: {online_plain}"
         );
     }
 
