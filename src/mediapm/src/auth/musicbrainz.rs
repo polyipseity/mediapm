@@ -984,7 +984,7 @@ mod tests {
     use super::*;
     use crate::auth::error::AuthError;
     use crate::auth::prompt::SecretPrompt;
-    use crate::auth::service::AuthRuntime;
+    use crate::auth::service::{AuthAction, AuthOptions, AuthRuntime};
     use crate::auth::store::{
         AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzSession, MusicBrainzToken,
     };
@@ -1620,6 +1620,59 @@ mod tests {
         })
         .await
         .expect("login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(
+            events[1],
+            PromptEvent::Notice(format!(
+                "This login will listen on http://127.0.0.1:{port}/callback."
+            ))
+        );
+    }
+
+    /// `AuthEndpointOverrides::run` must apply `options.callback_port` for
+    /// MusicBrainz login; the CLI flag wins over the endpoint override.
+    #[tokio::test]
+    async fn endpoint_overrides_run_applies_option_callback_port_for_musicbrainz_login() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
+        let port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+
+        let mut endpoints = test_endpoints(&mock);
+        endpoints.callback_port = Some(0);
+        let endpoint_runtime = AuthRuntime::with_endpoints(endpoints);
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(None)).expect("seed");
+        let prompt = RecordingPrompt::new(vec![]);
+        let handles = Arc::new(Mutex::new(None));
+        let runtime = AuthRuntime { auth_file: &path, prompt: &prompt };
+
+        endpoint_runtime
+            .run(
+                AuthServiceId::Musicbrainz,
+                AuthAction::Login,
+                AuthOptions { offline: true, callback_port: Some(port) },
+                &runtime,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    callback_url(redirect, state, Some("test-code"), None)
+                }),
+            )
+            .await
+            .expect("login through endpoint override run");
+
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
 
         let events = prompt.events.into_inner();
         assert_eq!(

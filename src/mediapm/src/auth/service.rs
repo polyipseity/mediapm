@@ -156,11 +156,14 @@ impl AuthEndpointOverrides {
     {
         let outcome = match (service, action) {
             (AuthServiceId::Musicbrainz, AuthAction::Login) => {
+                // Precedence: CLI flag over endpoint override over env/default.
+                let callback_port = options.callback_port.or(self.endpoints.callback_port);
+                let endpoints = AuthEndpoints { callback_port, ..self.endpoints.clone() };
                 super::musicbrainz::login_with_endpoints(
                     runtime.auth_file,
                     runtime.prompt,
                     options.offline,
-                    &self.endpoints,
+                    &endpoints,
                     open_browser,
                 )
                 .await?
@@ -178,6 +181,12 @@ impl AuthEndpointOverrides {
                 .await?
             }
             (AuthServiceId::Acoustid, AuthAction::Login) => {
+                if options.callback_port.is_some() {
+                    return Err(AuthError::Service(
+                        "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+                            .to_owned(),
+                    ));
+                }
                 super::acoustid::login_with_endpoints(
                     runtime.auth_file,
                     runtime.prompt,
@@ -286,7 +295,9 @@ pub async fn run_auth_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{AuthAction, AuthOptions, AuthRuntime, AuthServiceId, run_auth_action};
+    use super::{
+        AuthAction, AuthEndpoints, AuthOptions, AuthRuntime, AuthServiceId, run_auth_action,
+    };
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::store::{
         AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, save_auth_file,
@@ -373,6 +384,127 @@ mod tests {
             !acoustid_offline.message.contains("acoustid-key-that-must-not-leak"),
             "status leaked the key: {}",
             acoustid_offline.message
+        );
+    }
+
+    /// `AuthEndpointOverrides::run` must reject `callback_port` for AcoustID
+    /// login with the same clear message as the normal dispatch path.
+    #[tokio::test]
+    async fn endpoint_overrides_run_rejects_callback_port_for_acoustid_login() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        let endpoints = AuthEndpoints {
+            musicbrainz_base: "http://127.0.0.1:1".parse().expect("url"),
+            acoustid_base: "http://127.0.0.1:1".parse().expect("url"),
+            callback_port: Some(0),
+        };
+        let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
+        let error = AuthRuntime::with_endpoints(endpoints)
+            .run(
+                AuthServiceId::Acoustid,
+                AuthAction::Login,
+                AuthOptions { offline: true, callback_port: Some(49312) },
+                &runtime,
+                |_url| panic!("browser must not open for AcoustID login"),
+            )
+            .await
+            .expect_err("AcoustID login must reject callback_port");
+        assert_eq!(
+            error.to_string(),
+            "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+        );
+    }
+
+    /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read only by the MusicBrainz
+    /// login path; AcoustID dispatch must not reject it.
+    #[tokio::test]
+    async fn acoustid_dispatch_ignores_musicbrainz_callback_port_env() {
+        let _env_lock = crate::example_isolation::lock_process_env();
+        let previous = std::env::var_os(crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
+        // SAFETY: this test holds the process env lock, so no other test
+        // observes a half-updated process environment.
+        unsafe {
+            std::env::set_var(
+                crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                "not-a-port",
+            );
+        }
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                // SAFETY: the test still holds the process env lock while this
+                // guard drops at test scope exit.
+                unsafe {
+                    match &self.0 {
+                        Some(value) => std::env::set_var(
+                            crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                            value,
+                        ),
+                        None => std::env::remove_var(
+                            crate::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                        ),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(previous);
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let prompt =
+            FixedPrompt::new(vec!["acoustid-key".to_owned(), "acoustid-user-key".to_owned()]);
+
+        // Login: offline skips validation, so dispatch should succeed.
+        let login_file = dir.path().join("login-auth.json");
+        let login_runtime = AuthRuntime { auth_file: &login_file, prompt: &prompt };
+        let login = run_auth_action(
+            AuthServiceId::Acoustid,
+            AuthAction::Login,
+            AuthOptions { offline: true, callback_port: None },
+            &login_runtime,
+        )
+        .await
+        .expect("AcoustID login dispatch must not reject MusicBrainz callback-port env");
+        assert!(
+            !login.message.contains("callback-port"),
+            "unexpected callback-port failure: {}",
+            login.message
+        );
+
+        // Status: reads stored state only.
+        let status_file = dir.path().join("status-auth.json");
+        let status_prompt = FixedPrompt::new(Vec::new());
+        let status_runtime = AuthRuntime { auth_file: &status_file, prompt: &status_prompt };
+        let status = run_auth_action(
+            AuthServiceId::Acoustid,
+            AuthAction::Status,
+            AuthOptions { offline: false, callback_port: None },
+            &status_runtime,
+        )
+        .await
+        .expect("AcoustID status dispatch must not reject MusicBrainz callback-port env");
+        assert!(
+            !status.message.contains("callback-port"),
+            "unexpected callback-port failure: {}",
+            status.message
+        );
+
+        // Logout: no stored credentials returns the normal already-logged-out
+        // error, not a callback-port error.
+        let logout_file = dir.path().join("logout-auth.json");
+        let logout_prompt = FixedPrompt::new(Vec::new());
+        let logout_runtime = AuthRuntime { auth_file: &logout_file, prompt: &logout_prompt };
+        let logout_error = run_auth_action(
+            AuthServiceId::Acoustid,
+            AuthAction::Logout,
+            AuthOptions { offline: false, callback_port: None },
+            &logout_runtime,
+        )
+        .await
+        .expect_err("AcoustID logout with no credentials should fail normally");
+        assert!(
+            !logout_error.to_string().contains("callback-port"),
+            "unexpected callback-port failure: {logout_error}"
         );
     }
 }
