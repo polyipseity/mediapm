@@ -364,18 +364,17 @@ mod tests {
 
     /// `env_lock` hands out the mutex `lock_process_env` guards.
     ///
-    /// The assertion cannot fail spuriously: this test holds the process lock
-    /// itself, so a free `env_lock` could only mean the two name different
-    /// mutexes. A conductor test passes `env_lock` to a guard and then takes
-    /// `lock_process_env` for its own mutation, which only excludes the guard
-    /// if the two agree.
+    /// The lock is reentrant, so a same-thread try-lock would succeed even when
+    /// the mutex is already held. Probe from another thread instead: if the two
+    /// handed out different mutexes, the other thread would lock `env_lock()`
+    /// while this thread holds `lock_process_env()`.
     #[test]
     fn env_lock_and_lock_process_env_guard_the_same_mutex() {
         let held = lock_process_env();
-        assert!(
-            env_lock().try_lock().is_none(),
-            "env_lock must hand out the mutex lock_process_env guards"
-        );
+        let other_thread_locked = std::thread::spawn(|| env_lock().try_lock().is_some())
+            .join()
+            .expect("probe thread must not panic");
+        assert!(!other_thread_locked, "env_lock must hand out the mutex lock_process_env guards");
         drop(held);
     }
 }
