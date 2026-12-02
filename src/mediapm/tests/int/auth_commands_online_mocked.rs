@@ -11,9 +11,7 @@ use mediapm::auth::error::AuthError;
 use mediapm::auth::musicbrainz::MusicBrainzAuthError;
 use mediapm::auth::prompt::SecretPrompt;
 use mediapm::auth::service::{AuthAction, AuthEndpoints, AuthOptions, AuthRuntime, AuthServiceId};
-use mediapm::auth::store::{
-    AuthFile, AuthServices, MusicBrainzCredential, load_auth_file, save_auth_file,
-};
+use mediapm::auth::store::{AuthFile, MusicBrainzCredential, load_auth_file, save_auth_file};
 use mediapm_cli::{Cli, Command};
 use mediapm_test_support::MockAuthServer;
 
@@ -46,7 +44,7 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
     let auth_file = dir.path().join("auth.json");
-    let mut auth = AuthFile { services: AuthServices::default() };
+    let mut auth = AuthFile::default();
     auth.services.musicbrainz = Some(MusicBrainzCredential {
         client_id: CLIENT_ID.to_owned(),
         client_secret: CLIENT_SECRET.to_owned(),
@@ -221,7 +219,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
 
     let dir = mediapm_utils::temp::output_dir().expect("temp dir");
     let auth_file = dir.path().join("auth.json");
-    let mut auth = AuthFile { services: AuthServices::default() };
+    let mut auth = AuthFile::default();
     auth.services.musicbrainz = Some(MusicBrainzCredential {
         client_id: CLIENT_ID.to_owned(),
         client_secret: CLIENT_SECRET.to_owned(),

@@ -801,6 +801,7 @@ mod tests {
                 }),
                 ..AuthServices::default()
             },
+            ..AuthFile::default()
         };
         save_auth_file(&path, &auth).expect("seed");
         let outcome = status(&path).expect("status");
@@ -833,6 +834,7 @@ mod tests {
                         user_api_key: "user".to_owned(),
                     }),
                 },
+                ..AuthFile::default()
             },
         )
         .expect("seed keys");

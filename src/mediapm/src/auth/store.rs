@@ -14,6 +14,8 @@ use super::versions;
 pub struct AuthFile {
     /// Credential records keyed by service.
     pub services: AuthServices,
+    /// File-level cache entries keyed by the declared typed cache slots.
+    pub cache: AuthCache,
 }
 
 /// Closed set of services stored in an [`AuthFile`].
@@ -23,6 +25,44 @@ pub struct AuthServices {
     pub musicbrainz: Option<MusicBrainzCredential>,
     /// `AcoustID` API credential.
     pub acoustid: Option<AcoustIdCredential>,
+}
+
+/// File-level cache entries, one optional slot per declared cache key.
+///
+/// Each slot is typed so a wrong-shaped value is unrepresentable in domain
+/// code; the versioned wire bridge converts bytes into these slots.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AuthCache {
+    /// Cached `MusicBrainz` account identity, when one has been read.
+    pub musicbrainz_identity: Option<CacheEntry<MusicBrainzIdentity>>,
+}
+
+/// One cached value with the Unix second at which it expires.
+///
+/// `is_expired` has no early-expiry skew, unlike [`MusicBrainzToken::is_expired`]:
+/// a token expiring mid-request is a hard failure, while a display name one
+/// second stale is not, so the two policies stay separate on purpose.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CacheEntry<T> {
+    /// The cached value.
+    pub value: T,
+    /// Unix timestamp in seconds at or after which the value is stale.
+    pub expires_at_unix: u64,
+}
+
+impl<T> CacheEntry<T> {
+    /// Returns true when the cache entry is expired at `now_unix`.
+    #[must_use]
+    pub fn is_expired(&self, now_unix: u64) -> bool {
+        now_unix >= self.expires_at_unix
+    }
+}
+
+/// Cached `MusicBrainz` account identity used for display.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MusicBrainzIdentity {
+    /// Account name reported by the `MusicBrainz` userinfo endpoint.
+    pub username: String,
 }
 
 /// `MusicBrainz` OAuth client credentials and optional user session.
@@ -56,12 +96,6 @@ pub struct MusicBrainzToken {
     pub scopes: Vec<String>,
     /// Token type, normally `Bearer`.
     pub token_type: String,
-    /// Account name the token belongs to, when the login could read it.
-    ///
-    /// `None` means either the file predates the field or the userinfo lookup
-    /// failed; both are honest answers and neither is a guess. No caller uses
-    /// it for authorization, only for display.
-    pub username: Option<String>,
 }
 
 impl MusicBrainzToken {
@@ -88,7 +122,33 @@ pub struct AcoustIdCredential {
 
 impl fmt::Debug for AuthFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthFile").field("services", &self.services).finish()
+        f.debug_struct("AuthFile")
+            .field("services", &self.services)
+            .field("cache", &self.cache)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AuthCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthCache")
+            .field("musicbrainz_identity", &self.musicbrainz_identity.as_ref().map(|_| "present"))
+            .finish()
+    }
+}
+
+impl<T> fmt::Debug for CacheEntry<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheEntry")
+            .field("value", &"[REDACTED]")
+            .field("expires_at_unix", &self.expires_at_unix)
+            .finish()
+    }
+}
+
+impl fmt::Debug for MusicBrainzIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MusicBrainzIdentity").field("username", &"[REDACTED]").finish()
     }
 }
 
@@ -125,7 +185,6 @@ impl fmt::Debug for MusicBrainzToken {
             .field("expires_at_unix", &self.expires_at_unix)
             .field("scopes", &self.scopes)
             .field("token_type", &self.token_type)
-            .field("username", &self.username)
             .finish()
     }
 }
@@ -300,6 +359,7 @@ mod tests {
                     user_api_key: "super-secret-user".to_owned(),
                 }),
             },
+            ..AuthFile::default()
         };
         save_auth_file(&path, &auth).expect("save");
         assert_eq!(load_auth_file(&path).expect("load").expect("present"), auth);
@@ -349,6 +409,7 @@ mod tests {
                 }),
                 ..AuthServices::default()
             },
+            ..AuthFile::default()
         };
         assert!(save_auth_file(&auth_path, &auth).is_err());
         assert_eq!(std::fs::read(&target_path).expect("target bytes"), b"untouched");
@@ -412,6 +473,7 @@ mod tests {
                     user_api_key: "user-key".to_owned(),
                 }),
             },
+            ..AuthFile::default()
         };
         save_auth_file(&path, &auth).expect("seed");
         remove_service(&path, "acoustid").expect("remove acoustid");

@@ -214,6 +214,7 @@ mod tests {
                     }),
                     ..AuthServices::default()
                 },
+                ..AuthFile::default()
             },
         )
         .expect("seed the auth file with an AcoustID key");
@@ -343,6 +344,7 @@ mod tests {
                     }),
                     ..AuthServices::default()
                 },
+                ..AuthFile::default()
             },
         )
         .expect("seed the auth file with an AcoustID key");

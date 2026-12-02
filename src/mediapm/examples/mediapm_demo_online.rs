@@ -5162,13 +5162,20 @@ mod tests {
                             expires_at_unix: 4_102_444_800,
                             scopes: vec!["tag".to_owned()],
                             token_type: "Bearer".to_owned(),
-                            username: Some("demo-user".to_owned()),
                         },
                     }),
                 }),
                 acoustid: Some(mediapm::auth::store::AcoustIdCredential {
                     api_key: "demo-acoustid-key".to_owned(),
                     user_api_key: "demo-acoustid-user-key".to_owned(),
+                }),
+            },
+            cache: mediapm::auth::store::AuthCache {
+                musicbrainz_identity: Some(mediapm::auth::store::CacheEntry {
+                    value: mediapm::auth::store::MusicBrainzIdentity {
+                        username: "demo-user".to_owned(),
+                    },
+                    expires_at_unix: u64::MAX,
                 }),
             },
         };
@@ -5211,6 +5218,7 @@ mod tests {
                     user_api_key: "demo-acoustid-user-key".to_owned(),
                 }),
             },
+            cache: mediapm::auth::store::AuthCache::default(),
         };
         mediapm::auth::store::save_auth_file(&auth_file, &auth).expect("seed temp auth file");
         let error = super::demo_auth_preflight(super::ToolRoute::RealUpstream, false, &auth_file)

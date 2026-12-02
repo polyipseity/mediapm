@@ -327,6 +327,7 @@ mod tests {
                 }),
                 ..AuthServices::default()
             },
+            ..AuthFile::default()
         };
         save_auth_file(&musicbrainz_file, &musicbrainz_auth).expect("seed");
         let musicbrainz_runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
@@ -362,6 +363,7 @@ mod tests {
                 }),
                 ..AuthServices::default()
             },
+            ..AuthFile::default()
         };
         save_auth_file(&acoustid_file, &acoustid_auth).expect("seed");
         let acoustid_runtime = AuthRuntime { auth_file: &acoustid_file, prompt: &prompt };

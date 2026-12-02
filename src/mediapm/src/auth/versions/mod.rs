@@ -21,17 +21,18 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+mod v5;
 
 use serde::Deserialize;
 
 use super::error::AuthError;
 use super::store::{
-    AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, MusicBrainzSession,
-    MusicBrainzToken,
+    AcoustIdCredential, AuthCache, AuthFile, AuthServices, CacheEntry, MusicBrainzCredential,
+    MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken,
 };
 
 /// The single auth file schema version this build reads and writes.
-pub(super) const AUTH_FILE_VERSION: u32 = 4;
+pub(super) const AUTH_FILE_VERSION: u32 = 5;
 
 /// Version field read before selecting a wire schema.
 #[derive(Deserialize)]
@@ -44,7 +45,7 @@ struct VersionOnly {
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::UnknownVersion`] for any version outside 1 to 4 and
+/// Returns [`AuthError::UnknownVersion`] for any version outside 1 to 5 and
 /// [`AuthError::Decode`] for malformed or unexpected records.
 pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
     let declared: VersionOnly = serde_json::from_slice(bytes)
@@ -53,17 +54,24 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
         1 => {
             let old: v1::AuthFileV1 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            v4::AuthFileV4::from(v3::AuthFileV3::from(migrate_v1_to_v2(old)))
+            v5::AuthFileV5::from(v4::AuthFileV4::from(v3::AuthFileV3::from(migrate_v1_to_v2(old))))
         }
         2 => {
             let old: v2::AuthFileV2 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            v4::AuthFileV4::from(v3::AuthFileV3::from(old))
+            v5::AuthFileV5::from(v4::AuthFileV4::from(v3::AuthFileV3::from(old)))
         }
         3 => {
             let old: v3::AuthFileV3 = serde_json::from_slice(bytes)
                 .map_err(|source| AuthError::Decode { detail: source.to_string() })?;
-            v4::AuthFileV4::from(old)
+            v5::AuthFileV5::from(v4::AuthFileV4::from(old))
+        }
+        4 => {
+            let old: v4::AuthFileV4 = serde_json::from_slice(bytes).map_err(|source| {
+                session_without_token_error(bytes)
+                    .unwrap_or_else(|| AuthError::Decode { detail: source.to_string() })
+            })?;
+            v5::AuthFileV5::from(old)
         }
         AUTH_FILE_VERSION => serde_json::from_slice(bytes).map_err(|source| {
             session_without_token_error(bytes)
@@ -71,6 +79,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
         })?,
         other => return Err(AuthError::UnknownVersion(other)),
     };
+    wire_to_domain(wire)
+}
+
+/// Converts a v5 wire record into the unversioned domain shape.
+fn wire_to_domain(wire: v5::AuthFileV5) -> Result<AuthFile, AuthError> {
     Ok(AuthFile {
         services: AuthServices {
             musicbrainz: wire.services.musicbrainz.map(|service| MusicBrainzCredential {
@@ -83,7 +96,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
                         expires_at_unix: session.token.expires_at_unix,
                         scopes: session.token.scopes,
                         token_type: session.token.token_type,
-                        username: session.token.username,
                     },
                 }),
             }),
@@ -92,10 +104,38 @@ pub(super) fn decode(bytes: &[u8]) -> Result<AuthFile, AuthError> {
                 user_api_key: service.user_api_key,
             }),
         },
+        cache: wire_cache_to_domain(wire.cache)?,
     })
 }
 
-/// Returns a targeted decode error when a v4 record declares a session with no token.
+/// Converts typed wire cache entries into the domain cache.
+///
+/// Each entry's JSON value is decoded as the shape declared by its key, so a
+/// wrong-shaped value fails here with the key named in the error.
+fn wire_cache_to_domain(
+    cache: std::collections::BTreeMap<v5::AuthCacheKeyV5, v5::AuthCacheEntryV5>,
+) -> Result<AuthCache, AuthError> {
+    let mut domain = AuthCache::default();
+    for (key, entry) in cache {
+        match key {
+            v5::AuthCacheKeyV5::MusicBrainzIdentity => {
+                let identity: v5::MusicBrainzIdentityV5 = serde_json::from_value(entry.value)
+                    .map_err(|source| AuthError::Decode {
+                        detail: format!(
+                            "cache entry 'musicbrainz.identity' has the wrong shape: {source}"
+                        ),
+                    })?;
+                domain.musicbrainz_identity = Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: identity.username },
+                    expires_at_unix: entry.expires_at_unix,
+                });
+            }
+        }
+    }
+    Ok(domain)
+}
+
+/// Returns a targeted decode error when a v5 record declares a session with no token.
 ///
 /// A session without a token is unrepresentable in the domain model, so the
 /// wire shape rejects it and this helper names the command that creates a
@@ -121,7 +161,7 @@ fn session_without_token_error(bytes: &[u8]) -> Option<AuthError> {
 /// missing half without losing the application key.
 fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
     v2::AuthFileV2 {
-        version: AUTH_FILE_VERSION,
+        version: 2,
         services: v2::ServicesV2 {
             musicbrainz: old.services.musicbrainz.map(|service| v2::MusicBrainzV2 {
                 client_id: service.client_id,
@@ -142,39 +182,62 @@ fn migrate_v1_to_v2(old: v1::AuthFileV1) -> v2::AuthFileV2 {
     }
 }
 
-/// Encodes domain types as pretty version-4 JSON terminated by a newline.
+/// Encodes domain types as pretty version-5 JSON terminated by a newline.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError::Encode`] if serialization fails.
 pub(super) fn encode(auth: &AuthFile) -> Result<Vec<u8>, AuthError> {
-    let wire = v4::AuthFileV4 {
+    let wire = v5::AuthFileV5 {
         version: AUTH_FILE_VERSION,
-        services: v4::ServicesV4 {
-            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v4::MusicBrainzV4 {
+        services: v5::ServicesV5 {
+            musicbrainz: auth.services.musicbrainz.as_ref().map(|service| v5::MusicBrainzV5 {
                 client_id: service.client_id.clone(),
                 client_secret: service.client_secret.clone(),
-                session: service.session.as_ref().map(|session| v4::MusicBrainzSessionV4 {
-                    token: v4::MusicBrainzTokenV4 {
+                session: service.session.as_ref().map(|session| v5::MusicBrainzSessionV5 {
+                    token: v5::MusicBrainzTokenV5 {
                         access_token: session.token.access_token.clone(),
                         refresh_token: session.token.refresh_token.clone(),
                         expires_at_unix: session.token.expires_at_unix,
                         scopes: session.token.scopes.clone(),
                         token_type: session.token.token_type.clone(),
-                        username: session.token.username.clone(),
                     },
                 }),
             }),
-            acoustid: auth.services.acoustid.as_ref().map(|service| v4::AcoustIdV4 {
+            acoustid: auth.services.acoustid.as_ref().map(|service| v5::AcoustIdV5 {
                 api_key: service.api_key.clone(),
                 user_api_key: service.user_api_key.clone(),
             }),
         },
+        cache: domain_cache_to_wire(&auth.cache)?,
     };
     let mut bytes = serde_json::to_vec_pretty(&wire)
         .map_err(|source| AuthError::Encode { detail: source.to_string() })?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Converts the domain cache into its typed wire representation.
+///
+/// Every declared domain cache slot has a wire key; a slot that cannot be
+/// represented is an encode error rather than a silent drop.
+fn domain_cache_to_wire(
+    cache: &AuthCache,
+) -> Result<std::collections::BTreeMap<v5::AuthCacheKeyV5, v5::AuthCacheEntryV5>, AuthError> {
+    let mut wire = std::collections::BTreeMap::new();
+    if let Some(entry) = &cache.musicbrainz_identity {
+        let value = serde_json::to_value(v5::MusicBrainzIdentityV5 {
+            username: entry.value.username.clone(),
+        })
+        .map_err(|source| AuthError::Encode {
+            detail: format!("cache entry 'musicbrainz.identity' could not be encoded: {source}"),
+        })?;
+        wire.insert(
+            v5::AuthCacheKeyV5::MusicBrainzIdentity,
+            v5::AuthCacheEntryV5 { value, expires_at_unix: entry.expires_at_unix },
+        );
+    }
+    Ok(wire)
 }
 
 #[cfg(test)]
@@ -183,10 +246,10 @@ mod tests {
 
     #[test]
     fn auth_decode_rejects_an_unknown_version() {
-        let error = decode(br#"{"version":5,"services":{}}"#).expect_err("version 5 must fail");
-        assert!(matches!(error, AuthError::UnknownVersion(5)), "{error:?}");
+        let error = decode(br#"{"version":6,"services":{}}"#).expect_err("version 6 must fail");
+        assert!(matches!(error, AuthError::UnknownVersion(6)), "{error:?}");
         let message = error.to_string();
-        assert!(message.contains("versions 1 to 4"), "{message}");
+        assert!(message.contains("versions 1 to 5"), "{message}");
     }
 
     #[test]
@@ -215,6 +278,7 @@ mod tests {
                     user_api_key: "user".to_owned(),
                 }),
             },
+            ..AuthFile::default()
         };
         let bytes = encode(&auth).expect("encode");
         assert!(bytes.windows(9).any(|w| w == b"\"version\""), "version field present");
@@ -235,7 +299,6 @@ mod tests {
                             expires_at_unix: 1_790_000_000,
                             scopes: vec!["profile".to_owned()],
                             token_type: "Bearer".to_owned(),
-                            username: None,
                         },
                     }),
                 }),
@@ -244,6 +307,7 @@ mod tests {
                     user_api_key: "user-key-value".to_owned(),
                 }),
             },
+            ..AuthFile::default()
         };
         let bytes = encode(&auth).expect("encode");
         assert!(bytes.ends_with(b"\n"), "auth file ends with a newline");
@@ -265,34 +329,87 @@ mod tests {
         let bytes = br#"{"version":2,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"a","expires_at_unix":10}}}}"#;
         let auth = decode(bytes).expect("a v2 file still loads");
         let session = auth.services.musicbrainz.expect("record").session.expect("session");
-        assert_eq!(session.token.username, None, "a v2 file never recorded an account name");
         assert_eq!(session.token.access_token, "a");
+        assert_eq!(auth.cache, AuthCache::default(), "a v2 file never recorded an account name");
     }
 
     #[test]
-    fn a_v4_record_round_trips_the_account_name() {
-        assert_eq!(AUTH_FILE_VERSION, 4, "the session shape is a v4 field");
+    fn a_v4_record_with_an_account_name_migrates_into_a_stale_cache_entry() {
+        let bytes = concat!(
+            r#"{"version":4,"services":{"musicbrainz":{"client_id":"id","#,
+            r#""client_secret":"secret","session":{"token":{"access_token":"a","#,
+            r#""expires_at_unix":10,"scopes":[],"token_type":"Bearer","#,
+            r#""username":"alice"}}}}}"#,
+        )
+        .as_bytes();
+        let auth = decode(bytes).expect("a v4 file with a name still loads");
+        let entry =
+            auth.cache.musicbrainz_identity.expect("the account name becomes a cache entry");
+        assert_eq!(entry.value.username, "alice");
+        assert_eq!(entry.expires_at_unix, 0);
+        assert!(entry.is_expired(1), "a name of unknown age is already stale");
+    }
+
+    #[test]
+    fn a_v4_record_without_an_account_name_migrates_to_an_empty_cache() {
+        let bytes = concat!(
+            r#"{"version":4,"services":{"musicbrainz":{"client_id":"id","#,
+            r#""client_secret":"secret","session":{"token":{"access_token":"a","#,
+            r#""expires_at_unix":10}}}}}"#,
+        )
+        .as_bytes();
+        let auth = decode(bytes).expect("a v4 file without a name still loads");
+        assert_eq!(auth.cache, AuthCache::default());
+    }
+
+    #[test]
+    fn a_v5_record_round_trips_the_cache_entry() {
         let auth = AuthFile {
-            services: AuthServices {
-                musicbrainz: Some(MusicBrainzCredential {
-                    client_id: "id".to_owned(),
-                    client_secret: "secret".to_owned(),
-                    session: Some(MusicBrainzSession {
-                        token: MusicBrainzToken {
-                            access_token: "a".to_owned(),
-                            refresh_token: None,
-                            expires_at_unix: 10,
-                            scopes: Vec::new(),
-                            token_type: "Bearer".to_owned(),
-                            username: Some("alice".to_owned()),
-                        },
-                    }),
+            services: AuthServices::default(),
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "alice".to_owned() },
+                    expires_at_unix: 1_790_000_000,
                 }),
-                acoustid: None,
             },
         };
         let bytes = encode(&auth).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), auth);
+    }
+
+    #[test]
+    fn a_v5_cache_key_outside_the_declared_set_is_a_decode_error() {
+        let bytes = concat!(
+            r#"{"version":5,"services":{},"cache":{"musicbrainz.genre":{"#,
+            r#""value":{"name":"rock"},"expires_at_unix":1}}}"#,
+        )
+        .as_bytes();
+        let error = decode(bytes).expect_err("an unknown cache key must fail");
+        let message = error.to_string();
+        assert!(
+            message.contains("musicbrainz.identity"),
+            "the error must name the allowed key: {message}"
+        );
+    }
+
+    #[test]
+    fn a_v5_cache_value_of_the_wrong_shape_names_the_key() {
+        let bytes = concat!(
+            r#"{"version":5,"services":{},"cache":{"musicbrainz.identity":{"#,
+            r#""value":{"album":"x"},"expires_at_unix":1}}}"#,
+        )
+        .as_bytes();
+        let error = decode(bytes).expect_err("a wrong-shaped cache value must fail");
+        let message = error.to_string();
+        assert!(message.contains("musicbrainz.identity"), "the error must name the key: {message}");
+    }
+
+    #[test]
+    fn an_empty_cache_is_absent_from_the_encoded_bytes() {
+        let auth = AuthFile::default();
+        let bytes = encode(&auth).expect("encode");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(!text.contains("\"cache\""), "an empty cache must not be written: {text}");
     }
 
     #[test]
@@ -310,7 +427,11 @@ mod tests {
         assert_eq!(session.token.refresh_token.as_deref(), Some("r"));
         assert_eq!(session.token.expires_at_unix, 10);
         assert_eq!(session.token.scopes, vec!["profile".to_owned()]);
-        assert_eq!(session.token.username.as_deref(), Some("alice"));
+        let entry =
+            auth.cache.musicbrainz_identity.expect("a v3 username migrates into the typed cache");
+        assert_eq!(entry.value.username, "alice");
+        assert_eq!(entry.expires_at_unix, 0);
+        assert!(entry.is_expired(1));
     }
 
     #[test]
@@ -337,17 +458,32 @@ mod tests {
     }
 
     #[test]
+    fn a_v5_session_without_a_token_is_a_decode_error_naming_login() {
+        let bytes = concat!(
+            r#"{"version":5,"services":{"musicbrainz":{"client_id":"id","#,
+            r#""client_secret":"secret","session":{}}}}"#,
+        )
+        .as_bytes();
+        let error = decode(bytes).expect_err("session without token must fail");
+        let message = error.to_string();
+        assert!(
+            message.contains("mediapm auth login musicbrainz"),
+            "decode error must name the login command: {message}"
+        );
+    }
+
+    #[test]
     fn v1_and_v2_files_still_decode_through_the_chain() {
         let v1 = br#"{"version":1,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"a","expires_at_unix":10}}}}"#;
         let v1_auth = decode(v1).expect("v1 decodes");
         let v1_session = v1_auth.services.musicbrainz.expect("record").session.expect("session");
         assert_eq!(v1_session.token.access_token, "a");
-        assert_eq!(v1_session.token.username, None);
+        assert_eq!(v1_auth.cache, AuthCache::default());
 
         let v2 = br#"{"version":2,"services":{"musicbrainz":{"client_id":"id","client_secret":"secret","token":{"access_token":"b","expires_at_unix":20}}}}"#;
         let v2_auth = decode(v2).expect("v2 decodes");
         let v2_session = v2_auth.services.musicbrainz.expect("record").session.expect("session");
         assert_eq!(v2_session.token.access_token, "b");
-        assert_eq!(v2_session.token.username, None);
+        assert_eq!(v2_auth.cache, AuthCache::default());
     }
 }

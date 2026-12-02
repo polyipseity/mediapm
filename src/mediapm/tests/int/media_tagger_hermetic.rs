@@ -978,6 +978,7 @@ async fn acoustid_key_comes_only_from_the_auth_file() {
                 }),
                 ..AuthServices::default()
             },
+            ..AuthFile::default()
         },
     )
     .expect("seed the auth file with an AcoustID key");
