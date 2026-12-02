@@ -149,14 +149,23 @@ pub fn is_managed_path(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with(MEDIAPM_TEMP_PREFIX))
 }
 
-/// Removes a directory tree with readonly-bit clearing and short retries.
+/// Removes a directory tree with readonly-bit clearing and bounded retries.
+///
+/// A tree a Windows process still holds (a step child whose working directory is
+/// the sandbox, or a handle the kernel has not released yet after the child
+/// exits) fails removal with a sharing violation. The previous 240 ms budget was
+/// too short for that on loaded CI, so the tree survived and the janitor gate
+/// reported it as a leftover. The budget stays bounded: the retry is there to
+/// wait for a handle to drain, not to wait for an unrelated live process.
 ///
 /// # Errors
 ///
-/// Returns the last [`io::Error`] when removal fails after all attempts.
+/// Returns the last [`io::Error`] when removal fails after all attempts. The
+/// error message names the attempt count and the budget so a survivor can be
+/// diagnosed from the log alone.
 pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
-    const ATTEMPTS: usize = 6;
-    const BACKOFF_MS: u64 = 40;
+    const ATTEMPTS: usize = 50;
+    const BACKOFF_MS: u64 = 100;
 
     if !path.exists() {
         return Ok(());
@@ -168,6 +177,9 @@ pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
         match fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) => {
+                if !path.exists() {
+                    return Ok(());
+                }
                 let retryable = is_retryable_os_error(&error);
                 last_error = Some(error);
                 if !retryable || attempt + 1 == ATTEMPTS {
@@ -180,17 +192,23 @@ pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
     }
 
     match last_error {
-        Some(error) => Err(error),
+        Some(error) => {
+            let budget_ms = (ATTEMPTS - 1) as u64 * BACKOFF_MS;
+            Err(io::Error::new(
+                error.kind(),
+                format!("{error} (after {ATTEMPTS} attempts over {budget_ms}ms)"),
+            ))
+        }
         None => Ok(()),
     }
 }
 
-/// Returns true for OS errors where a short retry may succeed.
+/// Returns true for OS errors where a bounded retry may succeed.
 ///
 /// `remove_dir_all` on Unix can transiently fail with `EBUSY`, `EPERM`, or
 /// `EACCES` when a lingering background task still holds a handle into the
 /// tree (e.g. a spawned maintenance task racing test teardown); retrying
-/// after a short backoff clears those. On Windows the classic transient is
+/// after a bounded backoff clears those. On Windows the classic transient is
 /// `ERROR_SHARING_VIOLATION` (raw code 32). macOS raw 32 is `EPIPE`, which
 /// `remove_dir_all` never produces, so it is deliberately NOT retryable on
 /// Unix — classifying it so would mask a real failure.
@@ -351,6 +369,42 @@ mod tests {
     #[test]
     fn remove_retry_classifies_sharing_violation() {
         assert!(is_retryable_os_error(&io::Error::from_raw_os_error(32)));
+    }
+
+    /// A transient sharing-violation hold must not outlive the retry budget.
+    ///
+    /// This is the regression for the surviving sandbox writer: a step child (or
+    /// a Windows handle released after it exits) holds a sandbox cwd long enough
+    /// that the old 6-attempt/40 ms budget gave up and left
+    /// `{conductor_tmp_dir}/sandbox` behind for the janitor. The hold here is a
+    /// parent-directory permission denial restored from another thread, which
+    /// produces the same retryable `PermissionDenied` shape on Unix; the fix is
+    /// the longer bounded budget, not an unbounded retry.
+    #[cfg(unix)]
+    #[test]
+    fn regression_surviving_sandbox_writer_outlasts_transient_handle_lock() {
+        let root = output_dir().expect("output dir");
+        let parent = root.path().join("locked-parent");
+        let victim = parent.join("sandbox");
+        fs::create_dir_all(victim.join("nested")).expect("create the victim tree");
+        fs::write(victim.join("nested").join("payload"), b"payload").expect("write payload");
+
+        let mut parent_permissions = fs::metadata(&parent).expect("parent metadata").permissions();
+        parent_permissions.set_readonly(true);
+        fs::set_permissions(&parent, parent_permissions).expect("lock the parent");
+
+        let unlock_parent = parent.clone();
+        let unlocker = std::thread::spawn(move || {
+            use std::os::unix::fs::PermissionsExt;
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let permissions = std::fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&unlock_parent, permissions).expect("unlock the parent");
+        });
+
+        remove_dir_all_with_retry(&victim).expect("retry budget must outwait the transient hold");
+        unlocker.join().expect("unlocker thread");
+
+        assert!(!victim.exists(), "the victim tree must be gone after the retry succeeds");
     }
 
     /// Collects every `mediapm-*` glob stem (trailing `*`) from a janitor
