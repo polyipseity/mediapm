@@ -233,7 +233,13 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "login", "musicbrainz"]);
     let browser = FakeBrowser::default();
     let login = endpoints
-        .run(service, action, AuthOptions { offline }, &runtime, browser.opener())
+        .run(
+            service,
+            action,
+            AuthOptions { offline, callback_port: None },
+            &runtime,
+            browser.opener(),
+        )
         .await
         .expect("CLI login");
     browser.join();
@@ -245,7 +251,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "status", "musicbrainz"]);
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
     let status = closed
-        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("status must work without reaching the endpoint");
     assert!(status.message.contains("logged in"), "status must report the stored token");
@@ -253,7 +259,7 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "musicbrainz"]);
     let logout = endpoints
-        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("CLI logout");
     assert!(logout.message.contains("revoked"), "logout must report revocation");
@@ -277,7 +283,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "login", "acoustid"]);
     let login = endpoints
-        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("CLI login");
     assert!(login.message.contains("validated"), "login must report a validated key");
@@ -290,7 +296,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "status", "acoustid"]);
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
     let status = closed
-        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("status must work without reaching the endpoint");
     assert_eq!(status.message, "AcoustID: logged in");
@@ -298,7 +304,7 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "acoustid"]);
     let logout = endpoints
-        .run(service, action, AuthOptions { offline }, &runtime, no_browser)
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
         .expect("CLI logout");
     assert!(

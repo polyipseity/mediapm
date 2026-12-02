@@ -51,6 +51,10 @@ pub enum AuthAction {
 pub struct AuthOptions {
     /// Skip remote validation or revocation for this action.
     pub offline: bool,
+    /// Loopback callback port for the `MusicBrainz` browser flow.
+    ///
+    /// `None` means use the env/default resolution. Rejected for `AcoustID`.
+    pub callback_port: Option<u16>,
 }
 
 /// Paths and injected seams an auth action needs.
@@ -246,7 +250,13 @@ pub async fn run_auth_action(
 ) -> Result<AuthOutcome, AuthError> {
     let outcome = match (service, action) {
         (AuthServiceId::Musicbrainz, AuthAction::Login) => {
-            super::musicbrainz::login(runtime.auth_file, runtime.prompt, options.offline).await?
+            super::musicbrainz::login(
+                runtime.auth_file,
+                runtime.prompt,
+                options.offline,
+                options.callback_port,
+            )
+            .await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Status) => {
             super::musicbrainz::status(runtime.auth_file)?
@@ -255,6 +265,12 @@ pub async fn run_auth_action(
             super::musicbrainz::logout(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Login) => {
+            if options.callback_port.is_some() {
+                return Err(AuthError::Service(
+                    "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+                        .to_owned(),
+                ));
+            }
             super::acoustid::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Status) => {
@@ -304,7 +320,7 @@ mod tests {
         let musicbrainz_online = run_auth_action(
             AuthServiceId::Musicbrainz,
             AuthAction::Status,
-            AuthOptions { offline: false },
+            AuthOptions { offline: false, callback_port: None },
             &musicbrainz_runtime,
         )
         .await
@@ -312,7 +328,7 @@ mod tests {
         let musicbrainz_offline = run_auth_action(
             AuthServiceId::Musicbrainz,
             AuthAction::Status,
-            AuthOptions { offline: true },
+            AuthOptions { offline: true, callback_port: None },
             &musicbrainz_runtime,
         )
         .await
@@ -339,7 +355,7 @@ mod tests {
         let acoustid_online = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
-            AuthOptions { offline: false },
+            AuthOptions { offline: false, callback_port: None },
             &acoustid_runtime,
         )
         .await
@@ -347,7 +363,7 @@ mod tests {
         let acoustid_offline = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
-            AuthOptions { offline: true },
+            AuthOptions { offline: true, callback_port: None },
             &acoustid_runtime,
         )
         .await

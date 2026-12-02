@@ -473,6 +473,13 @@ pub enum AuthCommand {
     Login {
         /// Service to log in to.
         service: AuthService,
+        /// Loopback callback port for the MusicBrainz browser flow.
+        ///
+        /// Honoured only for `musicbrainz`; `acoustid` rejects it. When unset,
+        /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the fixed default
+        /// port is used.
+        #[arg(long)]
+        callback_port: Option<u16>,
     },
     /// Report whether a service, or every service, is logged in.
     Status {
@@ -722,7 +729,10 @@ mod auth_shape_tests {
             panic!("auth subcommand expected");
         };
         assert!(!offline);
-        assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }));
+        assert!(matches!(
+            command,
+            AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None }
+        ));
     }
 
     #[test]
@@ -760,5 +770,38 @@ mod auth_shape_tests {
         let error = Cli::try_parse_from(["mediapm", "auth", "musicbrainz", "login"])
             .expect_err("the service-first order is not a command");
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
+    fn auth_login_parses_callback_port_for_musicbrainz() {
+        let cli = Cli::parse_from([
+            "mediapm",
+            "auth",
+            "login",
+            "musicbrainz",
+            "--callback-port",
+            "49312",
+        ]);
+        let Command::Auth { command, .. } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(
+            command,
+            AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: Some(49312) }
+        ));
+    }
+
+    #[test]
+    fn auth_login_rejects_a_bad_callback_port_value() {
+        let error = Cli::try_parse_from([
+            "mediapm",
+            "auth",
+            "login",
+            "musicbrainz",
+            "--callback-port",
+            "not-a-port",
+        ])
+        .expect_err("a bad callback port must be rejected");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 }

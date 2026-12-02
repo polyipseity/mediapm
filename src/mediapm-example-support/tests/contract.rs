@@ -414,7 +414,10 @@ fn keep_preserves_created_roots_and_prints_them() {
 fn assert_auth_command(label: &str, command: &AuthCommand) {
     match label {
         "musicbrainz-login" => {
-            assert!(matches!(command, AuthCommand::Login { service: AuthService::Musicbrainz }));
+            assert!(matches!(
+                command,
+                AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None }
+            ));
         }
         "musicbrainz-status" => {
             assert!(matches!(
@@ -426,7 +429,10 @@ fn assert_auth_command(label: &str, command: &AuthCommand) {
             assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }));
         }
         "acoustid-login" => {
-            assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }));
+            assert!(matches!(
+                command,
+                AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+            ));
         }
         "acoustid-status" => {
             assert!(matches!(

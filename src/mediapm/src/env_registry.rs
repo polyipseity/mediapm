@@ -93,6 +93,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::Core,
         },
         EnvVarEntry {
+            name: "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
+            default: "49311",
+            doc: "Loopback callback port for MusicBrainz OAuth login; 49311 when unset.",
+            group: EnvVarGroup::Core,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_UPDATE_FIXTURES",
             default: "",
             doc: "test-only: enabled token rewrites materialization golden fixtures.",
@@ -183,6 +189,7 @@ mod tests {
             "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             "MEDIAPM_HTTP_TIMEOUT_SECONDS",
             "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
+            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",

@@ -39,6 +39,9 @@ pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str =
 /// that callback URI is not required.
 pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
 
+/// Environment variable that overrides [`MUSICBRAINZ_CALLBACK_PORT`].
+pub const MUSICBRAINZ_CALLBACK_PORT_ENV: &str = "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT";
+
 /// OAuth scopes mediapm requests. Each scope grants both viewing and modifying
 /// that kind of user data; mediapm only reads, but the server has no narrower
 /// scope to request.
@@ -523,8 +526,39 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     Ok(AuthOutcome { message })
 }
 
+fn resolve_musicbrainz_callback_port(flag: Option<u16>) -> Result<u16, AuthError> {
+    resolve_musicbrainz_callback_port_from(flag, std::env::var(MUSICBRAINZ_CALLBACK_PORT_ENV))
+}
+
+fn resolve_musicbrainz_callback_port_from(
+    flag: Option<u16>,
+    env_value: Result<String, std::env::VarError>,
+) -> Result<u16, AuthError> {
+    if let Some(port) = flag {
+        return Ok(port);
+    }
+    match env_value {
+        Ok(raw) => {
+            let value = raw.trim();
+            value.parse::<u16>().map_err(|_| {
+                AuthError::Service(format!(
+                    "{MUSICBRAINZ_CALLBACK_PORT_ENV} must be a port number between 0 and 65535, got '{value}'"
+                ))
+            })
+        }
+        Err(std::env::VarError::NotPresent) => Ok(MUSICBRAINZ_CALLBACK_PORT),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(AuthError::Service(format!("{MUSICBRAINZ_CALLBACK_PORT_ENV} must be valid UTF-8")))
+        }
+    }
+}
+
 /// Logs in through the browser PKCE flow and stores the completed session in
 /// one save on success.
+///
+/// `callback_port` is the CLI flag value; when it is `None`, the
+/// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` environment variable is read, then the
+/// fixed default port is used.
 ///
 /// # Errors
 ///
@@ -533,13 +567,14 @@ pub async fn login(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
     offline: bool,
+    callback_port: Option<u16>,
 ) -> Result<AuthOutcome, AuthError> {
     login_with_base(
         auth_file,
         prompt,
         offline,
         DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
-        None,
+        callback_port,
         open_browser,
     )
     .await
@@ -590,7 +625,20 @@ async fn login_with_base(
             "mediapm auth logout musicbrainz",
         ));
     }
+    let resolved_callback_port = resolve_musicbrainz_callback_port(callback_port)?;
+    let listener =
+        bind_loopback_listener_on(resolved_callback_port).map_err(|error| service_error(&error))?;
+    let bound_port = listener
+        .local_addr()
+        .map_err(|source| {
+            service_error(&MusicBrainzAuthError::BindLoopback {
+                port: resolved_callback_port,
+                source,
+            })
+        })?
+        .port();
     prompt.write_notice(MUSICBRAINZ_LOGIN_HELP)?;
+    prompt.write_notice(&format!("This login will listen on {}.", callback_uri(bound_port)))?;
     if offline {
         prompt.write_notice(MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)?;
     }
@@ -611,7 +659,7 @@ async fn login_with_base(
         client_secret: credential.client_secret.clone(),
     };
 
-    let mut token = perform_oauth_login(&config, callback_port, open_browser_fn)
+    let mut token = perform_oauth_login(&config, listener, open_browser_fn)
         .await
         .map_err(|error| service_error(&error))?;
     token.username = fetch_account_username(&config, &token.access_token).await;
@@ -885,21 +933,25 @@ pub fn open_browser(url: &str) -> Result<(), MusicBrainzAuthError> {
 }
 
 /// Runs the PKCE loopback exchange and returns the token; storage belongs to
-/// [`login`], which saves credentials before this browser flow begins.
+/// [`login`], which saves credentials after the browser flow completes.
+///
+/// The caller binds the loopback listener and reports the callback URI before
+/// this exchange begins, so the notice names the port this invocation actually
+/// listens on.
 ///
 /// # Errors
 ///
 /// Returns [`MusicBrainzAuthError`] on any OAuth flow failure.
 async fn perform_oauth_login(
     config: &MusicBrainzOAuthConfig,
-    callback_port: Option<u16>,
+    listener: TcpListener,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<MusicBrainzToken, MusicBrainzAuthError> {
-    let port = callback_port.unwrap_or(MUSICBRAINZ_CALLBACK_PORT);
-    let listener = bind_loopback_listener_on(port)?;
     let bound_port = listener
         .local_addr()
-        .map_err(|source| MusicBrainzAuthError::BindLoopback { port, source })?
+        .map_err(|err| MusicBrainzAuthError::Callback {
+            message: format!("failed to read loopback listener address: {err}"),
+        })?
         .port();
     let redirect_uri = callback_uri(bound_port);
     let pkce = generate_pkce_pair();
@@ -1000,7 +1052,7 @@ mod tests {
 
     #[derive(Debug, Clone, Eq, PartialEq)]
     enum PromptEvent {
-        Notice(&'static str),
+        Notice(String),
         Secret(&'static str),
     }
 
@@ -1018,19 +1070,16 @@ mod tests {
 
     impl SecretPrompt for RecordingPrompt {
         fn write_notice(&self, text: &str) -> Result<(), AuthError> {
-            let notice = match text {
-                crate::auth::notices::MUSICBRAINZ_LOGIN_HELP => {
-                    crate::auth::notices::MUSICBRAINZ_LOGIN_HELP
-                }
-                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE => {
-                    crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE
-                }
-                crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP => {
-                    crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP
-                }
-                _ => panic!("unexpected notice: {text}"),
-            };
-            self.events.borrow_mut().push(PromptEvent::Notice(notice));
+            let known = [
+                crate::auth::notices::MUSICBRAINZ_LOGIN_HELP,
+                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE,
+                crate::auth::notices::MUSICBRAINZ_LOGOUT_HELP,
+            ];
+            let is_callback_notice = text
+                .starts_with("This login will listen on http://127.0.0.1:")
+                && text.ends_with("/callback.");
+            assert!(known.contains(&text) || is_callback_notice, "unexpected notice: {text}");
+            self.events.borrow_mut().push(PromptEvent::Notice(text.to_owned()));
             Ok(())
         }
 
@@ -1076,6 +1125,34 @@ mod tests {
         let listener = bind_loopback_listener().expect("production loopback listener");
         let port = listener.local_addr().expect("bound address").port();
         assert_eq!(callback_uri(port), "http://127.0.0.1:49311/callback");
+    }
+
+    #[test]
+    fn callback_port_resolution_prefers_flag_then_env_then_default() {
+        assert_eq!(
+            resolve_musicbrainz_callback_port_from(Some(49312), Ok("49313".to_owned()))
+                .expect("flag wins"),
+            49312
+        );
+        assert_eq!(
+            resolve_musicbrainz_callback_port_from(None, Ok("49313".to_owned())).expect("env wins"),
+            49313
+        );
+        assert_eq!(
+            resolve_musicbrainz_callback_port_from(None, Err(std::env::VarError::NotPresent))
+                .expect("default"),
+            MUSICBRAINZ_CALLBACK_PORT
+        );
+    }
+
+    #[test]
+    fn callback_port_resolution_rejects_a_bad_env_value() {
+        let error = resolve_musicbrainz_callback_port_from(None, Ok("not-a-port".to_owned()))
+            .expect_err("bad env value must error");
+        assert_eq!(
+            error.to_string(),
+            "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT must be a port number between 0 and 65535, got 'not-a-port'"
+        );
     }
 
     /// The missing-credentials error names the login command and the page, and
@@ -1243,15 +1320,24 @@ mod tests {
 
         let events = prompt.events.borrow().clone();
         assert_eq!(
-            events,
-            vec![
-                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP),
-                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE),
-                PromptEvent::Secret("MusicBrainz client ID: "),
-                PromptEvent::Secret("MusicBrainz client secret: "),
-            ],
-            "setup help, offline notice, then the two prompts"
+            events.len(),
+            5,
+            "setup help, callback URI, offline notice, then two prompts: {events:?}"
         );
+        assert_eq!(
+            events[0],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
+        );
+        assert!(
+            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
+            "the callback URI notice must name the resolved loopback listener: {events:?}"
+        );
+        assert_eq!(
+            events[2],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
+        );
+        assert_eq!(events[3], PromptEvent::Secret("MusicBrainz client ID: "));
+        assert_eq!(events[4], PromptEvent::Secret("MusicBrainz client secret: "));
         assert!(!outcome.message.contains("prompted-secret"));
         let stored = load_auth_file(&path).expect("load").expect("stored");
         let credential = stored.services.musicbrainz.expect("record");
@@ -1362,7 +1448,7 @@ mod tests {
         let events = prompt.events.into_inner();
         assert_eq!(
             events.first(),
-            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)),
+            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())),
             "the help text must precede the first prompt"
         );
     }
@@ -1399,12 +1485,12 @@ mod tests {
         let events = prompt.events.borrow().clone();
         assert_eq!(
             events.first(),
-            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)),
+            Some(&PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())),
             "setup help comes first"
         );
         assert!(
             events.contains(&PromptEvent::Notice(
-                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE
+                crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned()
             )),
             "the offline notice must reach the prompt: {events:?}"
         );
@@ -1436,21 +1522,29 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
-        assert_eq!(events.len(), 4, "setup help, offline notice, and two prompts: {events:?}");
-        assert!(matches!(
+        assert_eq!(
+            events.len(),
+            5,
+            "setup help, callback URI, offline notice, and two prompts: {events:?}"
+        );
+        assert_eq!(
             events[0],
-            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP)
-        ));
-        assert!(matches!(
-            events[1],
-            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE)
-        ));
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
+        );
         assert!(
-            matches!(&events[2], PromptEvent::Secret(label) if label.contains("client ID")),
+            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
+            "the callback URI notice must name the resolved loopback listener: {events:?}"
+        );
+        assert_eq!(
+            events[2],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
+        );
+        assert!(
+            matches!(&events[3], PromptEvent::Secret(label) if label.contains("client ID")),
             "the client ID comes first: {events:?}"
         );
         assert!(
-            matches!(&events[3], PromptEvent::Secret(label) if label.contains("client secret")),
+            matches!(&events[4], PromptEvent::Secret(label) if label.contains("client secret")),
             "the secret comes second: {events:?}"
         );
     }
@@ -1481,12 +1575,58 @@ mod tests {
         .expect("login");
 
         let events = prompt.events.into_inner();
+        assert_eq!(events.len(), 3, "setup help, callback URI, offline notice: {events:?}");
         assert_eq!(
-            events,
-            vec![
-                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP),
-                PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE),
-            ]
+            events[0],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_LOGIN_HELP.to_owned())
+        );
+        assert!(
+            matches!(&events[1], PromptEvent::Notice(text) if text.starts_with("This login will listen on http://127.0.0.1:")),
+            "the callback URI notice must name the resolved loopback listener: {events:?}"
+        );
+        assert_eq!(
+            events[2],
+            PromptEvent::Notice(crate::auth::notices::MUSICBRAINZ_OFFLINE_LOGIN_NOTICE.to_owned())
+        );
+    }
+
+    /// The login notice names the exact callback URI for this invocation so the
+    /// user can register or allow it without guessing which port mediapm chose.
+    #[tokio::test]
+    async fn login_notice_contains_the_resolved_callback_port() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
+        let port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(None)).expect("seed");
+        let prompt = RecordingPrompt::new(vec![]);
+
+        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(port), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let events = prompt.events.into_inner();
+        assert_eq!(
+            events[1],
+            PromptEvent::Notice(format!(
+                "This login will listen on http://127.0.0.1:{port}/callback."
+            ))
         );
     }
 

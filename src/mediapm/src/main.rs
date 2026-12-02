@@ -1160,7 +1160,10 @@ mod tests {
         match parsed.command {
             Command::Auth { offline, command } => {
                 assert!(offline);
-                assert!(matches!(command, AuthCommand::Login { service: AuthService::Acoustid }));
+                assert!(matches!(
+                    command,
+                    AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+                ));
             }
             _ => panic!("expected auth command"),
         }

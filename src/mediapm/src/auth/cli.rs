@@ -48,7 +48,7 @@ pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)
         AuthService::Acoustid => AuthServiceId::Acoustid,
     };
     match command {
-        AuthCommand::Login { service } => vec![(to_id(*service), AuthAction::Login)],
+        AuthCommand::Login { service, .. } => vec![(to_id(*service), AuthAction::Login)],
         AuthCommand::Logout { service } => vec![(to_id(*service), AuthAction::Logout)],
         AuthCommand::Status { service: Some(service) } => {
             vec![(to_id(*service), AuthAction::Status)]
@@ -71,7 +71,11 @@ pub async fn run(
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
 ) -> Result<AuthOutcome, AuthError> {
-    let options = AuthOptions { offline: invocation.offline };
+    let callback_port = match &invocation.command {
+        AuthCommand::Login { callback_port, .. } => *callback_port,
+        AuthCommand::Logout { .. } | AuthCommand::Status { .. } => None,
+    };
+    let options = AuthOptions { offline: invocation.offline, callback_port };
     let runtime = AuthRuntime { auth_file, prompt };
     let mut messages = Vec::new();
     for (service, action) in command_targets(&invocation.command) {
@@ -96,7 +100,7 @@ mod tests {
 
         let cases = vec![
             (
-                AuthCommand::Login { service: AuthService::Musicbrainz },
+                AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None },
                 vec![(AuthServiceId::Musicbrainz, Login)],
             ),
             (
@@ -104,7 +108,7 @@ mod tests {
                 vec![(AuthServiceId::Musicbrainz, Logout)],
             ),
             (
-                AuthCommand::Login { service: AuthService::Acoustid },
+                AuthCommand::Login { service: AuthService::Acoustid, callback_port: None },
                 vec![(AuthServiceId::Acoustid, Login)],
             ),
             (
@@ -148,8 +152,10 @@ mod tests {
         let auth_file = dir.path().join("auth.json");
         let prompt =
             FixedPrompt::new(vec!["offline-cli-key".to_owned(), "offline-cli-user-key".to_owned()]);
-        let invocation =
-            AuthInvocation::new(true, AuthCommand::Login { service: AuthService::Acoustid });
+        let invocation = AuthInvocation::new(
+            true,
+            AuthCommand::Login { service: AuthService::Acoustid, callback_port: None },
+        );
 
         let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
 
@@ -179,5 +185,24 @@ mod tests {
         let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
 
         assert_eq!(outcome.message, "MusicBrainz: not logged in");
+    }
+
+    #[tokio::test]
+    async fn run_rejects_callback_port_for_acoustid_login() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        let invocation = AuthInvocation::new(
+            false,
+            AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) },
+        );
+
+        let error = run(invocation, &auth_file, &prompt)
+            .await
+            .expect_err("callback port must be rejected for AcoustID");
+        assert_eq!(
+            error.to_string(),
+            "--callback-port is only supported for 'mediapm auth login musicbrainz'"
+        );
     }
 }

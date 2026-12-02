@@ -5025,7 +5025,7 @@ mod tests {
         let (offline, command) = args.into_parts();
         assert!(offline, "--offline must reach the auth service");
         assert!(
-            matches!(command, AuthCommand::Login { service: AuthService::Acoustid }),
+            matches!(command, AuthCommand::Login { service: AuthService::Acoustid, .. }),
             "the subcommand must be the binary's own AcoustID login"
         );
     }
