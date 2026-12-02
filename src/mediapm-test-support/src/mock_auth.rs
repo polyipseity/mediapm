@@ -432,7 +432,7 @@ impl MockAuthServer {
 
     /// Sets the account name returned by the mounted `POST /oauth2/userinfo` route.
     pub fn mount_oauth_userinfo(&self, username: &str) {
-        self.state.lock().userinfo_username = username.to_owned();
+        username.clone_into(&mut self.state.lock().userinfo_username);
     }
 
     /// How many `POST /oauth2/userinfo` requests the mock has answered.
