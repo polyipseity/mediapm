@@ -152,14 +152,6 @@ fn cannot_revoke_error() -> AuthError {
     )
 }
 
-/// Explains that credentials exist but there is no token to revoke.
-fn no_token_to_revoke_error() -> AuthError {
-    AuthError::Service(
-        "the stored credentials hold no token to revoke; use --offline to remove them locally"
-            .to_owned(),
-    )
-}
-
 fn not_logged_in_error() -> AuthError {
     AuthError::Service(
         "not logged in to MusicBrainz; run 'mediapm auth login musicbrainz'".to_owned(),
@@ -512,24 +504,27 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     else {
         return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
     };
-    let message = match credential.session {
-        None => "MusicBrainz: credentials configured; no user token".to_owned(),
-        Some(session) => {
-            let token = session.token;
-            let state = if token.is_expired(current_unix_time()) { "expired" } else { "logged in" };
-            let scopes = if token.scopes.is_empty() {
-                "(no scopes)".to_owned()
-            } else {
-                token.scopes.join(" ")
-            };
-            format!("MusicBrainz: {state}; scopes: {scopes}")
-        }
+    let Some(session) = credential.session else {
+        return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
     };
+    let token = session.token;
+    let mut message = "MusicBrainz: logged in".to_owned();
+    if let Some(name) = token.username.as_deref() {
+        message.push_str("; account: ");
+        message.push_str(name);
+    }
+    let scopes =
+        if token.scopes.is_empty() { "(no scopes)".to_owned() } else { token.scopes.join(" ") };
+    message.push_str("; scopes: ");
+    message.push_str(&scopes);
+    if token.is_expired(current_unix_time()) {
+        message.push_str("; token expired");
+    }
     Ok(AuthOutcome { message })
 }
 
-/// Logs in through the browser PKCE flow, writing credentials before the
-/// browser opens and the returned token into the same auth-file record.
+/// Logs in through the browser PKCE flow and stores the completed session in
+/// one save on success.
 ///
 /// # Errors
 ///
@@ -615,9 +610,6 @@ async fn login_with_base(
         client_id: credential.client_id.clone(),
         client_secret: credential.client_secret.clone(),
     };
-    credential.session = None;
-    auth.services.musicbrainz = Some(credential);
-    save_auth_file(auth_file, &auth)?;
 
     let mut token = perform_oauth_login(&config, callback_port, open_browser_fn)
         .await
@@ -629,15 +621,15 @@ async fn login_with_base(
         None => "account name unavailable".to_owned(),
     };
     let message = format!("MusicBrainz: logged in; {account}; scopes: {scopes}");
-    let credential = auth.services.musicbrainz.as_mut().expect("credentials saved above");
     credential.session = Some(MusicBrainzSession { token });
+    auth.services.musicbrainz = Some(credential);
     save_auth_file(auth_file, &auth)?;
     Ok(AuthOutcome { message })
 }
 
 /// Logs out: revokes the stored token unless `--offline`, then removes the
-/// `MusicBrainz` record from the unified auth file. A failed revocation keeps
-/// the record so the caller can retry or pass `--offline`.
+/// whole `MusicBrainz` record from the unified auth file. A failed revocation
+/// keeps the record so the caller can retry or pass `--offline`.
 ///
 /// # Errors
 ///
@@ -678,17 +670,19 @@ async fn logout_with_base(
         ));
     };
     prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
+    if credential.session.is_none() {
+        remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+        return Ok(AuthOutcome {
+            message: "MusicBrainz: removed local record; no token to revoke".to_owned(),
+        });
+    }
     if offline {
         remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
-        let outcome = match credential.session {
-            Some(_) => "MusicBrainz: removed local record without revocation",
-            None => "MusicBrainz: removed stored credentials; no token to revoke",
-        };
-        return Ok(AuthOutcome { message: outcome.to_owned() });
+        return Ok(AuthOutcome {
+            message: "MusicBrainz: removed local record without revocation".to_owned(),
+        });
     }
-    let Some(session) = credential.session.as_ref() else {
-        return Err(no_token_to_revoke_error());
-    };
+    let session = credential.session.as_ref().expect("session presence checked above");
     let token = &session.token;
     if credential.client_id.trim().is_empty() || credential.client_secret.trim().is_empty() {
         return Err(cannot_revoke_error());
@@ -1184,24 +1178,35 @@ mod tests {
     fn status_reports_token_state_without_secrets() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        assert!(status(&path).expect("status").message.contains("not logged in"));
+        assert_eq!(status(&path).expect("status").message, "MusicBrainz: not logged in");
 
         save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
         let status_without_token = status(&path).expect("status").message;
-        assert!(status_without_token.contains("no user token"));
+        assert_eq!(status_without_token, "MusicBrainz: not logged in");
         assert!(!status_without_token.contains("stored-secret"));
 
-        save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() + 3600))))
-            .expect("seed token");
+        let mut token = sample_token(current_unix_time() + 3600);
+        token.username = Some("alice".to_owned());
+        save_auth_file(&path, &seeded_auth(Some(token))).expect("seed token");
         let status_with_token = status(&path).expect("status").message;
-        assert!(status_with_token.contains("logged in"));
-        assert!(status_with_token.contains("profile tag rating collection"));
+        assert_eq!(
+            status_with_token,
+            "MusicBrainz: logged in; account: alice; scopes: profile tag rating collection"
+        );
         assert!(!status_with_token.contains("stored-secret"));
         assert!(!status_with_token.contains("access-token"));
+
+        save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() - 1))))
+            .expect("seed expired token");
+        let expired_status = status(&path).expect("status").message;
+        assert_eq!(
+            expired_status,
+            "MusicBrainz: logged in; scopes: profile tag rating collection; token expired"
+        );
     }
 
     #[tokio::test]
-    async fn login_prompts_saves_credentials_before_browser_flow_and_stores_token() {
+    async fn login_prompts_then_saves_completed_session_atomically() {
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_authorize_redirect("test-code").await;
         mock.mount_oauth_token(
@@ -1218,12 +1223,10 @@ mod tests {
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let browser_path = path.clone();
         let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let stored =
-                load_auth_file(&browser_path).expect("browser reads auth file").expect("present");
-            let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-            assert_eq!(credential.client_id, "prompted-id");
-            assert_eq!(credential.client_secret, "prompted-secret");
-            assert!(credential.session.is_none(), "no token before the exchange");
+            assert!(
+                !browser_path.exists(),
+                "login must not write the auth file before a completed session exists"
+            );
 
             let url = url.to_owned();
             std::thread::spawn(move || {
@@ -1489,6 +1492,43 @@ mod tests {
 
     /// Pins that a rejected token exchange names the service without echoing
     /// the credentials supplied to the prompt.
+    #[tokio::test]
+    async fn login_failure_leaves_auth_file_byte_identical() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
+        let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
+        let before = std::fs::read(&path).expect("read seeded auth file");
+
+        let prompt =
+            RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
+        let handles = Arc::new(Mutex::new(None));
+        let _error = runtime
+            .login_musicbrainz_with_fake_browser(
+                &path,
+                &prompt,
+                true,
+                fake_browser(Arc::clone(&handles), |redirect, state| {
+                    callback_url(redirect, state, None, Some("access_denied"))
+                }),
+            )
+            .await
+            .expect_err("denied authorization must fail login");
+        handles
+            .lock()
+            .expect("browser handle slot")
+            .take()
+            .expect("opener ran")
+            .join()
+            .expect("fake browser thread");
+
+        let after = std::fs::read(&path).expect("read auth file after failed login");
+        assert_eq!(after, before, "a failed login must leave the auth file byte-identical");
+    }
+
     #[tokio::test]
     async fn login_failure_error_contains_no_credentials_or_tokens() {
         let mock = MockMusicBrainz::start().await;
@@ -1853,11 +1893,14 @@ mod tests {
         let credentials_only = dir.path().join("credentials-only.json");
         save_auth_file(&credentials_only, &seeded_auth(None)).expect("seed");
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
-        let error =
-            logout(&credentials_only, &prompt, false).await.expect_err("no token to revoke");
-        assert_eq!(
-            error.to_string(),
-            "the stored credentials hold no token to revoke; use --offline to remove them locally"
+        let outcome = logout(&credentials_only, &prompt, false)
+            .await
+            .expect("credential-only record should be removed");
+        assert_eq!(outcome.message, "MusicBrainz: removed local record; no token to revoke");
+        let stored = load_auth_file(&credentials_only).expect("load");
+        assert!(
+            stored.is_none_or(|auth| auth.services.musicbrainz.is_none()),
+            "the credential record is gone"
         );
     }
 
@@ -1925,15 +1968,16 @@ mod tests {
     }
 
     /// A callback delivered to a path other than the registered `/callback`
-    /// must fail before any token exchange and leave no token stored.
+    /// must fail before any token exchange and leave the auth file untouched.
     #[tokio::test]
-    async fn a_callback_on_an_unexpected_path_stores_nothing() {
+    async fn a_callback_on_an_unexpected_path_leaves_auth_file_untouched() {
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
         let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
+        let before = std::fs::read(&path).ok();
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let handles = Arc::new(Mutex::new(None));
@@ -1964,9 +2008,11 @@ mod tests {
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
         assert!(error.to_string().contains("/callback2"), "path must be reported: {error}");
-        let stored = load_auth_file(&path).expect("load").expect("auth file");
-        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.session.is_none(), "unexpected path must not store a token");
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            before,
+            "unexpected path must leave the auth file byte-identical"
+        );
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -1975,13 +2021,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_denied_authorization_stores_nothing() {
+    async fn a_denied_authorization_leaves_auth_file_untouched() {
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
         let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
+        let before = std::fs::read(&path).ok();
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let handles = Arc::new(Mutex::new(None));
@@ -2006,9 +2053,11 @@ mod tests {
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
         assert!(error.to_string().contains("access_denied"), "denial must be reported: {error}");
-        let stored = load_auth_file(&path).expect("load").expect("auth file");
-        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.session.is_none(), "denied login must not store a token");
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            before,
+            "denied authorization must leave the auth file byte-identical"
+        );
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -2017,13 +2066,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_state_mismatch_stores_nothing() {
+    async fn a_state_mismatch_leaves_auth_file_untouched() {
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_token("unused-access", Some("unused-refresh"), 3600, "profile").await;
         let runtime = AuthRuntime::with_endpoints(test_endpoints(&mock));
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
+        let before = std::fs::read(&path).ok();
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let handles = Arc::new(Mutex::new(None));
@@ -2048,9 +2098,11 @@ mod tests {
 
         assert!(matches!(&error, AuthError::Service(_)), "typed service error expected: {error:?}");
         assert!(error.to_string().contains("state mismatch"), "mismatch must be reported: {error}");
-        let stored = load_auth_file(&path).expect("load").expect("auth file");
-        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.session.is_none(), "mismatched state must not store a token");
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            before,
+            "state mismatch must leave the auth file byte-identical"
+        );
         let requests = mock.server().received_requests().await.expect("request log");
         assert!(
             !requests.iter().any(|request| request.url.path() == "/oauth2/token"),
@@ -2059,7 +2111,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pkce_mismatch_stores_nothing() {
+    async fn a_pkce_mismatch_leaves_auth_file_untouched() {
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_authorize_redirect("test-code").await;
         mock.mount_oauth_token_rejecting_verifier("expected-verifier").await;
@@ -2067,6 +2119,7 @@ mod tests {
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
+        let before = std::fs::read(&path).ok();
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let handles = Arc::new(Mutex::new(None));
@@ -2094,9 +2147,11 @@ mod tests {
             error.to_string().contains("token endpoint"),
             "rejection must be reported: {error}"
         );
-        let stored = load_auth_file(&path).expect("load").expect("auth file");
-        let credential = stored.services.musicbrainz.expect("credentials saved before browser");
-        assert!(credential.session.is_none(), "rejected verifier must not store a token");
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            before,
+            "PKCE mismatch must leave the auth file byte-identical"
+        );
         let requests = mock.server().received_requests().await.expect("request log");
         let exchange = requests
             .iter()
