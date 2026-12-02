@@ -62,7 +62,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 ## Credentials and login gates
 
 - `resolve_gate` (`src/mediapm/src/builtins/media_tagger/gate.rs`) at point of need: `Need::None` or disabled `enable_logged_in_features_<service>` never reads auth state; wanted field under disabled flag dropped with info log; required need under disabled flag errors regardless of login; enabled + wanted/required need + no login errors. No startup precheck/unauthenticated fallback.
-- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid>` into `auth.json`; a bare `mediapm auth status` reports both services. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op/dotenv read. `--offline` skips validation/revocation; AcoustID logout has no revocation. `MEDIAPM_ACOUSTID_BASE` debug-only probe, per-call, release-ignored; canonical endpoint in `auth::acoustid` builds without `media-tagger`.
+- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid>` into `auth.json`; a bare `mediapm auth status` reports both services. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op/dotenv read. `--offline` skips validation/revocation; AcoustID logout has no revocation. MusicBrainz login callback: `--callback-port` or `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` (flag>env>default 49311), MusicBrainz-only. `MEDIAPM_ACOUSTID_BASE` debug-only probe, per-call, release-ignored; canonical endpoint in `auth::acoustid` builds without `media-tagger`.
 
 ## Conductor instance-key switches
 
