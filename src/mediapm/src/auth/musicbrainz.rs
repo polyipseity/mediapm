@@ -21,8 +21,8 @@ use super::notices::{
 use super::prompt::SecretPrompt;
 use super::service::{AuthEndpoints, AuthOutcome, AuthServiceId};
 use super::store::{
-    CacheEntry, MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken,
-    load_auth_file, remove_service, save_auth_file,
+    AuthFile, CacheEntry, MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession,
+    MusicBrainzToken, load_auth_file, remove_service, save_auth_file,
 };
 
 /// Default `MusicBrainz` OAuth base URL.
@@ -322,8 +322,56 @@ pub async fn exchange_authorization_code(
     Ok(token_response_to_token(token, current_unix_time()))
 }
 
-/// Reads the account name the access token belongs to, if the server answers.
+/// How long a cached `MusicBrainz` account name is trusted for display.
 ///
+/// This is a display cache. A stale name is cosmetic: the next refresh
+/// replaces it, and a failed refresh keeps the stored name.
+pub const MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS: u64 = 86_400;
+
+enum ResolvedIdentity {
+    Cached(MusicBrainzIdentity),
+    Fetched(MusicBrainzIdentity),
+    Unavailable,
+}
+
+async fn resolve_identity(
+    auth: &AuthFile,
+    offline: bool,
+    config: &MusicBrainzOAuthConfig,
+    access_token: &str,
+    now_unix: u64,
+) -> ResolvedIdentity {
+    let stored = auth.cache.musicbrainz_identity.clone();
+    if let Some(entry) = &stored
+        && !entry.is_expired(now_unix)
+    {
+        return ResolvedIdentity::Cached(entry.value.clone());
+    }
+    if offline {
+        return stored
+            .map(|entry| ResolvedIdentity::Cached(entry.value))
+            .unwrap_or(ResolvedIdentity::Unavailable);
+    }
+    match fetch_account_username(config, access_token).await {
+        Some(username) => ResolvedIdentity::Fetched(MusicBrainzIdentity { username }),
+        None => match stored {
+            Some(entry) => {
+                tracing::warn!(
+                    username = %entry.value.username,
+                    "MusicBrainz identity refresh failed; keeping the stored account name"
+                );
+                ResolvedIdentity::Cached(entry.value)
+            }
+            None => {
+                tracing::warn!(
+                    "MusicBrainz identity lookup failed and no stored name is available"
+                );
+                ResolvedIdentity::Unavailable
+            }
+        },
+    }
+}
+
 /// The verb is required: the gateway in front of `musicbrainz.org/oauth2/userinfo`
 /// answers `GET` with an HTML challenge page, so only `POST` reaches the
 /// `OAuth2.pm` handler. `POST` carries no body; the name comes from the bearer
@@ -507,11 +555,36 @@ async fn ensure_access_token_with_base(
 
 /// Reports stored credential and token state without printing a secret.
 ///
+/// Refreshes an expired or missing cached identity when `offline` is false and
+/// persists it when the entry changed. Under `--offline` no network call is
+/// made, so an expired stored name is reported as-is.
+///
 /// # Errors
 ///
-/// Returns [`AuthError`] when the auth file cannot be read or decoded.
-pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
-    let Some(auth) = load_auth_file(auth_file)? else {
+/// Returns [`AuthError`] when the auth file cannot be read, decoded, or saved.
+pub async fn status(auth_file: &Path, offline: bool) -> Result<AuthOutcome, AuthError> {
+    status_with_base(auth_file, offline, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL).await
+}
+
+/// Same as [`status`] against a local OAuth endpoint.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when the auth file cannot be read, decoded, or saved.
+pub async fn status_with_endpoints(
+    auth_file: &Path,
+    offline: bool,
+    endpoints: &AuthEndpoints,
+) -> Result<AuthOutcome, AuthError> {
+    status_with_base(auth_file, offline, endpoints.musicbrainz_base.as_str()).await
+}
+
+async fn status_with_base(
+    auth_file: &Path,
+    offline: bool,
+    base_url: &str,
+) -> Result<AuthOutcome, AuthError> {
+    let Some(mut auth) = load_auth_file(auth_file)? else {
         return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
     };
     let Some(credential) = auth.services.musicbrainz.as_ref() else {
@@ -520,17 +593,41 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     let Some(session) = credential.session.as_ref() else {
         return Ok(AuthOutcome { message: "MusicBrainz: not logged in".to_owned() });
     };
-    let token = &session.token;
+    let token = session.token.clone();
+    let config = MusicBrainzOAuthConfig {
+        base_url: base_url.to_owned(),
+        client_id: credential.client_id.clone(),
+        client_secret: credential.client_secret.clone(),
+    };
+    let now_unix = current_unix_time();
+    let resolved = resolve_identity(&auth, offline, &config, &token.access_token, now_unix).await;
+    let mut changed = false;
+    let account_name = match resolved {
+        ResolvedIdentity::Fetched(identity) => {
+            let username = identity.username.clone();
+            auth.cache.musicbrainz_identity = Some(CacheEntry {
+                value: identity,
+                expires_at_unix: now_unix.saturating_add(MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS),
+            });
+            changed = true;
+            Some(username)
+        }
+        ResolvedIdentity::Cached(identity) => Some(identity.username),
+        ResolvedIdentity::Unavailable => None,
+    };
+    if changed {
+        save_auth_file(auth_file, &auth)?;
+    }
     let mut message = "MusicBrainz: logged in".to_owned();
-    if let Some(entry) = auth.cache.musicbrainz_identity.as_ref() {
+    if let Some(name) = account_name.as_deref() {
         message.push_str("; account: ");
-        message.push_str(&entry.value.username);
+        message.push_str(name);
     }
     let scopes =
         if token.scopes.is_empty() { "(no scopes)".to_owned() } else { token.scopes.join(" ") };
     message.push_str("; scopes: ");
     message.push_str(&scopes);
-    if token.is_expired(current_unix_time()) {
+    if token.is_expired(now_unix) {
         message.push_str("; token expired");
     }
     Ok(AuthOutcome { message })
@@ -671,17 +768,37 @@ async fn login_with_base(
     let token = perform_oauth_login(&config, listener, open_browser_fn)
         .await
         .map_err(|error| service_error(&error))?;
-    let username = fetch_account_username(&config, &token.access_token).await;
+    let now_unix = current_unix_time();
+    // A freshly exchanged token belongs to the account that just granted it;
+    // never reuse a display name cached for a previous account.
+    auth.cache.musicbrainz_identity = None;
+    let resolved = resolve_identity(&auth, false, &config, &token.access_token, now_unix).await;
     let scopes = if token.scopes.is_empty() { "(none)".to_owned() } else { token.scopes.join(" ") };
-    let account = match username.as_deref() {
-        Some(name) => format!("account: {name}"),
-        None => "account name unavailable".to_owned(),
+    let account = match &resolved {
+        ResolvedIdentity::Fetched(identity) | ResolvedIdentity::Cached(identity) => {
+            format!("account: {}", identity.username)
+        }
+        ResolvedIdentity::Unavailable => "account name unavailable".to_owned(),
     };
     let message = format!("MusicBrainz: logged in; {account}; scopes: {scopes}");
-    auth.cache.musicbrainz_identity = username.map(|username| CacheEntry {
-        value: MusicBrainzIdentity { username },
-        expires_at_unix: current_unix_time().saturating_add(86_400),
-    });
+    match resolved {
+        ResolvedIdentity::Fetched(identity) => {
+            auth.cache.musicbrainz_identity = Some(CacheEntry {
+                value: identity,
+                expires_at_unix: now_unix.saturating_add(MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS),
+            });
+        }
+        ResolvedIdentity::Cached(identity) => {
+            auth.cache.musicbrainz_identity = Some(CacheEntry {
+                value: identity,
+                expires_at_unix: auth.cache.musicbrainz_identity.as_ref().map_or(
+                    now_unix.saturating_add(MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS),
+                    |entry| entry.expires_at_unix,
+                ),
+            });
+        }
+        ResolvedIdentity::Unavailable => {}
+    }
     credential.session = Some(MusicBrainzSession { token });
     auth.services.musicbrainz = Some(credential);
     save_auth_file(auth_file, &auth)?;
@@ -1003,6 +1120,7 @@ mod tests {
         MusicBrainzToken,
     };
     use mediapm_test_support::MockMusicBrainz;
+    use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
 
     fn sample_token(expires_at_unix: u64) -> MusicBrainzToken {
@@ -1273,14 +1391,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn status_reports_token_state_without_secrets() {
+    #[tokio::test]
+    async fn status_reports_token_state_without_secrets() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
-        assert_eq!(status(&path).expect("status").message, "MusicBrainz: not logged in");
+        assert_eq!(
+            status(&path, true).await.expect("status").message,
+            "MusicBrainz: not logged in"
+        );
 
         save_auth_file(&path, &seeded_auth(None)).expect("seed credentials");
-        let status_without_token = status(&path).expect("status").message;
+        let status_without_token = status(&path, true).await.expect("status").message;
         assert_eq!(status_without_token, "MusicBrainz: not logged in");
         assert!(!status_without_token.contains("stored-secret"));
 
@@ -1290,7 +1411,7 @@ mod tests {
             expires_at_unix: u64::MAX,
         });
         save_auth_file(&path, &auth).expect("seed token");
-        let status_with_token = status(&path).expect("status").message;
+        let status_with_token = status(&path, true).await.expect("status").message;
         assert_eq!(
             status_with_token,
             "MusicBrainz: logged in; account: alice; scopes: profile tag rating collection"
@@ -1300,7 +1421,7 @@ mod tests {
 
         save_auth_file(&path, &seeded_auth(Some(sample_token(current_unix_time() - 1))))
             .expect("seed expired token");
-        let expired_status = status(&path).expect("status").message;
+        let expired_status = status(&path, true).await.expect("status").message;
         assert_eq!(
             expired_status,
             "MusicBrainz: logged in; scopes: profile tag rating collection; token expired"
@@ -2513,9 +2634,240 @@ mod tests {
         let credential = stored.services.musicbrainz.expect("record");
         let token = credential.session.expect("session").token;
         assert_eq!(token.scopes, ["profile", "tag"]);
-        let reported = status(&path).expect("status").message;
+        let reported = status(&path, false).await.expect("status").message;
         assert_eq!(reported, format!("MusicBrainz: logged in; scopes: {granted}"));
         assert!(!reported.contains("rating"), "ungranted scope leaked: {reported}");
         assert!(!reported.contains("collection"), "ungranted scope leaked: {reported}");
+    }
+
+    #[tokio::test]
+    async fn status_refreshes_an_expired_identity_and_persists_it() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_userinfo("bob").await;
+        let endpoints = crate::auth::service::AuthEndpoints {
+            musicbrainz_base: reqwest::Url::parse(&mock.server().uri()).expect("url"),
+            acoustid_base: reqwest::Url::parse(&mock.server().uri()).expect("url"),
+            callback_port: Some(0),
+        };
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
+        auth.cache.musicbrainz_identity = Some(CacheEntry {
+            value: MusicBrainzIdentity { username: "stale".to_owned() },
+            expires_at_unix: 0,
+        });
+        save_auth_file(&path, &auth).expect("seed");
+
+        let before = current_unix_time();
+        let outcome = status_with_endpoints(&path, false, &endpoints).await.expect("status");
+        let after = current_unix_time();
+
+        assert!(
+            outcome.message.contains("bob"),
+            "status must report the refreshed account name: {}",
+            outcome.message
+        );
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let entry = stored.cache.musicbrainz_identity.as_ref().expect("identity cached");
+        assert_eq!(entry.value.username, "bob");
+        assert!(
+            entry.expires_at_unix >= before.saturating_add(MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS)
+                && entry.expires_at_unix
+                    <= after.saturating_add(MUSICBRAINZ_IDENTITY_CACHE_TTL_SECONDS),
+            "expires_at_unix should be now + 86_400, got {} (before={}, after={})",
+            entry.expires_at_unix,
+            before,
+            after
+        );
+        let requests = mock.server().received_requests().await.expect("requests");
+        let userinfo_requests =
+            requests.iter().filter(|request| request.url.path() == "/oauth2/userinfo").count();
+        assert_eq!(userinfo_requests, 1);
+    }
+
+    #[tokio::test]
+    async fn status_uses_a_fresh_identity_without_a_request() {
+        use mediapm_test_support::MockAuthServer;
+
+        let mock = MockAuthServer::start().await;
+        let endpoints = crate::auth::service::AuthEndpoints {
+            musicbrainz_base: mock.musicbrainz_base_url(),
+            acoustid_base: mock.acoustid_base_url(),
+            callback_port: Some(0),
+        };
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
+        auth.cache.musicbrainz_identity = Some(CacheEntry {
+            value: MusicBrainzIdentity { username: "alice".to_owned() },
+            expires_at_unix: u64::MAX,
+        });
+        save_auth_file(&path, &auth).expect("seed");
+
+        let outcome = status_with_endpoints(&path, false, &endpoints).await.expect("status");
+        assert!(
+            outcome.message.contains("alice"),
+            "fresh cached identity must be reported without a request: {}",
+            outcome.message
+        );
+        assert_eq!(
+            mock.userinfo_request_count(),
+            0,
+            "a fresh identity cache must not hit userinfo"
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_status_keeps_an_expired_identity_and_calls_nothing() {
+        let endpoints = crate::auth::service::AuthEndpoints {
+            musicbrainz_base: reqwest::Url::parse("http://127.0.0.1:1").expect("url"),
+            acoustid_base: reqwest::Url::parse("http://127.0.0.1:1").expect("url"),
+            callback_port: Some(0),
+        };
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
+        auth.cache.musicbrainz_identity = Some(CacheEntry {
+            value: MusicBrainzIdentity { username: "stale-alice".to_owned() },
+            expires_at_unix: 0,
+        });
+        save_auth_file(&path, &auth).expect("seed");
+
+        let outcome = status_with_endpoints(&path, true, &endpoints).await.expect("status");
+        assert!(
+            outcome.message.contains("stale-alice"),
+            "offline status must keep the stored name: {}",
+            outcome.message
+        );
+
+        let stored = load_auth_file(&path).expect("load").expect("auth file");
+        let entry = stored.cache.musicbrainz_identity.as_ref().expect("identity still cached");
+        assert_eq!(entry.value.username, "stale-alice");
+        assert_eq!(entry.expires_at_unix, 0, "offline status must not rewrite the cache entry");
+    }
+
+    #[tokio::test]
+    async fn status_without_a_session_never_reaches_userinfo() {
+        let endpoints = crate::auth::service::AuthEndpoints {
+            musicbrainz_base: reqwest::Url::parse("http://127.0.0.1:1").expect("url"),
+            acoustid_base: reqwest::Url::parse("http://127.0.0.1:1").expect("url"),
+            callback_port: Some(0),
+        };
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+
+        let outcome = status_with_endpoints(&path, false, &endpoints).await.expect("status");
+        assert_eq!(outcome.message, "MusicBrainz: not logged in");
+    }
+
+    #[tokio::test]
+    async fn login_does_not_save_an_identity_when_the_lookup_fails() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/userinfo"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(mock.server())
+            .await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
+
+        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                let client = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                    .expect("client");
+                let _ = client.get(url).send();
+            });
+            Ok(())
+        })
+        .await
+        .expect("login");
+
+        let stored = load_auth_file(&path).expect("load").expect("stored");
+        let token = stored.services.musicbrainz.expect("record").session.expect("session").token;
+        assert_eq!(token.access_token, "access-1");
+        assert!(
+            stored.cache.musicbrainz_identity.is_none(),
+            "a failed identity lookup must not create a cache entry"
+        );
+        assert!(
+            outcome.message.contains("account name unavailable"),
+            "the message must say the name was not read: {}",
+            outcome.message
+        );
+    }
+
+    /// A fresh display-name cache left behind by a previous account must not be
+    /// reported for a newly granted token.
+    #[tokio::test]
+    async fn login_ignores_a_fresh_identity_cache_from_a_previous_account() {
+        let mock = MockMusicBrainz::start().await;
+        mock.mount_oauth_authorize_redirect("test-code").await;
+        mock.mount_oauth_token("access-bob", Some("refresh-bob"), 3600, "profile").await;
+        mock.mount_oauth_userinfo("bob").await;
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let mut auth = seeded_auth(Some(sample_token(current_unix_time() + 3600)));
+        auth.cache.musicbrainz_identity = Some(CacheEntry {
+            value: MusicBrainzIdentity { username: "alice".to_owned() },
+            expires_at_unix: u64::MAX,
+        });
+        save_auth_file(&path, &auth).expect("seed previous account");
+
+        let logout_prompt = RecordingPrompt::new(Vec::new());
+        logout_with_base(&path, &logout_prompt, true, DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL)
+            .await
+            .expect("offline logout");
+
+        let stored = load_auth_file(&path).expect("load").expect("stored after logout");
+        assert!(
+            stored.cache.musicbrainz_identity.is_none(),
+            "logout must clear the MusicBrainz identity cache so a later login cannot reuse it"
+        );
+
+        let login_prompt = RecordingPrompt::new(vec![
+            auth.services.musicbrainz.as_ref().expect("seeded").client_id.clone(),
+            auth.services.musicbrainz.as_ref().expect("seeded").client_secret.clone(),
+        ]);
+        let outcome =
+            login_with_base(&path, &login_prompt, false, &mock.server().uri(), Some(0), |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            })
+            .await
+            .expect("login as different user");
+
+        assert!(
+            outcome.message.contains("bob"),
+            "login must report the freshly looked-up account, not a previous cache: {}",
+            outcome.message
+        );
+        assert!(
+            !outcome.message.contains("alice"),
+            "login must not leak a previous account name: {}",
+            outcome.message
+        );
+        let stored = load_auth_file(&path).expect("load").expect("stored after login");
+        let entry =
+            stored.cache.musicbrainz_identity.as_ref().expect("fresh identity must be cached");
+        assert_eq!(entry.value.username, "bob");
     }
 }

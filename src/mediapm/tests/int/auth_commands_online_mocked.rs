@@ -242,17 +242,42 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .expect("CLI login");
     browser.join();
     assert!(login.message.contains("logged in"), "login must report success");
+    assert!(
+        login.message.contains("mock-user"),
+        "login must report the identity from the mock userinfo endpoint: {}",
+        login.message
+    );
     assert!(mock.saw_pkce_challenge(), "authorize must carry a PKCE challenge");
     assert!(mock.saw_loopback_redirect(), "authorize must use the loopback listener");
     assert_eq!(mock.issued_token_count(), 1, "login exchanges one authorization code");
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "status", "musicbrainz"]);
+    let status = endpoints
+        .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
+        .await
+        .expect("status against the mock endpoint");
+    assert!(
+        status.message.contains("mock-user"),
+        "status must report the cached identity: {}",
+        status.message
+    );
+    assert_eq!(
+        mock.userinfo_request_count(),
+        1,
+        "a fresh cached identity must not trigger another userinfo request"
+    );
+    assert_eq!(mock.issued_token_count(), 1, "status must not call the token endpoint");
+
     let closed = AuthRuntime::with_endpoints(unreachable_endpoints());
     let status = closed
         .run(service, action, AuthOptions { offline, callback_port: None }, &runtime, no_browser)
         .await
-        .expect("status must work without reaching the endpoint");
-    assert!(status.message.contains("logged in"), "status must report the stored token");
+        .expect("status must still work when the refresh endpoint is unreachable");
+    assert!(
+        status.message.contains("logged in"),
+        "a failed refresh must not make status fail: {}",
+        status.message
+    );
     assert_eq!(mock.issued_token_count(), 1, "status must not call the token endpoint");
 
     let (service, action, offline) = parse_auth(&["mediapm", "auth", "logout", "musicbrainz"]);

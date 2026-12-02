@@ -324,7 +324,10 @@ pub fn load_auth_file(path: &Path) -> Result<Option<AuthFile>, AuthError> {
 pub fn remove_service(path: &Path, service: impl AsRef<str>) -> Result<(), AuthError> {
     let mut auth = load_auth_file(path)?.unwrap_or_default();
     match service.as_ref() {
-        "musicbrainz" => auth.services.musicbrainz = None,
+        "musicbrainz" => {
+            auth.services.musicbrainz = None;
+            auth.cache.musicbrainz_identity = None;
+        }
         "acoustid" => auth.services.acoustid = None,
         other => return Err(AuthError::Service(format!("unknown auth service: {other}"))),
     }

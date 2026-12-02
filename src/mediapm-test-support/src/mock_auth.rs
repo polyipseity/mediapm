@@ -141,6 +141,8 @@ struct AuthState {
     exchange_outcome: MockEndpointOutcome,
     refresh_outcome: MockEndpointOutcome,
     revoke_outcome: MockEndpointOutcome,
+    userinfo_username: String,
+    userinfo_request_count: usize,
 }
 
 impl AuthState {
@@ -227,12 +229,15 @@ impl MockAuthServer {
             exchange_outcome: MockEndpointOutcome::Success,
             refresh_outcome: MockEndpointOutcome::Success,
             revoke_outcome: MockEndpointOutcome::Success,
+            userinfo_username: "mock-user".to_owned(),
+            userinfo_request_count: 0,
         }));
 
         mount_authorize(&server, Arc::clone(&state)).await;
         mount_token(&server, Arc::clone(&state)).await;
         mount_acoustid(&server, Arc::clone(&state)).await;
         mount_revoke(&server, Arc::clone(&state)).await;
+        mount_userinfo(&server, Arc::clone(&state)).await;
 
         Self { server, state }
     }
@@ -425,6 +430,17 @@ impl MockAuthServer {
         self.state.lock().revoke_outcome = outcome;
     }
 
+    /// Sets the account name returned by the mounted `POST /oauth2/userinfo` route.
+    pub fn mount_oauth_userinfo(&self, username: &str) {
+        self.state.lock().userinfo_username = username.to_owned();
+    }
+
+    /// How many `POST /oauth2/userinfo` requests the mock has answered.
+    #[must_use]
+    pub fn userinfo_request_count(&self) -> usize {
+        self.state.lock().userinfo_request_count
+    }
+
     /// Posts a token form and decodes its JSON answer.
     async fn post_token_form(&self, form: &[(&str, &str)]) -> TokenExchange {
         let response = reqwest::Client::new()
@@ -611,6 +627,27 @@ async fn mount_revoke(server: &MockServer, state: Arc<Mutex<AuthState>>) {
                 MockEndpointOutcome::BadRequest => bad_request(),
                 MockEndpointOutcome::ServerError => server_error(),
             }
+        })
+        .mount(server)
+        .await;
+}
+
+/// Mounts the `MusicBrainz` OAuth userinfo endpoint.
+///
+/// The real endpoint requires `POST`; the body shape matches the
+/// `MockMusicBrainz` userinfo route so both mocks exercise the same contract.
+async fn mount_userinfo(server: &MockServer, state: Arc<Mutex<AuthState>>) {
+    Mock::given(method("POST"))
+        .and(path("/oauth2/userinfo"))
+        .respond_with(move |_request: &Request| {
+            let mut state = state.lock();
+            state.userinfo_request_count += 1;
+            let username = state.userinfo_username.clone();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "sub": username,
+                "profile": format!("https://musicbrainz.org/user/{username}"),
+                "metabrainz_user_id": 1,
+            }))
         })
         .mount(server)
         .await;

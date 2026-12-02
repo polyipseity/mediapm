@@ -169,7 +169,12 @@ impl AuthEndpointOverrides {
                 .await?
             }
             (AuthServiceId::Musicbrainz, AuthAction::Status) => {
-                super::musicbrainz::status(runtime.auth_file)?
+                super::musicbrainz::status_with_endpoints(
+                    runtime.auth_file,
+                    options.offline,
+                    &self.endpoints,
+                )
+                .await?
             }
             (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
                 super::musicbrainz::logout_with_endpoints(
@@ -270,7 +275,7 @@ pub async fn run_auth_action(
             .await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Status) => {
-            super::musicbrainz::status(runtime.auth_file)?
+            super::musicbrainz::status(runtime.auth_file, options.offline).await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
             super::musicbrainz::logout(runtime.auth_file, runtime.prompt, options.offline).await?
@@ -302,7 +307,8 @@ mod tests {
     };
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::store::{
-        AcoustIdCredential, AuthFile, AuthServices, MusicBrainzCredential, save_auth_file,
+        AcoustIdCredential, AuthFile, AuthServices, CacheEntry, MusicBrainzCredential,
+        MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken, save_auth_file,
     };
 
     #[test]
@@ -311,9 +317,21 @@ mod tests {
         assert_eq!(AuthServiceId::Acoustid.as_str(), "acoustid");
     }
 
-    /// Status is a read of stored state; `--offline` must not change its text.
+    /// `--offline` keeps a stored MusicBrainz identity, while an online status
+    /// refreshes an expired one through the endpoint seam.
     #[tokio::test]
-    async fn status_outcome_is_unchanged_by_offline() {
+    async fn musicbrainz_status_uses_cached_offline_and_refreshes_online() {
+        use mediapm_test_support::MockAuthServer;
+
+        let mock =
+            MockAuthServer::start().await.with_client_credentials("client-id", "client-secret");
+        mock.mount_oauth_userinfo("fetched-user");
+        let endpoints = AuthEndpoints {
+            musicbrainz_base: mock.musicbrainz_base_url(),
+            acoustid_base: mock.acoustid_base_url(),
+            callback_port: Some(0),
+        };
+
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let prompt = FixedPrompt::new(Vec::new());
 
@@ -323,35 +341,69 @@ mod tests {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "client-id".to_owned(),
                     client_secret: "musicbrainz-secret-that-must-not-leak".to_owned(),
-                    session: None,
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access-token".to_owned(),
+                            refresh_token: Some("refresh-token".to_owned()),
+                            expires_at_unix: u64::MAX,
+                            scopes: vec!["profile".to_owned()],
+                            token_type: "Bearer".to_owned(),
+                        },
+                    }),
                 }),
                 ..AuthServices::default()
             },
-            ..AuthFile::default()
+            cache: crate::auth::store::AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "stored-user".to_owned() },
+                    expires_at_unix: 0,
+                }),
+            },
         };
         save_auth_file(&musicbrainz_file, &musicbrainz_auth).expect("seed");
-        let musicbrainz_runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
-        let musicbrainz_online = run_auth_action(
-            AuthServiceId::Musicbrainz,
-            AuthAction::Status,
-            AuthOptions { offline: false, callback_port: None },
-            &musicbrainz_runtime,
-        )
-        .await
-        .expect("online status");
-        let musicbrainz_offline = run_auth_action(
-            AuthServiceId::Musicbrainz,
-            AuthAction::Status,
-            AuthOptions { offline: true, callback_port: None },
-            &musicbrainz_runtime,
-        )
-        .await
-        .expect("offline status");
-        assert_eq!(musicbrainz_offline.message, musicbrainz_online.message);
+        let runtime = AuthRuntime { auth_file: &musicbrainz_file, prompt: &prompt };
+        let endpoint_runtime = AuthRuntime::with_endpoints(endpoints.clone());
+
+        let offline = endpoint_runtime
+            .run(
+                AuthServiceId::Musicbrainz,
+                AuthAction::Status,
+                AuthOptions { offline: true, callback_port: None },
+                &runtime,
+                |_url| panic!("offline status must not open a browser"),
+            )
+            .await
+            .expect("offline status");
+        let online = endpoint_runtime
+            .run(
+                AuthServiceId::Musicbrainz,
+                AuthAction::Status,
+                AuthOptions { offline: false, callback_port: None },
+                &runtime,
+                |_url| panic!("status must not open a browser"),
+            )
+            .await
+            .expect("online status");
+
         assert!(
-            !musicbrainz_offline.message.contains("musicbrainz-secret-that-must-not-leak"),
-            "status leaked the secret: {}",
-            musicbrainz_offline.message
+            offline.message.contains("stored-user"),
+            "offline status must keep the stored name: {}",
+            offline.message
+        );
+        assert!(
+            online.message.contains("fetched-user"),
+            "online status must report the refreshed name: {}",
+            online.message
+        );
+        assert!(
+            !offline.message.contains("musicbrainz-secret-that-must-not-leak"),
+            "offline status leaked the secret: {}",
+            offline.message
+        );
+        assert!(
+            !online.message.contains("musicbrainz-secret-that-must-not-leak"),
+            "online status leaked the secret: {}",
+            online.message
         );
 
         let acoustid_file = dir.path().join("acoustid-auth.json");
