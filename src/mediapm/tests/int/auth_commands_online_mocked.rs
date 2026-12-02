@@ -347,12 +347,14 @@ impl Drop for RestoreEnv {
         // previous value.
         unsafe {
             match &self.0 {
-                Some(value) => std::env::set_var(
-                    mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                    value,
-                ),
+                Some(value) => {
+                    std::env::set_var(
+                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                        value,
+                    );
+                }
                 None => {
-                    std::env::remove_var(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV)
+                    std::env::remove_var(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
                 }
             }
         }
