@@ -409,7 +409,7 @@ async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tre
         entries.is_empty(),
         "a refused link must leave no file behind in {}: {:?}",
         sandbox.display(),
-        entries.iter().map(|entry| entry.file_name()).collect::<Vec<_>>()
+        entries.iter().map(std::fs::DirEntry::file_name).collect::<Vec<_>>()
     );
 }
 
