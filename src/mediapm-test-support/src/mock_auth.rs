@@ -15,7 +15,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// Scope string sent by `MUSICBRAINZ_OAUTH_SCOPES` in production.
-pub const SCOPE_STRING: &str = "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection";
+pub const SCOPE_STRING: &str = "profile tag rating collection";
 
 /// Default client id used by helper requests unless a test configures another.
 pub const CLIENT_ID: &str = "mediapm-mock-client";

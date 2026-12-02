@@ -25,23 +25,23 @@ use super::store::{
 };
 
 /// Default `MusicBrainz` OAuth base URL.
-pub const DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL: &str = "https://metabrainz.org";
+pub const DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL: &str = "https://musicbrainz.org";
 
 /// Registration URL shown when no stored client credentials exist.
-pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str = "https://metabrainz.org/profile/applications";
+pub const MUSICBRAINZ_APP_REGISTRATION_URL: &str =
+    "https://musicbrainz.org/account/applications/register";
 
 /// Fixed loopback port used by production logins.
 ///
 /// The callback URI includes this port, so the redirect stays stable and
-/// greppable for the installed-application flow. `MetaBrainz` registration of
+/// greppable for the installed-application flow. `MusicBrainz` registration of
 /// that callback URI is not required.
 pub const MUSICBRAINZ_CALLBACK_PORT: u16 = 49311;
 
-/// OAuth scopes mediapm requests. Each `musicbrainz:*` scope grants both
-/// viewing and modifying that kind of user data; mediapm only reads, but the
-/// server has no narrower scope to request.
-pub const MUSICBRAINZ_OAUTH_SCOPES: &str =
-    "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection";
+/// OAuth scopes mediapm requests. Each scope grants both viewing and modifying
+/// that kind of user data; mediapm only reads, but the server has no narrower
+/// scope to request.
+pub const MUSICBRAINZ_OAUTH_SCOPES: &str = "profile tag rating collection";
 
 /// Errors produced by the `MusicBrainz` HTTP and loopback flows.
 #[derive(Debug, Error)]
@@ -112,7 +112,7 @@ impl std::fmt::Debug for MusicBrainzOAuthConfig {
 /// OAuth parameters for one `MusicBrainz` request.
 #[derive(Clone)]
 pub struct MusicBrainzOAuthConfig {
-    /// Base URL, e.g. `https://metabrainz.org`.
+    /// Base URL, e.g. `https://musicbrainz.org`.
     pub base_url: String,
     /// OAuth client id from the unified auth file.
     pub client_id: String,
@@ -942,9 +942,9 @@ mod tests {
             expires_at_unix,
             scopes: vec![
                 "profile".to_owned(),
-                "musicbrainz:tag".to_owned(),
-                "musicbrainz:rating".to_owned(),
-                "musicbrainz:collection".to_owned(),
+                "tag".to_owned(),
+                "rating".to_owned(),
+                "collection".to_owned(),
             ],
             token_type: "Bearer".to_owned(),
             username: None,
@@ -1049,6 +1049,20 @@ mod tests {
         assert_eq!(pair.challenge, expected);
         assert_ne!(pair.verifier, "");
         assert_ne!(pair.challenge, "");
+    }
+
+    /// The OAuth host and scope string are part of the wire contract with
+    /// musicbrainz.org; a wrong host gives `invalid_client`, and a wrong scope
+    /// gives `invalid_scope` only in the browser.
+    #[test]
+    fn musicbrainz_oauth_targets_musicbrainz_org_with_the_exact_scope_string() {
+        let base = reqwest::Url::parse(DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL)
+            .expect("default MusicBrainz OAuth base URL parses");
+        assert_eq!(base.host_str(), Some("musicbrainz.org"));
+        assert_eq!(MUSICBRAINZ_OAUTH_SCOPES, "profile tag rating collection");
+        let registration = reqwest::Url::parse(MUSICBRAINZ_APP_REGISTRATION_URL)
+            .expect("MusicBrainz application registration URL parses");
+        assert_eq!(registration.host_str(), Some("musicbrainz.org"));
     }
 
     /// The flow binds one fixed loopback port, so the redirect is stable and
@@ -1171,7 +1185,7 @@ mod tests {
             .expect("seed token");
         let status_with_token = status(&path).expect("status").message;
         assert!(status_with_token.contains("logged in"));
-        assert!(status_with_token.contains("musicbrainz:tag"));
+        assert!(status_with_token.contains("profile tag rating collection"));
         assert!(!status_with_token.contains("stored-secret"));
         assert!(!status_with_token.contains("access-token"));
     }
@@ -1184,7 +1198,7 @@ mod tests {
             "access-1",
             Some("refresh-1"),
             3600,
-            "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection",
+            "profile tag rating collection",
         )
         .await;
 
@@ -1508,7 +1522,7 @@ mod tests {
             "access-2",
             Some("refresh-2"),
             3600,
-            "profile musicbrainz:tag musicbrainz:rating musicbrainz:collection",
+            "profile tag rating collection",
         )
         .await;
 
@@ -2085,7 +2099,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_narrower_granted_scope_set_is_recorded_verbatim() {
-        let granted = "profile musicbrainz:tag";
+        let granted = "profile tag";
         let mock = MockMusicBrainz::start().await;
         mock.mount_oauth_authorize_redirect("test-code").await;
         mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, granted).await;
@@ -2122,10 +2136,10 @@ mod tests {
         let stored = load_auth_file(&path).expect("load").expect("auth file");
         let credential = stored.services.musicbrainz.expect("record");
         let token = credential.token.expect("token");
-        assert_eq!(token.scopes, ["profile", "musicbrainz:tag"]);
+        assert_eq!(token.scopes, ["profile", "tag"]);
         let reported = status(&path).expect("status").message;
         assert_eq!(reported, format!("MusicBrainz: logged in; scopes: {granted}"));
-        assert!(!reported.contains("musicbrainz:rating"), "ungranted scope leaked: {reported}");
-        assert!(!reported.contains("musicbrainz:collection"), "ungranted scope leaked: {reported}");
+        assert!(!reported.contains("rating"), "ungranted scope leaked: {reported}");
+        assert!(!reported.contains("collection"), "ungranted scope leaked: {reported}");
     }
 }

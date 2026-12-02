@@ -9,7 +9,7 @@ use super::service::AuthServiceId;
 /// registration page asks for.
 pub const MUSICBRAINZ_LOGIN_HELP: &str = concat!(
     "MusicBrainz login needs an OAuth application.\n",
-    "Create one at https://metabrainz.org/profile/applications and pick ",
+    "Create one at https://musicbrainz.org/account/applications/register and pick ",
     "Installed application. Leave the callback URI empty; a loopback redirect ",
     "is accepted without registering one.\n",
     "Run this command again with the client ID and secret it shows.",
@@ -30,7 +30,7 @@ pub const ACOUSTID_LOGIN_HELP: &str = concat!(
 pub const MUSICBRAINZ_LOGOUT_HELP: &str = concat!(
     "MusicBrainz logout revokes the stored refresh token.\n",
     "To drop the grant entirely, delete the application at ",
-    "https://metabrainz.org/profile/applications.",
+    "https://musicbrainz.org/account/applications/register.",
 );
 
 /// Help printed before an `AcoustID` logout runs.
