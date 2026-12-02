@@ -4,6 +4,9 @@
 //! per-step tool taxonomy.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::de::Error as DeError;
 
 use super::hierarchy_types::{deserialize_variant_selector_list, serialize_variant_selector_list};
 use super::output_types::OutputVariantValue;
@@ -65,8 +68,328 @@ pub struct MediaMetadataRegexTransform {
     pub replacement: String,
 }
 
-/// Source registry entry for one media item.
+/// Canonical MusicBrainz identifier (UUID, 8-4-4-4-12 lowercase hex).
+///
+/// The value is validated at deserialization so malformed identifiers fail at
+/// the config boundary with the field name attached.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct Mbid(String);
+
+impl Mbid {
+    /// Returns the canonical MBID string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Parses and validates an MBID string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of why the value is not a valid MBID.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let trimmed = value.trim();
+        if !is_valid_mbid(trimmed) {
+            return Err(format!(
+                "invalid MusicBrainz identifier '{trimmed}': expected UUID in 8-4-4-4-12 hexadecimal form"
+            ));
+        }
+        Ok(Self(trimmed.to_ascii_lowercase()))
+    }
+}
+
+impl fmt::Display for Mbid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for Mbid {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Mbid {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(D::Error::custom)
+    }
+}
+
+/// Returns whether `value` is a canonical UUID MBID (8-4-4-4-12 hex).
+#[must_use]
+fn is_valid_mbid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        let is_hyphen_pos = matches!(index, 8 | 13 | 18 | 23);
+        if is_hyphen_pos {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// International Standard Recording Code (ISRC).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct Isrc(String);
+
+impl Isrc {
+    /// Returns the canonical ISRC string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Parses and validates an ISRC.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description when the value is not a valid ISRC.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let trimmed = value.trim();
+        let compact: String = trimmed.chars().filter(|c| *c != '-').collect();
+        let chars: Vec<char> = compact.chars().collect();
+        let valid = chars.len() == 12
+            && chars[0..2].iter().all(|c| c.is_ascii_alphabetic())
+            && chars[2..5].iter().all(|c| c.is_ascii_alphanumeric())
+            && chars[5..12].iter().all(|c| c.is_ascii_digit());
+        if !valid {
+            return Err(format!(
+                "invalid ISRC '{trimmed}': expected 12 alphanumeric characters (CC-XXX-YY-NNNNN form)"
+            ));
+        }
+        Ok(Self(compact.to_ascii_uppercase()))
+    }
+}
+
+impl fmt::Display for Isrc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Isrc {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(D::Error::custom)
+    }
+}
+
+/// MusicBrainz disc ID.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct DiscId(String);
+
+impl DiscId {
+    /// Returns the canonical disc ID string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Parses and validates a MusicBrainz disc ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description when the value is not a valid disc ID.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let trimmed = value.trim();
+        let valid = (8..=28).contains(&trimmed.len())
+            && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !valid {
+            return Err(format!(
+                "invalid discid '{trimmed}': expected 8-28 MusicBrainz disc ID characters"
+            ));
+        }
+        Ok(Self(trimmed.to_string()))
+    }
+}
+
+impl fmt::Display for DiscId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DiscId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(D::Error::custom)
+    }
+}
+
+/// International Standard Musical Work Code (ISWC).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct Iswc(String);
+
+impl Iswc {
+    /// Returns the canonical ISWC string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Parses and validates an ISWC.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description when the value is not a valid ISWC.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let trimmed = value.trim();
+        let compact: String = trimmed.chars().filter(|c| *c != '-' && *c != '.').collect();
+        let chars: Vec<char> = compact.chars().collect();
+        let valid = chars.len() == 11
+            && (chars[0] == 'T' || chars[0] == 't')
+            && chars[1..11].iter().all(|c| c.is_ascii_digit());
+        if !valid {
+            return Err(format!("invalid ISWC '{trimmed}': expected T-NNN.NNN.NNN-C form"));
+        }
+        let digits: String = chars[1..11].iter().collect();
+        let canonical =
+            format!("T-{}.{}.{}-{}", &digits[0..3], &digits[3..6], &digits[6..9], &digits[9..10]);
+        Ok(Self(canonical))
+    }
+}
+
+impl fmt::Display for Iswc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Iswc {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(D::Error::custom)
+    }
+}
+
+/// Source-level MusicBrainz identity mode.
+///
+/// `explicit` requires at least one identifier in `identifiers`; `none` and
+/// `acoustid` require that no identifier is set. The custom Deserialize on
+/// [`MediaSourceSpec`] enforces those combinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MusicbrainzIdentity {
+    /// No MusicBrainz identification.
+    None,
+    /// Identify through AcoustID (default).
+    #[default]
+    Acoustid,
+    /// Identify through explicit identifiers.
+    Explicit,
+}
+
+impl MusicbrainzIdentity {
+    /// Returns the canonical config spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Acoustid => "acoustid",
+            Self::Explicit => "explicit",
+        }
+    }
+}
+
+/// Flat source-level identifier record.
+///
+/// All fields are optional; which combinations are valid is determined by
+/// [`MediaSourceSpec`]'s `musicbrainz_identity`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaIdentifiers {
+    /// MusicBrainz recording identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_recording_id: Option<Mbid>,
+    /// MusicBrainz release identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_release_id: Option<Mbid>,
+    /// MusicBrainz release-group identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_release_group_id: Option<Mbid>,
+    /// MusicBrainz track identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_track_id: Option<Mbid>,
+    /// International Standard Recording Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<Isrc>,
+    /// MusicBrainz disc ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discid: Option<DiscId>,
+    /// International Standard Musical Work Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iswc: Option<Iswc>,
+}
+
+impl MediaIdentifiers {
+    /// Returns true when no identifier is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.musicbrainz_recording_id.is_none()
+            && self.musicbrainz_release_id.is_none()
+            && self.musicbrainz_release_group_id.is_none()
+            && self.musicbrainz_track_id.is_none()
+            && self.isrc.is_none()
+            && self.discid.is_none()
+            && self.iswc.is_none()
+    }
+
+    /// Returns the names of identifier fields that are set.
+    #[must_use]
+    pub fn set_field_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.musicbrainz_recording_id.is_some() {
+            names.push("musicbrainz_recording_id");
+        }
+        if self.musicbrainz_release_id.is_some() {
+            names.push("musicbrainz_release_id");
+        }
+        if self.musicbrainz_release_group_id.is_some() {
+            names.push("musicbrainz_release_group_id");
+        }
+        if self.musicbrainz_track_id.is_some() {
+            names.push("musicbrainz_track_id");
+        }
+        if self.isrc.is_some() {
+            names.push("isrc");
+        }
+        if self.discid.is_some() {
+            names.push("discid");
+        }
+        if self.iswc.is_some() {
+            names.push("iswc");
+        }
+        names
+    }
+}
+
+/// Source registry entry for one media item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaSourceSpec {
     /// Human-readable description.
@@ -78,6 +401,12 @@ pub struct MediaSourceSpec {
     /// Artist.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
+    /// MusicBrainz identity mode for this media source.
+    #[serde(default)]
+    pub musicbrainz_identity: MusicbrainzIdentity,
+    /// Explicit identifiers for this media source.
+    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_empty")]
+    pub identifiers: MediaIdentifiers,
     /// Metadata keyed by attribute name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, MediaMetadataValue>,
@@ -89,7 +418,82 @@ pub struct MediaSourceSpec {
     pub steps: Vec<MediaStep>,
 }
 
+/// Wire shape for [`MediaSourceSpec`] deserialization.
+///
+/// Kept separate so the custom `Deserialize` can enforce D5 identity/identifier
+/// combination rules after serde has checked field names and types.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaSourceSpecWire {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    musicbrainz_identity: MusicbrainzIdentity,
+    #[serde(default)]
+    identifiers: MediaIdentifiers,
+    #[serde(default)]
+    metadata: BTreeMap<String, MediaMetadataValue>,
+    #[serde(default)]
+    variant_hashes: BTreeMap<String, String>,
+    #[serde(default)]
+    steps: Vec<MediaStep>,
+}
+
+impl<'de> serde::Deserialize<'de> for MediaSourceSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = MediaSourceSpecWire::deserialize(deserializer)?;
+        let spec = Self {
+            description: wire.description,
+            title: wire.title,
+            artist: wire.artist,
+            musicbrainz_identity: wire.musicbrainz_identity,
+            identifiers: wire.identifiers,
+            metadata: wire.metadata,
+            variant_hashes: wire.variant_hashes,
+            steps: wire.steps,
+        };
+        spec.validate_identity_combinations().map_err(DeError::custom)?;
+        Ok(spec)
+    }
+}
+
 impl MediaSourceSpec {
+    /// Validates D5 identity/identifier combination rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description naming the invalid combination.
+    pub fn validate_identity_combinations(&self) -> Result<(), String> {
+        let has_identifiers = !self.identifiers.is_empty();
+        match self.musicbrainz_identity {
+            MusicbrainzIdentity::Explicit => {
+                if !has_identifiers {
+                    return Err(
+                        "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
+                            .to_string(),
+                    );
+                }
+            }
+            MusicbrainzIdentity::None | MusicbrainzIdentity::Acoustid => {
+                if has_identifiers {
+                    let names = self.identifiers.set_field_names().join(", ");
+                    return Err(format!(
+                        "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
+                        self.musicbrainz_identity.as_str()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Collects all available variant names for this media source.
     ///
     /// A variant is available when the source seeds it or when any of its steps
@@ -178,20 +582,6 @@ impl MediaStepTool {
     /// Returns true when this tool's output depends on more than its declared
     /// inputs, so the conductor cannot reuse a recorded instance of it merely
     /// because the inputs matched.
-    ///
-    /// `yt-dlp` reaches an upstream server, `media-tagger` queries `MusicBrainz`
-    /// and the `Cover Art Archive`, and the `import` builtin ingests bytes from a
-    /// source outside the step's own arguments. `ffmpeg` and `rsgain` compute
-    /// their output from the bytes they are handed, so a matching instance is
-    /// the same work already done.
-    ///
-    /// The answer mirrors what the specs already say, and the parity test in
-    /// `tools::workflows::tests_impure_parity` holds the two in step: the
-    /// builders pass the flag as a literal to `assemble_tool_spec` — `true` at
-    /// `yt_dlp.rs` and `media_tagger.rs`, `false` at `ffmpeg.rs` and `rsgain.rs`
-    /// — and the bridge copies the `import` builtin's registration
-    /// (`IS_IMPURE` in `mediapm-conductor-builtins/import`) onto the generated
-    /// document. Change one of those and this classification has to follow.
     #[must_use]
     pub const fn is_impure(self) -> bool {
         match self {

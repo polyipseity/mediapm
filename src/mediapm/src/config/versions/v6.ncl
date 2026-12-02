@@ -1,4 +1,4 @@
-# V6 document schema contracts for mediapm Nickel config (active version).
+# V6 document schema contracts for mediapm Nickel config.
 #
 # STRICT closed-contract surface (S-C1..S-C7 shape): every record is closed
 # (unknown fields are rejected at evaluation time instead of being silently
@@ -444,6 +444,68 @@ let migrate_v5_to_v6_fn = fun data =>
   with_runtime & { version = 6 }
 in
 
+# ||| Migrates one V7 document down to V6.
+let migrate_v7_to_v6_fn = fun data =>
+  let without_version = drop_field_v6 "version" data in
+  let with_media =
+    if std.record.has_field "media" without_version then
+      (drop_field_v6 "media" without_version)
+      & {
+        media = std.record.map (fun _id source =>
+          let identity = if std.record.has_field "musicbrainz_identity" source then source.musicbrainz_identity else "acoustid" in
+          let identifiers = if std.record.has_field "identifiers" source then source.identifiers else {} in
+          let steps = if std.record.has_field "steps" source then source.steps else [] in
+          let migrated_steps = std.array.map (fun step =>
+            if std.record.has_field "options" step then
+              let opts = step.options in
+              let without_new =
+                drop_field_v6 "musicbrainz_track_id" (
+                  drop_field_v6 "musicbrainz_release_group_id" (
+                    drop_field_v6 "iswc" (
+                      drop_field_v6 "discid" (
+                        drop_field_v6 "isrc" (
+                          drop_field_v6 "musicbrainz_release_id" (
+                            drop_field_v6 "musicbrainz_recording_id" opts
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              in
+              let rec_id =
+                if std.record.has_field "musicbrainz_recording_id" opts then opts.musicbrainz_recording_id
+                else if std.record.has_field "musicbrainz_recording_id" identifiers then identifiers.musicbrainz_recording_id
+                else null
+              in
+              let rel_id =
+                if std.record.has_field "musicbrainz_release_id" opts then opts.musicbrainz_release_id
+                else if std.record.has_field "musicbrainz_release_id" identifiers then identifiers.musicbrainz_release_id
+                else null
+              in
+              let with_rec =
+                if rec_id != null then without_new & { recording_mbid = rec_id }
+                else if identity == "none" then without_new & { recording_mbid = "none" }
+                else without_new
+              in
+              let with_rel =
+                if rel_id != null then with_rec & { release_mbid = rel_id }
+                else with_rec
+              in
+              (drop_field_v6 "options" step) & { options = with_rel }
+            else
+              step
+          ) steps in
+          let base = drop_field_v6 "identifiers" (drop_field_v6 "musicbrainz_identity" (drop_field_v6 "steps" source)) in
+          base & { steps = migrated_steps }
+        ) without_version.media
+      }
+    else
+      without_version
+  in
+  with_media & { version = 6 }
+in
+
 {
   # ||| Validates one V6 mediapm document, filling in defaults.
   validate_document_v6 = fun document => document | _media_pm_document_v6,
@@ -452,6 +514,8 @@ in
   # ||| Migrates one V5 document to V6 (inserts the secret policy and states the
   # ||| new version marker).
   migrate_v5_to_v6 = migrate_v5_to_v6_fn,
+  # ||| Migrates one V7 document down to V6.
+  migrate_v7_to_v6 = migrate_v7_to_v6_fn,
   PayloadStagingV6 = _payload_staging_v6,
   ConfigPayloadStagingV6 = _config_payload_staging_v6,
   InstanceKeySecretConfigV6 = _instance_key_secret_config_v6,

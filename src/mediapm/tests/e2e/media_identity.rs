@@ -68,6 +68,8 @@ fn document_with_media_id(
         media: BTreeMap::from([(
             media_id.to_string(),
             MediaSourceSpec {
+                musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+                identifiers: mediapm::config::MediaIdentifiers::default(),
                 variant_hashes: BTreeMap::from([(VARIANT.to_string(), variant_hash.to_string())]),
                 steps: Vec::new(),
                 ..MediaSourceSpec::default()
@@ -241,6 +243,8 @@ async fn sync_unreferenced_media_id(
     document.media.insert(
         unreferenced_id.to_string(),
         MediaSourceSpec {
+            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+            identifiers: mediapm::config::MediaIdentifiers::default(),
             variant_hashes: BTreeMap::from([(VARIANT.to_string(), hash.to_string())]),
             steps: Vec::new(),
             ..MediaSourceSpec::default()

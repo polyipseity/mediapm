@@ -56,8 +56,9 @@ pub use conductor_bridge::sync::{ToolDeployments, content_map_hash, find_active_
 pub use config::ToolRecheck;
 pub use config::versions::{
     apply_v1_contract, apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v5_contract,
-    apply_v6_contract, evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document,
-    validate_v3_document, validate_v4_document, validate_v5_document, validate_v6_document,
+    apply_v6_contract, apply_v7_contract, evaluate_mod_ncl_expression, validate_v1_document,
+    validate_v2_document, validate_v3_document, validate_v4_document, validate_v5_document,
+    validate_v6_document, validate_v7_document,
 };
 pub use config::{
     ConfigPayloadStaging, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
@@ -647,11 +648,7 @@ pub(crate) fn conductor_run_workflow_options(
 }
 
 /// Builds default managed transform chain for one local-source CAS hash.
-pub(crate) fn local_source_default_steps(
-    hash_text: &str,
-    recording_mbid: Option<&str>,
-    release_mbid: Option<&str>,
-) -> Vec<MediaStep> {
+pub(crate) fn local_source_default_steps(hash_text: &str) -> Vec<MediaStep> {
     vec![
         MediaStep {
             tool: MediaStepTool::Import,
@@ -678,16 +675,7 @@ pub(crate) fn local_source_default_steps(
                     ..Default::default()
                 }),
             )]),
-            options: BTreeMap::from([
-                (
-                    "recording_mbid".to_string(),
-                    TransformInputValue::String(recording_mbid.unwrap_or("").to_string()),
-                ),
-                (
-                    "release_mbid".to_string(),
-                    TransformInputValue::String(release_mbid.unwrap_or("").to_string()),
-                ),
-            ]),
+            options: BTreeMap::new(),
         },
         MediaStep {
             tool: MediaStepTool::Rsgain,

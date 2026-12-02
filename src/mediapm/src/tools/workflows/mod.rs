@@ -438,19 +438,35 @@ pub(crate) fn managed_workflow_name(media_id: &str) -> String {
 /// Option keys never forwarded as raw tool inputs.
 ///
 /// These are reserved for per-tool synthesizer handling: source-URI
-/// resolution (`uri`), import kind/hash selection (`kind`, `hash`), and
-/// media-tagger MBID lookups (`recording_mbid`, `release_mbid`).
-const STEP_OPTION_INPUT_SKIP_LIST: &[&str] =
-    &["uri", "kind", "hash", "recording_mbid", "release_mbid"];
+/// resolution (`uri`) and import kind/hash selection (`kind`, `hash`).
+const STEP_OPTION_INPUT_SKIP_LIST: &[&str] = &["uri", "kind", "hash"];
+
+/// Flat identifier option keys accepted only on `media-tagger` steps.
+///
+/// They are synthesizer-handled and must not be forwarded as raw tool inputs.
+const MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS: &[&str] = &[
+    "musicbrainz_recording_id",
+    "musicbrainz_release_id",
+    "musicbrainz_release_group_id",
+    "musicbrainz_track_id",
+    "isrc",
+    "discid",
+    "iswc",
+];
 
 /// Returns step-option input bindings as `(input_key, value_string)` entries.
 ///
-/// Options on [`STEP_OPTION_INPUT_SKIP_LIST`] are handled by the per-tool
-/// synthesizers and are never bound as raw tool inputs.
+/// Options on [`STEP_OPTION_INPUT_SKIP_LIST`] and
+/// [`MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS`] are handled by synthesizers and are
+/// never bound as raw tool inputs.
 pub(crate) fn step_option_input_bindings(step: &MediaStep) -> Vec<(String, String)> {
     step.options
         .iter()
-        .filter(|(key, _)| !STEP_OPTION_INPUT_SKIP_LIST.contains(&key.as_str()))
+        .filter(|(key, _)| {
+            let k = key.as_str();
+            !STEP_OPTION_INPUT_SKIP_LIST.contains(&k)
+                && !MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS.contains(&k)
+        })
         .map(|(k, v)| {
             let value = match v {
                 TransformInputValue::String(s) => s.clone(),
@@ -770,15 +786,15 @@ fn synthesize_import_step(
 /// Refuses a media step option that the tool does not declare.
 ///
 /// Generic plan-build validation runs before any command is built: every option
-/// key must be a tool-declared input or one of the synthesizer keys carried by
-/// [`STEP_OPTION_INPUT_SKIP_LIST`] (`uri`, `kind`, `hash`, `recording_mbid`,
-/// `release_mbid`). The error names the media, step index, option key, and tool
-/// so the caller can correct the step without guessing.
+/// key must be a tool-declared input, a synthesizer key carried by
+/// [`STEP_OPTION_INPUT_SKIP_LIST`], or a media-tagger identifier key on a
+/// `media-tagger` step. The error names the media, step index, option key, and
+/// tool so the caller can correct the step without guessing.
 ///
 /// # Errors
 ///
 /// Returns [`MediaPmError::Workflow`] when a step binds an option key that is
-/// neither a synthesizer key nor declared by the step's active tool spec.
+/// not accepted for the step's tool.
 fn validate_step_option_inputs(
     media_id: &str,
     step_index: usize,
@@ -797,8 +813,18 @@ fn validate_step_option_inputs(
         return Ok(());
     };
     for option_key in step.options.keys() {
-        if STEP_OPTION_INPUT_SKIP_LIST.contains(&option_key.as_str()) {
+        let key = option_key.as_str();
+        if STEP_OPTION_INPUT_SKIP_LIST.contains(&key) {
             continue;
+        }
+        if MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS.contains(&key) {
+            if step.tool == MediaStepTool::MediaTagger {
+                continue;
+            }
+            return Err(MediaPmError::Workflow(format!(
+                "media '{media_id}' step #{step_index} option '{option_key}' is only supported by tool 'media-tagger', not '{}'",
+                step.tool.as_str()
+            )));
         }
         if spec.inputs.contains_key(option_key) || spec.default_inputs.contains_key(option_key) {
             continue;
@@ -914,6 +940,8 @@ fn synthesize_media_steps(
                     variant_producers,
                     media_tagger_cache_dir,
                     context,
+                    source.musicbrainz_identity,
+                    &source.identifiers,
                 )?;
             }
             MediaStepTool::Rsgain => {
@@ -2902,5 +2930,54 @@ mod tests {
         assert!(message.contains("step #0"), "error must name step index: {message}");
         assert!(message.contains("bogus_option"), "error must name option key: {message}");
         assert!(message.contains("media-tagger"), "error must name the tool: {message}");
+    }
+
+    /// Defect 6: an identifier option on a non-tagger step is rejected.
+    #[test]
+    fn identifier_option_on_non_tagger_step_is_rejected() {
+        let generated_doc = tools_document(&["ffmpeg"]);
+        let document = media_document(
+            "song-a",
+            media_source(
+                "",
+                vec![("default", ZERO_HASH)],
+                vec![media_step(
+                    MediaStepTool::Ffmpeg,
+                    vec!["default"],
+                    vec![("out", generic_output_variant("output_content"))],
+                    vec![("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")],
+                )],
+            ),
+        );
+
+        let error = build_plan(&document, &generated_doc)
+            .expect_err("identifier on a non-tagger step must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("musicbrainz_recording_id"), "error must name option: {message}");
+        assert!(message.contains("media-tagger"), "error must mention media-tagger: {message}");
+        assert!(message.contains("ffmpeg"), "error must name the actual tool: {message}");
+    }
+
+    /// Identifier keys are synthesizer-handled and not forwarded as raw tool inputs.
+    #[test]
+    fn step_option_input_bindings_skip_identifier_keys() {
+        let step = media_step(
+            MediaStepTool::MediaTagger,
+            vec!["default"],
+            vec![("tagged", generic_output_variant("output_content"))],
+            vec![
+                ("musicbrainz_recording_id", "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),
+                ("isrc", "USRC17607839"),
+                ("use_genres", "true"),
+            ],
+        );
+        let bindings = step_option_input_bindings(&step);
+        let keys: Vec<&str> = bindings.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(!keys.contains(&"musicbrainz_recording_id"));
+        assert!(!keys.contains(&"isrc"));
+        assert!(
+            keys.contains(&"use_genres"),
+            "non-identifier options must still be forwarded: {keys:?}"
+        );
     }
 }

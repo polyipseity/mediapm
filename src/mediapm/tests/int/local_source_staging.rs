@@ -61,6 +61,8 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
             Some(LOCAL_MEDIA_ID.to_string()),
             AddInsertPosition::End,
             false,
+            mediapm::config::MusicbrainzIdentity::Acoustid,
+            mediapm::config::MediaIdentifiers::default(),
         )
         .await
         .expect("add local source");
@@ -68,6 +70,19 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
 
     let document = read_doc(&service.paths().mediapm_ncl);
     let source = document.media.get(LOCAL_MEDIA_ID).expect("source is in the document");
+    assert_eq!(
+        source.musicbrainz_identity,
+        mediapm::config::MusicbrainzIdentity::Acoustid,
+        "local add writes the source-level identity form"
+    );
+    assert!(source.identifiers.is_empty(), "default local add has no identifiers");
+    for (idx, step) in source.steps.iter().enumerate() {
+        assert!(
+            !step.options.contains_key("recording_mbid")
+                && !step.options.contains_key("release_mbid"),
+            "step #{idx} must not use old recording_mbid/release_mbid options"
+        );
+    }
     let import_step = source.steps.first().expect("the source has an import step");
     let named = match import_step.options.get("hash") {
         Some(TransformInputValue::String(value)) => value.clone(),
@@ -161,6 +176,8 @@ async fn a_reopened_workspace_resolves_the_staged_hash() {
             Some(LOCAL_MEDIA_ID.to_string()),
             AddInsertPosition::End,
             false,
+            mediapm::config::MusicbrainzIdentity::Acoustid,
+            mediapm::config::MediaIdentifiers::default(),
         )
         .await
         .expect("add local source");

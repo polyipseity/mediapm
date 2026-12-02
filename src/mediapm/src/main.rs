@@ -37,7 +37,7 @@ use mediapm_cli::InternalMediaTaggerArgs;
 #[cfg(feature = "cli")]
 use mediapm_cli::{
     Cli, Command, GlobalCommand, GlobalToolCacheCommand, HierarchyCommand, HierarchyPresetArg,
-    MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
+    MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
@@ -459,6 +459,7 @@ async fn main_cli() -> anyhow::Result<()> {
             with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
                     MediaCommand::Add(args) => {
+                        let (musicbrainz_identity, identifiers) = parse_media_add_identity(&args)?;
                         let media_id = match args.preset {
                             MediaAddPreset::YtDlp => {
                                 let uri = Url::parse(&args.source).map_err(|e| {
@@ -468,14 +469,13 @@ async fn main_cli() -> anyhow::Result<()> {
                                 if args.overwrite {
                                     let _ = service.remove_media_source(&media_id);
                                 }
-                                let steps = default_yt_dlp_steps(
-                                    args.recording_mbid.as_deref(),
-                                    args.release_mbid.as_deref(),
-                                );
+                                let steps = default_yt_dlp_steps();
                                 let source_spec = MediaSourceSpec {
                                     title: args.title.clone().unwrap_or_default(),
                                     description: args.description.clone().unwrap_or_default(),
                                     artist: args.artist.clone().unwrap_or_default(),
+                                    musicbrainz_identity,
+                                    identifiers,
                                     metadata: args.album.as_deref().map_or_else(
                                         std::collections::BTreeMap::new,
                                         |album| {
@@ -510,6 +510,8 @@ async fn main_cli() -> anyhow::Result<()> {
                                         None,
                                         args.insert_position.into(),
                                         args.overwrite,
+                                        musicbrainz_identity,
+                                        identifiers,
                                     )
                                     .await?
                             }
@@ -773,12 +775,82 @@ fn sync_library_options(args: SyncArgs) -> mediapm::SyncLibraryOptions {
     }
 }
 
-/// Builds default yt-dlp processing steps with optional MBID overrides.
+/// Parses media-add identity/identifier CLI args into the source-level form.
+fn parse_media_add_identity(
+    args: &MediaAddArgs,
+) -> anyhow::Result<(mediapm::config::MusicbrainzIdentity, mediapm::config::MediaIdentifiers)> {
+    let mut musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
+        "none" => mediapm::config::MusicbrainzIdentity::None,
+        "acoustid" => mediapm::config::MusicbrainzIdentity::Acoustid,
+        "explicit" => mediapm::config::MusicbrainzIdentity::Explicit,
+        other => anyhow::bail!(
+            "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
+        ),
+    };
+    let parse_mbid = |name: &str,
+                      value: &Option<String>|
+     -> anyhow::Result<Option<mediapm::config::Mbid>> {
+        value
+            .as_ref()
+            .map(|v| mediapm::config::Mbid::parse(v).map_err(|e| anyhow::anyhow!("--{name}: {e}")))
+            .transpose()
+    };
+    let identifiers = mediapm::config::MediaIdentifiers {
+        musicbrainz_recording_id: parse_mbid(
+            "musicbrainz-recording-id",
+            &args.musicbrainz_recording_id,
+        )?,
+        musicbrainz_release_id: parse_mbid("musicbrainz-release-id", &args.musicbrainz_release_id)?,
+        musicbrainz_release_group_id: parse_mbid(
+            "musicbrainz-release-group-id",
+            &args.musicbrainz_release_group_id,
+        )?,
+        musicbrainz_track_id: parse_mbid("musicbrainz-track-id", &args.musicbrainz_track_id)?,
+        isrc: args
+            .isrc
+            .as_ref()
+            .map(|v| mediapm::config::Isrc::parse(v).map_err(|e| anyhow::anyhow!("--isrc: {e}")))
+            .transpose()?,
+        discid: args
+            .discid
+            .as_ref()
+            .map(|v| {
+                mediapm::config::DiscId::parse(v).map_err(|e| anyhow::anyhow!("--discid: {e}"))
+            })
+            .transpose()?,
+        iswc: args
+            .iswc
+            .as_ref()
+            .map(|v| mediapm::config::Iswc::parse(v).map_err(|e| anyhow::anyhow!("--iswc: {e}")))
+            .transpose()?,
+    };
+    if !identifiers.is_empty()
+        && musicbrainz_identity == mediapm::config::MusicbrainzIdentity::Acoustid
+    {
+        musicbrainz_identity = mediapm::config::MusicbrainzIdentity::Explicit;
+    }
+    match musicbrainz_identity {
+        mediapm::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+            anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier");
+        }
+        mediapm::config::MusicbrainzIdentity::None
+        | mediapm::config::MusicbrainzIdentity::Acoustid
+            if !identifiers.is_empty() =>
+        {
+            let names = identifiers.set_field_names().join(", ");
+            anyhow::bail!(
+                "--musicbrainz-identity {} must not have identifiers set (found: {names})",
+                musicbrainz_identity.as_str()
+            );
+        }
+        _ => {}
+    }
+    Ok((musicbrainz_identity, identifiers))
+}
+
+/// Builds default yt-dlp processing steps.
 #[must_use]
-fn default_yt_dlp_steps(
-    recording_mbid: Option<&str>,
-    release_mbid: Option<&str>,
-) -> Vec<MediaStep> {
+fn default_yt_dlp_steps() -> Vec<MediaStep> {
     use std::collections::BTreeMap;
 
     vec![
@@ -819,22 +891,7 @@ fn default_yt_dlp_steps(
                     ..Default::default()
                 }),
             )]),
-            options: {
-                let mut opts = BTreeMap::new();
-                if let Some(mbid) = recording_mbid.filter(|s| !s.is_empty()) {
-                    opts.insert(
-                        "recording_mbid".to_string(),
-                        TransformInputValue::String(mbid.to_string()),
-                    );
-                }
-                if let Some(mbid) = release_mbid.filter(|s| !s.is_empty()) {
-                    opts.insert(
-                        "release_mbid".to_string(),
-                        TransformInputValue::String(mbid.to_string()),
-                    );
-                }
-                opts
-            },
+            options: BTreeMap::new(),
         },
         MediaStep {
             tool: MediaStepTool::Rsgain,
@@ -862,8 +919,65 @@ fn default_yt_dlp_steps(
 fn builtin_media_tagger_options(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,
-) -> mediapm::builtins::media_tagger::InternalMediaTaggerOptions {
-    mediapm::builtins::media_tagger::InternalMediaTaggerOptions {
+) -> anyhow::Result<mediapm::builtins::media_tagger::InternalMediaTaggerOptions> {
+    let musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
+        "none" => mediapm::config::MusicbrainzIdentity::None,
+        "acoustid" => mediapm::config::MusicbrainzIdentity::Acoustid,
+        "explicit" => mediapm::config::MusicbrainzIdentity::Explicit,
+        other => anyhow::bail!(
+            "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
+        ),
+    };
+    let parse_mbid = |name: &str,
+                      value: Option<String>|
+     -> anyhow::Result<Option<mediapm::config::Mbid>> {
+        value
+            .map(|v| mediapm::config::Mbid::parse(&v).map_err(|e| anyhow::anyhow!("--{name}: {e}")))
+            .transpose()
+    };
+    let identifiers = mediapm::config::MediaIdentifiers {
+        musicbrainz_recording_id: parse_mbid(
+            "musicbrainz-recording-id",
+            args.musicbrainz_recording_id,
+        )?,
+        musicbrainz_release_id: parse_mbid("musicbrainz-release-id", args.musicbrainz_release_id)?,
+        musicbrainz_release_group_id: parse_mbid(
+            "musicbrainz-release-group-id",
+            args.musicbrainz_release_group_id,
+        )?,
+        musicbrainz_track_id: parse_mbid("musicbrainz-track-id", args.musicbrainz_track_id)?,
+        isrc: args
+            .isrc
+            .map(|v| mediapm::config::Isrc::parse(&v).map_err(|e| anyhow::anyhow!("--isrc: {e}")))
+            .transpose()?,
+        discid: args
+            .discid
+            .map(|v| {
+                mediapm::config::DiscId::parse(&v).map_err(|e| anyhow::anyhow!("--discid: {e}"))
+            })
+            .transpose()?,
+        iswc: args
+            .iswc
+            .map(|v| mediapm::config::Iswc::parse(&v).map_err(|e| anyhow::anyhow!("--iswc: {e}")))
+            .transpose()?,
+    };
+    match musicbrainz_identity {
+        mediapm::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+            anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier")
+        }
+        mediapm::config::MusicbrainzIdentity::None
+        | mediapm::config::MusicbrainzIdentity::Acoustid
+            if !identifiers.is_empty() =>
+        {
+            let names = identifiers.set_field_names().join(", ");
+            anyhow::bail!(
+                "--musicbrainz-identity {} must not have identifiers set (found: {names})",
+                musicbrainz_identity.as_str()
+            );
+        }
+        _ => {}
+    }
+    Ok(mediapm::builtins::media_tagger::InternalMediaTaggerOptions {
         input_path: Some(std::path::PathBuf::from(args.input)),
         output_path: std::path::PathBuf::from(args.output),
         acoustid_endpoint: args.acoustid_endpoint,
@@ -891,8 +1005,8 @@ fn builtin_media_tagger_options(
         genres_filter: args.genres_filter,
         join_genres: args.join_genres,
         cover_art_slot_count: args.cover_art_slot_count,
-        recording_mbid: args.recording_mbid,
-        release_mbid: args.release_mbid,
+        musicbrainz_identity,
+        identifiers,
         enable_logged_in_features_musicbrainz: args.enable_logged_in_features_musicbrainz,
         enable_logged_in_features_acoustid: args.enable_logged_in_features_acoustid,
         metadata_selection: mediapm::builtins::media_tagger::MetadataSelection {
@@ -902,7 +1016,7 @@ fn builtin_media_tagger_options(
             include_user_tags: args.include_user_tags,
         },
         auth_file: Some(paths.auth_file.clone()),
-    }
+    })
 }
 
 /// Executes builtin media-tagger command invocation via `run_internal_media_tagger`.
@@ -912,7 +1026,7 @@ async fn run_builtin_media_tagger(
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<()> {
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-    let options = builtin_media_tagger_options(args, paths);
+    let options = builtin_media_tagger_options(args, paths)?;
     mediapm::builtins::media_tagger::run_internal_media_tagger(options, &env_pairs).await
 }
 
@@ -1572,7 +1686,8 @@ mod tests {
         let options = super::builtin_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &paths,
-        );
+        )
+        .expect("media-tagger options must build");
         assert_eq!(
             paths.auth_file,
             dir.path().join("custom-runtime").join("auth.json"),
@@ -1591,7 +1706,8 @@ mod tests {
         let explicit_options = super::builtin_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &explicit_paths,
-        );
+        )
+        .expect("media-tagger options must build");
         assert_eq!(
             explicit_paths.auth_file,
             dir.path().join("credentials/custom.auth.json"),

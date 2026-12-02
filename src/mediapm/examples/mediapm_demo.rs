@@ -563,6 +563,8 @@ fn configure_document_for_local_tool_chain(
     document.media = BTreeMap::from([(
         DEMO_MEDIA_ID.to_string(),
         MediaSourceSpec {
+            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+            identifiers: mediapm::config::MediaIdentifiers::default(),
             description: "Local demo pipeline exercising import".to_string(),
             title: DEMO_METADATA_TITLE.to_string(),
             artist: String::new(),

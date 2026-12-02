@@ -415,6 +415,8 @@ mod tests {
         let uri = Url::parse("local:failed-step-diagnostics").expect("a local media uri");
         let media_id = media_id_from_uri(&uri);
         let source = MediaSourceSpec {
+            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+            identifiers: mediapm::config::MediaIdentifiers::default(),
             steps: vec![MediaStep {
                 tool: MediaStepTool::Import,
                 input_variants: Vec::new(),

@@ -522,6 +522,8 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
                 description: String::new(),
                 title: DEMO_METADATA_TITLE.to_string(),
                 artist: DEMO_METADATA_ARTIST.to_string(),
+                musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+                identifiers: mediapm::config::MediaIdentifiers::default(),
                 metadata: demo_metadata_literals(),
                 variant_hashes: BTreeMap::from([
                     ("video_untagged".to_string(), video_hash.to_string()),

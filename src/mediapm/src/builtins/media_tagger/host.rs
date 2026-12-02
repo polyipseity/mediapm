@@ -220,6 +220,27 @@ fn options_from_args(
 ) -> Result<InternalMediaTaggerOptions, ConductorError> {
     reject_retired_command_options(args)?;
 
+    let musicbrainz_identity = parse_musicbrainz_identity(args)?;
+    let identifiers = parse_media_identifiers(args)?;
+    match musicbrainz_identity {
+        crate::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+            return Err(ConductorError::Workflow(
+                "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
+                    .to_string(),
+            ));
+        }
+        crate::config::MusicbrainzIdentity::None | crate::config::MusicbrainzIdentity::Acoustid
+            if !identifiers.is_empty() =>
+        {
+            let names = identifiers.set_field_names().join(", ");
+            return Err(ConductorError::Workflow(format!(
+                "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
+                musicbrainz_identity.as_str()
+            )));
+        }
+        _ => {}
+    }
+
     Ok(InternalMediaTaggerOptions {
         input_path,
         output_path: sandbox_dir.join(MEDIA_TAGGER_OUTPUT_FILE),
@@ -264,8 +285,8 @@ fn options_from_args(
         min_genre_usage: number(args, "min_genre_usage", DEFAULT_MIN_GENRE_USAGE)?,
         genres_filter: text(args, "genres_filter", DEFAULT_GENRES_FILTER),
         join_genres: text(args, "join_genres", DEFAULT_JOIN_GENRES),
-        recording_mbid: optional_text(args, "recording_mbid"),
-        release_mbid: optional_text(args, "release_mbid"),
+        musicbrainz_identity,
+        identifiers,
         enable_logged_in_features_musicbrainz: flag(
             args,
             "enable_logged_in_features_musicbrainz",
@@ -320,6 +341,84 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Parses the `musicbrainz_identity` step option.
+///
+/// # Errors
+///
+/// Returns [`ConductorError::Workflow`] when the value is not one of
+/// `none`, `acoustid`, or `explicit`.
+fn parse_musicbrainz_identity(
+    args: &BTreeMap<String, String>,
+) -> Result<crate::config::MusicbrainzIdentity, ConductorError> {
+    let Some(value) = optional_text(args, "musicbrainz_identity") else {
+        return Ok(crate::config::MusicbrainzIdentity::Acoustid);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "none" => Ok(crate::config::MusicbrainzIdentity::None),
+        "acoustid" => Ok(crate::config::MusicbrainzIdentity::Acoustid),
+        "explicit" => Ok(crate::config::MusicbrainzIdentity::Explicit),
+        _ => Err(ConductorError::Workflow(format!(
+            "media-tagger option 'musicbrainz_identity' is '{value}', expected 'none', 'acoustid', or 'explicit'"
+        ))),
+    }
+}
+
+/// Parses flat identifier step options into a [`crate::config::MediaIdentifiers`].
+///
+/// # Errors
+///
+/// Returns [`ConductorError::Workflow`] when any identifier value is malformed.
+fn parse_media_identifiers(
+    args: &BTreeMap<String, String>,
+) -> Result<crate::config::MediaIdentifiers, ConductorError> {
+    let parse_mbid = |key: &str| -> Result<Option<crate::config::Mbid>, ConductorError> {
+        optional_text(args, key)
+            .map(|v| {
+                crate::config::Mbid::parse(&v).map_err(|e| {
+                    ConductorError::Workflow(format!("media-tagger option '{key}': {e}"))
+                })
+            })
+            .transpose()
+    };
+    let parse_isrc = || -> Result<Option<crate::config::Isrc>, ConductorError> {
+        optional_text(args, "isrc")
+            .map(|v| {
+                crate::config::Isrc::parse(&v).map_err(|e| {
+                    ConductorError::Workflow(format!("media-tagger option 'isrc': {e}"))
+                })
+            })
+            .transpose()
+    };
+    let parse_discid = || -> Result<Option<crate::config::DiscId>, ConductorError> {
+        optional_text(args, "discid")
+            .map(|v| {
+                crate::config::DiscId::parse(&v).map_err(|e| {
+                    ConductorError::Workflow(format!("media-tagger option 'discid': {e}"))
+                })
+            })
+            .transpose()
+    };
+    let parse_iswc = || -> Result<Option<crate::config::Iswc>, ConductorError> {
+        optional_text(args, "iswc")
+            .map(|v| {
+                crate::config::Iswc::parse(&v).map_err(|e| {
+                    ConductorError::Workflow(format!("media-tagger option 'iswc': {e}"))
+                })
+            })
+            .transpose()
+    };
+
+    Ok(crate::config::MediaIdentifiers {
+        musicbrainz_recording_id: parse_mbid("musicbrainz_recording_id")?,
+        musicbrainz_release_id: parse_mbid("musicbrainz_release_id")?,
+        musicbrainz_release_group_id: parse_mbid("musicbrainz_release_group_id")?,
+        musicbrainz_track_id: parse_mbid("musicbrainz_track_id")?,
+        isrc: parse_isrc()?,
+        discid: parse_discid()?,
+        iswc: parse_iswc()?,
+    })
 }
 
 /// Returns the text option `key` binds, or `default` when the step binds none.
@@ -407,7 +506,11 @@ mod tests {
             ("write_all_images".to_string(), "true".to_string()),
             ("musicbrainz_endpoint".to_string(), "http://127.0.0.1:1/ws/2".to_string()),
             ("cover_art_slot_count".to_string(), "4".to_string()),
-            ("recording_mbid".to_string(), "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string()),
+            ("musicbrainz_identity".to_string(), "explicit".to_string()),
+            (
+                "musicbrainz_recording_id".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
             ("enable_logged_in_features_musicbrainz".to_string(), "false".to_string()),
             ("enable_logged_in_features_acoustid".to_string(), "false".to_string()),
             ("include_user_genres".to_string(), "false".to_string()),
@@ -455,7 +558,11 @@ mod tests {
         assert!(!options.preserve_existing_stream_tags);
         assert!(!options.preserve_existing_images);
         assert_eq!(options.musicbrainz_endpoint, "http://127.0.0.1:1/ws/2");
-        assert_eq!(options.recording_mbid.as_deref(), Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"),);
+        assert_eq!(options.musicbrainz_identity, crate::config::MusicbrainzIdentity::Explicit);
+        assert_eq!(
+            options.identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str()),
+            Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
+        );
         assert!(
             !options.enable_logged_in_features_musicbrainz,
             "a bound 'false' must reach enable_logged_in_features_musicbrainz"
@@ -490,7 +597,8 @@ mod tests {
         assert_eq!(options.acoustid_endpoint, super::DEFAULT_ACOUSTID_ENDPOINT);
         assert_eq!(options.cache_expiry_seconds, super::DEFAULT_CACHE_EXPIRY_SECONDS);
         assert_eq!(options.cover_art_slot_count, super::DEFAULT_COVER_ART_SLOT_COUNT);
-        assert_eq!(options.recording_mbid, None);
+        assert_eq!(options.musicbrainz_identity, crate::config::MusicbrainzIdentity::Acoustid);
+        assert!(options.identifiers.is_empty());
         assert!(options.enable_logged_in_features_musicbrainz);
         assert!(options.enable_logged_in_features_acoustid);
         assert!(options.metadata_selection.include_user_genres);

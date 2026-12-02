@@ -103,6 +103,8 @@ fn document_with_declared_variants(variants: &[(&str, &str)]) -> MediaPmDocument
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
+                musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+                identifiers: mediapm::config::MediaIdentifiers::default(),
                 variant_hashes: variants
                     .iter()
                     .map(|(variant, hash)| ((*variant).to_string(), (*hash).to_string()))

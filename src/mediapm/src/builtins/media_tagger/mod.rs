@@ -101,8 +101,8 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                recording_mbid: None,
-                release_mbid: None,
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -170,8 +170,8 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                recording_mbid: None,
-                release_mbid: None,
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: false,
@@ -248,8 +248,8 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                recording_mbid: None,
-                release_mbid: None,
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -309,8 +309,8 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                recording_mbid: Some("none".to_string()),
-                release_mbid: None,
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::None,
+                identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -378,8 +378,8 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                recording_mbid: Some("auto".to_string()),
-                release_mbid: Some("auto".to_string()),
+                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -732,10 +732,7 @@ use self::musicbrainz::{
     GenreConfig, MUSICBRAINZ_FETCH_DEADLINE, MusicBrainzFetchShape, build_ffmetadata_map,
     fetch_musicbrainz_payloads,
 };
-use self::util::{
-    merge_ffmetadata_maps, normalize_optional_text, resolve_ffmpeg_executable,
-    write_ffmetadata_document,
-};
+use self::util::{merge_ffmetadata_maps, resolve_ffmpeg_executable, write_ffmetadata_document};
 
 /// Canonical `AcoustID` lookup endpoint owned by the always-compiled auth module.
 pub use crate::auth::acoustid::DEFAULT_ACOUSTID_ENDPOINT;
@@ -987,19 +984,10 @@ pub struct InternalMediaTaggerOptions {
     pub genres_filter: String,
     /// Separator used to join genre values; empty means multi-value.
     pub join_genres: String,
-    /// Optional direct recording MBID override.
-    ///
-    /// Sentinel values:
-    /// - `auto`/empty => allow AcoustID autodetection,
-    /// - `none` => disable AcoustID autodetection entirely.
-    pub recording_mbid: Option<String>,
-    /// Optional direct release MBID override.
-    ///
-    /// Sentinel values:
-    /// - `auto`/empty => treat as unspecified release MBID,
-    /// - `none` => treat as unspecified release MBID and disable AcoustID
-    ///   autodetection entirely.
-    pub release_mbid: Option<String>,
+    /// Source-level MusicBrainz identity mode.
+    pub musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    /// Explicit identifiers for MusicBrainz resolution.
+    pub identifiers: crate::config::MediaIdentifiers,
     /// Whether the run may depend on a MusicBrainz login for user-data fields.
     pub enable_logged_in_features_musicbrainz: bool,
     /// Whether the run may depend on an AcoustID API key for identification.
@@ -1011,51 +999,6 @@ pub struct InternalMediaTaggerOptions {
     /// When `None`, login-gated MusicBrainz features that require an auth file
     /// cannot resolve login state.
     pub auth_file: Option<PathBuf>,
-}
-
-/// Normalized MBID override mode from runtime input text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum MbidOverride {
-    /// Caller requested autodetection by omitting MBID or setting `auto`.
-    Auto,
-    /// Caller explicitly disabled autodetection with `none`.
-    NoneSentinel,
-    /// Caller provided one concrete MBID value.
-    Explicit(String),
-}
-
-impl MbidOverride {
-    /// Parses one optional MBID override text value.
-    #[must_use]
-    fn parse(raw: Option<&str>) -> Self {
-        let Some(value) = normalize_optional_text(raw) else {
-            return Self::Auto;
-        };
-
-        if value.eq_ignore_ascii_case("auto") {
-            return Self::Auto;
-        }
-        if value.eq_ignore_ascii_case("none") {
-            return Self::NoneSentinel;
-        }
-
-        Self::Explicit(value)
-    }
-
-    /// Returns true when this override disables AcoustID autodetection.
-    #[must_use]
-    const fn disables_autodetect(&self) -> bool {
-        matches!(self, Self::NoneSentinel)
-    }
-
-    /// Returns one explicit MBID value when present.
-    #[must_use]
-    fn explicit_value(&self) -> Option<String> {
-        match self {
-            Self::Explicit(value) => Some(value.clone()),
-            Self::Auto | Self::NoneSentinel => None,
-        }
-    }
 }
 
 /// Executes one full internal tagging pipeline.
@@ -1136,15 +1079,31 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    let recording_override = MbidOverride::parse(options.recording_mbid.as_deref());
-    let release_override = MbidOverride::parse(options.release_mbid.as_deref());
-    let disable_autodetect =
-        recording_override.disables_autodetect() || release_override.disables_autodetect();
+    let (mut detected_recording_mbid, mut detected_release_mbid) = match options
+        .musicbrainz_identity
+    {
+        crate::config::MusicbrainzIdentity::None => (None, None),
+        crate::config::MusicbrainzIdentity::Explicit => (
+            options.identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str().to_string()),
+            options.identifiers.musicbrainz_release_id.as_ref().map(|v| v.as_str().to_string()),
+        ),
+        crate::config::MusicbrainzIdentity::Acoustid => (None, None),
+    };
 
-    let mut detected_recording_mbid = recording_override.explicit_value();
-    let mut detected_release_mbid = release_override.explicit_value();
+    if options.musicbrainz_identity == crate::config::MusicbrainzIdentity::None {
+        let fallback_map = if options.preserve_existing_tags {
+            fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
+        } else {
+            Vec::new()
+        };
+        write_ffmetadata_document(&options.output_path, &fallback_map)?;
+        return Ok(());
+    }
 
-    if !disable_autodetect && detected_recording_mbid.is_none() {
+    let acoustid_autodetect_allowed = options.musicbrainz_identity
+        == crate::config::MusicbrainzIdentity::Acoustid
+        && detected_recording_mbid.is_none();
+    if acoustid_autodetect_allowed {
         let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
         let acoustid_gate_outcome = resolve_gate(
             options.enable_logged_in_features_acoustid,
@@ -1183,13 +1142,13 @@ async fn run_internal_media_tagger_impl(
             GateOutcome::Fail { message } => bail!("{message}"),
         };
 
-        let Some(resolved_input) = resolved_input.as_ref() else {
+        let Some(resolved_input_path) = resolved_input.as_ref() else {
             bail!(
-                "input media is required when --recording-mbid is not provided (fingerprint autodetection path)"
+                "input media is required when musicbrainz_identity is 'acoustid' (fingerprint autodetection path)"
             );
         };
 
-        let fingerprint_payload = decode_and_fingerprint_audio(resolved_input, env_pairs)
+        let fingerprint_payload = decode_and_fingerprint_audio(resolved_input_path, env_pairs)
             .await
             .context("decoding media for fingerprinting")?;
         let match_result = lookup_acoustid_match(
@@ -1212,19 +1171,14 @@ async fn run_internal_media_tagger_impl(
         detected_release_mbid = detected_release_mbid.or(match_result.release_mbid);
     }
 
-    if disable_autodetect && detected_recording_mbid.is_none() {
-        let fallback_map = if options.preserve_existing_tags {
-            fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
-        } else {
-            Vec::new()
-        };
-        write_ffmetadata_document(&options.output_path, &fallback_map)?;
-        return Ok(());
-    }
-
     let Some(recording_mbid) = detected_recording_mbid else {
+        if options.musicbrainz_identity == crate::config::MusicbrainzIdentity::Explicit {
+            bail!(
+                "musicbrainz_identity is 'explicit' but no recording MBID could be resolved from identifiers; full identifier resolution is handled by the resolution module"
+            );
+        }
         bail!(
-            "could not resolve recording MBID (set --recording-mbid or run 'mediapm auth login acoustid')"
+            "could not resolve recording MBID (set musicbrainz_identity='explicit' with identifiers or use musicbrainz_identity='acoustid' with a logged-in AcoustID key)"
         );
     };
 

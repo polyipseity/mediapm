@@ -3,14 +3,15 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v6.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v7.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
 //! exports `migrate_v2_to_v3` and `migrate_v4_to_v3`, `v4.ncl` exports
 //! `migrate_v3_to_v4` and `migrate_v5_to_v4`, `v5.ncl` exports
 //! `migrate_v4_to_v5` and `migrate_v6_to_v5`, `v6.ncl` exports
-//! `migrate_v5_to_v6`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v5_to_v6` and `migrate_v7_to_v6`, `v7.ncl` exports
+//! `migrate_v6_to_v7`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -91,9 +92,12 @@ pub(crate) const V4_NCL_SOURCE: &str = include_str!("v4.ncl");
 /// The `v5.ncl` contract, which owns the migrations up from `v4` and down
 /// from `v6`.
 pub(crate) const V5_NCL_SOURCE: &str = include_str!("v5.ncl");
-/// The `v6.ncl` contract, the active version, which owns the migration up
-/// from `v5`.
+/// The `v6.ncl` contract, which owns the migrations up from `v5` and down
+/// from `v7`.
 pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
+/// The `v7.ncl` contract, the active version, which owns the migration up
+/// from `v6`.
+pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -109,6 +113,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v4.ncl", V4_NCL_SOURCE),
     ("v5.ncl", V5_NCL_SOURCE),
     ("v6.ncl", V6_NCL_SOURCE),
+    ("v7.ncl", V7_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -401,6 +406,7 @@ fn apply_version_contract(
     let v4_path = dir.path().join("v4.ncl");
     let v5_path = dir.path().join("v5.ncl");
     let v6_path = dir.path().join("v6.ncl");
+    let v7_path = dir.path().join("v7.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -434,6 +440,11 @@ fn apply_version_contract(
     std::fs::write(&v6_path, V6_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v6.ncl".to_string(),
         path: v6_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v7.ncl".to_string(),
+        path: v7_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -599,9 +610,30 @@ pub fn validate_v6_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v6_contract("validate_document_v6", source)
 }
 
+/// Applies one V7 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v7_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v7", contract_name, source)
+}
+
+/// Validates one V7 mediapm document source against the embedded `v7.ncl`
+/// `MediaPmDocumentV7` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v7_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v7_contract("validate_document_v7", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing `mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`,
-/// `v5.ncl`, and `v6.ncl`).
+/// `v5.ncl`, `v6.ncl`, and `v7.ncl`).
 ///
 /// # Errors
 ///
@@ -620,6 +652,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v4_path = dir.path().join("v4.ncl");
     let v5_path = dir.path().join("v5.ncl");
     let v6_path = dir.path().join("v6.ncl");
+    let v7_path = dir.path().join("v7.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -654,6 +687,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     std::fs::write(&v6_path, V6_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v6.ncl".to_string(),
         path: v6_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v7.ncl".to_string(),
+        path: v7_path.clone(),
         source: err,
     })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))

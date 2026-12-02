@@ -48,6 +48,8 @@ fn document_with_one_media_entry(variant_hash: &str) -> MediaPmDocument {
         media: std::collections::BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
+                musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+                identifiers: mediapm::config::MediaIdentifiers::default(),
                 variant_hashes: std::collections::BTreeMap::from([(
                     VARIANT.to_string(),
                     variant_hash.to_string(),

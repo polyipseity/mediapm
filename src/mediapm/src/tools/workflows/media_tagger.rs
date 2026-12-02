@@ -100,6 +100,8 @@ pub(crate) fn synthesize_media_tagger_step(
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     media_tagger_cache_dir: &Path,
     context: &AutoSaveContext,
+    musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    source_identifiers: &crate::config::MediaIdentifiers,
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
     let ffmpeg_bin_for_metadata = resolve_media_tagger_ffmpeg_bin(step);
@@ -148,6 +150,8 @@ pub(crate) fn synthesize_media_tagger_step(
                 &input_binding,
                 &ffmpeg_bin_for_metadata,
                 media_tagger_cache_dir.to_str().unwrap_or(""),
+                musicbrainz_identity,
+                source_identifiers,
             ),
             depends_on: metadata_depends_on,
             outputs: BTreeMap::from([(
@@ -219,17 +223,60 @@ fn build_media_tagger_metadata_inputs(
     input_binding: &str,
     ffmpeg_bin_for_metadata: &str,
     cache_dir: &str,
+    musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    source_identifiers: &crate::config::MediaIdentifiers,
 ) -> BTreeMap<String, String> {
     let mut inputs = BTreeMap::from([(INPUT_CONTENT.to_string(), input_binding.to_string())]);
     inputs.extend(step_option_input_bindings(step));
     // Consumed by this synthesizer, never forwarded to media-tagger.
     inputs.remove("ffmpeg_version");
     inputs.remove("output_container");
-    // The shared option filter drops MBID lookups; they remain media-tagger
-    // inputs.
-    for mbid_key in ["recording_mbid", "release_mbid"] {
-        if let Some(value) = step_option_scalar(step, mbid_key) {
-            inputs.insert(mbid_key.to_string(), value.to_string());
+    inputs.insert("musicbrainz_identity".to_string(), musicbrainz_identity.as_str().to_string());
+    // Step overrides beat source identifiers, per key (D6). Step option
+    // identifier keys were filtered out of step_option_input_bindings, so
+    // insert overrides first, then fill from source identifiers.
+    for key in [
+        "musicbrainz_recording_id",
+        "musicbrainz_release_id",
+        "musicbrainz_release_group_id",
+        "musicbrainz_track_id",
+        "isrc",
+        "discid",
+        "iswc",
+    ] {
+        if let Some(value) = step_option_scalar(step, key) {
+            inputs.insert(key.to_string(), value.to_string());
+        }
+    }
+    let source_id_pairs = [
+        (
+            "musicbrainz_recording_id",
+            source_identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str().to_string()),
+        ),
+        (
+            "musicbrainz_release_id",
+            source_identifiers.musicbrainz_release_id.as_ref().map(|v| v.as_str().to_string()),
+        ),
+        (
+            "musicbrainz_release_group_id",
+            source_identifiers
+                .musicbrainz_release_group_id
+                .as_ref()
+                .map(|v| v.as_str().to_string()),
+        ),
+        (
+            "musicbrainz_track_id",
+            source_identifiers.musicbrainz_track_id.as_ref().map(|v| v.as_str().to_string()),
+        ),
+        ("isrc", source_identifiers.isrc.as_ref().map(|v| v.as_str().to_string())),
+        ("discid", source_identifiers.discid.as_ref().map(|v| v.as_str().to_string())),
+        ("iswc", source_identifiers.iswc.as_ref().map(|v| v.as_str().to_string())),
+    ];
+    for (key, value) in source_id_pairs {
+        if !inputs.contains_key(key) {
+            if let Some(value) = value {
+                inputs.insert(key.to_string(), value);
+            }
         }
     }
     inputs.entry("ffmpeg_bin".to_string()).or_insert_with(|| ffmpeg_bin_for_metadata.to_string());
@@ -531,14 +578,20 @@ pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
         "max_genres",
         "min_genre_usage",
         "musicbrainz_endpoint",
+        "musicbrainz_identity",
         "only_my_genres",
         "output_container",
         "preserve_existing_images",
         "preserve_existing_stream_tags",
         "preserve_existing_tags",
-        "recording_mbid",
+        "musicbrainz_recording_id",
+        "musicbrainz_release_id",
+        "musicbrainz_release_group_id",
+        "musicbrainz_track_id",
+        "isrc",
+        "discid",
+        "iswc",
         "release_ars",
-        "release_mbid",
         "save_images_to_tags",
         "use_genres",
         "write_all_images",
@@ -575,8 +628,8 @@ pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
 mod tests {
     use super::*;
 
-    use crate::config::MediaStepTool;
     use crate::config::source_types::TransformInputValue;
+    use crate::config::{MediaIdentifiers, MediaStepTool, MusicbrainzIdentity};
 
     #[test]
     fn media_tagger_caps_concurrency_and_inherits_the_retry_default() {
@@ -715,12 +768,15 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media_tagger",
+            MusicbrainzIdentity::Acoustid,
+            &MediaIdentifiers::default(),
         );
         assert_eq!(
             inputs.get("cache_dir").map(String::as_str),
             Some("/workspace/cache/media_tagger"),
             "caller-provided cache dir must be injected when the step sets none"
         );
+        assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
     }
 
     /// Ensures a user-set `options.cache_dir` wins over the threaded
@@ -741,6 +797,8 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media_tagger",
+            MusicbrainzIdentity::Acoustid,
+            &MediaIdentifiers::default(),
         );
         assert_eq!(
             inputs.get("cache_dir").map(String::as_str),

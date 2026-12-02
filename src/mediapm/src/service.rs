@@ -673,7 +673,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         media_id: Option<String>,
         position: AddInsertPosition,
     ) -> Result<String, MediaPmError> {
-        self.add_local_source_with_position(path, ffprobe_command, media_id, position, false).await
+        self.add_local_source_with_position(
+            path,
+            ffprobe_command,
+            media_id,
+            position,
+            false,
+            crate::config::MusicbrainzIdentity::Acoustid,
+            crate::config::MediaIdentifiers::default(),
+        )
+        .await
     }
 
     /// Adds one local media source at the given position, auto-resolving
@@ -697,6 +706,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         media_id: Option<String>,
         _position: AddInsertPosition,
         overwrite: bool,
+        musicbrainz_identity: crate::config::MusicbrainzIdentity,
+        identifiers: crate::config::MediaIdentifiers,
     ) -> Result<String, MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;
         let mut document =
@@ -740,7 +751,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
 
         // Build default steps.
         let hash_text = hash.to_hex();
-        let steps = local_source_default_steps(&hash_text, None, None);
+        let steps = local_source_default_steps(&hash_text);
 
         let source = MediaSourceSpec {
             title: title.filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_default(),
@@ -749,10 +760,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 .map(str::to_string)
                 .unwrap_or_default(),
             artist: String::new(),
+            musicbrainz_identity,
+            identifiers,
             metadata: BTreeMap::new(),
             variant_hashes: BTreeMap::new(),
             steps,
         };
+        source.validate_identity_combinations().map_err(MediaPmError::Workflow)?;
 
         document.media.insert(resolved_media_id.clone(), source);
 

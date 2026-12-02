@@ -323,12 +323,30 @@ pub struct MediaAddArgs {
     /// Optional description for the media source.
     #[arg(long)]
     pub description: Option<String>,
-    /// Optional recording MBID for music-related sources.
+    /// MusicBrainz identity mode.
+    #[arg(long, default_value = "acoustid")]
+    pub musicbrainz_identity: String,
+    /// MusicBrainz recording identifier.
     #[arg(long)]
-    pub recording_mbid: Option<String>,
-    /// Optional release MBID for music-related sources.
+    pub musicbrainz_recording_id: Option<String>,
+    /// MusicBrainz release identifier.
     #[arg(long)]
-    pub release_mbid: Option<String>,
+    pub musicbrainz_release_id: Option<String>,
+    /// MusicBrainz release-group identifier.
+    #[arg(long)]
+    pub musicbrainz_release_group_id: Option<String>,
+    /// MusicBrainz track identifier.
+    #[arg(long)]
+    pub musicbrainz_track_id: Option<String>,
+    /// International Standard Recording Code.
+    #[arg(long)]
+    pub isrc: Option<String>,
+    /// MusicBrainz disc ID.
+    #[arg(long)]
+    pub discid: Option<String>,
+    /// International Standard Musical Work Code.
+    #[arg(long)]
+    pub iswc: Option<String>,
     /// Overwrite existing media source if media id already exists.
     #[arg(long)]
     pub overwrite: bool,
@@ -621,12 +639,30 @@ pub struct InternalMediaTaggerArgs {
     /// Cover art slot count.
     #[arg(long, default_value_t = DEFAULT_COVER_ART_SLOT_COUNT)]
     pub cover_art_slot_count: usize,
-    /// Recording MBID override.
+    /// MusicBrainz identity mode.
+    #[arg(long, default_value = "acoustid")]
+    pub musicbrainz_identity: String,
+    /// MusicBrainz recording identifier.
     #[arg(long)]
-    pub recording_mbid: Option<String>,
-    /// Release MBID override.
+    pub musicbrainz_recording_id: Option<String>,
+    /// MusicBrainz release identifier.
     #[arg(long)]
-    pub release_mbid: Option<String>,
+    pub musicbrainz_release_id: Option<String>,
+    /// MusicBrainz release-group identifier.
+    #[arg(long)]
+    pub musicbrainz_release_group_id: Option<String>,
+    /// MusicBrainz track identifier.
+    #[arg(long)]
+    pub musicbrainz_track_id: Option<String>,
+    /// International Standard Recording Code.
+    #[arg(long)]
+    pub isrc: Option<String>,
+    /// MusicBrainz disc ID.
+    #[arg(long)]
+    pub discid: Option<String>,
+    /// International Standard Musical Work Code.
+    #[arg(long)]
+    pub iswc: Option<String>,
 }
 
 /// Generic passthrough argument holder.
@@ -837,5 +873,40 @@ mod auth_shape_tests {
         ])
         .expect_err("a bad callback port must be rejected");
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn media_add_parses_identity_and_identifier_flags() {
+        let cli = Cli::parse_from([
+            "mediapm",
+            "media",
+            "add",
+            "local",
+            "/tmp/a.flac",
+            "--musicbrainz-identity",
+            "explicit",
+            "--musicbrainz-recording-id",
+            "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+            "--musicbrainz-release-id",
+            "e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70",
+            "--isrc",
+            "USRC17607839",
+        ]);
+        let Command::Media { command } = cli.command else {
+            panic!("media subcommand expected");
+        };
+        let crate::MediaCommand::Add(args) = command else {
+            panic!("media add expected");
+        };
+        assert_eq!(args.musicbrainz_identity, "explicit");
+        assert_eq!(
+            args.musicbrainz_recording_id.as_deref(),
+            Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
+        );
+        assert_eq!(
+            args.musicbrainz_release_id.as_deref(),
+            Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")
+        );
+        assert_eq!(args.isrc.as_deref(), Some("USRC17607839"));
     }
 }

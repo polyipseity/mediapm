@@ -87,8 +87,13 @@ fn hermetic_options(
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        recording_mbid: Some(RECORDING_MBID.to_string()),
-        release_mbid: None,
+        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Explicit,
+        identifiers: mediapm::config::MediaIdentifiers {
+            musicbrainz_recording_id: Some(
+                mediapm::config::Mbid::parse(RECORDING_MBID).expect("valid MBID"),
+            ),
+            ..Default::default()
+        },
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
         metadata_selection: MetadataSelection {
@@ -110,7 +115,8 @@ fn autodetect_options(
 ) -> InternalMediaTaggerOptions {
     let mut options = hermetic_options(workspace, "http://127.0.0.1:9/ws/2", DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input.to_path_buf());
-    options.recording_mbid = None;
+    options.musicbrainz_identity = mediapm::config::MusicbrainzIdentity::Acoustid;
+    options.identifiers = mediapm::config::MediaIdentifiers::default();
     options.auth_file = auth_file.map(Path::to_path_buf);
     options
 }
@@ -622,8 +628,8 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        recording_mbid: Some("none".to_string()),
-        release_mbid: None,
+        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::None,
+        identifiers: mediapm::config::MediaIdentifiers::default(),
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
         metadata_selection: MetadataSelection {
@@ -681,8 +687,8 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        recording_mbid: Some("none".to_string()),
-        release_mbid: None,
+        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::None,
+        identifiers: mediapm::config::MediaIdentifiers::default(),
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
         metadata_selection: MetadataSelection {

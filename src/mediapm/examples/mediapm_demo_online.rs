@@ -1490,6 +1490,8 @@ fn configure_document_for_online_demo(
             description: DEMO_WORKFLOW_DESCRIPTION.to_string(),
             title: DEMO_EXPECTED_TITLE.to_string(),
             artist: String::new(),
+            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+            identifiers: mediapm::config::MediaIdentifiers::default(),
             metadata: BTreeMap::from([
                 (
                     "title".to_string(),
