@@ -339,6 +339,26 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
     assert!(stored.services.acoustid.is_none(), "logout must remove the local key");
 }
 
+struct RestoreEnv(Option<std::ffi::OsString>);
+
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        // SAFETY: this test holds the process env lock while restoring the
+        // previous value.
+        unsafe {
+            match &self.0 {
+                Some(value) => std::env::set_var(
+                    mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
+                    value,
+                ),
+                None => {
+                    std::env::remove_var(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV)
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
     async fn assert_callback_port(
@@ -416,24 +436,6 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
         drop(listener);
         port
     };
-    struct RestoreEnv(Option<std::ffi::OsString>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            // SAFETY: this test holds the process env lock while restoring the
-            // previous value.
-            unsafe {
-                match &self.0 {
-                    Some(value) => std::env::set_var(
-                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                        value,
-                    ),
-                    None => std::env::remove_var(
-                        mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-                    ),
-                }
-            }
-        }
-    }
     let _env_lock = mediapm::example_isolation::lock_process_env();
     let previous = std::env::var_os(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
     // SAFETY: this test holds the process env lock, so no other test observes
