@@ -547,7 +547,12 @@ mod tests {
             !online_plain.contains("musicbrainz-secret-that-must-not-leak"),
             "online leaked: {online_plain}"
         );
+    }
 
+    #[tokio::test]
+    async fn acoustid_status_is_local_and_does_not_leak_the_key() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let prompt = FixedPrompt::new(Vec::new());
         let acoustid_file = dir.path().join("acoustid-auth.json");
         save_auth_file(
             &acoustid_file,
