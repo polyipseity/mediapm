@@ -832,13 +832,16 @@ pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 16;
 ///
 /// Picard default: `save_images_to_tags = true`.
 pub const DEFAULT_SAVE_IMAGES_TO_TAGS: bool = true;
+/// Managed default for emitting the full Picard-compatible alias tag set.
+///
+/// Picard default: `write_all_tags = false`. mediapm defaults to `true` (D17)
+/// to store more comprehensive tag data.
+pub const DEFAULT_WRITE_ALL_TAGS: bool = true;
 /// Managed default for Picard-compatible embedding subset selection.
 ///
 /// Picard default: `embed_only_one_front_image = true`.
-/// mediapm intentionally defaults to `false` so all selected CAA image kinds
-/// can be embedded when image embedding is enabled.
-pub const DEFAULT_WRITE_ALL_TAGS: bool = true;
-/// Managed default for emitting only one front cover image when embedding.
+/// mediapm intentionally defaults to `false` (D17) so all selected CAA image
+/// kinds can be embedded when image embedding is enabled.
 pub const DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE: bool = false;
 /// Managed default cover-art provider selector list.
 ///
@@ -1807,6 +1810,7 @@ mod divergences {
     use super::*;
 
     /// (default_name, mediapm, picard, rationale) — D20 allow-list.
+    /// Covers known DEFAULT_* consts that diverge from Picard 3.0.4 defaults.
     const DIVERGENCES: &[(&str, &str, &str, &str)] = &[
         ("DEFAULT_MAX_GENRES", "100", "5", "Picard ceiling; mediapm stores more genres (D16)."),
         (
@@ -1842,11 +1846,39 @@ mod divergences {
             "Mediapm requests track relations by default (D15).",
         ),
         (
-            "DEFAULT_RELEASE_ARS",
+            "DEFAULT_ARTISTS_GENRES",
             "true",
             "false",
-            "Mediapm requests release relations by default (D15).",
+            "Mediapm uses artist genre fallback by default (D15).",
         ),
+        (
+            "DEFAULT_FOLKSONOMY_TAGS",
+            "true",
+            "false",
+            "Mediapm uses folksonomy merged source by default (D15).",
+        ),
+    ];
+
+    /// DEFAULT_* consts that match Picard 3.0.4 or are mediapm-internal (not a Picard option).
+    const MATCHES_PICARD_OR_INTERNAL: &[(&str, &str)] = &[
+        ("DEFAULT_MUSICBRAINZ_ENDPOINT", "mediapm endpoint default"),
+        ("DEFAULT_CAA_ENDPOINT", "mediapm endpoint default"),
+        ("DEFAULT_COVER_ART_SLOT_COUNT", "mediapm-internal slot count"),
+        ("DEFAULT_SAVE_IMAGES_TO_TAGS", "matches Picard default true"),
+        ("DEFAULT_CA_PROVIDERS", "mediapm provider selection"),
+        ("DEFAULT_CAA_APPROVED_ONLY", "mediapm default; parity fixture may pin differently"),
+        ("DEFAULT_PRESERVE_EXISTING_IMAGES", "mediapm-internal preservation"),
+        ("DEFAULT_PRESERVE_EXISTING_TAGS", "mediapm-internal preservation"),
+        ("DEFAULT_PRESERVE_EXISTING_STREAM_TAGS", "mediapm-internal preservation"),
+        ("DEFAULT_ENABLE_TAG_SAVING", "mediapm-internal toggle"),
+        ("DEFAULT_RELEASE_ARS", "matches Picard default true"),
+        ("DEFAULT_CACHE_EXPIRY_SECONDS", "mediapm-internal cache policy"),
+        ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ", "mediapm auth default"),
+        ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID", "mediapm auth default"),
+        ("DEFAULT_USE_GENRES", "matches Picard default false"),
+        ("DEFAULT_ONLY_MY_GENRES", "matches Picard default false"),
+        ("DEFAULT_GENRES_FILTER", "matches Picard default filter list"),
+        ("DEFAULT_JOIN_GENRES", "matches Picard default empty"),
     ];
 
     #[test]
@@ -1860,7 +1892,8 @@ mod divergences {
             ("DEFAULT_CAA_IMAGE_SIZE", DEFAULT_CAA_IMAGE_SIZE.to_string()),
             ("DEFAULT_ENABLE_RATINGS", DEFAULT_ENABLE_RATINGS.to_string()),
             ("DEFAULT_TRACK_ARS", DEFAULT_TRACK_ARS.to_string()),
-            ("DEFAULT_RELEASE_ARS", DEFAULT_RELEASE_ARS.to_string()),
+            ("DEFAULT_ARTISTS_GENRES", DEFAULT_ARTISTS_GENRES.to_string()),
+            ("DEFAULT_FOLKSONOMY_TAGS", DEFAULT_FOLKSONOMY_TAGS.to_string()),
         ]);
         for (name, mediapm, _picard, reason) in DIVERGENCES {
             let value = actual.get(name).unwrap_or_else(|| panic!("missing {name}"));
@@ -1875,11 +1908,64 @@ mod divergences {
     }
 
     #[test]
+    fn all_default_consts_are_classified() {
+        let mut classified: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for (name, _, _, _) in DIVERGENCES {
+            assert!(classified.insert(name), "duplicate divergence {name}");
+        }
+        for (name, reason) in MATCHES_PICARD_OR_INTERNAL {
+            assert!(!reason.trim().is_empty(), "{name} missing reason");
+            assert!(classified.insert(name), "duplicate classification {name}");
+        }
+        let all_defaults = [
+            "DEFAULT_MUSICBRAINZ_ENDPOINT",
+            "DEFAULT_CAA_ENDPOINT",
+            "DEFAULT_COVER_ART_SLOT_COUNT",
+            "DEFAULT_SAVE_IMAGES_TO_TAGS",
+            "DEFAULT_WRITE_ALL_TAGS",
+            "DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE",
+            "DEFAULT_CA_PROVIDERS",
+            "DEFAULT_CAA_IMAGE_TYPES",
+            "DEFAULT_CAA_IMAGE_SIZE",
+            "DEFAULT_CAA_APPROVED_ONLY",
+            "DEFAULT_PRESERVE_EXISTING_IMAGES",
+            "DEFAULT_PRESERVE_EXISTING_TAGS",
+            "DEFAULT_PRESERVE_EXISTING_STREAM_TAGS",
+            "DEFAULT_ENABLE_TAG_SAVING",
+            "DEFAULT_ENABLE_RATINGS",
+            "DEFAULT_RELEASE_ARS",
+            "DEFAULT_TRACK_ARS",
+            "DEFAULT_CACHE_EXPIRY_SECONDS",
+            "DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ",
+            "DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID",
+            "DEFAULT_USE_GENRES",
+            "DEFAULT_ONLY_MY_GENRES",
+            "DEFAULT_ARTISTS_GENRES",
+            "DEFAULT_FOLKSONOMY_TAGS",
+            "DEFAULT_MAX_GENRES",
+            "DEFAULT_MIN_GENRE_USAGE",
+            "DEFAULT_GENRES_FILTER",
+            "DEFAULT_JOIN_GENRES",
+        ];
+        for name in all_defaults {
+            assert!(classified.contains(name), "DEFAULT_* const {name} is not classified in D20");
+        }
+        assert_eq!(
+            classified.len(),
+            all_defaults.len(),
+            "D20 classification has extra/missing entries"
+        );
+    }
+
+    #[test]
     fn divergences_allow_list_rejects_undocumented_change() {
         assert_eq!(DEFAULT_MAX_GENRES, 100);
         assert_eq!(DEFAULT_MIN_GENRE_USAGE, 0);
         assert!(DEFAULT_WRITE_ALL_TAGS);
         assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
         assert!(DEFAULT_ENABLE_RATINGS);
+        assert!(DEFAULT_TRACK_ARS);
+        assert!(DEFAULT_ARTISTS_GENRES);
+        assert!(DEFAULT_FOLKSONOMY_TAGS);
     }
 }

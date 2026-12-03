@@ -30,11 +30,11 @@ Unset temp roots are removed on exit unless `--keep`; caller-supplied roots stay
 
 ## Network-bound tests
 
-One shared assertion function and one hermetic mock cover CI/`test-all`/pre-push. Manual `cargo run --package mediapm --example mediapm_demo_online -- --online` (or `online` workflow) reaches real upstream; no ignored twin. `mediapm-test-support` (`src/mediapm-test-support/`) owns mocks, is a dev-dep of `mediapm` and `mediapm-conductor`, and never depends back.
+One shared assertion + one hermetic mock for CI/`test-all`/pre-push. Real upstream only via manual `-- --online`/`online` workflow; no ignored twin. `mediapm-test-support` owns mocks (dev-dep of `mediapm`, `mediapm-conductor`).
 
 ## Debug-only upstream seams
 
-`MEDIAPM_GITHUB_API_BASE`, `MEDIAPM_GITHUB_DOWNLOAD_BASE`, `MEDIAPM_MARTIN_RIEDL_BASE`, `MEDIAPM_JELLYFIN_BASE`, `MEDIAPM_ACOUSTID_BASE`: read per call, never cached; `cfg!(debug_assertions)` in the reader body gates them. Release ignores them and adds no seam feature. Tests setting seams hold the process env lock (`temp-and-paths.instructions.md`).
+`MEDIAPM_GITHUB_API_BASE`, `MEDIAPM_GITHUB_DOWNLOAD_BASE`, `MEDIAPM_MARTIN_RIEDL_BASE`, `MEDIAPM_JELLYFIN_BASE`, `MEDIAPM_ACOUSTID_BASE`: debug-only per-call seams; release ignores. Tests hold process env lock.
 
 ## Demo hierarchy golden
 
@@ -59,5 +59,15 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
 
 - Reference: Picard 3.0.4. Behavior matches Picard for same tags/sources; defaults may diverge only to store more, never drop. D20 allow-list test: `builtins::media_tagger::divergences`.
 - Ambiguity: arbitrary selection reports `warn` when it could produce a wrong tag, `info` when safe but non-obvious; silent discard is a bug.
-- D17 kept divergences (mediapm/Picard): `embed_only_one_front_image` false/true, `caa_image_types` broad/front, `caa_image_size` full/500, `write_all_tags` true/false, ratings kept, `~`/user tags emitted.
+- D17 kept divergences (mediapm / Picard; rationale: store more, never drop):
+
+  | Setting | mediapm | Picard | Rationale |
+  |---|---|---|---|
+  | `embed_only_one_front_image` | false | true | keep all images |
+  | `caa_image_types` | broad excl. noisy | front | keep more types |
+  | `caa_image_size` | full | 500 | full resolution |
+  | `write_all_tags` | true | false | keep alias tags |
+  | ratings | enabled | gated off | keep ratings |
+  | `~`/user tags | emitted | private | keep data |
+
 - D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.
