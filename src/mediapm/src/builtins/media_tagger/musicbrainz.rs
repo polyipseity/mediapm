@@ -329,7 +329,15 @@ fn recording_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
         includes.extend(["annotation", "work-level-rels"]);
     }
     if shape.track_ars {
-        includes.extend(["artist-rels", "work-rels", "recording-rels"]);
+        includes.extend([
+            "artist-rels",
+            "recording-rels",
+            "label-rels",
+            "series-rels",
+            "url-rels",
+            "work-level-rels",
+            "work-rels",
+        ]);
     }
     if shape.include_user_genres || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-genres");
@@ -353,10 +361,18 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
         includes.push("annotation");
     }
     if shape.write_all_tags || shape.release_ars || shape.track_ars {
-        includes.push("release-group-level-rels");
+        includes.extend(["recording-level-rels", "release-group-level-rels"]);
     }
     if shape.release_ars || shape.track_ars {
-        includes.push("recording-level-rels");
+        includes.extend([
+            "artist-rels",
+            "recording-rels",
+            "label-rels",
+            "release-rels",
+            "series-rels",
+            "url-rels",
+            "work-rels",
+        ]);
     }
     if shape.track_ars {
         includes.push("work-level-rels");
@@ -2450,8 +2466,14 @@ mod tests {
             min_genre_usage: u8::try_from(number_flag("min_genre_usage")).expect("min usage"),
             genres_filter: str_flag("genres_filter").to_owned(),
             join_genres: str_flag("join_genres").to_owned(),
-            artists_genres: false,
-            folksonomy_tags: false,
+            artists_genres: config
+                .get("artists_genres")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            folksonomy_tags: config
+                .get("folksonomy_tags")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         let tags = build_ffmetadata_map(&payload, bool_flag("write_all_tags"), &genre_config)
             .expect("tags");
