@@ -42,15 +42,17 @@ use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::tools::workflows::media_tagger::{MEDIA_TAGGER_BUILTIN_ID, MEDIA_TAGGER_OUTPUT_FILE};
 
 use super::{
-    DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_CA_PROVIDERS, DEFAULT_CAA_APPROVED_ONLY,
-    DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE, DEFAULT_CAA_IMAGE_TYPES,
-    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
-    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES,
+    DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
+    DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
+    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
+    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_TAG_SAVING,
+    DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES,
     DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES,
     DEFAULT_PRESERVE_EXISTING_IMAGES, DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
     DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS,
-    DEFAULT_USE_GENRES, InternalMediaTaggerOptions, MetadataSelection, run_internal_media_tagger,
+    DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, InternalMediaTaggerOptions, MetadataSelection,
+    run_internal_media_tagger,
 };
 
 /// The sandbox file the step's `content` input is staged at.
@@ -279,8 +281,11 @@ fn options_from_args(
         )?,
         enable_tag_saving: flag(args, "enable_tag_saving", DEFAULT_ENABLE_TAG_SAVING)?,
         release_ars: flag(args, "release_ars", DEFAULT_RELEASE_ARS)?,
+        track_ars: flag(args, "track_ars", DEFAULT_TRACK_ARS)?,
         use_genres: flag(args, "use_genres", DEFAULT_USE_GENRES)?,
         only_my_genres: flag(args, "only_my_genres", DEFAULT_ONLY_MY_GENRES)?,
+        artists_genres: flag(args, "artists_genres", DEFAULT_ARTISTS_GENRES)?,
+        folksonomy_tags: flag(args, "folksonomy_tags", DEFAULT_FOLKSONOMY_TAGS)?,
         max_genres: number(args, "max_genres", DEFAULT_MAX_GENRES)?,
         min_genre_usage: number(args, "min_genre_usage", DEFAULT_MIN_GENRE_USAGE)?,
         genres_filter: text(args, "genres_filter", DEFAULT_GENRES_FILTER),

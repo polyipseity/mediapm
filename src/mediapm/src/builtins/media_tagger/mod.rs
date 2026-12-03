@@ -95,8 +95,11 @@ mod tests {
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -164,8 +167,11 @@ mod tests {
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -242,8 +248,11 @@ mod tests {
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -303,8 +312,11 @@ mod tests {
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -372,8 +384,11 @@ mod tests {
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -659,6 +674,7 @@ mod tests {
         let shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
 
             include_user_genres: false,
@@ -863,6 +879,11 @@ pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
 ///
 /// Picard default: `release_ars = true`.
 pub const DEFAULT_RELEASE_ARS: bool = true;
+/// Managed default for track-level relationship lookups.
+///
+/// Picard default: `track_ars = false`. mediapm defaults to `true` to keep
+/// per-track relationship data (D15).
+pub const DEFAULT_TRACK_ARS: bool = true;
 /// Default media-tagger HTTP cache expiry budget in seconds (one day).
 pub const DEFAULT_CACHE_EXPIRY_SECONDS: i64 = 24 * 60 * 60;
 /// Managed default for allowing MusicBrainz login-gated features.
@@ -877,6 +898,14 @@ pub const DEFAULT_USE_GENRES: bool = false;
 ///
 /// Picard default: `only_my_genres = false`.
 pub const DEFAULT_ONLY_MY_GENRES: bool = false;
+/// Managed default for using artist genres as fallback.
+///
+/// Picard default: `artists_genres = false`. mediapm defaults to `true` (D15).
+pub const DEFAULT_ARTISTS_GENRES: bool = true;
+/// Managed default for using folksonomy tags as genre source.
+///
+/// Picard default: `folksonomy_tags = false`. mediapm defaults to `true` (D15).
+pub const DEFAULT_FOLKSONOMY_TAGS: bool = true;
 /// Managed default maximum number of genre tags.
 ///
 /// Picard default: `max_genres = 5`.
@@ -1023,10 +1052,17 @@ pub struct InternalMediaTaggerOptions {
     /// Whether release relationships should be considered by provider logic
     /// that depends on relationship metadata.
     pub release_ars: bool,
+    /// Whether track-level relationship metadata should be requested.
+    pub track_ars: bool,
     /// Whether genre tags should be written.
     pub use_genres: bool,
     /// Whether to only use the authenticated user's own genres/tags.
     pub only_my_genres: bool,
+    /// Whether artist genres are used as a fallback when track, album, and
+    /// release-group genre sources are empty.
+    pub artists_genres: bool,
+    /// Whether folksonomy tags are used as the merged genre source.
+    pub folksonomy_tags: bool,
     /// Maximum number of genre tags to emit.
     pub max_genres: usize,
     /// Minimum genre usage percentage relative to top genre.
@@ -1145,6 +1181,7 @@ async fn run_internal_media_tagger_impl(
     let mb_fetch_shape = MusicBrainzFetchShape {
         write_all_tags: options.write_all_tags,
         release_ars: options.release_ars,
+        track_ars: options.track_ars,
         endpoint: options.musicbrainz_endpoint.clone(),
         include_user_genres: false,
         include_user_ratings: false,
@@ -1295,6 +1332,7 @@ async fn run_internal_media_tagger_impl(
             &MusicBrainzFetchShape {
                 write_all_tags: options.write_all_tags,
                 release_ars: options.release_ars,
+                track_ars: options.track_ars,
                 endpoint: options.musicbrainz_endpoint.clone(),
                 include_user_genres,
                 include_user_ratings,
@@ -1330,6 +1368,8 @@ async fn run_internal_media_tagger_impl(
             min_genre_usage: options.min_genre_usage,
             genres_filter: options.genres_filter.clone(),
             join_genres: options.join_genres.clone(),
+            artists_genres: options.artists_genres,
+            folksonomy_tags: options.folksonomy_tags,
         },
     )
     .context("building FFmetadata mapping from MusicBrainz payload")?;

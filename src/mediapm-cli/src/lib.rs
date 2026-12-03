@@ -65,6 +65,8 @@ mod defaults {
     pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
     /// Whether release relationships are processed.
     pub const DEFAULT_RELEASE_ARS: bool = true;
+    /// Whether track-level relationships are processed.
+    pub const DEFAULT_TRACK_ARS: bool = true;
     /// How many cover-art slots are written.
     pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 16;
     /// Managed default for allowing `MusicBrainz` login-gated features.
@@ -75,6 +77,10 @@ mod defaults {
     pub const DEFAULT_USE_GENRES: bool = false;
     /// Managed default for restricting genres to the authenticated user's genres.
     pub const DEFAULT_ONLY_MY_GENRES: bool = false;
+    /// Managed default for using artist genres as fallback.
+    pub const DEFAULT_ARTISTS_GENRES: bool = true;
+    /// Managed default for using folksonomy tags as genre source.
+    pub const DEFAULT_FOLKSONOMY_TAGS: bool = true;
     /// Managed default maximum number of genre tags.
     pub const DEFAULT_MAX_GENRES: usize = 5;
     /// Managed default minimum genre usage percentage.
@@ -87,15 +93,16 @@ mod defaults {
 
 #[cfg(feature = "media-tagger")]
 use defaults::{
-    DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_CA_PROVIDERS, DEFAULT_CAA_APPROVED_ONLY,
-    DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE, DEFAULT_CAA_IMAGE_TYPES,
-    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
-    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES,
+    DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
+    DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
+    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
+    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_TAG_SAVING,
+    DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES,
     DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES,
     DEFAULT_PRESERVE_EXISTING_IMAGES, DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
     DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS,
-    DEFAULT_USE_GENRES,
+    DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
 };
 
 /// `mediapm` orchestration CLI.
@@ -600,12 +607,21 @@ pub struct InternalMediaTaggerArgs {
     /// Release relationship processing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_RELEASE_ARS)]
     pub release_ars: bool,
+    /// Track-level relationship processing.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_TRACK_ARS)]
+    pub track_ars: bool,
     /// Enable genre tag generation.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_USE_GENRES)]
     pub use_genres: bool,
     /// Restrict genres to the authenticated user's own genres and tags.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ONLY_MY_GENRES)]
     pub only_my_genres: bool,
+    /// Use artist genres as a fallback when track/album/release-group genres are empty.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ARTISTS_GENRES)]
+    pub artists_genres: bool,
+    /// Use folksonomy tags as the merged genre source.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_FOLKSONOMY_TAGS)]
+    pub folksonomy_tags: bool,
     /// Maximum number of genre tags to emit.
     #[arg(long, default_value_t = DEFAULT_MAX_GENRES)]
     pub max_genres: usize,

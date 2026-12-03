@@ -592,8 +592,11 @@ pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
         "discid",
         "iswc",
         "release_ars",
+        "track_ars",
         "save_images_to_tags",
         "use_genres",
+        "artists_genres",
+        "folksonomy_tags",
         "write_all_images",
         "write_all_tags",
     ];

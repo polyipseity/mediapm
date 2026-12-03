@@ -221,9 +221,9 @@ fn musicbrainz_host_for_endpoint(endpoint: &str) -> anyhow::Result<String> {
 /// Every input that changes what one MusicBrainz fetch asks for, bundled so
 /// the fetch and its cache row cannot drift apart.
 ///
-/// `write_all_tags` and `release_ars` add annotation/relation includes to
-/// the requests, and `endpoint` selects the server. The fetch and the cache
-/// key are built from this one value, so adding a field forces the
+/// `write_all_tags`, `release_ars`, and `track_ars` add annotation/relation
+/// includes to the requests, and `endpoint` selects the server. The fetch and
+/// the cache key are built from this one value, so adding a field forces the
 /// construction site that fills the shape into view instead of leaving a
 /// stale-cache hole.
 #[derive(Debug, Clone)]
@@ -234,8 +234,10 @@ fn musicbrainz_host_for_endpoint(endpoint: &str) -> anyhow::Result<String> {
 pub(super) struct MusicBrainzFetchShape {
     /// Whether the extended Picard tag block was requested.
     pub(super) write_all_tags: bool,
-    /// Whether recording/release-group level relations were requested.
+    /// Whether release-level relations were requested.
     pub(super) release_ars: bool,
+    /// Whether track-level relations were requested.
+    pub(super) track_ars: bool,
     /// MusicBrainz endpoint URL.
     pub(super) endpoint: String,
     /// Whether user-genre data should be requested.
@@ -269,9 +271,10 @@ impl MusicBrainzFetchShape {
             release_mbid.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("");
         let domain = musicbrainz_host_for_endpoint(&self.endpoint)?;
         Ok(format!(
-            "recording={recording_mbid}|release={release_mbid}|all_tags={}|ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}",
+            "recording={recording_mbid}|release={release_mbid}|all_tags={}|release_ars={}|track_ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}",
             u8::from(self.write_all_tags),
             u8::from(self.release_ars),
+            u8::from(self.track_ars),
             u8::from(self.include_user_genres),
             u8::from(self.include_user_ratings),
             u8::from(self.include_user_collections),
@@ -325,6 +328,9 @@ fn recording_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.write_all_tags {
         includes.extend(["annotation", "work-level-rels"]);
     }
+    if shape.track_ars {
+        includes.extend(["artist-rels", "work-rels", "recording-rels"]);
+    }
     if shape.include_user_genres || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-genres");
     }
@@ -346,9 +352,14 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.write_all_tags {
         includes.push("annotation");
     }
-    if shape.write_all_tags || shape.release_ars {
-        includes.push("recording-level-rels");
+    if shape.write_all_tags || shape.release_ars || shape.track_ars {
         includes.push("release-group-level-rels");
+    }
+    if shape.release_ars || shape.track_ars {
+        includes.push("recording-level-rels");
+    }
+    if shape.track_ars {
+        includes.push("work-level-rels");
     }
     if shape.include_user_genres || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-genres");
@@ -996,6 +1007,12 @@ pub(super) struct GenreConfig {
     pub(super) genres_filter: String,
     /// Separator for joining genres; empty means multi-value.
     pub(super) join_genres: String,
+    /// Whether artist genres are used as fallback when track/album/release-group
+    /// sources are empty (Picard `artists_genres`).
+    pub(super) artists_genres: bool,
+    /// Whether folksonomy tags are used as the merged genre source (Picard
+    /// `folksonomy_tags`).
+    pub(super) folksonomy_tags: bool,
 }
 
 /// Compiles newline-delimited `+include` / `-exclude` genre patterns.
@@ -1083,6 +1100,52 @@ fn titlecase_genre(name: &str) -> String {
     out
 }
 
+fn add_genre_count(counts: &mut BTreeMap<String, (String, u32)>, name: &str, count: u32) {
+    let name = name.trim();
+    if name.is_empty() || count == 0 {
+        return;
+    }
+    let key = name.to_lowercase();
+    let entry = counts.entry(key).or_insert_with(|| (name.to_string(), 0));
+    entry.1 += count;
+}
+
+fn add_mb_genres(
+    counts: &mut BTreeMap<String, (String, u32)>,
+    genres: &[musicbrainz_rs::entity::genre::Genre],
+) {
+    for genre in genres {
+        add_genre_count(counts, &genre.name, genre.count.unwrap_or(0));
+    }
+}
+
+fn add_mb_tags(
+    counts: &mut BTreeMap<String, (String, u32)>,
+    tags: &[musicbrainz_rs::entity::tag::Tag],
+) {
+    for tag in tags {
+        let count = u32::try_from(tag.count.unwrap_or(0)).unwrap_or(0);
+        add_genre_count(counts, &tag.name, count);
+    }
+}
+
+fn add_artist_credit_genres(
+    counts: &mut BTreeMap<String, (String, u32)>,
+    artist_credit: Option<&[musicbrainz_rs::entity::artist_credit::ArtistCredit]>,
+    folksonomy: bool,
+) {
+    let Some(credits) = artist_credit else { return };
+    for credit in credits {
+        if folksonomy {
+            if let Some(tags) = credit.artist.tags.as_ref() {
+                add_mb_tags(counts, tags);
+            }
+        } else if let Some(genres) = credit.artist.genres.as_ref() {
+            add_mb_genres(counts, genres);
+        }
+    }
+}
+
 /// Computes title-cased genre values for one payload.
 ///
 /// A zero `max_genres` emits nothing, matching Picard's early return. Names are
@@ -1093,47 +1156,85 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
         return Vec::new();
     }
     let mut counts: BTreeMap<String, (String, u32)> = BTreeMap::new();
-    let mut add = |name: &str, count: u32| {
-        let name = name.trim();
-        if name.is_empty() || count == 0 {
-            return;
-        }
-        let key = name.to_lowercase();
-        let entry = counts.entry(key).or_insert_with(|| (name.to_string(), 0));
-        entry.1 += count;
-    };
 
     if genre_config.only_my_genres {
         for (name, _count) in &payload.recording_user_data.user_genres {
-            add(name, 1);
+            add_genre_count(&mut counts, name, 1);
         }
         for (name, _count) in &payload.release_user_data.user_genres {
-            add(name, 1);
+            add_genre_count(&mut counts, name, 1);
         }
         for (name, _count) in &payload.recording_user_data.user_tags {
-            add(name, 1);
+            add_genre_count(&mut counts, name, 1);
         }
         for (name, _count) in &payload.release_user_data.user_tags {
-            add(name, 1);
+            add_genre_count(&mut counts, name, 1);
         }
     } else {
-        if let Some(genres) = payload.recording.genres.as_ref() {
-            for genre in genres {
-                let count = genre.count.unwrap_or(0);
-                add(&genre.name, count);
+        let folksonomy = genre_config.folksonomy_tags;
+        let add_entity_source =
+            |counts: &mut BTreeMap<String, (String, u32)>,
+             genres: Option<&Vec<musicbrainz_rs::entity::genre::Genre>>,
+             tags: Option<&Vec<musicbrainz_rs::entity::tag::Tag>>| {
+                if folksonomy {
+                    if let Some(tags) = tags {
+                        add_mb_tags(counts, tags);
+                    }
+                } else if let Some(genres) = genres {
+                    add_mb_genres(counts, genres);
+                }
+            };
+
+        add_entity_source(
+            &mut counts,
+            payload.recording.genres.as_ref(),
+            payload.recording.tags.as_ref(),
+        );
+        if let Some(release) = payload.release.as_ref() {
+            add_entity_source(&mut counts, release.genres.as_ref(), release.tags.as_ref());
+            if let Some(release_group) = release.release_group.as_ref() {
+                add_entity_source(
+                    &mut counts,
+                    release_group.genres.as_ref(),
+                    release_group.tags.as_ref(),
+                );
             }
         }
-        if let Some(genres) = payload.release.as_ref().and_then(|release| release.genres.as_ref()) {
-            for genre in genres {
-                let count = genre.count.unwrap_or(0);
-                add(&genre.name, count);
+
+        // User data maps to the corresponding source kind (Picard mbjson mapping).
+        if folksonomy {
+            for (name, _count) in &payload.recording_user_data.user_tags {
+                add_genre_count(&mut counts, name, 1);
+            }
+            for (name, _count) in &payload.release_user_data.user_tags {
+                add_genre_count(&mut counts, name, 1);
+            }
+        } else {
+            for (name, _count) in &payload.recording_user_data.user_genres {
+                add_genre_count(&mut counts, name, 1);
+            }
+            for (name, _count) in &payload.release_user_data.user_genres {
+                add_genre_count(&mut counts, name, 1);
             }
         }
-        for (name, _count) in &payload.recording_user_data.user_genres {
-            add(name, 1);
-        }
-        for (name, _count) in &payload.release_user_data.user_genres {
-            add(name, 1);
+
+        let has_entity_source = !counts.is_empty();
+        if !has_entity_source && genre_config.artists_genres {
+            add_artist_credit_genres(
+                &mut counts,
+                payload.recording.artist_credit.as_deref(),
+                folksonomy,
+            );
+            if let Some(release) = payload.release.as_ref() {
+                add_artist_credit_genres(&mut counts, release.artist_credit.as_deref(), folksonomy);
+                if let Some(release_group) = release.release_group.as_ref() {
+                    add_artist_credit_genres(
+                        &mut counts,
+                        release_group.artist_credit.as_deref(),
+                        folksonomy,
+                    );
+                }
+            }
         }
     }
 
@@ -1401,6 +1502,7 @@ mod tests {
         MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: endpoint.to_string(),
             include_user_genres: false,
             include_user_ratings: false,
@@ -1638,6 +1740,7 @@ mod tests {
         let shape = MusicBrainzFetchShape {
             write_all_tags: true,
             release_ars: false,
+            track_ars: false,
             endpoint: "https://musicbrainz.example.test".to_string(),
 
             include_user_genres: false,
@@ -1666,6 +1769,7 @@ mod tests {
         let http_shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: "http://musicbrainz.example.test".to_string(),
 
             include_user_genres: false,
@@ -1686,6 +1790,7 @@ mod tests {
         let secure_shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: "https://musicbrainz.example.test:8443/base".to_string(),
 
             include_user_genres: false,
@@ -1698,6 +1803,7 @@ mod tests {
         let plain_shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: "http://musicbrainz.example.test:8443/base".to_string(),
 
             include_user_genres: false,
@@ -1811,6 +1917,7 @@ mod tests {
         let shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
+            track_ars: false,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
             include_user_genres: true,
             include_user_ratings: true,
@@ -1878,6 +1985,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -1949,6 +2058,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -1977,6 +2088,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: String::new(),
                 join_genres: "; ".to_string(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -2005,6 +2118,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: String::new(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -2035,6 +2150,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: "-seen live".to_string(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -2078,6 +2195,8 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: String::new(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -2107,6 +2226,8 @@ mod tests {
                 min_genre_usage: 30,
                 genres_filter: String::new(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
@@ -2136,10 +2257,131 @@ mod tests {
                 min_genre_usage: 90,
                 genres_filter: String::new(),
                 join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
             },
         )
         .expect("tags");
         assert_eq!(genre_values(&tags), vec!["My-Genre", "My-Tag", "Release-Genre", "Release-Tag"]);
+    }
+
+    #[test]
+    fn artists_genres_fills_only_when_track_album_release_group_are_empty() {
+        let base = serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "title": "Song",
+            "artist-credit": [{
+                "name": "Artist",
+                "artist": {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "name": "Artist",
+                    "sort-name": "Artist",
+                    "genres": [{"name": "electronic", "count": 5}]
+                }
+            }]
+        });
+        let make_payload = |recording_genres: serde_json::Value| {
+            let mut rec = base.clone();
+            rec["genres"] = recording_genres;
+            MusicBrainzPayload {
+                recording: serde_json::from_value(rec).expect("recording"),
+                release: None,
+                recording_user_data: MusicBrainzUserData::default(),
+                release_user_data: MusicBrainzUserData::default(),
+            }
+        };
+
+        let empty_payload = make_payload(serde_json::json!([]));
+        let cfg = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: true,
+            folksonomy_tags: false,
+        };
+        let tags = build_ffmetadata_map(&empty_payload, false, &cfg).expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Electronic"]);
+
+        let disabled = GenreConfig { artists_genres: false, ..cfg.clone() };
+        let tags = build_ffmetadata_map(&empty_payload, false, &disabled).expect("tags");
+        assert!(genre_values(&tags).is_empty());
+
+        let non_empty_payload = make_payload(serde_json::json!([{"name":"rock","count":10}]));
+        let tags = build_ffmetadata_map(&non_empty_payload, false, &cfg).expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Rock"]);
+    }
+
+    #[test]
+    fn folksonomy_tags_switches_genre_source() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "genres": [{"name": "rock", "count": 10}],
+                "tags": [{"name": "indie", "count": 10}]
+            }))
+            .expect("recording"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+
+        let folksonomy = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: true,
+        };
+        let tags = build_ffmetadata_map(&payload, false, &folksonomy).expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Indie"]);
+
+        let genres = GenreConfig { folksonomy_tags: false, ..folksonomy };
+        let tags = build_ffmetadata_map(&payload, false, &genres).expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Rock"]);
+    }
+
+    #[test]
+    fn track_ars_adds_track_relations_to_includes() {
+        let shape = MusicBrainzFetchShape {
+            write_all_tags: false,
+            release_ars: false,
+            track_ars: true,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+        };
+        let recording_inc = recording_includes(&shape);
+        assert!(recording_inc.contains(&"artist-rels"), "recording inc: {recording_inc:?}");
+        assert!(recording_inc.contains(&"recording-rels"), "recording inc: {recording_inc:?}");
+        assert!(recording_inc.contains(&"work-rels"), "recording inc: {recording_inc:?}");
+
+        let release_inc = release_includes(&shape);
+        assert!(release_inc.contains(&"recording-level-rels"), "release inc: {release_inc:?}");
+        assert!(release_inc.contains(&"work-level-rels"), "release inc: {release_inc:?}");
+
+        let no_track = MusicBrainzFetchShape { track_ars: false, ..shape };
+        let recording_inc = recording_includes(&no_track);
+        assert!(!recording_inc.contains(&"artist-rels"));
+        assert!(!recording_inc.contains(&"recording-rels"));
+        assert!(!recording_inc.contains(&"work-rels"));
+    }
+
+    #[test]
+    fn picard_option_defaults_are_true() {
+        assert!(super::super::DEFAULT_TRACK_ARS);
+        assert!(super::super::DEFAULT_ARTISTS_GENRES);
+        assert!(super::super::DEFAULT_FOLKSONOMY_TAGS);
     }
 
     /// Guards the touched tag keys and both `inc` sets against vendored Picard.
@@ -2208,6 +2450,8 @@ mod tests {
             min_genre_usage: u8::try_from(number_flag("min_genre_usage")).expect("min usage"),
             genres_filter: str_flag("genres_filter").to_owned(),
             join_genres: str_flag("join_genres").to_owned(),
+            artists_genres: false,
+            folksonomy_tags: false,
         };
         let tags = build_ffmetadata_map(&payload, bool_flag("write_all_tags"), &genre_config)
             .expect("tags");
@@ -2240,6 +2484,10 @@ mod tests {
         let shape = MusicBrainzFetchShape {
             write_all_tags: bool_flag("write_all_tags"),
             release_ars: bool_flag("release_ars"),
+            track_ars: config
+                .get("track_ars")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             endpoint: "https://musicbrainz.org/ws/2/".to_owned(),
             include_user_genres: bool_flag("enable_user_genres")
                 || (genre_config.use_genres && genre_config.only_my_genres),
