@@ -469,6 +469,8 @@ fn flag(args: &BTreeMap<String, String>, key: &str, default: bool) -> Result<boo
 
 /// Returns the numeric option `key` binds, or `default` when the step binds none.
 ///
+/// `unlimited` is accepted as the type maximum, allowing `max_genres=unlimited`.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError::Workflow`] naming the option and the value when the
@@ -482,6 +484,13 @@ fn number<T: std::str::FromStr>(
     else {
         return Ok(default);
     };
+    if value.eq_ignore_ascii_case("unlimited") {
+        return "18446744073709551615".parse::<T>().map_err(|_| {
+            ConductorError::Workflow(format!(
+                "media-tagger option '{key}' is 'unlimited', which is not supported for this option"
+            ))
+        });
+    }
     value.parse::<T>().map_err(|_| {
         ConductorError::Workflow(format!(
             "media-tagger option '{key}' is '{value}', which is not a number in the form it reads"
@@ -709,6 +718,20 @@ mod tests {
             message.contains("strict_identification") && message.contains("always enforced"),
             "the failure must name the option and explain it is always enforced, got: {message}",
         );
+    }
+
+    #[test]
+    fn max_genres_accepts_unlimited_and_distinguishes_zero() {
+        let unlimited = BTreeMap::from([("max_genres".to_string(), "unlimited".to_string())]);
+        let opts = options_from_args(&unlimited, None, std::path::Path::new("/sandbox"), None)
+            .expect("unlimited max_genres");
+        assert_eq!(opts.max_genres, usize::MAX);
+
+        let zero = BTreeMap::from([("max_genres".to_string(), "0".to_string())]);
+        let zero_opts = options_from_args(&zero, None, std::path::Path::new("/sandbox"), None)
+            .expect("zero max_genres");
+        assert_eq!(zero_opts.max_genres, 0);
+        assert_ne!(opts.max_genres, zero_opts.max_genres);
     }
 
     /// The step's content hash is staged where the pipeline reads it.

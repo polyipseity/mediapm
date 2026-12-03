@@ -2406,6 +2406,61 @@ mod tests {
     }
 
     #[test]
+    fn min_genre_usage_zero_keeps_every_nonzero_genre() {
+        let payload = genre_payload(
+            &serde_json::json!([
+                { "name": "rock", "count": 100 },
+                { "name": "ambient", "count": 1 }
+            ]),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            &GenreConfig {
+                use_genres: true,
+                only_my_genres: false,
+                max_genres: 100,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Ambient", "Rock"]);
+    }
+
+    #[test]
+    fn max_genres_caps_output_at_100() {
+        let genres: Vec<serde_json::Value> = (0..120)
+            .map(|i| serde_json::json!({"name": format!("genre {i:03}"), "count": 120 - i}))
+            .collect();
+        let payload =
+            genre_payload(&serde_json::Value::Array(genres), vec![], vec![], vec![], vec![]);
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            &GenreConfig {
+                use_genres: true,
+                only_my_genres: false,
+                max_genres: 100,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        assert_eq!(genre_values(&tags).len(), 100);
+    }
+
+    #[test]
     fn artists_genres_fills_only_when_track_album_release_group_are_empty() {
         let base = serde_json::json!({
             "id": "11111111-1111-1111-1111-111111111111",

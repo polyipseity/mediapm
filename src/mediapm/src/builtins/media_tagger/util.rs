@@ -412,4 +412,16 @@ mod tests {
             vec!["Rock", "Jazz"],
         );
     }
+
+    #[test]
+    fn flattened_metadata_entries_are_bounded_by_ceiling() {
+        use std::collections::BTreeMap;
+        let mut map = serde_json::Map::new();
+        for i in 0..2_000 {
+            map.insert(format!("k{i:04}"), serde_json::Value::String("v".to_string()));
+        }
+        let mut out = BTreeMap::new();
+        super::flatten_entity_json("prefix", &serde_json::Value::Object(map), &mut out);
+        assert_eq!(out.len(), crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES);
+    }
 }

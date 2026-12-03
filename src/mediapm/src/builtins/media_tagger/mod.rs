@@ -908,12 +908,14 @@ pub const DEFAULT_ARTISTS_GENRES: bool = true;
 pub const DEFAULT_FOLKSONOMY_TAGS: bool = true;
 /// Managed default maximum number of genre tags.
 ///
-/// Picard default: `max_genres = 5`.
-pub const DEFAULT_MAX_GENRES: usize = 5;
+/// Picard default is `5`; mediapm defaults to `100` (Picard's max bound, D16)
+/// to store more comprehensive data.
+pub const DEFAULT_MAX_GENRES: usize = 100;
 /// Managed default minimum genre usage percentage.
 ///
-/// Picard default: `min_genre_usage = 90`.
-pub const DEFAULT_MIN_GENRE_USAGE: u8 = 90;
+/// Picard default is `90`; mediapm defaults to `0` (D16) to store more
+/// comprehensive data.
+pub const DEFAULT_MIN_GENRE_USAGE: u8 = 0;
 /// Managed default genre filter list.
 ///
 /// Picard default filters out seen/live/favorites/fixme/owned.
