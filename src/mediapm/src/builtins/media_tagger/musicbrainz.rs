@@ -653,6 +653,7 @@ pub(super) async fn lookup_discid_releases(
     let base = normalized_endpoint_base(&shape.endpoint)?;
     let request_timeout = musicbrainz_timeout();
 
+    #[expect(clippy::items_after_statements, reason = "local response DTO")]
     #[derive(Debug, Deserialize)]
     struct DiscidResponse {
         #[serde(default)]
@@ -706,6 +707,7 @@ pub(super) async fn lookup_isrc_recordings(
     let base = normalized_endpoint_base(&shape.endpoint)?;
     let request_timeout = musicbrainz_timeout();
 
+    #[expect(clippy::items_after_statements, reason = "local response DTO")]
     #[derive(Debug, Deserialize)]
     struct IsrcResponse {
         #[serde(default)]
@@ -742,6 +744,7 @@ pub(super) async fn lookup_iswc_recordings(
     let base = normalized_endpoint_base(&shape.endpoint)?;
     let request_timeout = musicbrainz_timeout();
 
+    #[expect(clippy::items_after_statements, reason = "local response DTO")]
     #[derive(Debug, Deserialize)]
     struct IswcResponse {
         #[serde(rename = "work-id")]
@@ -819,7 +822,7 @@ async fn browse_recordings_by_work(
         )
         .await?;
 
-        let fetched = payload.recordings.len() as u32;
+        let fetched = u32::try_from(payload.recordings.len()).unwrap_or(u32::MAX);
         let page_offset = payload.recording_offset.unwrap_or(offset);
         all_recordings.extend(payload.recordings);
 
@@ -1009,6 +1012,7 @@ pub(super) async fn fetch_musicbrainz_payloads_on_with_policy(
 }
 
 /// Genre processing configuration for [`build_ffmetadata_map`].
+#[expect(clippy::struct_excessive_bools, reason = "genre toggles mirror Picard options")]
 #[derive(Debug, Clone)]
 pub(super) struct GenreConfig {
     /// Whether genre output is enabled.
@@ -1191,6 +1195,10 @@ fn add_artist_credit_genres(
 /// A zero `max_genres` emits nothing, matching Picard's early return. Names are
 /// folded to lowercase as they are counted, so `rock` and `Rock` share one
 /// count and one limit slot.
+#[expect(
+    clippy::too_many_lines,
+    reason = "genre merge pipeline is linear and easier to audit in one place"
+)]
 fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig) -> Vec<String> {
     if !genre_config.use_genres || genre_config.max_genres == 0 {
         return Vec::new();
@@ -2634,7 +2642,7 @@ mod tests {
 
         let disabled = GenreConfig { artists_genres: false, ..cfg.clone() };
         let tags = build_ffmetadata_map(&empty_payload, false, true, &disabled).expect("tags");
-        assert!(genre_values(&tags).is_empty());
+        assert_eq!(genre_values(&tags), [] as [&str; 0]);
 
         let non_empty_payload = make_payload(serde_json::json!([{"name":"rock","count":10}]));
         let tags = build_ffmetadata_map(&non_empty_payload, false, true, &cfg).expect("tags");
@@ -2706,9 +2714,11 @@ mod tests {
 
     #[test]
     fn picard_option_defaults_are_true() {
-        assert!(super::super::DEFAULT_TRACK_ARS);
-        assert!(super::super::DEFAULT_ARTISTS_GENRES);
-        assert!(super::super::DEFAULT_FOLKSONOMY_TAGS);
+        const _: () = {
+            assert!(super::super::DEFAULT_TRACK_ARS);
+            assert!(super::super::DEFAULT_ARTISTS_GENRES);
+            assert!(super::super::DEFAULT_FOLKSONOMY_TAGS);
+        };
     }
 
     /// Guards the touched tag keys and both `inc` sets against vendored Picard.

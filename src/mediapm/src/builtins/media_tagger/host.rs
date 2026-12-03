@@ -376,6 +376,7 @@ fn parse_musicbrainz_identity(
 /// # Errors
 ///
 /// Returns [`ConductorError::Workflow`] when any identifier value is malformed.
+#[expect(clippy::similar_names, reason = "isrc/iswc/discid are distinct identifier kinds")]
 fn parse_media_identifiers(
     args: &BTreeMap<String, String>,
 ) -> Result<crate::config::MediaIdentifiers, ConductorError> {
@@ -576,7 +577,11 @@ mod tests {
         assert_eq!(options.musicbrainz_endpoint, "http://127.0.0.1:1/ws/2");
         assert_eq!(options.musicbrainz_identity, crate::config::MusicbrainzIdentity::Explicit);
         assert_eq!(
-            options.identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str()),
+            options
+                .identifiers
+                .musicbrainz_recording_id
+                .as_ref()
+                .map(crate::config::source_types::Mbid::as_str),
             Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
         );
         assert!(

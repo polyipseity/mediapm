@@ -3163,7 +3163,7 @@ fn warn_upstream_derived(message: impl std::fmt::Display) {
 
 /// Asserts the tags the post-tagging artifact must carry.
 ///
-/// Upstream-derived MusicBrainz metadata values warn with a verification URL and do not fail the
+/// Upstream-derived `MusicBrainz` metadata values warn with a verification URL and do not fail the
 /// demo (D18). Structural pipeline checks still abort.
 fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<()> {
     let format_tags = payload
@@ -3517,17 +3517,16 @@ fn assert_metadata_files_present(
 /// its name matches this one in no part. Only a real `ffmpeg` applies the tagging
 /// step's `FFmetadata` document to the container, so only the real-upstream route
 /// can make this assertion.
-fn assert_canonical_media_root_name(resolved_metadata: &DemoResolvedMetadata) -> ExampleResult<()> {
+fn assert_canonical_media_root_name(resolved_metadata: &DemoResolvedMetadata) {
     let resolved_output_base =
         resolve_demo_metadata_template(DEMO_OUTPUT_FILE_NAME_BASE, resolved_metadata);
     let canonical_base = expected_demo_media_root_name();
     if resolved_output_base == canonical_base {
-        return Ok(());
+        return;
     }
     warn_upstream_derived(format!(
         "materialized basename '{resolved_output_base}' differs from canonical '{canonical_base}';          root name is upstream-derived (MusicBrainz title/artist) and may drift"
     ));
-    Ok(())
 }
 
 fn assert_sidecar_files_present(
@@ -3718,7 +3717,7 @@ fn resolve_demo_output_paths(
     // and its `MusicBrainz` recording title. Only a real `ffmpeg` writes those into
     // the container, so only the real-upstream route can assert the name.
     if route.is_online() {
-        assert_canonical_media_root_name(&resolved_metadata)?;
+        assert_canonical_media_root_name(&resolved_metadata);
     }
 
     Ok(ResolvedDemoOutput {

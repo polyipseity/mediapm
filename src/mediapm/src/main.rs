@@ -916,6 +916,7 @@ fn default_yt_dlp_steps() -> Vec<MediaStep> {
     clippy::cast_possible_wrap,
     reason = "u32 option values cast to i64; wrap is impossible for the bounded input domain"
 )]
+#[expect(clippy::too_many_lines, reason = "option mapping is linear and explicit")]
 fn builtin_media_tagger_options(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,

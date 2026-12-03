@@ -98,7 +98,7 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     assert!(loaded.services.acoustid.is_none());
 }
 
-/// An offline AcoustID status must report the missing validation step without
+/// An offline `AcoustID` status must report the missing validation step without
 /// leaking stored credentials.
 #[tokio::test]
 async fn acoustid_status_offline_prints_validation_notice() {

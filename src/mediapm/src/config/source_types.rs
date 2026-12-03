@@ -68,7 +68,7 @@ pub struct MediaMetadataRegexTransform {
     pub replacement: String,
 }
 
-/// Canonical MusicBrainz identifier (UUID, 8-4-4-4-12 lowercase hex).
+/// Canonical `MusicBrainz` identifier (UUID, 8-4-4-4-12 lowercase hex).
 ///
 /// The value is validated at deserialization so malformed identifiers fail at
 /// the config boundary with the field name attached.
@@ -163,9 +163,9 @@ impl Isrc {
         let compact: String = trimmed.chars().filter(|c| *c != '-').collect();
         let chars: Vec<char> = compact.chars().collect();
         let valid = chars.len() == 12
-            && chars[0..2].iter().all(|c| c.is_ascii_alphabetic())
-            && chars[2..5].iter().all(|c| c.is_ascii_alphanumeric())
-            && chars[5..12].iter().all(|c| c.is_ascii_digit());
+            && chars[0..2].iter().all(char::is_ascii_alphabetic)
+            && chars[2..5].iter().all(char::is_ascii_alphanumeric)
+            && chars[5..12].iter().all(char::is_ascii_digit);
         if !valid {
             return Err(format!(
                 "invalid ISRC '{trimmed}': expected 12 alphanumeric characters (CC-XXX-YY-NNNNN form)"
@@ -191,7 +191,7 @@ impl<'de> serde::Deserialize<'de> for Isrc {
     }
 }
 
-/// MusicBrainz disc ID.
+/// `MusicBrainz` disc ID.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 #[serde(transparent)]
 pub struct DiscId(String);
@@ -203,7 +203,7 @@ impl DiscId {
         &self.0
     }
 
-    /// Parses and validates a MusicBrainz disc ID.
+    /// Parses and validates a `MusicBrainz` disc ID.
     ///
     /// # Errors
     ///
@@ -260,7 +260,7 @@ impl Iswc {
         let chars: Vec<char> = compact.chars().collect();
         let valid = chars.len() == 11
             && (chars[0] == 'T' || chars[0] == 't')
-            && chars[1..11].iter().all(|c| c.is_ascii_digit());
+            && chars[1..11].iter().all(char::is_ascii_digit);
         if !valid {
             return Err(format!("invalid ISWC '{trimmed}': expected T-NNN.NNN.NNN-C form"));
         }
@@ -287,7 +287,7 @@ impl<'de> serde::Deserialize<'de> for Iswc {
     }
 }
 
-/// Source-level MusicBrainz identity mode.
+/// Source-level `MusicBrainz` identity mode.
 ///
 /// `explicit` requires at least one identifier in `identifiers`; `none` and
 /// `acoustid` require that no identifier is set. The custom Deserialize on
@@ -295,9 +295,9 @@ impl<'de> serde::Deserialize<'de> for Iswc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MusicbrainzIdentity {
-    /// No MusicBrainz identification.
+    /// No `MusicBrainz` identification.
     None,
-    /// Identify through AcoustID (default).
+    /// Identify through `AcoustID` (default).
     #[default]
     Acoustid,
     /// Identify through explicit identifiers.
@@ -323,22 +323,22 @@ impl MusicbrainzIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaIdentifiers {
-    /// MusicBrainz recording identifier.
+    /// `MusicBrainz` recording identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_recording_id: Option<Mbid>,
-    /// MusicBrainz release identifier.
+    /// `MusicBrainz` release identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_release_id: Option<Mbid>,
-    /// MusicBrainz release-group identifier.
+    /// `MusicBrainz` release-group identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_release_group_id: Option<Mbid>,
-    /// MusicBrainz track identifier.
+    /// `MusicBrainz` track identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_track_id: Option<Mbid>,
     /// International Standard Recording Code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<Isrc>,
-    /// MusicBrainz disc ID.
+    /// `MusicBrainz` disc ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discid: Option<DiscId>,
     /// International Standard Musical Work Code.
@@ -401,7 +401,7 @@ pub struct MediaSourceSpec {
     /// Artist.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
-    /// MusicBrainz identity mode for this media source.
+    /// `MusicBrainz` identity mode for this media source.
     #[serde(default)]
     pub musicbrainz_identity: MusicbrainzIdentity,
     /// Explicit identifiers for this media source.

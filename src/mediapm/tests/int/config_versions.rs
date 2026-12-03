@@ -257,7 +257,7 @@ fn mediapm_v7_nickel_rejects_malformed_identifier() {
     );
 }
 
-/// v6→v7 migration: absent/empty recording_mbid -> acoustid.
+/// v6→v7 migration: absent/empty `recording_mbid` -> acoustid.
 #[test]
 fn mediapm_v6_to_v7_migration_absent_or_empty_becomes_acoustid() {
     let doc = parse_document(
@@ -327,11 +327,11 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
     let demo = doc.media.get("demo").expect("demo");
     assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::Explicit);
     assert_eq!(
-        demo.identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str()),
+        demo.identifiers.musicbrainz_recording_id.as_ref().map(mediapm::Mbid::as_str),
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
     );
     assert_eq!(
-        demo.identifiers.musicbrainz_release_id.as_ref().map(|v| v.as_str()),
+        demo.identifiers.musicbrainz_release_id.as_ref().map(mediapm::Mbid::as_str),
         Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")
     );
 }

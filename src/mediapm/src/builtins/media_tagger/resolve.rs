@@ -365,16 +365,16 @@ async fn apply_discid(
             "release_group",
         )?;
     }
-    if state.recording_mbid.is_none() {
-        if let Some(recording_mbid) = infer_recording_mbid_from_release(
+    if state.recording_mbid.is_none()
+        && let Some(recording_mbid) = infer_recording_mbid_from_release(
             &release,
             media_facts,
             diagnostics,
             "discid",
             discid.as_str(),
-        ) {
-            set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::DiscId, "recording")?;
-        }
+        )
+    {
+        set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::DiscId, "recording")?;
     }
     state.release = Some(release);
     Ok(())
@@ -457,12 +457,11 @@ fn candidates_matching_track_number(
             continue;
         }
         for track in medium.tracks.as_ref().into_iter().flatten() {
-            if track_number_matches(&track.number, track_number) {
-                if let Some(recording) = track.recording.as_ref() {
-                    if !out.iter().any(|id| id == &recording.id) {
-                        out.push(recording.id.clone());
-                    }
-                }
+            if track_number_matches(&track.number, track_number)
+                && let Some(recording) = track.recording.as_ref()
+                && !out.iter().any(|id| id == &recording.id)
+            {
+                out.push(recording.id.clone());
             }
         }
     }
@@ -475,12 +474,11 @@ fn candidates_matching_duration(release: &Release, duration_ms: u32) -> Vec<Stri
     for medium in release.media.as_ref().into_iter().flatten() {
         for track in medium.tracks.as_ref().into_iter().flatten() {
             let Some(length) = track.length else { continue };
-            if length.abs_diff(duration_ms) <= tolerance {
-                if let Some(recording) = track.recording.as_ref() {
-                    if !out.iter().any(|id| id == &recording.id) {
-                        out.push(recording.id.clone());
-                    }
-                }
+            if length.abs_diff(duration_ms) <= tolerance
+                && let Some(recording) = track.recording.as_ref()
+                && !out.iter().any(|id| id == &recording.id)
+            {
+                out.push(recording.id.clone());
             }
         }
     }
@@ -682,25 +680,25 @@ async fn hydrate_release(
         let is_hint = hinted.as_deref() == Some(release_mbid.as_str())
             && !matches!(
                 state.release_mbid.as_ref().map(|s| s.level),
-                Some(LadderLevel::Recording) | Some(LadderLevel::Release)
+                Some(LadderLevel::Recording | LadderLevel::Release)
             );
-        if let Some(releases) = recording.releases.as_ref().filter(|r| !r.is_empty()) {
-            if is_hint || hinted.as_deref() == Some(release_mbid.as_str()) {
-                report_release_non_chosen(
-                    diagnostics,
-                    "release hint selected a release hinted by another identifier",
-                    &release_mbid,
-                    releases,
-                );
-            }
+        if let Some(releases) = recording.releases.as_ref().filter(|r| !r.is_empty())
+            && (is_hint || hinted.as_deref() == Some(release_mbid.as_str()))
+        {
+            report_release_non_chosen(
+                diagnostics,
+                "release hint selected a release hinted by another identifier",
+                &release_mbid,
+                releases,
+            );
         }
-        if state.release_group_mbid.is_none() {
-            if let Some(rg) = release.release_group.as_ref() {
-                state.release_group_mbid = Some(FieldSource::new(
-                    rg.id.clone(),
-                    state.release_mbid.as_ref().map_or(LadderLevel::Release, |s| s.level),
-                ));
-            }
+        if state.release_group_mbid.is_none()
+            && let Some(rg) = release.release_group.as_ref()
+        {
+            state.release_group_mbid = Some(FieldSource::new(
+                rg.id.clone(),
+                state.release_mbid.as_ref().map_or(LadderLevel::Release, |s| s.level),
+            ));
         }
         state.release = Some(release);
         return Ok(());
@@ -715,7 +713,7 @@ async fn hydrate_release(
     let release = fetch_release_checked(fetch, &chosen.id, &recording.id).await?;
     state.release_mbid = Some(FieldSource::new(
         release.id.clone(),
-        hinted_release.as_ref().map(|_| LadderLevel::Recording).unwrap_or(LadderLevel::Recording),
+        hinted_release.as_ref().map_or(LadderLevel::Recording, |_| LadderLevel::Recording),
     ));
     if let Some(rg) = release.release_group.as_ref() {
         state.release_group_mbid = Some(FieldSource::new(rg.id.clone(), LadderLevel::ReleaseGroup));
@@ -776,16 +774,16 @@ fn select_release_candidate(
         bail!("recording has no releases to select from");
     }
 
-    if let Some(hinted) = hinted_release_mbid {
-        if let Some(release) = releases.iter().find(|release| release.id == hinted) {
-            report_release_non_chosen(
-                diagnostics,
-                "release hint selected a release hinted by another identifier",
-                &release.id,
-                releases,
-            );
-            return Ok(release.clone());
-        }
+    if let Some(hinted) = hinted_release_mbid
+        && let Some(release) = releases.iter().find(|release| release.id == hinted)
+    {
+        report_release_non_chosen(
+            diagnostics,
+            "release hint selected a release hinted by another identifier",
+            &release.id,
+            releases,
+        );
+        return Ok(release.clone());
     }
 
     let chosen = choose_earliest_official_release(releases);
@@ -821,15 +819,14 @@ fn report_release_non_chosen(
 
 fn choose_earliest_official_release(releases: &[Release]) -> Release {
     let mut sorted = releases.to_vec();
-    sorted.sort_by(|a, b| release_sort_key(a).cmp(&release_sort_key(b)));
+    sorted.sort_by_key(release_sort_key);
     sorted.remove(0)
 }
 
 fn release_sort_key(release: &Release) -> (u8, String, String) {
     let status_rank = match release.status.as_ref() {
         Some(musicbrainz_rs::entity::release::ReleaseStatus::Official) => 0,
-        Some(_) => 1,
-        None => 1,
+        Some(_) | None => 1,
     };
     let date = release
         .date
@@ -960,11 +957,11 @@ async fn hydrate_release_group(
     if state.release_group.is_some() {
         return Ok(());
     }
-    if let Some(release) = state.release.as_ref() {
-        if let Some(rg) = release.release_group.clone() {
-            state.release_group = Some(rg);
-            return Ok(());
-        }
+    if let Some(release) = state.release.as_ref()
+        && let Some(rg) = release.release_group.clone()
+    {
+        state.release_group = Some(rg);
+        return Ok(());
     }
     let Some(rg_mbid) = state.release_group_mbid.as_ref() else {
         return Ok(());
@@ -990,17 +987,18 @@ fn resolve_track_slot(
         return;
     };
 
-    let explicit_track = identifiers.musicbrainz_track_id.as_ref().map(|m| m.as_str());
+    let explicit_track =
+        identifiers.musicbrainz_track_id.as_ref().map(crate::config::source_types::Mbid::as_str);
     if let Some(track_mbid) = explicit_track {
         if let Some(track) = find_track_by_track_mbid(release, track_mbid) {
-            if let Some(track_recording) = track.recording_mbid.as_deref() {
-                if track_recording != recording.id {
-                    diagnostics.push(ResolutionDiagnostic::Warn(format!(
+            if let Some(track_recording) = track.recording_mbid.as_deref()
+                && track_recording != recording.id
+            {
+                diagnostics.push(ResolutionDiagnostic::Warn(format!(
                         "musicbrainz_track_id '{track_mbid}' belongs to recording '{track_recording}', not resolved recording '{}'",
                         recording.id
                     )));
-                    return;
-                }
+                return;
             }
             state.track = Some(track);
             return;
@@ -1082,7 +1080,7 @@ fn report_track_ambiguity(
 }
 
 fn track_number_matches(track_number: &str, file_track_number: u32) -> bool {
-    track_number.trim().parse::<u32>().ok().is_some_and(|parsed| parsed == file_track_number)
+    track_number.trim().parse::<u32>().is_ok_and(|parsed| parsed == file_track_number)
 }
 
 fn track_duration_matches(release: &Release, track: &ResolvedTrack, duration_ms: u32) -> bool {
@@ -1153,6 +1151,11 @@ fn tracks_for_recording(release: &Release, recording_mbid: &str) -> Vec<Resolved
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::similar_names,
+        clippy::unreadable_literal,
+        reason = "test fixtures use compact ids and literals"
+    )]
     use super::*;
     use crate::config::{DiscId, Isrc, Iswc, Mbid, MediaIdentifiers, MusicbrainzIdentity};
     use musicbrainz_rs::entity::date_string::DateString;
@@ -1219,7 +1222,7 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let track_count = tracks_json.len() as u32;
+        let track_count = u32::try_from(tracks_json.len()).unwrap_or(u32::MAX);
         serde_json::from_value(serde_json::json!({
             "id": id,
             "title": title,
@@ -1715,19 +1718,20 @@ mod tests {
     ///
     /// Each case pins the highest-contributing identifier source and expects the
     /// ladder to resolve the same full recording/release/release_group triple.
+    #[expect(clippy::too_many_lines, reason = "table-driven ladder coverage")]
     #[tokio::test]
     async fn ladder_is_table_driven_over_fake_fetch() {
-        let rec_id = "11111111-1111-1111-1111-111111111111";
-        let rel_id = "22222222-2222-2222-2222-222222222222";
-        let rg_id = "33333333-3333-3333-3333-333333333333";
-        let track_id = "44444444-4444-4444-4444-444444444444";
-
         struct Case {
             name: &'static str,
             mode: MusicbrainzIdentity,
             identifiers: MediaIdentifiers,
             fetch: FakeFetch,
         }
+
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_id = "33333333-3333-3333-3333-333333333333";
+        let track_id = "44444444-4444-4444-4444-444444444444";
 
         let full_rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "Release")]);
         let full_rel = table_release(rec_id, rel_id, rg_id, track_id);
@@ -1862,13 +1866,13 @@ mod tests {
         let early_id = "33333333-3333-3333-3333-333333333333";
         let track_late = "44444444-4444-4444-4444-444444444444";
         let track_early = "55555555-5555-5555-5555-555555555555";
-        let mut late = release_with_media(&late_id, "Late", rec_id, &track_late);
+        let mut late = release_with_media(late_id, "Late", rec_id, track_late);
         late.status = Some(ReleaseStatus::Official);
         late.date = Some(DateString("2020-01-01".to_string()));
-        let mut early = release_with_media(&early_id, "Early", rec_id, &track_early);
+        let mut early = release_with_media(early_id, "Early", rec_id, track_early);
         early.status = Some(ReleaseStatus::Official);
         early.date = Some(DateString("2000-01-01".to_string()));
-        let rec = recording_with_releases(rec_id, "Rec", vec![release(&early_id, "Early")]);
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(early_id, "Early")]);
         let fetch = FakeFetch::default()
             .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![late.clone(), early.clone()])
             .with_recording(rec)
@@ -1888,11 +1892,11 @@ mod tests {
         .expect("resolve");
         // No media facts can eliminate either candidate; D14 picks deterministic
         // lowest MBID and warns naming every non-chosen candidate.
-        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(late_id.as_ref()));
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(late_id));
         let warn = resolution.diagnostics.iter().find(|d| d.is_warn()).expect("warn");
         let msg = warn.message();
         assert!(msg.contains("lowest MBID"), "{msg}");
-        assert!(msg.contains(&early_id), "{msg}");
+        assert!(msg.contains(early_id), "{msg}");
     }
 
     #[tokio::test]
@@ -1902,17 +1906,17 @@ mod tests {
         let rg_discid = "33333333-3333-3333-3333-333333333333";
         let rg_explicit = "44444444-4444-4444-4444-444444444444";
         let track_id = "55555555-5555-5555-5555-555555555555";
-        let mut rel = release_with_media(&rel_id, "R", rec_id, &track_id);
-        rel.release_group = Some(release_group(&rg_discid, "RG discid"));
-        let rec = recording_with_releases(rec_id, "Rec", vec![release(&rel_id, "R")]);
+        let mut rel = release_with_media(rel_id, "R", rec_id, track_id);
+        rel.release_group = Some(release_group(rg_discid, "RG discid"));
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
         let fetch = FakeFetch::default()
             .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![rel])
             .with_recording(rec)
-            .with_release_group(release_group(&rg_explicit, "RG explicit"));
+            .with_release_group(release_group(rg_explicit, "RG explicit"));
         let identifiers = MediaIdentifiers {
             discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
             musicbrainz_recording_id: Some(mbid(rec_id)),
-            musicbrainz_release_group_id: Some(mbid(&rg_explicit)),
+            musicbrainz_release_group_id: Some(mbid(rg_explicit)),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(
@@ -1925,8 +1929,8 @@ mod tests {
         .expect_err("conflict");
         let msg = format!("{err:#}");
         assert!(msg.contains("release_group"), "{msg}");
-        assert!(msg.contains(&rg_discid), "{msg}");
-        assert!(msg.contains(&rg_explicit), "{msg}");
+        assert!(msg.contains(rg_discid), "{msg}");
+        assert!(msg.contains(rg_explicit), "{msg}");
     }
 
     #[tokio::test]
@@ -1941,19 +1945,19 @@ mod tests {
         let track_b1 = "77777777-7777-7777-7777-777777777777";
         let track_b2 = "88888888-8888-8888-8888-888888888888";
 
-        let mut rel_one_track = release_with_media(&rel_a, "Single", rec_a, &track_a);
-        rel_one_track.release_group = Some(release_group(&rg_a, "RG A"));
+        let mut rel_one_track = release_with_media(rel_a, "Single", rec_a, track_a);
+        rel_one_track.release_group = Some(release_group(rg_a, "RG A"));
         let mut rel_two_tracks = release_with_media_tracks(
-            &rel_b,
+            rel_b,
             "Double",
             vec![
                 (track_b1.to_string(), rec_b.to_string(), "1".to_string(), 120_000),
                 (track_b2.to_string(), rec_b.to_string(), "2".to_string(), 121_000),
             ],
         );
-        rel_two_tracks.release_group = Some(release_group(&rg_b, "RG B"));
+        rel_two_tracks.release_group = Some(release_group(rg_b, "RG B"));
 
-        let rec = recording_with_releases(rec_a, "Rec A", vec![release(&rel_a, "Single")]);
+        let rec = recording_with_releases(rec_a, "Rec A", vec![release(rel_a, "Single")]);
         let fetch = FakeFetch::default()
             .with_discid(
                 "XzPS7vW.HPHsYemQh0HBUGr8vuU-",
@@ -1961,7 +1965,7 @@ mod tests {
             )
             .with_recording(rec)
             .with_release(rel_one_track)
-            .with_release_group(release_group(&rg_a, "RG A"));
+            .with_release_group(release_group(rg_a, "RG A"));
 
         let identifiers = MediaIdentifiers {
             discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
@@ -1984,7 +1988,7 @@ mod tests {
             .expect("warn for eliminated candidates");
         let msg = warn.message();
         assert!(msg.contains("track count"), "{msg}");
-        assert!(msg.contains(&rel_b), "{msg}");
+        assert!(msg.contains(rel_b), "{msg}");
     }
 
     #[tokio::test]
@@ -1997,25 +2001,23 @@ mod tests {
         let track_short = "66666666-6666-6666-6666-666666666666";
         let track_long = "77777777-7777-7777-7777-777777777777";
 
-        let mut short = release_with_media(&rel_short, "Short", rec_a, &track_short);
-        short.release_group = Some(release_group(&rg_short, "RG short"));
-        let mut long = release_with_media(&rel_long, "Long", rec_b, &track_long);
-        if let Some(media) = long.media.as_mut() {
-            if let Some(medium) = media.first_mut() {
-                if let Some(tracks) = medium.tracks.as_mut() {
-                    if let Some(track) = tracks.first_mut() {
-                        track.length = Some(600_000);
-                    }
-                }
-            }
+        let mut short = release_with_media(rel_short, "Short", rec_a, track_short);
+        short.release_group = Some(release_group(rg_short, "RG short"));
+        let mut long = release_with_media(rel_long, "Long", rec_b, track_long);
+        if let Some(media) = long.media.as_mut()
+            && let Some(medium) = media.first_mut()
+            && let Some(tracks) = medium.tracks.as_mut()
+            && let Some(track) = tracks.first_mut()
+        {
+            track.length = Some(600_000);
         }
 
-        let rec = recording_with_releases(rec_a, "Rec A", vec![release(&rel_short, "Short")]);
+        let rec = recording_with_releases(rec_a, "Rec A", vec![release(rel_short, "Short")]);
         let fetch = FakeFetch::default()
             .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![long.clone(), short.clone()])
             .with_recording(rec)
             .with_release(short)
-            .with_release_group(release_group(&rg_short, "RG short"));
+            .with_release_group(release_group(rg_short, "RG short"));
 
         let identifiers = MediaIdentifiers {
             discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
@@ -2037,7 +2039,7 @@ mod tests {
             .find(|d| d.is_warn())
             .expect("warn for eliminated candidates");
         assert!(warn.message().contains("total duration"), "{}", warn.message());
-        assert!(warn.message().contains(&rel_long), "{}", warn.message());
+        assert!(warn.message().contains(rel_long), "{}", warn.message());
     }
 
     #[tokio::test]
@@ -2046,14 +2048,14 @@ mod tests {
         let rel_id = "22222222-2222-2222-2222-222222222222";
         let rg_id = "33333333-3333-3333-3333-333333333333";
         let track_id = "44444444-4444-4444-4444-444444444444";
-        let mut rel = release_with_media(&rel_id, "Release", rec_id, &track_id);
-        rel.release_group = Some(release_group(&rg_id, "RG"));
-        let rec = recording_with_releases(rec_id, "Rec", vec![release(&rel_id, "Release")]);
+        let mut rel = release_with_media(rel_id, "Release", rec_id, track_id);
+        rel.release_group = Some(release_group(rg_id, "RG"));
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "Release")]);
         let fetch = FakeFetch::default()
             .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![rel.clone()])
             .with_recording(rec)
             .with_release(rel)
-            .with_release_group(release_group(&rg_id, "RG"));
+            .with_release_group(release_group(rg_id, "RG"));
         let identifiers = MediaIdentifiers {
             discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
             ..MediaIdentifiers::default()
@@ -2080,24 +2082,24 @@ mod tests {
         let rg_id = "44444444-4444-4444-4444-444444444444";
         let track_id = "55555555-5555-5555-5555-555555555555";
 
-        let mut rel = release_with_media(&rel_chosen, "Chosen", rec_a, &track_id);
-        rel.release_group = Some(release_group(&rg_id, "RG"));
+        let mut rel = release_with_media(rel_chosen, "Chosen", rec_a, track_id);
+        rel.release_group = Some(release_group(rg_id, "RG"));
         let rec_a_sparse =
-            recording_with_releases(rec_a, "Rec A", vec![release(&rel_chosen, "Chosen")]);
+            recording_with_releases(rec_a, "Rec A", vec![release(rel_chosen, "Chosen")]);
         let rec_b_sparse =
-            recording_with_releases(rec_b, "Rec B", vec![release(&rel_other, "Other")]);
+            recording_with_releases(rec_b, "Rec B", vec![release(rel_other, "Other")]);
         let rec_a_full =
-            recording_with_releases(rec_a, "Rec A", vec![release(&rel_chosen, "Chosen")]);
+            recording_with_releases(rec_a, "Rec A", vec![release(rel_chosen, "Chosen")]);
 
         let fetch = FakeFetch::default()
             .with_iswc("T-034.524.680-1", vec![rec_b_sparse, rec_a_sparse])
             .with_recording(rec_a_full)
             .with_release(rel)
-            .with_release_group(release_group(&rg_id, "RG"));
+            .with_release_group(release_group(rg_id, "RG"));
 
         let identifiers = MediaIdentifiers {
             iswc: Some(Iswc::parse("T-034.524.680-1").expect("iswc")),
-            musicbrainz_release_id: Some(mbid(&rel_chosen)),
+            musicbrainz_release_id: Some(mbid(rel_chosen)),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(
@@ -2115,7 +2117,7 @@ mod tests {
             .iter()
             .find(|d| d.is_warn() && d.message().contains("iswc"))
             .expect("iswc ambiguity warning");
-        assert!(warn.message().contains(&rec_b), "{}", warn.message());
-        assert!(warn.message().contains(&rec_a), "{}", warn.message());
+        assert!(warn.message().contains(rec_b), "{}", warn.message());
+        assert!(warn.message().contains(rec_a), "{}", warn.message());
     }
 }

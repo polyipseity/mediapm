@@ -600,13 +600,13 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
     if let Err(error) = assert_materialized_content_matches_seeds(&hierarchy_root) {
         let expected_media_folder =
             hierarchy_root.join(mediapm::demo_hierarchy_spec::online_demo_media_folder_relative());
-        if !expected_media_folder.is_dir() {
-            mediapm::output::print_warning(format!(
-                "upstream-derived seeded-content drift (verification: {verification_url}): {error}"
-            ));
-        } else {
-            panic!("materialized content should match CAS seeds: {error}");
-        }
+        assert!(
+            !expected_media_folder.is_dir(),
+            "materialized content should match CAS seeds: {error}"
+        );
+        mediapm::output::print_warning(format!(
+            "upstream-derived seeded-content drift (verification: {verification_url}): {error}"
+        ));
     }
 
     service.shutdown().await.expect("service shutdown");

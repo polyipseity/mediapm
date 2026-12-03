@@ -273,10 +273,10 @@ fn build_media_tagger_metadata_inputs(
         ("iswc", source_identifiers.iswc.as_ref().map(|v| v.as_str().to_string())),
     ];
     for (key, value) in source_id_pairs {
-        if !inputs.contains_key(key) {
-            if let Some(value) = value {
-                inputs.insert(key.to_string(), value);
-            }
+        if !inputs.contains_key(key)
+            && let Some(value) = value
+        {
+            inputs.insert(key.to_string(), value);
         }
     }
     inputs.entry("ffmpeg_bin".to_string()).or_insert_with(|| ffmpeg_bin_for_metadata.to_string());

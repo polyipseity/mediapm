@@ -303,7 +303,7 @@ pub enum ToolCommand {
 #[derive(Debug, Subcommand)]
 pub enum MediaCommand {
     /// Adds one media source registered in `mediapm.ncl`.
-    Add(MediaAddArgs),
+    Add(Box<MediaAddArgs>),
     /// Removes one media source from `mediapm.ncl` by id.
     Remove {
         /// Media source id to remove.
@@ -332,25 +332,25 @@ pub struct MediaAddArgs {
     /// Optional description for the media source.
     #[arg(long)]
     pub description: Option<String>,
-    /// MusicBrainz identity mode.
+    /// `MusicBrainz` identity mode.
     #[arg(long, default_value = "acoustid")]
     pub musicbrainz_identity: String,
-    /// MusicBrainz recording identifier.
+    /// `MusicBrainz` recording identifier.
     #[arg(long)]
     pub musicbrainz_recording_id: Option<String>,
-    /// MusicBrainz release identifier.
+    /// `MusicBrainz` release identifier.
     #[arg(long)]
     pub musicbrainz_release_id: Option<String>,
-    /// MusicBrainz release-group identifier.
+    /// `MusicBrainz` release-group identifier.
     #[arg(long)]
     pub musicbrainz_release_group_id: Option<String>,
-    /// MusicBrainz track identifier.
+    /// `MusicBrainz` track identifier.
     #[arg(long)]
     pub musicbrainz_track_id: Option<String>,
     /// International Standard Recording Code.
     #[arg(long)]
     pub isrc: Option<String>,
-    /// MusicBrainz disc ID.
+    /// `MusicBrainz` disc ID.
     #[arg(long)]
     pub discid: Option<String>,
     /// International Standard Musical Work Code.
@@ -660,25 +660,25 @@ pub struct InternalMediaTaggerArgs {
     /// Cover art slot count.
     #[arg(long, default_value_t = DEFAULT_COVER_ART_SLOT_COUNT)]
     pub cover_art_slot_count: usize,
-    /// MusicBrainz identity mode.
+    /// `MusicBrainz` identity mode.
     #[arg(long, default_value = "acoustid")]
     pub musicbrainz_identity: String,
-    /// MusicBrainz recording identifier.
+    /// `MusicBrainz` recording identifier.
     #[arg(long)]
     pub musicbrainz_recording_id: Option<String>,
-    /// MusicBrainz release identifier.
+    /// `MusicBrainz` release identifier.
     #[arg(long)]
     pub musicbrainz_release_id: Option<String>,
-    /// MusicBrainz release-group identifier.
+    /// `MusicBrainz` release-group identifier.
     #[arg(long)]
     pub musicbrainz_release_group_id: Option<String>,
-    /// MusicBrainz track identifier.
+    /// `MusicBrainz` track identifier.
     #[arg(long)]
     pub musicbrainz_track_id: Option<String>,
     /// International Standard Recording Code.
     #[arg(long)]
     pub isrc: Option<String>,
-    /// MusicBrainz disc ID.
+    /// `MusicBrainz` disc ID.
     #[arg(long)]
     pub discid: Option<String>,
     /// International Standard Musical Work Code.

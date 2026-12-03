@@ -1672,6 +1672,11 @@ fn parse_ffprobe_duration_ms(value: &str) -> Option<u32> {
     if millis > f64::from(u32::MAX) {
         return Some(u32::MAX);
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "millis is finite, non-negative, and capped at u32::MAX"
+    )]
     Some(millis as u32)
 }
 
@@ -1959,13 +1964,15 @@ mod divergences {
 
     #[test]
     fn divergences_allow_list_rejects_undocumented_change() {
-        assert_eq!(DEFAULT_MAX_GENRES, 100);
-        assert_eq!(DEFAULT_MIN_GENRE_USAGE, 0);
-        assert!(DEFAULT_WRITE_ALL_TAGS);
-        assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
-        assert!(DEFAULT_ENABLE_RATINGS);
-        assert!(DEFAULT_TRACK_ARS);
-        assert!(DEFAULT_ARTISTS_GENRES);
-        assert!(DEFAULT_FOLKSONOMY_TAGS);
+        const _: () = {
+            assert!(DEFAULT_MAX_GENRES == 100);
+            assert!(DEFAULT_MIN_GENRE_USAGE == 0);
+            assert!(DEFAULT_WRITE_ALL_TAGS);
+            assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
+            assert!(DEFAULT_ENABLE_RATINGS);
+            assert!(DEFAULT_TRACK_ARS);
+            assert!(DEFAULT_ARTISTS_GENRES);
+            assert!(DEFAULT_FOLKSONOMY_TAGS);
+        };
     }
 }
