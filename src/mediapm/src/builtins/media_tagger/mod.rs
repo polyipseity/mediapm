@@ -818,7 +818,7 @@ const FFMPEG_EXECUTABLE: &str = "ffmpeg";
 /// Optional env-var override for ffmpeg executable used by internal tagger.
 pub const MEDIA_TAGGER_FFMPEG_BIN_ENV: &str = "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN";
 /// Maximum metadata entries emitted to `FFmetadata` output.
-const MAX_FLATTENED_METADATA_ENTRIES: usize = 1_024;
+pub(super) const MAX_FLATTENED_METADATA_ENTRIES: usize = 1_024;
 /// Maximum flattened metadata value length to avoid runaway tags.
 const MAX_FLATTENED_VALUE_LEN: usize = 4_096;
 /// Default number of cover-art attachment slots prepared per invocation.

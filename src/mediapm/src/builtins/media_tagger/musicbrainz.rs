@@ -1431,9 +1431,6 @@ pub(super) fn build_ffmetadata_map(
         }
     }
     let genre_values = compute_genre_values(payload, genre_config);
-    if !genre_values.is_empty() && !genre_config.join_genres.is_empty() {
-        tags.insert("genre".to_string(), genre_values.join(&genre_config.join_genres));
-    }
 
     if write_all_tags {
         let mut recording_flattened = BTreeMap::new();
@@ -1455,11 +1452,19 @@ pub(super) fn build_ffmetadata_map(
     }
 
     let mut entries: Vec<(String, String)> = tags.into_iter().collect();
-    if !genre_values.is_empty() && genre_config.join_genres.is_empty() {
-        for value in genre_values {
-            entries.push(("genre".to_string(), value));
+    if !genre_values.is_empty() {
+        if genre_config.join_genres.is_empty() {
+            for value in genre_values {
+                if entries.len() >= super::MAX_FLATTENED_METADATA_ENTRIES {
+                    break;
+                }
+                entries.push(("genre".to_string(), value));
+            }
+        } else if entries.len() < super::MAX_FLATTENED_METADATA_ENTRIES {
+            entries.push(("genre".to_string(), genre_values.join(&genre_config.join_genres)));
         }
     }
+    entries.truncate(super::MAX_FLATTENED_METADATA_ENTRIES);
 
     Ok(entries)
 }
@@ -2458,6 +2463,39 @@ mod tests {
         )
         .expect("tags");
         assert_eq!(genre_values(&tags).len(), 100);
+    }
+
+    #[test]
+    fn total_ffmetadata_entries_are_bounded_by_ceiling() {
+        let genres: Vec<serde_json::Value> = (0..2_000)
+            .map(|i| serde_json::json!({"name": format!("genre {i:04}"), "count": 2_000 - i}))
+            .collect();
+        let payload =
+            genre_payload(&serde_json::Value::Array(genres), vec![], vec![], vec![], vec![]);
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            &GenreConfig {
+                use_genres: true,
+                only_my_genres: false,
+                max_genres: usize::MAX,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        assert!(
+            tags.len() <= crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
+            "total ffmetadata entries must be bounded, got {}",
+            tags.len()
+        );
+        assert!(
+            genre_values(&tags).len() > 100,
+            "unlimited should emit more than 100 genres when room exists"
+        );
     }
 
     #[test]
