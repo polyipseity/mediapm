@@ -1,0 +1,210 @@
+//! `ID3v2` read/write backend.
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use anyhow::{Context as _, anyhow, bail};
+use lofty::TextEncoding;
+use lofty::config::{ParseOptions, WriteOptions};
+use lofty::file::{AudioFile, FileType};
+use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame};
+use lofty::mpeg::MpegFile;
+use lofty::probe::Probe;
+use lofty::tag::TagExt;
+
+use super::payload::TagPayload;
+use super::report::TagWriteReport;
+
+/// Supported `ID3v2` write versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Id3Version {
+    /// `ID3v2.3`.
+    V23,
+    /// `ID3v2.4`.
+    V24,
+}
+
+/// Writes a list-preserving tag payload to an `ID3v2` container using `ID3v2.4`.
+///
+/// Existing text frames for names present in `payload` are replaced; other tag
+/// frames are left untouched.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not a supported ID3
+/// container, or cannot be written back.
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+    write_versioned(path, payload, Id3Version::V24)
+}
+
+/// Writes a list-preserving tag payload to an `ID3v2` container using a specific
+/// `ID3v2` version.
+///
+/// For `ID3v2.3`, multiple values for one frame are joined with `"; "` and the
+/// frame name is recorded in [`TagWriteReport::joined`].
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not a supported ID3
+/// container, or cannot be written back.
+pub fn write_versioned(
+    path: &Path,
+    payload: &TagPayload,
+    version: Id3Version,
+) -> anyhow::Result<TagWriteReport> {
+    let mut tag = read_or_create_id3v2(path)?;
+    let mut report = TagWriteReport::default();
+    apply_payload(&mut tag, payload, version, &mut report);
+    let write_options = write_options_for_version(version);
+    tag.save_to_path(path, write_options)
+        .with_context(|| format!("failed to write id3 tag to {}", path.display()))?;
+    Ok(report)
+}
+
+/// Reads `ID3v2` text frames from a supported container as a list-preserving payload.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not a supported ID3
+/// container.
+pub fn read(path: &Path) -> anyhow::Result<TagPayload> {
+    let probe = Probe::open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?
+        .guess_file_type()
+        .with_context(|| format!("failed to detect file type for {}", path.display()))?;
+    let file_type =
+        probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
+    let mut reader = probe.into_inner();
+
+    match file_type {
+        FileType::Mpeg => {
+            let file = MpegFile::read_from(&mut reader, ParseOptions::default())
+                .with_context(|| format!("failed to read mpeg {}", path.display()))?;
+            drop(reader);
+            let Some(tag) = file.id3v2() else {
+                return Ok(TagPayload::default());
+            };
+            Ok(read_tag(tag))
+        }
+        other => bail!("unsupported id3 container: {other:?}"),
+    }
+}
+
+fn read_or_create_id3v2(path: &Path) -> anyhow::Result<Id3v2Tag> {
+    let probe = Probe::open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?
+        .guess_file_type()
+        .with_context(|| format!("failed to detect file type for {}", path.display()))?;
+    let file_type =
+        probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
+    let mut reader = probe.into_inner();
+
+    match file_type {
+        FileType::Mpeg => {
+            let file = MpegFile::read_from(&mut reader, ParseOptions::default())
+                .with_context(|| format!("failed to read mpeg {}", path.display()))?;
+            drop(reader);
+            Ok(file.id3v2().cloned().unwrap_or_default())
+        }
+        other => bail!("unsupported id3 container: {other:?}"),
+    }
+}
+
+fn apply_payload(
+    tag: &mut Id3v2Tag,
+    payload: &TagPayload,
+    version: Id3Version,
+    report: &mut TagWriteReport,
+) {
+    for entry in &payload.entries {
+        let id = FrameId::Valid(Cow::Owned(entry.name.clone()));
+        tag.remove(&id).for_each(drop);
+
+        if entry.values.is_empty() {
+            continue;
+        }
+
+        let is_v23 = version == Id3Version::V23;
+        if is_v23 && entry.values.len() > 1 {
+            let joined = entry.values.join("; ");
+            report.joined.push(entry.name.clone());
+            let frame = TextInformationFrame::new(
+                FrameId::Valid(Cow::Owned(entry.name.clone())),
+                TextEncoding::UTF8,
+                joined,
+            );
+            tag.insert(Frame::Text(frame));
+        } else {
+            let value = entry.values.join("\0");
+            let frame = TextInformationFrame::new(
+                FrameId::Valid(Cow::Owned(entry.name.clone())),
+                TextEncoding::UTF8,
+                value,
+            );
+            tag.insert(Frame::Text(frame));
+        }
+    }
+}
+
+fn write_options_for_version(version: Id3Version) -> WriteOptions {
+    let mut options = WriteOptions::new();
+    if version == Id3Version::V23 {
+        options.use_id3v23(true);
+    }
+    options
+}
+
+fn read_tag(tag: &Id3v2Tag) -> TagPayload {
+    let mut pairs = Vec::new();
+    for frame in tag {
+        if let Frame::Text(tif) = frame {
+            let name = tif.id().as_str().to_string();
+            for value in tif.value.split('\0') {
+                pairs.push((name.clone(), value.to_string()));
+            }
+        }
+    }
+    TagPayload::from_pairs(pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super as id3;
+    use super::Id3Version;
+    use crate::builtins::tag_writer::payload::TagPayload;
+    use crate::builtins::tag_writer::testutil::write_silent_mp3;
+
+    #[test]
+    fn id3v24_keeps_multiple_values_in_one_frame() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("t.mp3");
+        write_silent_mp3(&path);
+        let payload = TagPayload::from_pairs(vec![
+            ("TPE1".into(), "Sonny Rollins".into()),
+            ("TPE1".into(), "Sonny Stitt".into()),
+        ]);
+        let report = id3::write(&path, &payload).expect("write");
+        assert_eq!(report.joined, Vec::<String>::new(), "ID3v2.4 holds lists natively");
+        assert_eq!(
+            id3::read(&path).expect("read").get("TPE1"),
+            Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn id3v23_reports_the_join_it_performed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("t23.mp3");
+        write_silent_mp3(&path);
+        let payload = TagPayload::from_pairs(vec![
+            ("TPE1".into(), "Sonny Rollins".into()),
+            ("TPE1".into(), "Sonny Stitt".into()),
+        ]);
+        let report = id3::write_versioned(&path, &payload, Id3Version::V23).expect("write");
+        assert_eq!(report.joined, vec!["TPE1".to_string()]);
+        assert_eq!(
+            id3::read(&path).expect("read").get("TPE1"),
+            Some(&["Sonny Rollins; Sonny Stitt".to_string()][..])
+        );
+    }
+}
