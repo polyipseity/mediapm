@@ -60,7 +60,12 @@ S1 closed records (no `..` without why-comment); S2 tag-like fields mirror Rust 
 
 ## Nickel pitfalls
 
-Numbers are floats: guard integers; `let ... in`, `import "path"`, `data | NickelDocumentV2`; `std.string.is_string` absent in Nickel 0.18 (use `std.is_string`, guard before `std.string.is_match`). Plain functions broken as contracts: `std.contract.from_predicate`; `std.contract.from_validator` expects `'Ok value`/`'Error {...}`, not bool. Shorthand self-reference fails (`{ X, ... }`, `{ x = x }`); `let` export `let _x = X in { X = _x, ... }`. Contracts are not JSON-serializable: export wrappers/functions/aliases.
+Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18 (use `std.is_string`). Contracts: `std.contract.from_predicate`; `from_validator` expects `'Ok`/`'Error`. No shorthand self-reference; use `let` export. Contracts are not JSON-serializable.
+
+## Migration and identifier policy
+
+- D8: migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never in-place alias.
+- Step option overrides reuse flat source key names (no dot parsing); identifier namespacing deferred until collisions, document when added.
 
 ## Hash, checksum, and normalization
 

@@ -837,6 +837,8 @@ pub const DEFAULT_SAVE_IMAGES_TO_TAGS: bool = true;
 /// Picard default: `embed_only_one_front_image = true`.
 /// mediapm intentionally defaults to `false` so all selected CAA image kinds
 /// can be embedded when image embedding is enabled.
+pub const DEFAULT_WRITE_ALL_TAGS: bool = true;
+/// Managed default for emitting only one front cover image when embedding.
 pub const DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE: bool = false;
 /// Managed default cover-art provider selector list.
 ///
@@ -1798,4 +1800,86 @@ async fn extract_existing_ffmetadata_map(
     })?;
 
     Ok(parse_ffmetadata_global_map(&text))
+}
+
+#[cfg(test)]
+mod divergences {
+    use super::*;
+
+    /// (default_name, mediapm, picard, rationale) — D20 allow-list.
+    const DIVERGENCES: &[(&str, &str, &str, &str)] = &[
+        ("DEFAULT_MAX_GENRES", "100", "5", "Picard ceiling; mediapm stores more genres (D16)."),
+        (
+            "DEFAULT_MIN_GENRE_USAGE",
+            "0",
+            "90",
+            "Picard drops all but top genre at 90; mediapm stores more (D16).",
+        ),
+        (
+            "DEFAULT_WRITE_ALL_TAGS",
+            "true",
+            "false",
+            "Mediapm emits full Picard-compatible alias set (D17).",
+        ),
+        (
+            "DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE",
+            "false",
+            "true",
+            "Mediapm keeps every cover image (D17).",
+        ),
+        (
+            "DEFAULT_CAA_IMAGE_TYPES",
+            "all,-matrix/runout,-raw/unedited,-watermark",
+            "front",
+            "Mediapm keeps more image types (D17).",
+        ),
+        ("DEFAULT_CAA_IMAGE_SIZE", "full", "500", "Mediapm keeps full resolution (D17)."),
+        ("DEFAULT_ENABLE_RATINGS", "true", "false", "Mediapm stores ratings by default (D16/D17)."),
+        (
+            "DEFAULT_TRACK_ARS",
+            "true",
+            "false",
+            "Mediapm requests track relations by default (D15).",
+        ),
+        (
+            "DEFAULT_RELEASE_ARS",
+            "true",
+            "false",
+            "Mediapm requests release relations by default (D15).",
+        ),
+    ];
+
+    #[test]
+    fn divergences_allow_list_matches_defaults() {
+        let actual: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::from([
+            ("DEFAULT_MAX_GENRES", DEFAULT_MAX_GENRES.to_string()),
+            ("DEFAULT_MIN_GENRE_USAGE", DEFAULT_MIN_GENRE_USAGE.to_string()),
+            ("DEFAULT_WRITE_ALL_TAGS", DEFAULT_WRITE_ALL_TAGS.to_string()),
+            ("DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE", DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE.to_string()),
+            ("DEFAULT_CAA_IMAGE_TYPES", DEFAULT_CAA_IMAGE_TYPES.to_string()),
+            ("DEFAULT_CAA_IMAGE_SIZE", DEFAULT_CAA_IMAGE_SIZE.to_string()),
+            ("DEFAULT_ENABLE_RATINGS", DEFAULT_ENABLE_RATINGS.to_string()),
+            ("DEFAULT_TRACK_ARS", DEFAULT_TRACK_ARS.to_string()),
+            ("DEFAULT_RELEASE_ARS", DEFAULT_RELEASE_ARS.to_string()),
+        ]);
+        for (name, mediapm, _picard, reason) in DIVERGENCES {
+            let value = actual.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(value, mediapm, "{name} diverged without updating allow-list");
+            assert!(!reason.trim().is_empty(), "{name} missing rationale");
+        }
+        assert_eq!(
+            DIVERGENCES.len(),
+            actual.len(),
+            "divergences allow-list must cover known divergent DEFAULT_* consts"
+        );
+    }
+
+    #[test]
+    fn divergences_allow_list_rejects_undocumented_change() {
+        assert_eq!(DEFAULT_MAX_GENRES, 100);
+        assert_eq!(DEFAULT_MIN_GENRE_USAGE, 0);
+        assert!(DEFAULT_WRITE_ALL_TAGS);
+        assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
+        assert!(DEFAULT_ENABLE_RATINGS);
+    }
 }

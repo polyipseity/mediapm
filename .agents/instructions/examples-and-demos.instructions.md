@@ -53,8 +53,11 @@ Mediapm names use `${media.metadata.artist} - ${media.metadata.title}` from tagg
 
 ## Manifest rule
 
-A manifest records what no other artifact records for that run (counters, sizes, warnings, versions, policy) + one path anchor, never a path derivable from its own directory or another file's map.
+Manifest records only non-derivable run facts (counters/sizes/warnings/versions/policy) + one path anchor.
 
-## Pointers
+## Picard parity and online assertions
 
-`src/mediapm/src/demo_hierarchy_spec.rs`, `src/mediapm/tests/fixtures/demo_hierarchy_golden.json`, `src/mediapm/tests/int/demo_hierarchy_golden.rs`, `src/mediapm/tests/e2e/demo_online_hierarchy_materialization.rs`, `src/mediapm/examples/mediapm_demo_online.rs`.
+- Reference: Picard 3.0.4. Behavior matches Picard for same tags/sources; defaults may diverge only to store more, never drop. D20 allow-list test: `builtins::media_tagger::divergences`.
+- Ambiguity: arbitrary selection reports `warn` when it could produce a wrong tag, `info` when safe but non-obvious; silent discard is a bug.
+- D17 kept divergences (mediapm/Picard): `embed_only_one_front_image` false/true, `caa_image_types` broad/front, `caa_image_size` full/500, `write_all_tags` true/false, ratings kept, `~`/user tags emitted.
+- D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.
