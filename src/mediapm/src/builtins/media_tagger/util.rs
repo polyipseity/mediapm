@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn flattened_metadata_entries_are_bounded_by_ceiling() {
+    fn flattened_entity_metadata_entries_are_capped_at_1024() {
         use std::collections::BTreeMap;
         let mut map = serde_json::Map::new();
         for i in 0..2_000 {
@@ -422,6 +422,10 @@ mod tests {
         }
         let mut out = BTreeMap::new();
         super::flatten_entity_json("prefix", &serde_json::Value::Object(map), &mut out);
-        assert_eq!(out.len(), crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES);
+        assert_eq!(
+            out.len(),
+            crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
+            "flatten_entity_json must cap flattened entity metadata at the defined ceiling",
+        );
     }
 }

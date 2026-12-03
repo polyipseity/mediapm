@@ -469,7 +469,8 @@ fn flag(args: &BTreeMap<String, String>, key: &str, default: bool) -> Result<boo
 
 /// Returns the numeric option `key` binds, or `default` when the step binds none.
 ///
-/// `unlimited` is accepted as the type maximum, allowing `max_genres=unlimited`.
+/// `unlimited` is accepted case-insensitively and parsed via `u64::MAX`
+/// for numeric options that support it (e.g. `max_genres`).
 ///
 /// # Errors
 ///
