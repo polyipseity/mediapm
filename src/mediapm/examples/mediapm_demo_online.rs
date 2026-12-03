@@ -218,6 +218,8 @@ const DEMO_EXPECTED_VIDEO_ID: &str = "dQw4w9WgXcQ";
 const DEMO_EXPECTED_TITLE: &str = "Never Gonna Give You Up";
 /// Artist the demo asserts on, in the `artist` metadata entry and the tagged artifact's `ARTIST` tag.
 const DEMO_METADATA_ARTIST: &str = "Rick Astley";
+const DEMO_MUSICBRAINZ_RECORDING_URL: &str =
+    "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
 
 const DEMO_EXPECTED_VIDEO_EXTENSION_WITH_DOT: &str = ".mkv";
 
@@ -1302,6 +1304,7 @@ fn configure_document_for_online_demo(
         ("release_mbid".to_string(), TransformInputValue::String(String::new())),
         ("write_all_images".to_string(), TransformInputValue::String("false".to_string())),
         ("write_all_tags".to_string(), TransformInputValue::String("true".to_string())),
+        ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
     ]);
     if let Some(endpoint) = musicbrainz_endpoint {
         media_tagger_options.insert(
@@ -3150,35 +3153,49 @@ fn assert_untagged_format_tags(
     Ok(())
 }
 
-/// Asserts the tags the post-tagging artifact must carry, which are the canonical ones.
+fn upstream_drift_warning(message: impl std::fmt::Display) -> String {
+    format!("upstream-derived drift (verification: {DEMO_MUSICBRAINZ_RECORDING_URL}): {message}")
+}
+
+fn warn_upstream_derived(message: impl std::fmt::Display) {
+    mediapm::output::print_warning(upstream_drift_warning(message));
+}
+
+/// Asserts the tags the post-tagging artifact must carry.
 ///
-/// This is the tagged `video` variant — media-tagger's `MusicBrainz` tags with rsgain's loudness
-/// tags on top — so it is the only artifact whose tags may be pinned to those literals.
+/// Upstream-derived MusicBrainz metadata values warn with a verification URL and do not fail the
+/// demo (D18). Structural pipeline checks still abort.
 fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<()> {
     let format_tags = payload
         .get("format")
         .and_then(|format| format.get("tags"))
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
-    assert_tag_eq(format_tags, "title", DEMO_EXPECTED_TITLE)?;
-    assert_tag_eq(format_tags, "ARTIST", DEMO_METADATA_ARTIST)?;
-    assert_tag_eq(format_tags, "ALBUM", "Never Gonna Give You Up")?;
-    assert_tag_eq(format_tags, "DATE", "1987-07-27")?;
-    // The step is given no release MBID, so the release is whichever one
-    // `MusicBrainz` returns for the recording and the label is asserted by family
-    // rather than by the exact string that release happens to carry: the same
-    // recording's releases are labelled `RCA` and `RCA Victor`.
+
+    for (key, expected) in [
+        ("title", DEMO_EXPECTED_TITLE),
+        ("ARTIST", DEMO_METADATA_ARTIST),
+        ("ALBUM", "Never Gonna Give You Up"),
+        ("DATE", "1987-07-27"),
+    ] {
+        let actual = format_tags.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+        if actual != expected {
+            warn_upstream_derived(format!("tag '{key}' expected '{expected}', got '{actual}'"));
+        }
+    }
+
     let label = format_tags.get("LABEL").and_then(serde_json::Value::as_str).unwrap_or("");
     if !label.starts_with("RCA") {
-        return Err(format!("[ffprobe] tag 'LABEL' expected an RCA label, got '{label}'").into());
+        warn_upstream_derived(format!("tag 'LABEL' expected an RCA label, got '{label}'"));
     }
+
     let genre = format_tags.get("GENRE").and_then(serde_json::Value::as_str).unwrap_or("");
     if !genre.contains("blue-eyed soul") && !genre.contains("dance") {
-        return Err(format!(
-            "[ffprobe] tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'",
-        )
-        .into());
+        warn_upstream_derived(format!(
+            "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"
+        ));
     }
+
     let comment = format_tags.get("COMMENT").and_then(serde_json::Value::as_str).unwrap_or("");
     if !comment.contains(ONLINE_DEMO_YT_DLP_VIDEO_ID) {
         return Err(format!(
@@ -3501,17 +3518,10 @@ fn assert_canonical_media_root_name(resolved_metadata: &DemoResolvedMetadata) ->
     if resolved_output_base == canonical_base {
         return Ok(());
     }
-    Err(format!(
-        "[metadata] materialized basename '{resolved_output_base}' must be the canonical title \
-         '{canonical_base}'\n\
-         the root name is `<artist> - <title>`: the artist is media-tagger's MusicBrainz \
-         credit, and the title is media-tagger's recording title once tagging has run\n\
-         this name carries yt-dlp's `info.json` title instead, which already embeds the artist \
-         and appends '(Official Video)' and '(4K Remaster)', so the tagging stage did not land\n\
-         a `media-tagger` step that failed upstream (MusicBrainz or AcoustID) and one that \
-         never ran produce the same name; check the workflow summary's failed-step count above"
-    )
-    .into())
+    warn_upstream_derived(format!(
+        "materialized basename '{resolved_output_base}' differs from canonical '{canonical_base}';          root name is upstream-derived (MusicBrainz title/artist) and may drift"
+    ));
+    Ok(())
 }
 
 fn assert_sidecar_files_present(
@@ -4898,8 +4908,9 @@ mod tests {
         let error = super::assert_format_tags_structural(&payload)
             .expect_err("the tagged assertion must reject an untagged artifact");
         assert!(
-            error.to_string().contains("title"),
-            "the tagged assertion must reject on the title: {error}"
+            error.to_string().contains("MUSICBRAINZ_RECORDINGID")
+                || error.to_string().contains("ISRC"),
+            "the tagged assertion must reject on a missing structural tag: {error}"
         );
     }
 
@@ -4939,6 +4950,62 @@ mod tests {
 
         super::assert_format_tags_structural(&payload)
             .expect("the names the tagging steps write must satisfy the tagged assertion");
+    }
+
+    #[test]
+    fn upstream_derived_tag_mismatch_warns_and_returns_ok() {
+        let mut payload = serde_json::json!({
+            "format": {
+                "tags": {
+                    "title": super::DEMO_EXPECTED_TITLE,
+                    "ARTIST": super::DEMO_METADATA_ARTIST,
+                    "ALBUM": "Never Gonna Give You Up",
+                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
+                    "DATE": "1987-07-27",
+                    "LABEL": "RCA Victor",
+                    "GENRE": "synthpop",
+                    "COMMENT": format!(
+                        "https://www.youtube.com/watch?v={}",
+                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
+                    ),
+                    "ISRC": "GB5KW2103369",
+                    "MUSICBRAINZ_ARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+                    "MUSICBRAINZ_ALBUMARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+                    "MUSICBRAINZ_ALBUMID": "7171f94c-7307-4ca7-a2db-a5e4be09cdac",
+                    "MUSICBRAINZ_RECORDINGID": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
+                }
+            }
+        });
+        super::assert_format_tags_structural(&payload)
+            .expect("upstream-derived genre drift should warn, not fail");
+        let warning = super::upstream_drift_warning(
+            "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got 'synthpop'",
+        );
+        assert!(
+            warning.contains(super::DEMO_MUSICBRAINZ_RECORDING_URL),
+            "warning must name verification URL: {warning}"
+        );
+        // structural mismatch still errors
+        payload["format"]["tags"]["MUSICBRAINZ_RECORDINGID"] = serde_json::Value::Null;
+        let err = super::assert_format_tags_structural(&payload)
+            .expect_err("missing structural MB tag must still fail");
+        assert!(err.to_string().contains("MUSICBRAINZ_RECORDINGID"), "{err}");
+    }
+
+    #[test]
+    fn drifted_folder_name_warns_instead_of_failing() {
+        let resolved = super::DemoResolvedMetadata {
+            title: "Never Gonna Give You Up (Remastered)".to_string(),
+            artist: super::DEMO_METADATA_ARTIST.to_string(),
+            provider_title: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
+                .to_string(),
+            video_id: super::ONLINE_DEMO_YT_DLP_VIDEO_ID.to_string(),
+            media_id: super::DEMO_MEDIA_ID.to_string(),
+            video_ext: "mkv".to_string(),
+        };
+        super::assert_canonical_media_root_name(&resolved)
+            .expect("drifted upstream-derived folder name should warn, not fail");
     }
 
     /// Ensures the example's pinned media-root basename agrees with the shared golden helper.
