@@ -610,6 +610,179 @@ pub(super) async fn fetch_recording_entity(
     Ok(recording)
 }
 
+/// Looks up a MusicBrainz discid and returns the releases it maps to.
+///
+/// The discid endpoint returns a `Discid` payload containing `releases`.
+/// Each release is fetched as a full entity so downstream resolution can
+/// inspect track counts and durations (D14).
+pub(super) async fn lookup_discid_releases(
+    shape: &MusicBrainzFetchShape,
+    discid: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Vec<Release>> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz discid lookup")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+
+    #[derive(Debug, Deserialize)]
+    struct DiscidResponse {
+        #[serde(default)]
+        releases: Vec<ReleaseStub>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct ReleaseStub {
+        id: String,
+    }
+
+    let url = entity_url(
+        &base,
+        "discid",
+        discid,
+        &["recordings", "release-groups", "media", "artists", "labels"],
+    )?;
+    let (payload, _): (DiscidResponse, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("discid '{discid}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await
+    .with_context(|| format!("looking up MusicBrainz discid '{discid}'"))?;
+
+    let mut releases = Vec::with_capacity(payload.releases.len());
+    for stub in payload.releases {
+        let release = fetch_release_entity(shape, &stub.id, bearer_token)
+            .await
+            .with_context(|| format!("fetching release '{}' for discid '{discid}'", stub.id))?;
+        releases.push(release);
+    }
+    Ok(releases)
+}
+
+/// Looks up recordings by ISRC.
+///
+/// Returns recordings as provided by the ISRC endpoint. Callers should treat
+/// them as sparse and hydrate as needed (D12 release inference requires full
+/// recordings).
+pub(super) async fn lookup_isrc_recordings(
+    shape: &MusicBrainzFetchShape,
+    isrc: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Vec<Recording>> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz ISRC lookup")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+
+    #[derive(Debug, Deserialize)]
+    struct IsrcResponse {
+        #[serde(default)]
+        recordings: Vec<Recording>,
+    }
+
+    let url = entity_url(&base, "isrc", isrc, &["releases", "artists"])?;
+    let (payload, _): (IsrcResponse, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("isrc '{isrc}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await
+    .with_context(|| format!("looking up MusicBrainz ISRC '{isrc}'"))?;
+    Ok(payload.recordings)
+}
+
+/// Looks up recordings by ISWC.
+///
+/// The ISWC endpoint resolves to a work; we then browse recordings for that
+/// work. Recordings are returned with releases included so D14 can prefer a
+/// recording on the chosen release when one is known.
+pub(super) async fn lookup_iswc_recordings(
+    shape: &MusicBrainzFetchShape,
+    iswc: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Vec<Recording>> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz ISWC lookup")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+
+    #[derive(Debug, Deserialize)]
+    struct IswcResponse {
+        #[serde(rename = "work-id")]
+        work_id: Option<String>,
+        #[serde(default)]
+        work: Option<WorkStub>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct WorkStub {
+        id: String,
+    }
+
+    let url = entity_url(&base, "iswc", iswc, &[])?;
+    let (payload, _): (IswcResponse, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("iswc '{iswc}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await
+    .with_context(|| format!("looking up MusicBrainz ISWC '{iswc}'"))?;
+
+    let work_id = payload
+        .work_id
+        .or_else(|| payload.work.map(|w| w.id))
+        .with_context(|| format!("ISWC '{iswc}' response did not include a work id"))?;
+
+    browse_recordings_by_work(&base, client, &work_id, request_timeout, bearer_token)
+        .await
+        .with_context(|| format!("browsing recordings for work '{work_id}' (iswc '{iswc}')"))
+}
+
+async fn browse_recordings_by_work(
+    base: &Url,
+    client: &Client,
+    work_id: &str,
+    request_timeout: Duration,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Vec<Recording>> {
+    #[derive(Debug, Deserialize)]
+    struct BrowseResponse {
+        #[serde(default)]
+        recordings: Vec<Recording>,
+    }
+
+    let mut url = base.join("recording").context("building MusicBrainz recording browse URL")?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("work", work_id);
+        pairs.append_pair("fmt", "json");
+        pairs.append_pair("inc", "releases artist-credits isrcs");
+        pairs.append_pair("limit", "100");
+    }
+
+    let (payload, _): (BrowseResponse, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("recordings for work '{work_id}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await?;
+    Ok(payload.recordings)
+}
+
 /// Fetches a single MusicBrainz release entity.
 pub(super) async fn fetch_release_entity(
     shape: &MusicBrainzFetchShape,

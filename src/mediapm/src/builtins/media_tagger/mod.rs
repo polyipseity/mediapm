@@ -1385,6 +1385,27 @@ impl resolve::ResolutionFetch for RuntimeResolutionFetch {
             .await
     }
 
+    async fn lookup_discid(
+        &self,
+        discid: &str,
+    ) -> anyhow::Result<Vec<musicbrainz_rs::entity::release::Release>> {
+        musicbrainz::lookup_discid_releases(&self.shape, discid, self.bearer_token.as_deref()).await
+    }
+
+    async fn lookup_isrc(
+        &self,
+        isrc: &str,
+    ) -> anyhow::Result<Vec<musicbrainz_rs::entity::recording::Recording>> {
+        musicbrainz::lookup_isrc_recordings(&self.shape, isrc, self.bearer_token.as_deref()).await
+    }
+
+    async fn lookup_iswc(
+        &self,
+        iswc: &str,
+    ) -> anyhow::Result<Vec<musicbrainz_rs::entity::recording::Recording>> {
+        musicbrainz::lookup_iswc_recordings(&self.shape, iswc, self.bearer_token.as_deref()).await
+    }
+
     async fn lookup_acoustid(&self) -> anyhow::Result<resolve::AcoustIdHint> {
         self.acoustid_hint.clone().context("AcoustID lookup was not performed")
     }
