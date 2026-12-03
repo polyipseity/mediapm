@@ -1,0 +1,177 @@
+//! MP4/iTunes metadata read/write backend.
+
+use std::borrow::Cow;
+use std::path::Path;
+
+use anyhow::{Context as _, anyhow, bail};
+use lofty::config::{ParseOptions, WriteOptions};
+use lofty::file::{AudioFile, FileType};
+use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
+use lofty::probe::Probe;
+
+use super::payload::TagPayload;
+use super::report::TagWriteReport;
+
+/// Writes a list-preserving tag payload to an MP4 container.
+///
+/// Existing values for names present in `payload` are replaced; other atoms are
+/// left untouched. MP4 ilst atoms hold value lists natively, so no values are
+/// joined.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not an MP4 container, or
+/// cannot be written back.
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+    let probe = Probe::open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?
+        .guess_file_type()
+        .with_context(|| format!("failed to detect file type for {}", path.display()))?;
+    let file_type =
+        probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
+    let mut reader = probe.into_inner();
+
+    match file_type {
+        FileType::Mp4 => {
+            let mut file = Mp4File::read_from(&mut reader, ParseOptions::default())
+                .with_context(|| format!("failed to read mp4 {}", path.display()))?;
+            drop(reader);
+            let ilst = ensure_ilst(&mut file);
+            apply_payload(ilst, payload)?;
+            file.save_to_path(path, WriteOptions::default())
+                .with_context(|| format!("failed to write mp4 {}", path.display()))?;
+        }
+        other => bail!("unsupported mp4 container: {other:?}"),
+    }
+
+    Ok(TagWriteReport::default())
+}
+
+/// Reads MP4 ilst atoms from an MP4 container as a list-preserving payload.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not an MP4 container.
+pub fn read(path: &Path) -> anyhow::Result<TagPayload> {
+    let probe = Probe::open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?
+        .guess_file_type()
+        .with_context(|| format!("failed to detect file type for {}", path.display()))?;
+    let file_type =
+        probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
+    let mut reader = probe.into_inner();
+
+    match file_type {
+        FileType::Mp4 => {
+            let file = Mp4File::read_from(&mut reader, ParseOptions::default())
+                .with_context(|| format!("failed to read mp4 {}", path.display()))?;
+            drop(reader);
+            Ok(read_ilst(file.ilst()))
+        }
+        other => bail!("unsupported mp4 container: {other:?}"),
+    }
+}
+
+fn ensure_ilst(file: &mut Mp4File) -> &mut Ilst {
+    if file.ilst_mut().is_none() {
+        file.set_ilst(Ilst::new());
+    }
+    file.ilst_mut().expect("ilst was just inserted")
+}
+
+fn apply_payload(ilst: &mut Ilst, payload: &TagPayload) -> anyhow::Result<()> {
+    for entry in &payload.entries {
+        let ident = atom_ident(&entry.name)?;
+        let data: Vec<AtomData> =
+            entry.values.iter().map(|value| AtomData::UTF8(value.clone())).collect();
+        let atom = Atom::from_collection(ident, data)
+            .ok_or_else(|| anyhow!("tag '{}' has no values", entry.name))?;
+        ilst.replace_atom(atom);
+    }
+    Ok(())
+}
+
+fn read_ilst(ilst: Option<&Ilst>) -> TagPayload {
+    let Some(ilst) = ilst else {
+        return TagPayload::default();
+    };
+
+    let mut pairs = Vec::new();
+    for atom in ilst {
+        let name = ident_name(atom.ident());
+        for data in atom.data() {
+            match data {
+                AtomData::UTF8(value) | AtomData::UTF16(value) => {
+                    pairs.push((name.clone(), value.clone()));
+                }
+                AtomData::Picture(_)
+                | AtomData::SignedInteger(_)
+                | AtomData::UnsignedInteger(_)
+                | AtomData::Bool(_)
+                | AtomData::Unknown { .. } => {}
+            }
+        }
+    }
+    TagPayload::from_pairs(pairs)
+}
+
+fn atom_ident(name: &str) -> anyhow::Result<AtomIdent<'static>> {
+    if let Some(rest) = name.strip_prefix("----:") {
+        let Some((mean, atom_name)) = rest.split_once(':') else {
+            bail!("invalid freeform mp4 atom name: {name}");
+        };
+        return Ok(AtomIdent::Freeform {
+            mean: Cow::Owned(mean.to_string()),
+            name: Cow::Owned(atom_name.to_string()),
+        });
+    }
+
+    let mut bytes = [0_u8; 4];
+    let mut count = 0_usize;
+    for ch in name.chars() {
+        if count >= 4 {
+            bail!("invalid mp4 atom name: {name}");
+        }
+        let codepoint = u32::from(ch);
+        let byte = u8::try_from(codepoint).map_err(|_| anyhow!("invalid mp4 atom name: {name}"))?;
+        bytes[count] = byte;
+        count += 1;
+    }
+    if count != 4 {
+        bail!("invalid mp4 atom name: {name}");
+    }
+    Ok(AtomIdent::Fourcc(bytes))
+}
+
+fn ident_name(ident: &AtomIdent<'_>) -> String {
+    match ident {
+        AtomIdent::Fourcc(fourcc) => fourcc.iter().map(|&byte| char::from(byte)).collect(),
+        AtomIdent::Freeform { mean, name } => format!("----:{mean}:{name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super as mp4;
+    use crate::builtins::tag_writer::payload::TagPayload;
+    use crate::builtins::tag_writer::testutil::write_silent_m4a;
+
+    #[test]
+    fn m4a_round_trips_two_artist_values() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("t.m4a");
+        write_silent_m4a(&path);
+        let payload = TagPayload::from_pairs(vec![
+            ("\u{a9}ART".into(), "Sonny Rollins".into()),
+            ("\u{a9}ART".into(), "Sonny Stitt".into()),
+            ("\u{a9}gen".into(), "Jazz".into()),
+            ("\u{a9}gen".into(), "Bebop".into()),
+        ]);
+        let report = mp4::write(&path, &payload).expect("write");
+        assert_eq!(report.joined, Vec::<String>::new(), "MP4 holds lists natively");
+        assert_eq!(
+            mp4::read(&path).expect("read").get("\u{a9}ART"),
+            Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
+        );
+    }
+}

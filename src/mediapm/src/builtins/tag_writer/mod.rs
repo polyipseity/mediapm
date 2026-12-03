@@ -2,6 +2,7 @@
 //! to a container-aware writer.
 
 pub mod id3;
+pub mod mp4;
 pub mod payload;
 pub mod report;
 pub mod vorbis;
@@ -55,5 +56,29 @@ pub(crate) mod testutil {
             .status()
             .expect("ffmpeg available for silent mp3 fixture");
         assert!(status.success(), "ffmpeg failed to create silent mp3 fixture");
+    }
+
+    /// Writes a minimal valid silent M4A file for tag-writer tests.
+    pub(crate) fn write_silent_m4a(path: &Path) {
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=mono",
+                "-t",
+                "0.1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "32k",
+            ])
+            .arg(path)
+            .status()
+            .expect("ffmpeg available for silent m4a fixture");
+        assert!(status.success(), "ffmpeg failed to create silent m4a fixture");
     }
 }
