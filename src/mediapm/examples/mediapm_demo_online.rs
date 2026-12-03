@@ -3971,12 +3971,11 @@ async fn run_online_demo(
     let early_reset = reset_output_root(roots, user_supplied_workspace);
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
-        let (reset_root, reset_fallback) = early_reset.map_err(|error| {
+        let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
             eprintln!(
                 "[demo_online] retained artifact root on failure: {}",
                 roots.workspace_root.display()
             );
-            error
         })?;
         output_root = reset_root;
         fallback_output = reset_fallback;

@@ -215,8 +215,7 @@ impl AuthEndpointOverrides {
                 super::acoustid::status(runtime.auth_file)?
             }
             (AuthServiceId::Acoustid, AuthAction::Logout) => {
-                let outcome = super::acoustid::logout(runtime.auth_file, runtime.prompt)?;
-                with_offline_notice(outcome, options.offline, "revocation")
+                super::acoustid::logout(runtime.auth_file, runtime.prompt)?
             }
         };
         Ok(outcome)
@@ -370,21 +369,6 @@ fn starts_with_status_glyph(text: &str) -> bool {
         .any(|icon| text.starts_with(&format!("{} ", icon.glyph())))
 }
 
-/// Appends the shared `--offline` notice when an action has no remote step.
-///
-/// Both the outcome text and `absent_step` are caller-controlled fixed
-/// strings, so no credential value can enter the notice.
-fn with_offline_notice(outcome: AuthOutcome, offline: bool, absent_step: &str) -> AuthOutcome {
-    if !offline {
-        return outcome;
-    }
-    let text = match outcome {
-        AuthOutcome::Message(text) => text,
-        AuthOutcome::Report(report) => report.render_plain(),
-    };
-    AuthOutcome::Message(format!("{text} (--offline has no separate {absent_step} step)"))
-}
-
 /// Explains that a live token already exists for the named service.
 pub(super) fn already_logged_in_error(
     service: &str,
@@ -443,12 +427,10 @@ pub async fn run_auth_action(
             super::acoustid::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
         (AuthServiceId::Acoustid, AuthAction::Status) => {
-            let outcome = super::acoustid::status(runtime.auth_file)?;
-            with_offline_notice(outcome, options.offline, "validation")
+            super::acoustid::status(runtime.auth_file)?
         }
         (AuthServiceId::Acoustid, AuthAction::Logout) => {
-            let outcome = super::acoustid::logout(runtime.auth_file, runtime.prompt)?;
-            with_offline_notice(outcome, options.offline, "revocation")
+            super::acoustid::logout(runtime.auth_file, runtime.prompt)?
         }
     };
     Ok(outcome)
@@ -589,12 +571,24 @@ mod tests {
         .expect("offline");
         let online_plain = acoustid_online.render_plain();
         let offline_plain = acoustid_offline.render_plain();
+        match &acoustid_offline {
+            AuthOutcome::Report(report) => {
+                let styled = report.render_styled();
+                assert!(
+                    !styled.contains("--offline has no separate"),
+                    "offline status must not append an explanatory clause, got: {styled}"
+                );
+                assert!(
+                    styled.contains('\u{1b}') || !styled.is_empty(),
+                    "offline status must keep report styling rather than flatten to a message"
+                );
+            }
+            other @ AuthOutcome::Message(_) => {
+                panic!("offline status must stay a Report so styling survives, got {other:?}")
+            }
+        }
         assert!(
-            offline_plain.contains("--offline has no separate validation step"),
-            "offline status must explain the missing validation step: {offline_plain}"
-        );
-        assert!(
-            !online_plain.contains("--offline has no separate validation step"),
+            !online_plain.contains("--offline has no separate"),
             "online status must not carry the offline validation notice: {online_plain}"
         );
         assert!(

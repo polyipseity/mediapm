@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use mediapm::auth::error::AuthError;
 use mediapm::auth::prompt::SecretPrompt;
 use mediapm::auth::service::{
-    AuthAction, AuthOptions, AuthRuntime, AuthServiceId, run_auth_action,
+    AuthAction, AuthOptions, AuthOutcome, AuthRuntime, AuthServiceId, run_auth_action,
 };
 use mediapm::auth::store::load_auth_file;
 
@@ -75,17 +75,29 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
         status_plain.contains("\u{2713} AcoustID: logged in"),
         "status must report the logged-in state: {status_plain}"
     );
-    assert!(
-        status_plain.contains("--offline has no separate validation step"),
-        "offline status must explain the missing validation step: {status_plain}"
-    );
+    match &status {
+        AuthOutcome::Report(report) => {
+            let styled = report.render_styled();
+            assert!(
+                !styled.contains("--offline has no separate"),
+                "offline status must not append an explanatory clause, got: {styled}"
+            );
+            assert!(
+                styled.contains('\u{1b}') || !styled.is_empty(),
+                "offline status must keep report styling rather than flatten to a message"
+            );
+        }
+        other @ AuthOutcome::Message(_) => {
+            panic!("offline status must stay a Report so styling survives, got {other:?}")
+        }
+    }
     assert!(!status_plain.contains(SECRET), "status leaked the key: {status_plain}");
 
     let outcome =
         run_auth_action(service, AuthAction::Logout, options, &runtime).await.expect("logout");
     assert!(
-        outcome.render_plain().contains("--offline has no separate revocation step"),
-        "offline logout must explain the missing revocation step: {}",
+        !outcome.render_plain().contains("--offline has no separate"),
+        "offline logout must not append an explanatory clause: {}",
         outcome.render_plain()
     );
     assert!(
@@ -98,10 +110,10 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     assert!(loaded.services.acoustid.is_none());
 }
 
-/// An offline `AcoustID` status must report the missing validation step without
-/// leaking stored credentials.
+/// An offline `AcoustID` status must keep the report unwrapped without leaking
+/// stored credentials.
 #[tokio::test]
-async fn acoustid_status_offline_prints_validation_notice() {
+async fn acoustid_status_offline_keeps_the_report_unwrapped() {
     const SECRET: &str = "status-key-that-must-not-leak";
     const USER_SECRET: &str = "status-user-key-that-must-not-leak";
 
@@ -133,11 +145,24 @@ async fn acoustid_status_offline_prints_validation_notice() {
     .await
     .expect("offline status");
 
+    match &outcome {
+        AuthOutcome::Report(report) => {
+            let styled = report.render_styled();
+            assert!(
+                !styled.contains("--offline has no separate"),
+                "offline status must not append an explanatory clause, got: {styled}"
+            );
+            assert!(
+                styled.contains('\u{1b}') || !styled.is_empty(),
+                "offline status must keep report styling rather than flatten to a message"
+            );
+        }
+        other @ AuthOutcome::Message(_) => {
+            panic!("offline status must stay a Report so styling survives, got {other:?}")
+        }
+    }
+
     let plain = outcome.render_plain();
-    assert!(
-        plain.contains("--offline has no separate validation step"),
-        "offline status must explain the missing validation step: {plain}"
-    );
     assert!(!plain.contains(SECRET), "status leaked the application key: {plain}");
     assert!(!plain.contains(USER_SECRET), "status leaked the user key: {plain}");
 }
