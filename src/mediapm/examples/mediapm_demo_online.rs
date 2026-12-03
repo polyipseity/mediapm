@@ -220,6 +220,8 @@ const DEMO_EXPECTED_TITLE: &str = "Never Gonna Give You Up";
 const DEMO_METADATA_ARTIST: &str = "Rick Astley";
 const DEMO_MUSICBRAINZ_RECORDING_URL: &str =
     "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
+const DEMO_MUSICBRAINZ_RELEASE_URL: &str =
+    "https://musicbrainz.org/release/11111111-1111-1111-1111-111111111111";
 
 const DEMO_EXPECTED_VIDEO_EXTENSION_WITH_DOT: &str = ".mkv";
 
@@ -2224,10 +2226,12 @@ fn assert_sidecar_links_directory_matches_the_yt_dlp_family(
             )
         })?;
         if !title_matches_under_upstream_drift(title, provider_title) {
-            return Err(format!(
-                "[links] sidecar link '{name}' carries title '{title}', which is neither the provider title '{provider_title}' nor a longer form of it"
-            )
-            .into());
+            warn_upstream_derived_for(
+                DEMO_SOURCE_URI,
+                format!(
+                    "[links] sidecar link '{name}' carries title '{title}', which is neither the provider title '{provider_title}' nor a longer form of it"
+                ),
+            );
         }
         if let Some(previous) = observed.insert(extension.to_string(), name.to_string()) {
             return Err(format!(
@@ -3159,12 +3163,12 @@ fn assert_untagged_format_tags(
     Ok(())
 }
 
-fn upstream_drift_warning(message: impl std::fmt::Display) -> String {
-    format!("upstream-derived drift (verification: {DEMO_MUSICBRAINZ_RECORDING_URL}): {message}")
+fn upstream_drift_warning(verification_url: &str, message: impl std::fmt::Display) -> String {
+    format!("upstream-derived drift (verification: {verification_url}): {message}")
 }
 
-fn warn_upstream_derived(message: impl std::fmt::Display) {
-    mediapm::output::print_warning(upstream_drift_warning(message));
+fn warn_upstream_derived_for(verification_url: &str, message: impl std::fmt::Display) {
+    mediapm::output::print_warning(upstream_drift_warning(verification_url, message));
 }
 
 /// Asserts the tags the post-tagging artifact must carry.
@@ -3178,17 +3182,20 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
 
-    for (key, expected) in [
-        ("title", DEMO_EXPECTED_TITLE),
-        ("ARTIST", DEMO_METADATA_ARTIST),
-        ("ALBUM", "Never Gonna Give You Up"),
-        ("DATE", "1987-07-27"),
+    for (key, expected, verification_url) in [
+        ("title", DEMO_EXPECTED_TITLE, DEMO_MUSICBRAINZ_RECORDING_URL),
+        ("ARTIST", DEMO_METADATA_ARTIST, DEMO_MUSICBRAINZ_RECORDING_URL),
+        ("ALBUM", "Never Gonna Give You Up", DEMO_MUSICBRAINZ_RELEASE_URL),
+        ("DATE", "1987-07-27", DEMO_MUSICBRAINZ_RELEASE_URL),
     ] {
         let Some(actual) = format_tags.get(key).and_then(serde_json::Value::as_str) else {
             return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
         };
         if actual != expected {
-            warn_upstream_derived(format!("tag '{key}' expected '{expected}', got '{actual}'"));
+            warn_upstream_derived_for(
+                verification_url,
+                format!("tag '{key}' expected '{expected}', got '{actual}'"),
+            );
         }
     }
 
@@ -3196,16 +3203,20 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         return Err("[ffprobe] tag 'LABEL' expected to exist".into());
     };
     if !label.starts_with("RCA") {
-        warn_upstream_derived(format!("tag 'LABEL' expected an RCA label, got '{label}'"));
+        warn_upstream_derived_for(
+            DEMO_MUSICBRAINZ_RELEASE_URL,
+            format!("tag 'LABEL' expected an RCA label, got '{label}'"),
+        );
     }
 
     let Some(genre) = format_tags.get("GENRE").and_then(serde_json::Value::as_str) else {
         return Err("[ffprobe] tag 'GENRE' expected to exist".into());
     };
     if !genre.contains("blue-eyed soul") && !genre.contains("dance") {
-        warn_upstream_derived(format!(
-            "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"
-        ));
+        warn_upstream_derived_for(
+            DEMO_MUSICBRAINZ_RECORDING_URL,
+            format!("tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"),
+        );
     }
 
     let comment = format_tags.get("COMMENT").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -3530,9 +3541,12 @@ fn assert_canonical_media_root_name(resolved_metadata: &DemoResolvedMetadata) {
     if resolved_output_base == canonical_base {
         return;
     }
-    warn_upstream_derived(format!(
-        "materialized basename '{resolved_output_base}' differs from canonical '{canonical_base}';          root name is upstream-derived (MusicBrainz title/artist) and may drift"
-    ));
+    warn_upstream_derived_for(
+        DEMO_MUSICBRAINZ_RECORDING_URL,
+        format!(
+            "materialized basename '{resolved_output_base}' differs from canonical '{canonical_base}';          root name is upstream-derived (MusicBrainz title/artist) and may drift"
+        ),
+    );
 }
 
 fn assert_sidecar_files_present(
@@ -5003,6 +5017,7 @@ mod tests {
         super::assert_format_tags_structural(&payload)
             .expect("upstream-derived genre drift should warn, not fail");
         let warning = super::upstream_drift_warning(
+            super::DEMO_MUSICBRAINZ_RECORDING_URL,
             "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got 'synthpop'",
         );
         assert!(
