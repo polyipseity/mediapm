@@ -39,6 +39,7 @@ mod ffmetadata;
 mod gate;
 pub(crate) mod host;
 mod musicbrainz;
+mod resolve;
 mod util;
 
 #[cfg(test)]
@@ -1079,17 +1080,6 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    let (mut detected_recording_mbid, mut detected_release_mbid) = match options
-        .musicbrainz_identity
-    {
-        crate::config::MusicbrainzIdentity::None => (None, None),
-        crate::config::MusicbrainzIdentity::Explicit => (
-            options.identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str().to_string()),
-            options.identifiers.musicbrainz_release_id.as_ref().map(|v| v.as_str().to_string()),
-        ),
-        crate::config::MusicbrainzIdentity::Acoustid => (None, None),
-    };
-
     if options.musicbrainz_identity == crate::config::MusicbrainzIdentity::None {
         let fallback_map = if options.preserve_existing_tags {
             fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
@@ -1100,87 +1090,49 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    let acoustid_autodetect_allowed = options.musicbrainz_identity
-        == crate::config::MusicbrainzIdentity::Acoustid
-        && detected_recording_mbid.is_none();
-    if acoustid_autodetect_allowed {
-        let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
-        let acoustid_gate_outcome = resolve_gate(
-            options.enable_logged_in_features_acoustid,
-            Need::Required("AcoustID identification"),
-            GateLabels {
-                service: "AcoustID",
-                disabled_flag: "--enable-logged-in-features-acoustid",
-                missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
-            },
-            || {
-                let credential = options.auth_file.as_deref().and_then(|path| {
-                    match crate::auth::acoustid::credentials(path) {
-                        Ok(credential) => credential,
-                        Err(error) => {
-                            tracing::warn!(
-                                error = %error,
-                                "could not read AcoustID credentials from the auth file"
-                            );
-                            None
-                        }
-                    }
-                });
-                let state =
-                    if credential.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
-                acoustid_credential.set(credential);
-                state
-            },
-        );
-        let acoustid_credential = match acoustid_gate_outcome {
-            GateOutcome::Use => acoustid_credential
-                .into_inner()
-                .context("AcoustID gate returned Use but no credential was captured")?,
-            GateOutcome::Dropped { .. } => {
-                unreachable!("required AcoustID gate cannot produce a dropped outcome")
-            }
-            GateOutcome::Fail { message } => bail!("{message}"),
-        };
+    // Resolution only needs identity fields; user-data is requested later under
+    // the gated MusicBrainz-login path.
+    let mb_fetch_shape = MusicBrainzFetchShape {
+        write_all_tags: options.write_all_tags,
+        release_ars: options.release_ars,
+        endpoint: options.musicbrainz_endpoint.clone(),
+        include_user_genres: false,
+        include_user_ratings: false,
+        include_user_collections: false,
+        include_user_tags: false,
+        use_genres: options.use_genres,
+        only_my_genres: options.only_my_genres,
+    };
 
-        let Some(resolved_input_path) = resolved_input.as_ref() else {
-            bail!(
-                "input media is required when musicbrainz_identity is 'acoustid' (fingerprint autodetection path)"
-            );
-        };
+    let acoustid_hint =
+        resolve_acoustid_hint(&options, resolved_input.as_deref(), env_pairs, &media_tagger_cache)
+            .await?;
 
-        let fingerprint_payload = decode_and_fingerprint_audio(resolved_input_path, env_pairs)
-            .await
-            .context("decoding media for fingerprinting")?;
-        let match_result = lookup_acoustid_match(
-            &options.acoustid_endpoint,
-            &acoustid_credential.api_key,
-            &acoustid_credential.user_api_key,
-            &fingerprint_payload.fingerprint,
-            fingerprint_payload.duration_seconds,
-            &media_tagger_cache,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "resolving recording identity through AcoustID endpoint '{}'",
-                options.acoustid_endpoint
-            )
-        })?;
+    let media_facts = probe_media_facts(resolved_input.as_deref(), env_pairs).await;
 
-        detected_recording_mbid = detected_recording_mbid.or(match_result.recording_mbid);
-        detected_release_mbid = detected_release_mbid.or(match_result.release_mbid);
+    let fetch =
+        RuntimeResolutionFetch { shape: mb_fetch_shape.clone(), bearer_token: None, acoustid_hint };
+
+    let resolution = resolve::resolve_identity(
+        &options.identifiers,
+        options.musicbrainz_identity,
+        &media_facts,
+        &fetch,
+    )
+    .await
+    .context("resolving MusicBrainz identity")?;
+
+    for diagnostic in &resolution.diagnostics {
+        if diagnostic.is_warn() {
+            tracing::warn!(target: "mediapm::media_tagger", "{}", diagnostic.message());
+        } else {
+            tracing::info!(target: "mediapm::media_tagger", "{}", diagnostic.message());
+        }
     }
 
-    let Some(recording_mbid) = detected_recording_mbid else {
-        if options.musicbrainz_identity == crate::config::MusicbrainzIdentity::Explicit {
-            bail!(
-                "musicbrainz_identity is 'explicit' but no recording MBID could be resolved from identifiers; full identifier resolution is handled by the resolution module"
-            );
-        }
-        bail!(
-            "could not resolve recording MBID (set musicbrainz_identity='explicit' with identifiers or use musicbrainz_identity='acoustid' with a logged-in AcoustID key)"
-        );
-    };
+    let _resolved_release_group = resolution.release_group.as_ref().map(|rg| rg.id.as_str());
+    let _resolved_track = resolution.track.as_ref().map(|track| track.track_mbid.as_str());
+    let recording_mbid = resolution.recording.id.clone();
 
     let mb_labels = GateLabels {
         service: "MusicBrainz",
@@ -1275,31 +1227,48 @@ async fn run_internal_media_tagger_impl(
         None
     };
 
-    let metadata_payload = fetch_musicbrainz_payloads(
-        &MusicBrainzFetchShape {
-            write_all_tags: options.write_all_tags,
-            release_ars: options.release_ars,
-            endpoint: options.musicbrainz_endpoint.clone(),
-            include_user_genres,
-            include_user_ratings,
-            include_user_collections,
-            include_user_tags,
-            use_genres: options.use_genres,
-            only_my_genres: options.only_my_genres,
-        },
-        &recording_mbid,
-        detected_release_mbid.as_deref(),
-        MUSICBRAINZ_FETCH_DEADLINE,
-        &media_tagger_cache,
-        bearer_token,
-    )
-    .await
-    .with_context(|| {
-        format!(
-            "fetching MusicBrainz entities from '{}' for recording '{}'",
-            options.musicbrainz_endpoint, recording_mbid
+    let metadata_payload = musicbrainz::MusicBrainzPayload {
+        recording: resolution.recording.clone(),
+        release: resolution.release.clone(),
+        recording_user_data: musicbrainz::MusicBrainzUserData::default(),
+        release_user_data: musicbrainz::MusicBrainzUserData::default(),
+    };
+
+    // Re-fetch with user-data includes when authenticated features are wanted.
+    let metadata_payload = if bearer_token.is_some()
+        || include_user_genres
+        || include_user_ratings
+        || include_user_collections
+        || include_user_tags
+    {
+        fetch_musicbrainz_payloads(
+            &MusicBrainzFetchShape {
+                write_all_tags: options.write_all_tags,
+                release_ars: options.release_ars,
+                endpoint: options.musicbrainz_endpoint.clone(),
+                include_user_genres,
+                include_user_ratings,
+                include_user_collections,
+                include_user_tags,
+                use_genres: options.use_genres,
+                only_my_genres: options.only_my_genres,
+            },
+            &recording_mbid,
+            resolution.release.as_ref().map(|r| r.id.as_str()),
+            MUSICBRAINZ_FETCH_DEADLINE,
+            &media_tagger_cache,
+            bearer_token,
         )
-    })?;
+        .await
+        .with_context(|| {
+            format!(
+                "fetching MusicBrainz entities from '{}' for recording '{}'",
+                options.musicbrainz_endpoint, recording_mbid
+            )
+        })?
+    } else {
+        metadata_payload
+    };
 
     let mut ffmetadata_map = build_ffmetadata_map(
         &metadata_payload,
@@ -1362,6 +1331,152 @@ async fn run_internal_media_tagger_impl(
     .context("writing media-tagger cover-art slot artifacts")?;
 
     write_ffmetadata_document(&options.output_path, &ffmetadata_map)
+}
+
+struct RuntimeResolutionFetch {
+    shape: MusicBrainzFetchShape,
+    bearer_token: Option<String>,
+    acoustid_hint: Option<resolve::AcoustIdHint>,
+}
+
+#[async_trait::async_trait]
+impl resolve::ResolutionFetch for RuntimeResolutionFetch {
+    async fn fetch_recording(
+        &self,
+        mbid: &str,
+    ) -> anyhow::Result<musicbrainz_rs::entity::recording::Recording> {
+        musicbrainz::fetch_recording_entity(&self.shape, mbid, self.bearer_token.as_deref()).await
+    }
+
+    async fn fetch_release(
+        &self,
+        mbid: &str,
+    ) -> anyhow::Result<musicbrainz_rs::entity::release::Release> {
+        musicbrainz::fetch_release_entity(&self.shape, mbid, self.bearer_token.as_deref()).await
+    }
+
+    async fn fetch_release_group(
+        &self,
+        mbid: &str,
+    ) -> anyhow::Result<musicbrainz_rs::entity::release_group::ReleaseGroup> {
+        musicbrainz::fetch_release_group_entity(&self.shape, mbid, self.bearer_token.as_deref())
+            .await
+    }
+
+    async fn lookup_acoustid(&self) -> anyhow::Result<resolve::AcoustIdHint> {
+        self.acoustid_hint.clone().context("AcoustID lookup was not performed")
+    }
+}
+
+async fn resolve_acoustid_hint(
+    options: &InternalMediaTaggerOptions,
+    resolved_input: Option<&Path>,
+    env_pairs: &[(String, String)],
+    cache: &MediaTaggerHttpCache,
+) -> anyhow::Result<Option<resolve::AcoustIdHint>> {
+    let acoustid_autodetect_allowed = options.musicbrainz_identity
+        == crate::config::MusicbrainzIdentity::Acoustid
+        && options.identifiers.musicbrainz_recording_id.is_none();
+    if !acoustid_autodetect_allowed {
+        return Ok(None);
+    }
+
+    let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
+    let acoustid_gate_outcome = resolve_gate(
+        options.enable_logged_in_features_acoustid,
+        Need::Required("AcoustID identification"),
+        GateLabels {
+            service: "AcoustID",
+            disabled_flag: "--enable-logged-in-features-acoustid",
+            missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
+        },
+        || {
+            let credential = options.auth_file.as_deref().and_then(|path| {
+                match crate::auth::acoustid::credentials(path) {
+                    Ok(credential) => credential,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "could not read AcoustID credentials from the auth file"
+                        );
+                        None
+                    }
+                }
+            });
+            let state =
+                if credential.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
+            acoustid_credential.set(credential);
+            state
+        },
+    );
+    let acoustid_credential = match acoustid_gate_outcome {
+        GateOutcome::Use => acoustid_credential
+            .into_inner()
+            .context("AcoustID gate returned Use but no credential was captured")?,
+        GateOutcome::Dropped { .. } => {
+            unreachable!("required AcoustID gate cannot produce a dropped outcome")
+        }
+        GateOutcome::Fail { message } => bail!("{message}"),
+    };
+
+    let Some(resolved_input_path) = resolved_input else {
+        bail!(
+            "input media is required when musicbrainz_identity is 'acoustid' (fingerprint autodetection path)"
+        );
+    };
+
+    let fingerprint_payload = decode_and_fingerprint_audio(resolved_input_path, env_pairs)
+        .await
+        .context("decoding media for fingerprinting")?;
+    let match_result = lookup_acoustid_match(
+        &options.acoustid_endpoint,
+        &acoustid_credential.api_key,
+        &acoustid_credential.user_api_key,
+        &fingerprint_payload.fingerprint,
+        fingerprint_payload.duration_seconds,
+        cache,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "resolving recording identity through AcoustID endpoint '{}'",
+            options.acoustid_endpoint
+        )
+    })?;
+
+    Ok(Some(resolve::AcoustIdHint {
+        recording_mbid: match_result.recording_mbid,
+        release_mbid: match_result.release_mbid,
+    }))
+}
+
+async fn probe_media_facts(
+    input_path: Option<&Path>,
+    env_pairs: &[(String, String)],
+) -> resolve::MediaFacts {
+    let Some(input_path) = input_path else {
+        return resolve::MediaFacts::default();
+    };
+    let Ok(existing) = extract_existing_ffmetadata_map(input_path, env_pairs).await else {
+        return resolve::MediaFacts::default();
+    };
+    let mut facts = resolve::MediaFacts::default();
+    for (key, value) in existing {
+        let lower = key.to_ascii_lowercase();
+        if facts.track_number.is_none()
+            && (lower == "track" || lower == "tracknumber" || lower == "track_number")
+        {
+            let first = value.split('/').next().unwrap_or(&value).trim();
+            facts.track_number = first.parse::<u32>().ok();
+        }
+        if facts.disc_number.is_none()
+            && (lower == "disc" || lower == "discnumber" || lower == "disc_number")
+        {
+            let first = value.split('/').next().unwrap_or(&value).trim();
+            facts.disc_number = first.parse::<u32>().ok();
+        }
+    }
+    facts
 }
 
 /// Builds fallback FFmetadata content from existing input media metadata.

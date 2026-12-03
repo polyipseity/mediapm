@@ -1,0 +1,1451 @@
+//! MusicBrainz identity resolution ladder.
+//!
+//! The module owns the precedence and ambiguity policy described by the plan's
+//! D10-D14 decisions. It accepts an injected fetch so tests can drive the ladder
+//! with a fake and no live network. The tagger consumes the returned
+//! [`Resolution`] instead of embedding precedence logic.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use anyhow::{Context, bail};
+use async_trait::async_trait;
+use musicbrainz_rs::entity::recording::Recording;
+use musicbrainz_rs::entity::release::Release;
+use musicbrainz_rs::entity::release_group::ReleaseGroup;
+
+use crate::config::{MediaIdentifiers, MusicbrainzIdentity};
+
+/// A warning or info diagnostic produced during resolution.
+///
+/// The tagger emits these through `tracing`; keeping them in the resolution
+/// result makes the policy testable without a tracing subscriber.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResolutionDiagnostic {
+    /// A safe but non-obvious choice. The message names every non-chosen
+    /// candidate so the choice is auditable.
+    Info(String),
+    /// A choice that could produce a wrong tag, or missing data the user should
+    /// act on. The message names every non-chosen candidate where applicable.
+    Warn(String),
+}
+
+impl ResolutionDiagnostic {
+    /// Returns the human-readable message.
+    #[must_use]
+    pub(super) fn message(&self) -> &str {
+        match self {
+            Self::Info(message) | Self::Warn(message) => message,
+        }
+    }
+
+    /// Returns `true` for warnings.
+    #[must_use]
+    pub(super) fn is_warn(&self) -> bool {
+        matches!(self, Self::Warn(_))
+    }
+}
+
+impl fmt::Display for ResolutionDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// Media facts available to resolution.
+///
+/// Track number and duration come from the local file (ffprobe/yt-dlp metadata
+/// or decoded audio). They are used by D13 track-slot matching and D14
+/// ambiguity disambiguation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct MediaFacts {
+    /// File track number, when known.
+    pub(super) track_number: Option<u32>,
+    /// File disc number, when known.
+    pub(super) disc_number: Option<u32>,
+    /// File duration in milliseconds, when known.
+    pub(super) duration_ms: Option<u32>,
+}
+
+/// Resolved track slot within a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedTrack {
+    /// MusicBrainz track identifier.
+    pub(super) track_mbid: String,
+    /// Recording identifier carried by the track, when present.
+    pub(super) recording_mbid: Option<String>,
+    /// Human-facing track number string from the release tracklist.
+    pub(super) track_number: String,
+    /// One-based disc position.
+    pub(super) disc_number: u32,
+    /// Optional total tracks on the disc.
+    pub(super) total_tracks: Option<u32>,
+    /// Optional total discs in the release.
+    pub(super) total_discs: Option<u32>,
+}
+
+/// The resolved identity consumed by the tagger.
+///
+/// `release_group` is carried separately because it is used for genre and
+/// deliberate cover-art decisions even when the release already embeds it.
+#[derive(Debug, Clone)]
+pub(super) struct Resolution {
+    /// Resolved recording entity.
+    pub(super) recording: Recording,
+    /// Resolved release entity, when one could be determined.
+    pub(super) release: Option<Release>,
+    /// Resolved release group, when one could be determined.
+    pub(super) release_group: Option<ReleaseGroup>,
+    /// Resolved track slot within the release, when one could be determined.
+    pub(super) track: Option<ResolvedTrack>,
+    /// Diagnostics that must be reported. Warnings name candidates that could
+    /// produce wrong tags; infos name safe but non-obvious choices.
+    pub(super) diagnostics: Vec<ResolutionDiagnostic>,
+}
+
+impl Resolution {
+    /// Returns warning diagnostics.
+    #[expect(dead_code, reason = "used by upcoming tagger integration tasks")]
+    pub(super) fn warnings(&self) -> impl Iterator<Item = &str> {
+        self.diagnostics.iter().filter(|d| d.is_warn()).map(ResolutionDiagnostic::message)
+    }
+
+    /// Returns info diagnostics.
+    #[expect(dead_code, reason = "used by upcoming tagger integration tasks")]
+    pub(super) fn infos(&self) -> impl Iterator<Item = &str> {
+        self.diagnostics.iter().filter(|d| !d.is_warn()).map(ResolutionDiagnostic::message)
+    }
+}
+
+/// AcoustID lookup result used by resolution.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct AcoustIdHint {
+    /// Recording MBID suggested by AcoustID.
+    pub(super) recording_mbid: Option<String>,
+    /// Release MBID suggested by AcoustID.
+    pub(super) release_mbid: Option<String>,
+}
+
+/// Injected fetch boundary for resolution.
+///
+/// Production implements this over the real MusicBrainz/AcoustID clients.
+/// Tests implement it with canned responses and no network.
+#[async_trait]
+pub(super) trait ResolutionFetch: Send + Sync {
+    /// Fetches a recording entity, including releases sufficient for D12.
+    async fn fetch_recording(&self, mbid: &str) -> anyhow::Result<Recording>;
+
+    /// Fetches a release entity, including media/tracks and release group.
+    async fn fetch_release(&self, mbid: &str) -> anyhow::Result<Release>;
+
+    /// Fetches a release group entity.
+    async fn fetch_release_group(&self, mbid: &str) -> anyhow::Result<ReleaseGroup>;
+
+    /// Looks up releases by MusicBrainz disc ID. Task 5 provides the real
+    /// implementation; Task 4 defines the slot.
+    async fn lookup_discid(&self, _discid: &str) -> anyhow::Result<Vec<Release>> {
+        bail!("discid lookup is not implemented in this resolution fetch")
+    }
+
+    /// Looks up recordings by ISRC. Task 5 provides the real implementation.
+    async fn lookup_isrc(&self, _isrc: &str) -> anyhow::Result<Vec<Recording>> {
+        bail!("isrc lookup is not implemented in this resolution fetch")
+    }
+
+    /// Looks up recordings by ISWC (work -> recordings). Task 5 provides the
+    /// real implementation.
+    async fn lookup_iswc(&self, _iswc: &str) -> anyhow::Result<Vec<Recording>> {
+        bail!("iswc lookup is not implemented in this resolution fetch")
+    }
+
+    /// Performs AcoustID lookup when identity mode allows it.
+    async fn lookup_acoustid(&self) -> anyhow::Result<AcoustIdHint> {
+        bail!("acoustid lookup is not implemented in this resolution fetch")
+    }
+}
+
+/// Identifiers contributed by a specific ladder level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LadderLevel {
+    Track = 1,
+    Recording = 2,
+    Release = 3,
+    ReleaseGroup = 4,
+    DiscId = 5,
+    Isrc = 6,
+    Iswc = 7,
+    AcoustId = 8,
+}
+
+impl LadderLevel {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Track => "musicbrainz_track_id",
+            Self::Recording => "musicbrainz_recording_id",
+            Self::Release => "musicbrainz_release_id",
+            Self::ReleaseGroup => "musicbrainz_release_group_id",
+            Self::DiscId => "discid",
+            Self::Isrc => "isrc",
+            Self::Iswc => "iswc",
+            Self::AcoustId => "acoustid",
+        }
+    }
+}
+
+/// Resolves MusicBrainz identity according to D10-D14.
+///
+/// # Errors
+///
+/// Returns an error when inputs are contradictory (D5/D10), when a required
+/// fetch fails, or when resolution cannot produce a recording.
+pub(super) async fn resolve_identity(
+    identifiers: &MediaIdentifiers,
+    mode: MusicbrainzIdentity,
+    media_facts: &MediaFacts,
+    fetch: &dyn ResolutionFetch,
+) -> anyhow::Result<Resolution> {
+    validate_identity_inputs(identifiers, mode)?;
+
+    if mode == MusicbrainzIdentity::None {
+        bail!("musicbrainz_identity 'none' disables MusicBrainz resolution");
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut state = ResolutionState::default();
+
+    apply_explicit_identifiers(identifiers, &mut state);
+    apply_acoustid(mode, fetch, &mut state).await?;
+    apply_discid(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
+    apply_isrc(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
+    apply_iswc(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
+
+    hydrate_recording(fetch, &mut state).await?;
+    hydrate_release(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
+    hydrate_release_group(fetch, &mut state).await?;
+    resolve_track_slot(identifiers, media_facts, &mut state, &mut diagnostics);
+
+    let recording = state.recording.clone().context("resolution completed without a recording")?;
+    let release = state.release.clone();
+    let release_group = state
+        .release_group
+        .clone()
+        .or_else(|| release.as_ref().and_then(|r| r.release_group.clone()));
+
+    Ok(Resolution { recording, release, release_group, track: state.track.clone(), diagnostics })
+}
+
+fn validate_identity_inputs(
+    identifiers: &MediaIdentifiers,
+    mode: MusicbrainzIdentity,
+) -> anyhow::Result<()> {
+    let has_identifiers = !identifiers.is_empty();
+    match mode {
+        MusicbrainzIdentity::Explicit if !has_identifiers => {
+            bail!(
+                "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
+            );
+        }
+        MusicbrainzIdentity::None | MusicbrainzIdentity::Acoustid if has_identifiers => {
+            let names = identifiers.set_field_names().join(", ");
+            bail!(
+                "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
+                mode.as_str()
+            );
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct ResolutionState {
+    recording_mbid: Option<FieldSource>,
+    release_mbid: Option<FieldSource>,
+    release_group_mbid: Option<FieldSource>,
+    track_mbid: Option<FieldSource>,
+    recording: Option<Recording>,
+    release: Option<Release>,
+    release_group: Option<ReleaseGroup>,
+    track: Option<ResolvedTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FieldSource {
+    value: String,
+    level: LadderLevel,
+}
+
+impl FieldSource {
+    fn new(value: String, level: LadderLevel) -> Self {
+        Self { value, level }
+    }
+}
+
+fn set_field(
+    slot: &mut Option<FieldSource>,
+    value: String,
+    level: LadderLevel,
+    field_name: &str,
+) -> anyhow::Result<()> {
+    if let Some(existing) = slot.as_ref() {
+        if existing.value == value {
+            return Ok(());
+        }
+        bail!(
+            "conflicting {field_name}: '{}' from {} disagrees with '{}' from {}",
+            existing.value,
+            existing.level.as_str(),
+            value,
+            level.as_str(),
+        );
+    }
+    *slot = Some(FieldSource::new(value, level));
+    Ok(())
+}
+
+fn apply_explicit_identifiers(identifiers: &MediaIdentifiers, state: &mut ResolutionState) {
+    if let Some(mbid) = identifiers.musicbrainz_track_id.as_ref() {
+        state.track_mbid = Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Track));
+    }
+    if let Some(mbid) = identifiers.musicbrainz_recording_id.as_ref() {
+        state.recording_mbid =
+            Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Recording));
+    }
+    if let Some(mbid) = identifiers.musicbrainz_release_id.as_ref() {
+        state.release_mbid =
+            Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Release));
+    }
+    if let Some(mbid) = identifiers.musicbrainz_release_group_id.as_ref() {
+        state.release_group_mbid =
+            Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::ReleaseGroup));
+    }
+}
+
+async fn apply_acoustid(
+    mode: MusicbrainzIdentity,
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+) -> anyhow::Result<()> {
+    if mode != MusicbrainzIdentity::Acoustid {
+        return Ok(());
+    }
+    let hint = fetch.lookup_acoustid().await.context("resolving identity through AcoustID")?;
+    if let Some(recording_mbid) = hint.recording_mbid {
+        set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::AcoustId, "recording")?;
+    }
+    if let Some(release_mbid) = hint.release_mbid {
+        set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
+    }
+    Ok(())
+}
+
+async fn apply_discid(
+    identifiers: &MediaIdentifiers,
+    media_facts: &MediaFacts,
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<()> {
+    let Some(discid) = identifiers.discid.as_ref() else {
+        return Ok(());
+    };
+    let releases = fetch
+        .lookup_discid(discid.as_str())
+        .await
+        .with_context(|| format!("looking up discid '{}'", discid.as_str()))?;
+    let release = select_discid_release(&releases, media_facts, discid.as_str(), diagnostics)?;
+    set_field(&mut state.release_mbid, release.id.clone(), LadderLevel::DiscId, "release")?;
+    if let Some(rg) = release.release_group.as_ref() {
+        let _ = set_field(
+            &mut state.release_group_mbid,
+            rg.id.clone(),
+            LadderLevel::DiscId,
+            "release_group",
+        );
+    }
+    state.release = Some(release);
+    Ok(())
+}
+
+async fn apply_isrc(
+    identifiers: &MediaIdentifiers,
+    _media_facts: &MediaFacts,
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<()> {
+    let Some(isrc) = identifiers.isrc.as_ref() else {
+        return Ok(());
+    };
+    let recordings = fetch
+        .lookup_isrc(isrc.as_str())
+        .await
+        .with_context(|| format!("looking up isrc '{}'", isrc.as_str()))?;
+    let recording = select_recording_candidate(
+        &recordings,
+        state.release_mbid.as_ref(),
+        diagnostics,
+        "isrc",
+        isrc.as_str(),
+    )?;
+    set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Isrc, "recording")?;
+    state.recording = Some(recording);
+    Ok(())
+}
+
+async fn apply_iswc(
+    identifiers: &MediaIdentifiers,
+    _media_facts: &MediaFacts,
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<()> {
+    let Some(iswc) = identifiers.iswc.as_ref() else {
+        return Ok(());
+    };
+    let recordings = fetch
+        .lookup_iswc(iswc.as_str())
+        .await
+        .with_context(|| format!("looking up iswc '{}'", iswc.as_str()))?;
+    let recording = select_recording_candidate(
+        &recordings,
+        state.release_mbid.as_ref(),
+        diagnostics,
+        "iswc",
+        iswc.as_str(),
+    )?;
+    set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Iswc, "recording")?;
+    state.recording = Some(recording);
+    Ok(())
+}
+
+fn select_recording_candidate(
+    recordings: &[Recording],
+    release_hint: Option<&FieldSource>,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+    source: &str,
+    source_id: &str,
+) -> anyhow::Result<Recording> {
+    if recordings.is_empty() {
+        bail!("{source} '{source_id}' did not resolve to any recording");
+    }
+    if recordings.len() == 1 {
+        return Ok(recordings[0].clone());
+    }
+
+    if let Some(release_hint) = release_hint {
+        let mut matching = recordings
+            .iter()
+            .filter(|recording| recording_in_release(recording, &release_hint.value))
+            .cloned()
+            .collect::<Vec<_>>();
+        if matching.len() == 1 {
+            let chosen = matching.remove(0);
+            report_ambiguity(
+                diagnostics,
+                &format!("{source} '{source_id}' resolved to multiple recordings"),
+                &chosen.id,
+                recordings.iter().map(|r| r.id.as_str()),
+            );
+            return Ok(chosen);
+        }
+        if matching.len() > 1 {
+            let chosen = choose_deterministic_recording(&matching);
+            report_ambiguity(
+                diagnostics,
+                &format!(
+                    "{source} '{source_id}' resolved to multiple recordings on hinted release '{}'",
+                    release_hint.value
+                ),
+                &chosen.id,
+                matching.iter().map(|r| r.id.as_str()),
+            );
+            return Ok(chosen);
+        }
+    }
+
+    let chosen = choose_deterministic_recording(recordings);
+    report_ambiguity(
+        diagnostics,
+        &format!("{source} '{source_id}' resolved to multiple recordings"),
+        &chosen.id,
+        recordings.iter().map(|r| r.id.as_str()),
+    );
+    Ok(chosen)
+}
+
+fn choose_deterministic_recording(recordings: &[Recording]) -> Recording {
+    let mut sorted = recordings.to_vec();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted.remove(0)
+}
+
+fn recording_in_release(recording: &Recording, release_mbid: &str) -> bool {
+    recording
+        .releases
+        .as_ref()
+        .is_some_and(|releases| releases.iter().any(|release| release.id == release_mbid))
+}
+
+fn report_ambiguity<'a>(
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+    context: &str,
+    chosen_id: &str,
+    candidates: impl Iterator<Item = &'a str>,
+) {
+    let mut non_chosen =
+        candidates.filter(|id| *id != chosen_id).map(ToOwned::to_owned).collect::<BTreeSet<_>>();
+    non_chosen.remove(chosen_id);
+    if non_chosen.is_empty() {
+        return;
+    }
+    let names = non_chosen.into_iter().collect::<Vec<_>>().join(", ");
+    diagnostics.push(ResolutionDiagnostic::Warn(format!(
+        "{context}; chose '{chosen_id}' deterministically (lowest MBID); non-chosen candidates: {names}"
+    )));
+}
+
+async fn hydrate_recording(
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+) -> anyhow::Result<()> {
+    if state.recording.is_some() {
+        if let Some(recording) = state.recording.as_ref() {
+            if state.recording_mbid.is_none() {
+                state.recording_mbid =
+                    Some(FieldSource::new(recording.id.clone(), LadderLevel::Recording));
+            }
+        }
+        return Ok(());
+    }
+
+    let Some(recording_mbid) = state.recording_mbid.as_ref() else {
+        bail!("could not resolve a MusicBrainz recording from the supplied identifiers/mode");
+    };
+    let recording = fetch
+        .fetch_recording(&recording_mbid.value)
+        .await
+        .with_context(|| format!("fetching MusicBrainz recording '{}'", recording_mbid.value))?;
+    state.recording = Some(recording);
+    Ok(())
+}
+
+async fn hydrate_release(
+    identifiers: &MediaIdentifiers,
+    media_facts: &MediaFacts,
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<()> {
+    let recording = state
+        .recording
+        .as_ref()
+        .context("recording must be hydrated before release selection")?
+        .clone();
+
+    if let Some(release_mbid) = state.release_mbid.as_ref().map(|s| s.value.clone()) {
+        let release = fetch_release_checked(fetch, &release_mbid, &recording.id).await?;
+        let hinted = hinted_release_mbid(identifiers, state);
+        let is_hint = hinted.as_deref() == Some(release_mbid.as_str())
+            && !matches!(
+                state.release_mbid.as_ref().map(|s| s.level),
+                Some(LadderLevel::Recording) | Some(LadderLevel::Release)
+            );
+        if let Some(releases) = recording.releases.as_ref().filter(|r| !r.is_empty()) {
+            if is_hint || hinted.as_deref() == Some(release_mbid.as_str()) {
+                report_release_non_chosen(
+                    diagnostics,
+                    "release hint selected a release hinted by another identifier",
+                    &release_mbid,
+                    releases,
+                );
+            }
+        }
+        if state.release_group_mbid.is_none() {
+            if let Some(rg) = release.release_group.as_ref() {
+                state.release_group_mbid = Some(FieldSource::new(
+                    rg.id.clone(),
+                    state.release_mbid.as_ref().map_or(LadderLevel::Release, |s| s.level),
+                ));
+            }
+        }
+        state.release = Some(release);
+        return Ok(());
+    }
+
+    let Some(releases) = recording.releases.as_ref().filter(|r| !r.is_empty()) else {
+        return Ok(());
+    };
+
+    let hinted_release = hinted_release_mbid(identifiers, state);
+    let chosen = select_release_candidate(releases, hinted_release.as_deref(), diagnostics)?;
+    let release = fetch_release_checked(fetch, &chosen.id, &recording.id).await?;
+    state.release_mbid = Some(FieldSource::new(
+        release.id.clone(),
+        hinted_release.as_ref().map(|_| LadderLevel::Recording).unwrap_or(LadderLevel::Recording),
+    ));
+    if let Some(rg) = release.release_group.as_ref() {
+        state.release_group_mbid = Some(FieldSource::new(rg.id.clone(), LadderLevel::ReleaseGroup));
+    }
+    state.release = Some(release);
+
+    // D13 track matching may use media facts; silence unused warning until D13.
+    let _ = media_facts;
+    Ok(())
+}
+
+fn hinted_release_mbid(identifiers: &MediaIdentifiers, state: &ResolutionState) -> Option<String> {
+    if identifiers.musicbrainz_release_id.is_some() {
+        return state.release_mbid.as_ref().map(|s| s.value.clone());
+    }
+    state
+        .release_mbid
+        .as_ref()
+        .filter(|s| matches!(s.level, LadderLevel::AcoustId | LadderLevel::DiscId))
+        .map(|s| s.value.clone())
+}
+
+async fn fetch_release_checked(
+    fetch: &dyn ResolutionFetch,
+    release_mbid: &str,
+    recording_mbid: &str,
+) -> anyhow::Result<Release> {
+    let release = fetch
+        .fetch_release(release_mbid)
+        .await
+        .with_context(|| format!("fetching MusicBrainz release '{release_mbid}'"))?;
+    if !release_contains_recording(&release, recording_mbid) {
+        bail!(
+            "release '{release_mbid}' does not contain recording '{recording_mbid}'; identifiers are contradictory"
+        );
+    }
+    Ok(release)
+}
+
+fn release_contains_recording(release: &Release, recording_mbid: &str) -> bool {
+    release.media.as_ref().is_some_and(|media| {
+        media.iter().any(|medium| {
+            medium.tracks.as_ref().is_some_and(|tracks| {
+                tracks.iter().any(|track| {
+                    track.recording.as_ref().is_some_and(|recording| recording.id == recording_mbid)
+                })
+            })
+        })
+    })
+}
+
+fn select_release_candidate(
+    releases: &[Release],
+    hinted_release_mbid: Option<&str>,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<Release> {
+    if releases.is_empty() {
+        bail!("recording has no releases to select from");
+    }
+
+    if let Some(hinted) = hinted_release_mbid {
+        if let Some(release) = releases.iter().find(|release| release.id == hinted) {
+            report_release_non_chosen(
+                diagnostics,
+                "release hint selected a release hinted by another identifier",
+                &release.id,
+                releases,
+            );
+            return Ok(release.clone());
+        }
+    }
+
+    let chosen = choose_earliest_official_release(releases);
+    report_release_non_chosen(
+        diagnostics,
+        "selected release by earliest-official/date/MBID rule",
+        &chosen.id,
+        releases,
+    );
+    Ok(chosen)
+}
+
+fn report_release_non_chosen(
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+    context: &str,
+    chosen_id: &str,
+    releases: &[Release],
+) {
+    let mut non_chosen = releases
+        .iter()
+        .filter(|release| release.id != chosen_id)
+        .map(|release| release.id.clone())
+        .collect::<BTreeSet<_>>();
+    non_chosen.remove(chosen_id);
+    if non_chosen.is_empty() {
+        return;
+    }
+    let names = non_chosen.into_iter().collect::<Vec<_>>().join(", ");
+    diagnostics.push(ResolutionDiagnostic::Info(format!(
+        "{context}; chose '{chosen_id}'; non-chosen candidates: {names}"
+    )));
+}
+
+fn choose_earliest_official_release(releases: &[Release]) -> Release {
+    let mut sorted = releases.to_vec();
+    sorted.sort_by(|a, b| release_sort_key(a).cmp(&release_sort_key(b)));
+    sorted.remove(0)
+}
+
+fn release_sort_key(release: &Release) -> (u8, String, String) {
+    let status_rank = match release.status.as_ref() {
+        Some(musicbrainz_rs::entity::release::ReleaseStatus::Official) => 0,
+        Some(_) => 1,
+        None => 1,
+    };
+    let date = release
+        .date
+        .as_ref()
+        .map(|d| d.0.clone())
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| "9999-99-99".to_string());
+    (status_rank, date, release.id.clone())
+}
+
+fn select_discid_release(
+    releases: &[Release],
+    _media_facts: &MediaFacts,
+    discid: &str,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) -> anyhow::Result<Release> {
+    if releases.is_empty() {
+        bail!("discid '{discid}' did not resolve to any release");
+    }
+    if releases.len() == 1 {
+        return Ok(releases[0].clone());
+    }
+    let chosen = choose_earliest_official_release(releases);
+    report_ambiguity(
+        diagnostics,
+        &format!("discid '{discid}' resolved to multiple releases"),
+        &chosen.id,
+        releases.iter().map(|r| r.id.as_str()),
+    );
+    Ok(chosen)
+}
+
+async fn hydrate_release_group(
+    fetch: &dyn ResolutionFetch,
+    state: &mut ResolutionState,
+) -> anyhow::Result<()> {
+    if state.release_group.is_some() {
+        return Ok(());
+    }
+    if let Some(release) = state.release.as_ref() {
+        if let Some(rg) = release.release_group.clone() {
+            state.release_group = Some(rg);
+            return Ok(());
+        }
+    }
+    let Some(rg_mbid) = state.release_group_mbid.as_ref() else {
+        return Ok(());
+    };
+    let release_group = fetch
+        .fetch_release_group(&rg_mbid.value)
+        .await
+        .with_context(|| format!("fetching MusicBrainz release group '{}'", rg_mbid.value))?;
+    state.release_group = Some(release_group);
+    Ok(())
+}
+
+fn resolve_track_slot(
+    identifiers: &MediaIdentifiers,
+    media_facts: &MediaFacts,
+    state: &mut ResolutionState,
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+) {
+    let Some(release) = state.release.as_ref() else {
+        return;
+    };
+    let Some(recording) = state.recording.as_ref() else {
+        return;
+    };
+
+    let explicit_track = identifiers.musicbrainz_track_id.as_ref().map(|m| m.as_str());
+    if let Some(track_mbid) = explicit_track {
+        if let Some(track) = find_track_by_track_mbid(release, track_mbid) {
+            if let Some(track_recording) = track.recording_mbid.as_deref() {
+                if track_recording != recording.id {
+                    diagnostics.push(ResolutionDiagnostic::Warn(format!(
+                        "musicbrainz_track_id '{track_mbid}' belongs to recording '{track_recording}', not resolved recording '{}'",
+                        recording.id
+                    )));
+                    return;
+                }
+            }
+            state.track = Some(track);
+            return;
+        }
+        diagnostics.push(ResolutionDiagnostic::Warn(format!(
+            "musicbrainz_track_id '{track_mbid}' was not found in release '{}'",
+            release.id
+        )));
+        return;
+    }
+
+    let candidates = tracks_for_recording(release, &recording.id);
+    if candidates.is_empty() {
+        return;
+    }
+    if candidates.len() == 1 {
+        state.track = Some(candidates[0].clone());
+        return;
+    }
+
+    if let Some(track_number) = media_facts.track_number {
+        let disc = media_facts.disc_number.unwrap_or(1);
+        let matched = candidates
+            .iter()
+            .filter(|track| {
+                track.disc_number == disc && track_number_matches(&track.track_number, track_number)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if matched.len() == 1 {
+            let chosen = matched[0].clone();
+            report_track_ambiguity(diagnostics, &chosen, &candidates, "file track number");
+            state.track = Some(chosen);
+            return;
+        }
+    }
+
+    if let Some(duration_ms) = media_facts.duration_ms {
+        let matched = candidates
+            .iter()
+            .filter(|track| track_duration_matches(release, track, duration_ms))
+            .cloned()
+            .collect::<Vec<_>>();
+        if matched.len() == 1 {
+            let chosen = matched[0].clone();
+            report_track_ambiguity(diagnostics, &chosen, &candidates, "duration");
+            state.track = Some(chosen);
+            return;
+        }
+    }
+
+    diagnostics.push(ResolutionDiagnostic::Warn(format!(
+        "could not determine track slot for recording '{}' in release '{}': {} candidates; set musicbrainz_track_id to pin the track",
+        recording.id,
+        release.id,
+        candidates.len()
+    )));
+}
+
+fn report_track_ambiguity(
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+    chosen: &ResolvedTrack,
+    candidates: &[ResolvedTrack],
+    reason: &str,
+) {
+    let non_chosen = candidates
+        .iter()
+        .filter(|track| track.track_mbid != chosen.track_mbid)
+        .map(|track| track.track_mbid.clone())
+        .collect::<BTreeSet<_>>();
+    if non_chosen.is_empty() {
+        return;
+    }
+    let names = non_chosen.into_iter().collect::<Vec<_>>().join(", ");
+    diagnostics.push(ResolutionDiagnostic::Info(format!(
+        "selected track '{}' by {reason}; non-chosen candidates: {names}",
+        chosen.track_mbid
+    )));
+}
+
+fn track_number_matches(track_number: &str, file_track_number: u32) -> bool {
+    track_number.trim().parse::<u32>().ok().is_some_and(|parsed| parsed == file_track_number)
+}
+
+fn track_duration_matches(release: &Release, track: &ResolvedTrack, duration_ms: u32) -> bool {
+    let Some(length) = find_track_length_ms(release, &track.track_mbid) else {
+        return false;
+    };
+    let delta = length.abs_diff(duration_ms);
+    let tolerance = 10_000_u32.max(length / 10);
+    delta <= tolerance
+}
+
+fn find_track_length_ms(release: &Release, track_mbid: &str) -> Option<u32> {
+    release
+        .media
+        .as_ref()?
+        .iter()
+        .flat_map(|m| m.tracks.iter().flatten())
+        .find_map(|track| if track.id == track_mbid { track.length } else { None })
+}
+
+fn find_track_by_track_mbid(release: &Release, track_mbid: &str) -> Option<ResolvedTrack> {
+    for medium in release.media.as_ref()? {
+        let tracks = medium.tracks.as_ref()?;
+        for track in tracks {
+            if track.id == track_mbid {
+                return Some(ResolvedTrack {
+                    track_mbid: track.id.clone(),
+                    recording_mbid: track.recording.as_ref().map(|r| r.id.clone()),
+                    track_number: track.number.clone(),
+                    disc_number: medium.position.unwrap_or(1),
+                    total_tracks: Some(medium.track_count),
+                    total_discs: medium.disc_count,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn tracks_for_recording(release: &Release, recording_mbid: &str) -> Vec<ResolvedTrack> {
+    let mut found = Vec::new();
+    let Some(media) = release.media.as_ref() else {
+        return found;
+    };
+    for medium in media {
+        let Some(tracks) = medium.tracks.as_ref() else {
+            continue;
+        };
+        for track in tracks {
+            let Some(recording) = track.recording.as_ref() else {
+                continue;
+            };
+            if recording.id != recording_mbid {
+                continue;
+            }
+            found.push(ResolvedTrack {
+                track_mbid: track.id.clone(),
+                recording_mbid: Some(recording.id.clone()),
+                track_number: track.number.clone(),
+                disc_number: medium.position.unwrap_or(1),
+                total_tracks: Some(medium.track_count),
+                total_discs: medium.disc_count,
+            });
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Isrc, Mbid, MediaIdentifiers, MusicbrainzIdentity};
+    use musicbrainz_rs::entity::date_string::DateString;
+    use musicbrainz_rs::entity::release::ReleaseStatus;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    fn mbid(s: &str) -> Mbid {
+        Mbid::parse(s).expect("valid mbid")
+    }
+
+    fn recording(id: &str, title: &str) -> Recording {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+        }))
+        .expect("recording json")
+    }
+
+    fn recording_with_releases(id: &str, title: &str, releases: Vec<Release>) -> Recording {
+        let mut r = recording(id, title);
+        r.releases = Some(releases);
+        r
+    }
+
+    fn release(id: &str, title: &str) -> Release {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "status-id": null,
+            "packaging-id": null,
+        }))
+        .expect("release json")
+    }
+
+    fn release_with_media(id: &str, title: &str, recording_id: &str, track_id: &str) -> Release {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "status-id": null,
+            "packaging-id": null,
+            "media": [{
+                "id": "medium-1",
+                "discs": null,
+                "title": null,
+                "position": 1,
+                "track-count": 1,
+                "disc-count": 1,
+                "format-id": null,
+                "format": null,
+                "track-offset": null,
+                "tracks": [{
+                    "id": track_id,
+                    "title": "Track",
+                    "number": "1",
+                    "length": 180000,
+                    "position": 1,
+                    "artist-credit": null,
+                    "recording": {
+                        "id": recording_id,
+                        "title": "Recording"
+                    }
+                }]
+            }]
+        }))
+        .expect("release with media json")
+    }
+
+    fn release_group(id: &str, title: &str) -> ReleaseGroup {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "primary-type-id": null,
+            "secondary-type-ids": [],
+            "secondary-types": [],
+            "disambiguation": "",
+        }))
+        .expect("release group json")
+    }
+
+    #[derive(Default)]
+    struct FakeFetch {
+        recordings: BTreeMap<String, Recording>,
+        releases: BTreeMap<String, Release>,
+        release_groups: BTreeMap<String, ReleaseGroup>,
+        discid: BTreeMap<String, Vec<Release>>,
+        isrc: BTreeMap<String, Vec<Recording>>,
+        iswc: BTreeMap<String, Vec<Recording>>,
+        acoustid: Option<AcoustIdHint>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeFetch {
+        fn with_recording(mut self, r: Recording) -> Self {
+            self.recordings.insert(r.id.clone(), r);
+            self
+        }
+        fn with_release(mut self, r: Release) -> Self {
+            self.releases.insert(r.id.clone(), r);
+            self
+        }
+        fn with_release_group(mut self, rg: ReleaseGroup) -> Self {
+            self.release_groups.insert(rg.id.clone(), rg);
+            self
+        }
+        fn with_acoustid(mut self, hint: AcoustIdHint) -> Self {
+            self.acoustid = Some(hint);
+            self
+        }
+    }
+
+    #[async_trait]
+    impl ResolutionFetch for FakeFetch {
+        async fn fetch_recording(&self, mbid: &str) -> anyhow::Result<Recording> {
+            self.calls.lock().unwrap().push(format!("recording:{mbid}"));
+            self.recordings
+                .get(mbid)
+                .cloned()
+                .with_context(|| format!("missing fake recording {mbid}"))
+        }
+        async fn fetch_release(&self, mbid: &str) -> anyhow::Result<Release> {
+            self.calls.lock().unwrap().push(format!("release:{mbid}"));
+            self.releases.get(mbid).cloned().with_context(|| format!("missing fake release {mbid}"))
+        }
+        async fn fetch_release_group(&self, mbid: &str) -> anyhow::Result<ReleaseGroup> {
+            self.calls.lock().unwrap().push(format!("release_group:{mbid}"));
+            self.release_groups
+                .get(mbid)
+                .cloned()
+                .with_context(|| format!("missing fake release_group {mbid}"))
+        }
+        async fn lookup_discid(&self, discid: &str) -> anyhow::Result<Vec<Release>> {
+            self.calls.lock().unwrap().push(format!("discid:{discid}"));
+            self.discid.get(discid).cloned().context("missing fake discid")
+        }
+        async fn lookup_isrc(&self, isrc: &str) -> anyhow::Result<Vec<Recording>> {
+            self.calls.lock().unwrap().push(format!("isrc:{isrc}"));
+            self.isrc.get(isrc).cloned().context("missing fake isrc")
+        }
+        async fn lookup_iswc(&self, iswc: &str) -> anyhow::Result<Vec<Recording>> {
+            self.calls.lock().unwrap().push(format!("iswc:{iswc}"));
+            self.iswc.get(iswc).cloned().context("missing fake iswc")
+        }
+        async fn lookup_acoustid(&self) -> anyhow::Result<AcoustIdHint> {
+            self.calls.lock().unwrap().push("acoustid".to_string());
+            self.acoustid.clone().context("missing fake acoustid")
+        }
+    }
+
+    fn ids() -> (String, String, String, String) {
+        (
+            "11111111-1111-1111-1111-111111111111".to_string(),
+            "22222222-2222-2222-2222-222222222222".to_string(),
+            "33333333-3333-3333-3333-333333333333".to_string(),
+            "44444444-4444-4444-4444-444444444444".to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn recording_id_alone_yields_full_triple() {
+        let (rec_id, rel_id, rg_id, track_id) = ids();
+        let mut rel = release_with_media(&rel_id, "Release", &rec_id, &track_id);
+        rel.release_group = Some(release_group(&rg_id, "RG"));
+        let rec = recording_with_releases(&rec_id, "Recording", vec![release(&rel_id, "Release")]);
+        let fetch = FakeFetch::default()
+            .with_recording(rec)
+            .with_release(rel.clone())
+            .with_release_group(release_group(&rg_id, "RG"));
+
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(&rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+
+        assert_eq!(resolution.recording.id, rec_id);
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id.as_str()));
+        assert_eq!(
+            resolution.release_group.as_ref().map(|rg| rg.id.as_str()),
+            Some(rg_id.as_str())
+        );
+        assert_eq!(
+            resolution.track.as_ref().map(|t| t.track_mbid.as_str()),
+            Some(track_id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn release_hint_beats_earliest_official_rule() {
+        let (rec_id, hinted_rel, official_rel, track_id) = ids();
+        let hinted = release_with_media(&hinted_rel, "Hinted", &rec_id, &track_id);
+        let mut official = release_with_media(
+            &official_rel,
+            "Official",
+            &rec_id,
+            "55555555-5555-5555-5555-555555555555",
+        );
+        official.status = Some(ReleaseStatus::Official);
+        official.date = Some(DateString("1990-01-01".to_string()));
+        let mut hinted_dated = hinted.clone();
+        hinted_dated.status = Some(ReleaseStatus::Official);
+        hinted_dated.date = Some(DateString("2000-01-01".to_string()));
+
+        let rec = recording_with_releases(
+            &rec_id,
+            "Recording",
+            vec![official.clone(), hinted_dated.clone()],
+        );
+        let fetch = FakeFetch::default()
+            .with_recording(rec)
+            .with_release(hinted_dated.clone())
+            .with_release(official.clone())
+            .with_acoustid(AcoustIdHint {
+                recording_mbid: Some(rec_id.clone()),
+                release_mbid: Some(hinted_rel.clone()),
+            });
+
+        let resolution = resolve_identity(
+            &MediaIdentifiers::default(),
+            MusicbrainzIdentity::Acoustid,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(hinted_rel.as_str()));
+        assert!(
+            resolution
+                .diagnostics
+                .iter()
+                .any(|d| !d.is_warn() && d.message().contains("release hint"))
+        );
+    }
+
+    #[tokio::test]
+    async fn mismatched_release_and_recording_is_error() {
+        let (rec_id, rel_id, _rg, track_id) = ids();
+        let rel = release_with_media(
+            &rel_id,
+            "Release",
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            &track_id,
+        );
+        let rec = recording(&rec_id, "Recording");
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(&rec_id)),
+            musicbrainz_release_id: Some(mbid(&rel_id)),
+            ..MediaIdentifiers::default()
+        };
+        let err = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect_err("must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("contradictory"), "{msg}");
+        assert!(msg.contains(&rel_id), "{msg}");
+        assert!(msg.contains(&rec_id), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn none_with_identifier_cannot_be_constructed() {
+        let (rec_id, _, _, _) = ids();
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(&rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let fetch = FakeFetch::default();
+        let err = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::None,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect_err("must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("must not have identifiers set"), "{msg}");
+        assert!(msg.contains("musicbrainz_recording_id"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn ambiguity_warns_naming_every_candidate() {
+        let rec_a = "11111111-1111-1111-1111-111111111111";
+        let rec_b = "22222222-2222-2222-2222-222222222222";
+        let rec_c = "33333333-3333-3333-3333-333333333333";
+        let isrc = Isrc::parse("USRB10603629").expect("isrc");
+        let mut fetch = FakeFetch::default();
+        fetch.isrc.insert(
+            isrc.as_str().to_string(),
+            vec![recording(rec_b, "B"), recording(rec_a, "A"), recording(rec_c, "C")],
+        );
+        // chosen deterministically is lowest MBID => rec_a
+        fetch = fetch.with_recording(recording_with_releases(rec_a, "A", vec![]));
+        let identifiers = MediaIdentifiers { isrc: Some(isrc), ..MediaIdentifiers::default() };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.recording.id, rec_a);
+        let warn = resolution.diagnostics.iter().find(|d| d.is_warn()).expect("warning");
+        let msg = warn.message();
+        assert!(msg.contains(rec_b), "{msg}");
+        assert!(msg.contains(rec_c), "{msg}");
+        assert!(!msg.contains("non-chosen candidates:") || msg.contains(rec_b), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn earliest_official_beats_api_order() {
+        let (rec_id, rel_late, rel_early, track_id) = ids();
+        let mut late_official = release_with_media(&rel_late, "Late Official", &rec_id, &track_id);
+        late_official.status = Some(ReleaseStatus::Official);
+        late_official.date = Some(DateString("2020-01-01".to_string()));
+        let mut early_official = release_with_media(
+            &rel_early,
+            "Early Official",
+            &rec_id,
+            "55555555-5555-5555-5555-555555555555",
+        );
+        early_official.status = Some(ReleaseStatus::Official);
+        early_official.date = Some(DateString("2000-01-01".to_string()));
+        // API order puts late first
+        let rec = recording_with_releases(
+            &rec_id,
+            "Rec",
+            vec![late_official.clone(), early_official.clone()],
+        );
+        let fetch = FakeFetch::default()
+            .with_recording(rec)
+            .with_release(late_official)
+            .with_release(early_official);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(&rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_early.as_str()));
+        let info = resolution.diagnostics.iter().find(|d| !d.is_warn()).expect("info");
+        assert!(info.message().contains(&rel_late), "{}", info.message());
+    }
+
+    #[tokio::test]
+    async fn explicit_track_id_wins() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let track_a = "33333333-3333-3333-3333-333333333333";
+        let track_b = "44444444-4444-4444-4444-444444444444";
+        let rel: Release = serde_json::from_value(serde_json::json!({
+            "id": rel_id,
+            "title": "R",
+            "status-id": null,
+            "packaging-id": null,
+            "media": [{
+                "id": "m1", "position": 1, "track-count": 2, "disc-count": 1,
+                "discs": null, "title": null, "format-id": null, "format": null, "track-offset": null,
+                "tracks": [
+                    {"id": track_a, "title": "A", "number": "1", "length": 100000, "position": 1, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}},
+                    {"id": track_b, "title": "B", "number": "2", "length": 100000, "position": 2, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}}
+                ]
+            }]
+        })).expect("rel");
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            musicbrainz_track_id: Some(mbid(track_b)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts { track_number: Some(1), ..MediaFacts::default() },
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.track.as_ref().map(|t| t.track_mbid.as_str()), Some(track_b));
+    }
+
+    #[tokio::test]
+    async fn track_number_from_file_selects_track() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let track_a = "33333333-3333-3333-3333-333333333333";
+        let track_b = "44444444-4444-4444-4444-444444444444";
+        let rel: Release = serde_json::from_value(serde_json::json!({
+            "id": rel_id,
+            "title": "R",
+            "status-id": null,
+            "packaging-id": null,
+            "media": [{
+                "id": "m1", "position": 1, "track-count": 2, "disc-count": 1,
+                "discs": null, "title": null, "format-id": null, "format": null, "track-offset": null,
+                "tracks": [
+                    {"id": track_a, "title": "A", "number": "1", "length": 100000, "position": 1, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}},
+                    {"id": track_b, "title": "B", "number": "2", "length": 100000, "position": 2, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}}
+                ]
+            }]
+        })).expect("rel");
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts { track_number: Some(2), disc_number: Some(1), ..MediaFacts::default() },
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.track.as_ref().map(|t| t.track_mbid.as_str()), Some(track_b));
+        let info = resolution.diagnostics.iter().find(|d| !d.is_warn()).expect("info");
+        assert!(info.message().contains(track_a), "{}", info.message());
+    }
+
+    #[tokio::test]
+    async fn duration_within_tolerance_selects_track() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let track_a = "33333333-3333-3333-3333-333333333333";
+        let track_b = "44444444-4444-4444-4444-444444444444";
+        let rel: Release = serde_json::from_value(serde_json::json!({
+            "id": rel_id, "title": "R", "status-id": null, "packaging-id": null,
+            "media": [{
+                "id": "m1", "position": 1, "track-count": 2, "disc-count": 1,
+                "discs": null, "title": null, "format-id": null, "format": null, "track-offset": null,
+                "tracks": [
+                    {"id": track_a, "title": "A", "number": "A1", "length": 100000, "position": 1, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}},
+                    {"id": track_b, "title": "B", "number": "A2", "length": 200000, "position": 2, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}}
+                ]
+            }]
+        })).expect("rel");
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts { duration_ms: Some(205000), ..MediaFacts::default() },
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.track.as_ref().map(|t| t.track_mbid.as_str()), Some(track_b));
+    }
+
+    #[tokio::test]
+    async fn no_track_match_warns_and_never_assumes_track_1() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let track_a = "33333333-3333-3333-3333-333333333333";
+        let track_b = "44444444-4444-4444-4444-444444444444";
+        let rel: Release = serde_json::from_value(serde_json::json!({
+            "id": rel_id, "title": "R", "status-id": null, "packaging-id": null,
+            "media": [{
+                "id": "m1", "position": 1, "track-count": 2, "disc-count": 1,
+                "discs": null, "title": null, "format-id": null, "format": null, "track-offset": null,
+                "tracks": [
+                    {"id": track_a, "title": "A", "number": "A1", "length": 100000, "position": 1, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}},
+                    {"id": track_b, "title": "B", "number": "A2", "length": 200000, "position": 2, "artist-credit": null,
+                     "recording": {"id": rec_id, "title": "Rec"}}
+                ]
+            }]
+        })).expect("rel");
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "R")]);
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert!(resolution.track.is_none(), "must not assume track 1");
+        let warn = resolution.diagnostics.iter().find(|d| d.is_warn()).expect("warn");
+        assert!(warn.message().contains("2 candidates"), "{}", warn.message());
+        assert!(warn.message().contains("musicbrainz_track_id"), "{}", warn.message());
+    }
+}

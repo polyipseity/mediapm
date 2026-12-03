@@ -583,6 +583,88 @@ async fn fetch_pair_with_policy(
     })
 }
 
+/// Fetches a single MusicBrainz recording entity.
+///
+/// Used by the resolution ladder to hydrate recording identity with release
+/// candidates for D12 selection.
+pub(super) async fn fetch_recording_entity(
+    shape: &MusicBrainzFetchShape,
+    recording_mbid: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Recording> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz recording fetch")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+    let url = entity_url(&base, "recording", recording_mbid, &recording_includes(shape))?;
+    let (recording, _): (Recording, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("recording '{recording_mbid}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await?;
+    Ok(recording)
+}
+
+/// Fetches a single MusicBrainz release entity.
+pub(super) async fn fetch_release_entity(
+    shape: &MusicBrainzFetchShape,
+    release_mbid: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<Release> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz release fetch")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+    let url = entity_url(&base, "release", release_mbid, &release_includes(shape))?;
+    let (release, _): (Release, serde_json::Value) = fetch_entity(
+        client,
+        &url,
+        &format!("release '{release_mbid}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await?;
+    Ok(release)
+}
+
+/// Fetches a single MusicBrainz release-group entity.
+pub(super) async fn fetch_release_group_entity(
+    shape: &MusicBrainzFetchShape,
+    release_group_mbid: &str,
+    bearer_token: Option<&str>,
+) -> anyhow::Result<musicbrainz_rs::entity::release_group::ReleaseGroup> {
+    let client = shared_http_client()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("acquiring shared HTTP client for MusicBrainz release-group fetch")?;
+    let base = normalized_endpoint_base(&shape.endpoint)?;
+    let request_timeout = musicbrainz_timeout();
+    let mut includes = vec!["artists", "releases"];
+    if shape.use_genres && !shape.only_my_genres {
+        includes.extend(["genres", "tags"]);
+    }
+    let url = entity_url(&base, "release-group", release_group_mbid, &includes)?;
+    let (release_group, _): (
+        musicbrainz_rs::entity::release_group::ReleaseGroup,
+        serde_json::Value,
+    ) = fetch_entity(
+        client,
+        &url,
+        &format!("release-group '{release_group_mbid}'"),
+        MusicBrainzRetryPolicy::production(),
+        request_timeout,
+        bearer_token,
+    )
+    .await?;
+    Ok(release_group)
+}
+
 /// Fetches recording/release payloads through the shared HTTP client.
 ///
 /// The whole recording+release fetch is bounded by `deadline`, which caps
