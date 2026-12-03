@@ -1,0 +1,107 @@
+//! Typed, list-preserving tag payload handed from the tagger to the writer.
+
+/// One tag name with every value it carries, in emission order.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagEntry {
+    /// Container tag name, already in the pipeline's canonical spelling.
+    pub name: String,
+    /// Every value for this name. A one-element vector is a scalar tag.
+    pub values: Vec<String>,
+}
+
+/// The tagger's hand-off to the writer: ordered, list-preserving.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagPayload {
+    /// Entries in emission order. Repeated names are folded into one entry.
+    pub entries: Vec<TagEntry>,
+}
+
+impl TagPayload {
+    /// Builds a payload from ordered `(name, value)` pairs.
+    ///
+    /// Repeated names are folded into one [`TagEntry`] in first-seen order,
+    /// preserving each name's value order.
+    #[must_use]
+    pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        let mut payload = Self::default();
+        for (name, value) in pairs {
+            payload.insert(&name, &value);
+        }
+        payload
+    }
+
+    /// Inserts one value for `name`, folding repeated names into one entry.
+    pub fn insert(&mut self, name: &str, value: &str) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.name == name) {
+            entry.values.push(value.to_string());
+        } else {
+            self.entries.push(TagEntry { name: name.to_string(), values: vec![value.to_string()] });
+        }
+    }
+
+    /// Returns every value carried by `name`, in emission order.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&[String]> {
+        self.entries.iter().find(|entry| entry.name == name).map(|entry| entry.values.as_slice())
+    }
+
+    /// Validates that every entry has a name and at least one value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the offending tag when an entry has an empty
+    /// name or an empty value list.
+    pub fn validate(&self) -> Result<(), String> {
+        for entry in &self.entries {
+            if entry.name.is_empty() {
+                return Err(format!("tag '{}' has an empty name", entry.name));
+            }
+            if entry.values.is_empty() {
+                return Err(format!("tag '{}' has no values", entry.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_values_stay_separate_entries() {
+        let payload = TagPayload::from_pairs(vec![
+            ("ARTIST".into(), "Sonny Rollins".into()),
+            ("ARTIST".into(), "Sonny Stitt".into()),
+            ("ISRC".into(), "USX1".into()),
+            ("ISRC".into(), "USX2".into()),
+        ]);
+        assert_eq!(
+            payload.get("ARTIST"),
+            Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
+        );
+        assert_eq!(payload.get("ISRC"), Some(&["USX1".to_string(), "USX2".to_string()][..]));
+    }
+
+    #[test]
+    fn payload_rejects_an_empty_value_list() {
+        let payload =
+            TagPayload { entries: vec![TagEntry { name: "ARTIST".into(), values: vec![] }] };
+        assert_eq!(payload.validate(), Err("tag 'ARTIST' has no values".to_string()));
+    }
+
+    #[test]
+    fn payload_round_trips_through_json_without_reordering() {
+        let payload = TagPayload::from_pairs(vec![
+            ("ARTIST".into(), "B".into()),
+            ("ALBUM".into(), "A".into()),
+            ("ARTIST".into(), "C".into()),
+        ]);
+        let json = serde_json::to_string(&payload).expect("serializable");
+        let back: TagPayload = serde_json::from_str(&json).expect("deserializable");
+        assert_eq!(back, payload);
+        assert_eq!(back.entries[0].values, vec!["B".to_string(), "C".to_string()]);
+    }
+}

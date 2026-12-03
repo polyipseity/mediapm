@@ -25,6 +25,7 @@ media-tagger = [
   "dep:chromaprint-next",
   "dep:musicbrainz_rs",
   "dep:ffmetadata",
+  "dep:lofty",
   "mediapm-cli?/media-tagger",
 ]
 proptest = []
@@ -58,6 +59,7 @@ dotenvy.workspace = true
 ffmetadata = { workspace = true, optional = true }
 futures-util.workspace = true
 libc.workspace = true
+lofty = { workspace = true, optional = true }
 mediapm-cas = { path = "../mediapm-cas", default-features = false }
 # The definition the binary parses with. Optional, because it is reachable only
 # from the `cli`-gated binary and the two conversions the library hosts.

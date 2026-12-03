@@ -11,6 +11,8 @@
 
 #[cfg(feature = "media-tagger")]
 pub mod media_tagger;
+#[cfg(feature = "media-tagger")]
+pub mod tag_writer;
 
 use std::path::PathBuf;
 use std::sync::Arc;
