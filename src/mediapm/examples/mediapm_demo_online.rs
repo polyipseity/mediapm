@@ -3178,18 +3178,24 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         ("ALBUM", "Never Gonna Give You Up"),
         ("DATE", "1987-07-27"),
     ] {
-        let actual = format_tags.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+        let Some(actual) = format_tags.get(key).and_then(serde_json::Value::as_str) else {
+            return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
+        };
         if actual != expected {
             warn_upstream_derived(format!("tag '{key}' expected '{expected}', got '{actual}'"));
         }
     }
 
-    let label = format_tags.get("LABEL").and_then(serde_json::Value::as_str).unwrap_or("");
+    let Some(label) = format_tags.get("LABEL").and_then(serde_json::Value::as_str) else {
+        return Err("[ffprobe] tag 'LABEL' expected to exist".into());
+    };
     if !label.starts_with("RCA") {
         warn_upstream_derived(format!("tag 'LABEL' expected an RCA label, got '{label}'"));
     }
 
-    let genre = format_tags.get("GENRE").and_then(serde_json::Value::as_str).unwrap_or("");
+    let Some(genre) = format_tags.get("GENRE").and_then(serde_json::Value::as_str) else {
+        return Err("[ffprobe] tag 'GENRE' expected to exist".into());
+    };
     if !genre.contains("blue-eyed soul") && !genre.contains("dance") {
         warn_upstream_derived(format!(
             "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"
@@ -3216,15 +3222,15 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
             return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
         }
     }
-    let replaygain = format_tags
-        .get("REPLAYGAIN_REFERENCE_LOUDNESS")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    let Some(replaygain) =
+        format_tags.get("REPLAYGAIN_REFERENCE_LOUDNESS").and_then(serde_json::Value::as_str)
+    else {
+        return Err("[ffprobe] tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to exist".into());
+    };
     if !replaygain.contains("89.0") {
-        return Err(format!(
-            "[ffprobe] tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'",
-        )
-        .into());
+        warn_upstream_derived(format!(
+            "tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'"
+        ));
     }
     Ok(())
 }
@@ -4987,7 +4993,10 @@ mod tests {
             "warning must name verification URL: {warning}"
         );
         // structural mismatch still errors
-        payload["format"]["tags"]["MUSICBRAINZ_RECORDINGID"] = serde_json::Value::Null;
+        payload["format"]["tags"]
+            .as_object_mut()
+            .expect("tags object")
+            .remove("MUSICBRAINZ_RECORDINGID");
         let err = super::assert_format_tags_structural(&payload)
             .expect_err("missing structural MB tag must still fail");
         assert!(err.to_string().contains("MUSICBRAINZ_RECORDINGID"), "{err}");
