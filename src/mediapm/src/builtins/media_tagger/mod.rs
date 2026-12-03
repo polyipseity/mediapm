@@ -714,6 +714,26 @@ mod tests {
             payload_path
         );
     }
+
+    #[test]
+    fn parse_ffprobe_duration_ms_rounds_seconds() {
+        assert_eq!(parse_ffprobe_duration_ms("12.3456"), Some(12_346));
+        assert_eq!(parse_ffprobe_duration_ms("0"), Some(0));
+        assert_eq!(parse_ffprobe_duration_ms("bad"), None);
+        assert_eq!(parse_ffprobe_duration_ms("-1"), None);
+    }
+
+    #[test]
+    fn resolve_ffprobe_executable_prefers_sibling_ffprobe() {
+        let tmp = mediapm_utils::temp::output_dir().expect("tempdir");
+        let ffmpeg = tmp.path().join("ffmpeg");
+        let ffprobe = tmp.path().join("ffprobe");
+        std::fs::write(&ffmpeg, b"").expect("ffmpeg");
+        std::fs::write(&ffprobe, b"").expect("ffprobe");
+        let resolved =
+            resolve_ffprobe_executable_from_ffmpeg_executable(ffmpeg.to_string_lossy().as_ref());
+        assert_eq!(resolved, ffprobe.to_string_lossy());
+    }
 }
 
 use self::acoustid::{decode_and_fingerprint_audio, lookup_acoustid_match};
@@ -1335,6 +1355,8 @@ async fn run_internal_media_tagger_impl(
 
 struct RuntimeResolutionFetch {
     shape: MusicBrainzFetchShape,
+    /// Task 5 wires authenticated lookup/fetch paths through resolution; Task 4
+    /// keeps identity resolution on the unauthenticated shape.
     bearer_token: Option<String>,
     acoustid_hint: Option<resolve::AcoustIdHint>,
 }
@@ -1457,26 +1479,97 @@ async fn probe_media_facts(
     let Some(input_path) = input_path else {
         return resolve::MediaFacts::default();
     };
-    let Ok(existing) = extract_existing_ffmetadata_map(input_path, env_pairs).await else {
-        return resolve::MediaFacts::default();
-    };
     let mut facts = resolve::MediaFacts::default();
-    for (key, value) in existing {
-        let lower = key.to_ascii_lowercase();
-        if facts.track_number.is_none()
-            && (lower == "track" || lower == "tracknumber" || lower == "track_number")
-        {
-            let first = value.split('/').next().unwrap_or(&value).trim();
-            facts.track_number = first.parse::<u32>().ok();
-        }
-        if facts.disc_number.is_none()
-            && (lower == "disc" || lower == "discnumber" || lower == "disc_number")
-        {
-            let first = value.split('/').next().unwrap_or(&value).trim();
-            facts.disc_number = first.parse::<u32>().ok();
+
+    if let Ok(existing) = extract_existing_ffmetadata_map(input_path, env_pairs).await {
+        for (key, value) in existing {
+            let lower = key.to_ascii_lowercase();
+            if facts.track_number.is_none()
+                && (lower == "track" || lower == "tracknumber" || lower == "track_number")
+            {
+                let first = value.split('/').next().unwrap_or(&value).trim();
+                facts.track_number = first.parse::<u32>().ok();
+            }
+            if facts.disc_number.is_none()
+                && (lower == "disc" || lower == "discnumber" || lower == "disc_number")
+            {
+                let first = value.split('/').next().unwrap_or(&value).trim();
+                facts.disc_number = first.parse::<u32>().ok();
+            }
         }
     }
+
+    facts.duration_ms = probe_media_duration_ms(input_path, env_pairs).await;
     facts
+}
+
+/// Probes media duration in whole milliseconds.
+///
+/// Uses `ffprobe` when available so D13 duration disambiguation has a real
+/// signal in production. Failures are non-fatal: resolution can still proceed
+/// with track/disc hints or warn on ambiguity.
+async fn probe_media_duration_ms(input_path: &Path, env_pairs: &[(String, String)]) -> Option<u32> {
+    let ffprobe_executable = resolve_ffprobe_executable_for_media_tagger();
+    let mut cmd = Command::new(&ffprobe_executable);
+    cmd.env_clear();
+    for (key, value) in env_pairs {
+        cmd.env(key, value);
+    }
+    let output = cmd
+        .arg("-v")
+        .arg("error")
+        .arg("-show_entries")
+        .arg("format=duration")
+        .arg("-of")
+        .arg("default=noprint_wrappers=1:nokey=1")
+        .arg(input_path)
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    parse_ffprobe_duration_ms(text.trim())
+}
+
+fn parse_ffprobe_duration_ms(value: &str) -> Option<u32> {
+    let seconds = value.trim().parse::<f64>().ok()?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    let millis = (seconds * 1000.0).round();
+    if millis > f64::from(u32::MAX) {
+        return Some(u32::MAX);
+    }
+    Some(millis as u32)
+}
+
+/// Resolves ffprobe executable for internal tagger probes.
+///
+/// Derived from the configured ffmpeg executable when possible so managed
+/// runtime paths stay coherent; falls back to `ffprobe` on PATH.
+fn resolve_ffprobe_executable_for_media_tagger() -> String {
+    resolve_ffprobe_executable_from_ffmpeg_executable(&resolve_ffmpeg_executable())
+}
+
+fn resolve_ffprobe_executable_from_ffmpeg_executable(ffmpeg: &str) -> String {
+    let ffmpeg_path = Path::new(ffmpeg);
+    let Some(name) = ffmpeg_path.file_name().and_then(|n| n.to_str()) else {
+        return "ffprobe".to_string();
+    };
+    let ffprobe_name = if name.eq_ignore_ascii_case("ffmpeg.exe") {
+        "ffprobe.exe".to_string()
+    } else if name.eq_ignore_ascii_case("ffmpeg") {
+        "ffprobe".to_string()
+    } else {
+        return "ffprobe".to_string();
+    };
+    let sibling = ffmpeg_path.with_file_name(ffprobe_name);
+    if sibling.is_file() {
+        return sibling.to_string_lossy().into_owned();
+    }
+    "ffprobe".to_string()
 }
 
 /// Builds fallback FFmetadata content from existing input media metadata.

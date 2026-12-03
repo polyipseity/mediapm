@@ -356,12 +356,12 @@ async fn apply_discid(
     let release = select_discid_release(&releases, media_facts, discid.as_str(), diagnostics)?;
     set_field(&mut state.release_mbid, release.id.clone(), LadderLevel::DiscId, "release")?;
     if let Some(rg) = release.release_group.as_ref() {
-        let _ = set_field(
+        set_field(
             &mut state.release_group_mbid,
             rg.id.clone(),
             LadderLevel::DiscId,
             "release_group",
-        );
+        )?;
     }
     state.release = Some(release);
     Ok(())
@@ -389,7 +389,9 @@ async fn apply_isrc(
         isrc.as_str(),
     )?;
     set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Isrc, "recording")?;
-    state.recording = Some(recording);
+    // Do not store the lookup candidate directly: ISRC lookup responses can be
+    // sparse and omit `releases`, which D12 release inference needs. Keep the
+    // MBID and let `hydrate_recording` fetch the full recording entity.
     Ok(())
 }
 
@@ -415,7 +417,9 @@ async fn apply_iswc(
         iswc.as_str(),
     )?;
     set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Iswc, "recording")?;
-    state.recording = Some(recording);
+    // Do not store the lookup candidate directly: ISWC lookup responses can be
+    // sparse and omit `releases`, which D12 release inference needs. Keep the
+    // MBID and let `hydrate_recording` fetch the full recording entity.
     Ok(())
 }
 
@@ -441,11 +445,14 @@ fn select_recording_candidate(
             .collect::<Vec<_>>();
         if matching.len() == 1 {
             let chosen = matching.remove(0);
+            let reason =
+                format!("as the only recording matching hinted release '{}'", release_hint.value);
             report_ambiguity(
                 diagnostics,
                 &format!("{source} '{source_id}' resolved to multiple recordings"),
                 &chosen.id,
                 recordings.iter().map(|r| r.id.as_str()),
+                &reason,
             );
             return Ok(chosen);
         }
@@ -459,6 +466,7 @@ fn select_recording_candidate(
                 ),
                 &chosen.id,
                 matching.iter().map(|r| r.id.as_str()),
+                "deterministically (lowest MBID among hinted-release matches)",
             );
             return Ok(chosen);
         }
@@ -470,6 +478,7 @@ fn select_recording_candidate(
         &format!("{source} '{source_id}' resolved to multiple recordings"),
         &chosen.id,
         recordings.iter().map(|r| r.id.as_str()),
+        "deterministically (lowest MBID)",
     );
     Ok(chosen)
 }
@@ -492,6 +501,7 @@ fn report_ambiguity<'a>(
     context: &str,
     chosen_id: &str,
     candidates: impl Iterator<Item = &'a str>,
+    chosen_reason: &str,
 ) {
     let mut non_chosen =
         candidates.filter(|id| *id != chosen_id).map(ToOwned::to_owned).collect::<BTreeSet<_>>();
@@ -501,7 +511,7 @@ fn report_ambiguity<'a>(
     }
     let names = non_chosen.into_iter().collect::<Vec<_>>().join(", ");
     diagnostics.push(ResolutionDiagnostic::Warn(format!(
-        "{context}; chose '{chosen_id}' deterministically (lowest MBID); non-chosen candidates: {names}"
+        "{context}; chose '{chosen_id}' {chosen_reason}; non-chosen candidates: {names}"
     )));
 }
 
@@ -509,14 +519,17 @@ async fn hydrate_recording(
     fetch: &dyn ResolutionFetch,
     state: &mut ResolutionState,
 ) -> anyhow::Result<()> {
-    if state.recording.is_some() {
-        if let Some(recording) = state.recording.as_ref() {
-            if state.recording_mbid.is_none() {
-                state.recording_mbid =
-                    Some(FieldSource::new(recording.id.clone(), LadderLevel::Recording));
-            }
+    if let Some(recording) = state.recording.as_ref() {
+        if state.recording_mbid.is_none() {
+            state.recording_mbid =
+                Some(FieldSource::new(recording.id.clone(), LadderLevel::Recording));
         }
-        return Ok(());
+        // Lookup candidates (ISRC/ISWC, and future lookup providers) can be
+        // sparse. D12 release inference needs `recording.releases`; when the
+        // hydrated recording lacks them, fetch the full recording entity.
+        if recording.releases.as_ref().is_some_and(|releases| !releases.is_empty()) {
+            return Ok(());
+        }
     }
 
     let Some(recording_mbid) = state.recording_mbid.as_ref() else {
@@ -725,6 +738,7 @@ fn select_discid_release(
         &format!("discid '{discid}' resolved to multiple releases"),
         &chosen.id,
         releases.iter().map(|r| r.id.as_str()),
+        "by earliest-official/date/MBID rule",
     );
     Ok(chosen)
 }
@@ -930,7 +944,7 @@ fn tracks_for_recording(release: &Release, recording_mbid: &str) -> Vec<Resolved
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Isrc, Mbid, MediaIdentifiers, MusicbrainzIdentity};
+    use crate::config::{DiscId, Isrc, Iswc, Mbid, MediaIdentifiers, MusicbrainzIdentity};
     use musicbrainz_rs::entity::date_string::DateString;
     use musicbrainz_rs::entity::release::ReleaseStatus;
     use std::collections::BTreeMap;
@@ -1032,6 +1046,18 @@ mod tests {
         }
         fn with_release_group(mut self, rg: ReleaseGroup) -> Self {
             self.release_groups.insert(rg.id.clone(), rg);
+            self
+        }
+        fn with_discid(mut self, discid: &str, releases: Vec<Release>) -> Self {
+            self.discid.insert(discid.to_string(), releases);
+            self
+        }
+        fn with_isrc(mut self, isrc: &str, recordings: Vec<Recording>) -> Self {
+            self.isrc.insert(isrc.to_string(), recordings);
+            self
+        }
+        fn with_iswc(mut self, iswc: &str, recordings: Vec<Recording>) -> Self {
+            self.iswc.insert(iswc.to_string(), recordings);
             self
         }
         fn with_acoustid(mut self, hint: AcoustIdHint) -> Self {
@@ -1447,5 +1473,228 @@ mod tests {
         let warn = resolution.diagnostics.iter().find(|d| d.is_warn()).expect("warn");
         assert!(warn.message().contains("2 candidates"), "{}", warn.message());
         assert!(warn.message().contains("musicbrainz_track_id"), "{}", warn.message());
+    }
+
+    fn table_release(rec_id: &str, rel_id: &str, rg_id: &str, track_id: &str) -> Release {
+        let mut rel = release_with_media(rel_id, "Release", rec_id, track_id);
+        rel.release_group = Some(release_group(rg_id, "RG"));
+        rel
+    }
+
+    /// Table-driven ladder coverage over `FakeFetch`.
+    ///
+    /// Each case pins the highest-contributing identifier source and expects the
+    /// ladder to resolve the same full recording/release/release_group triple.
+    #[tokio::test]
+    async fn ladder_is_table_driven_over_fake_fetch() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_id = "33333333-3333-3333-3333-333333333333";
+        let track_id = "44444444-4444-4444-4444-444444444444";
+
+        struct Case {
+            name: &'static str,
+            mode: MusicbrainzIdentity,
+            identifiers: MediaIdentifiers,
+            fetch: FakeFetch,
+        }
+
+        let full_rec = recording_with_releases(rec_id, "Rec", vec![release(rel_id, "Release")]);
+        let full_rel = table_release(rec_id, rel_id, rg_id, track_id);
+        let full_rg = release_group(rg_id, "RG");
+
+        let sparse_isrc_rec = recording(rec_id, "Sparse ISRC Rec");
+        let sparse_iswc_rec = recording(rec_id, "Sparse ISWC Rec");
+        let discid_rel = table_release(rec_id, rel_id, rg_id, track_id);
+
+        let cases = vec![
+            Case {
+                name: "explicit recording_id",
+                mode: MusicbrainzIdentity::Explicit,
+                identifiers: MediaIdentifiers {
+                    musicbrainz_recording_id: Some(mbid(rec_id)),
+                    ..MediaIdentifiers::default()
+                },
+                fetch: FakeFetch::default()
+                    .with_recording(full_rec.clone())
+                    .with_release(full_rel.clone())
+                    .with_release_group(full_rg.clone()),
+            },
+            Case {
+                name: "acoustid",
+                mode: MusicbrainzIdentity::Acoustid,
+                identifiers: MediaIdentifiers::default(),
+                fetch: FakeFetch::default()
+                    .with_recording(full_rec.clone())
+                    .with_release(full_rel.clone())
+                    .with_release_group(full_rg.clone())
+                    .with_acoustid(AcoustIdHint {
+                        recording_mbid: Some(rec_id.to_string()),
+                        release_mbid: Some(rel_id.to_string()),
+                    }),
+            },
+            Case {
+                name: "discid",
+                mode: MusicbrainzIdentity::Explicit,
+                identifiers: MediaIdentifiers {
+                    discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+                    musicbrainz_recording_id: Some(mbid(rec_id)),
+                    ..MediaIdentifiers::default()
+                },
+                fetch: FakeFetch::default()
+                    .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![discid_rel.clone()])
+                    .with_recording(full_rec.clone())
+                    .with_release(discid_rel)
+                    .with_release_group(full_rg.clone()),
+            },
+            Case {
+                name: "isrc sparse lookup hydrates full recording",
+                mode: MusicbrainzIdentity::Explicit,
+                identifiers: MediaIdentifiers {
+                    isrc: Some(Isrc::parse("USRB10603629").expect("isrc")),
+                    ..MediaIdentifiers::default()
+                },
+                fetch: FakeFetch::default()
+                    .with_isrc("USRB10603629", vec![sparse_isrc_rec])
+                    .with_recording(full_rec.clone())
+                    .with_release(full_rel.clone())
+                    .with_release_group(full_rg.clone()),
+            },
+            Case {
+                name: "iswc sparse lookup hydrates full recording",
+                mode: MusicbrainzIdentity::Explicit,
+                identifiers: MediaIdentifiers {
+                    iswc: Some(Iswc::parse("T-034.524.680-1").expect("iswc")),
+                    ..MediaIdentifiers::default()
+                },
+                fetch: FakeFetch::default()
+                    .with_iswc("T-034.524.680-1", vec![sparse_iswc_rec])
+                    .with_recording(full_rec)
+                    .with_release(full_rel)
+                    .with_release_group(full_rg),
+            },
+        ];
+
+        for case in cases {
+            let resolution =
+                resolve_identity(&case.identifiers, case.mode, &MediaFacts::default(), &case.fetch)
+                    .await
+                    .unwrap_or_else(|err| panic!("case '{}': {err:#}", case.name));
+            assert_eq!(resolution.recording.id, rec_id, "case '{}'", case.name);
+            assert_eq!(
+                resolution.release.as_ref().map(|r| r.id.as_str()),
+                Some(rel_id),
+                "case '{}'",
+                case.name
+            );
+            assert_eq!(
+                resolution.release_group.as_ref().map(|rg| rg.id.as_str()),
+                Some(rg_id),
+                "case '{}'",
+                case.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sparse_isrc_lookup_still_allows_release_inference() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_id = "33333333-3333-3333-3333-333333333333";
+        let track_id = "44444444-4444-4444-4444-444444444444";
+        let sparse = recording(rec_id, "Sparse");
+        let full = recording_with_releases(rec_id, "Full", vec![release(rel_id, "R")]);
+        let rel = table_release(rec_id, rel_id, rg_id, track_id);
+        let fetch = FakeFetch::default()
+            .with_isrc("USRB10603629", vec![sparse])
+            .with_recording(full)
+            .with_release(rel)
+            .with_release_group(release_group(rg_id, "RG"));
+        let identifiers = MediaIdentifiers {
+            isrc: Some(Isrc::parse("USRB10603629").expect("isrc")),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id));
+    }
+
+    #[tokio::test]
+    async fn discid_multi_release_ambiguity_reports_earliest_official_rule() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let late_id = "22222222-2222-2222-2222-222222222222";
+        let early_id = "33333333-3333-3333-3333-333333333333";
+        let track_late = "44444444-4444-4444-4444-444444444444";
+        let track_early = "55555555-5555-5555-5555-555555555555";
+        let mut late = release_with_media(&late_id, "Late", rec_id, &track_late);
+        late.status = Some(ReleaseStatus::Official);
+        late.date = Some(DateString("2020-01-01".to_string()));
+        let mut early = release_with_media(&early_id, "Early", rec_id, &track_early);
+        early.status = Some(ReleaseStatus::Official);
+        early.date = Some(DateString("2000-01-01".to_string()));
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(&early_id, "Early")]);
+        let fetch = FakeFetch::default()
+            .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![late.clone(), early.clone()])
+            .with_recording(rec)
+            .with_release(early.clone());
+        let identifiers = MediaIdentifiers {
+            discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(early_id));
+        let warn = resolution.diagnostics.iter().find(|d| d.is_warn()).expect("warn");
+        let msg = warn.message();
+        assert!(msg.contains("earliest-official/date/MBID rule"), "{msg}");
+        assert!(!msg.contains("lowest MBID"), "{msg}");
+        assert!(msg.contains(&late_id), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn discid_release_group_conflict_is_reported() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_discid = "33333333-3333-3333-3333-333333333333";
+        let rg_explicit = "44444444-4444-4444-4444-444444444444";
+        let track_id = "55555555-5555-5555-5555-555555555555";
+        let mut rel = release_with_media(&rel_id, "R", rec_id, &track_id);
+        rel.release_group = Some(release_group(&rg_discid, "RG discid"));
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(&rel_id, "R")]);
+        let fetch = FakeFetch::default()
+            .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![rel])
+            .with_recording(rec)
+            .with_release_group(release_group(&rg_explicit, "RG explicit"));
+        let identifiers = MediaIdentifiers {
+            discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+            musicbrainz_recording_id: Some(mbid(rec_id)),
+            musicbrainz_release_group_id: Some(mbid(&rg_explicit)),
+            ..MediaIdentifiers::default()
+        };
+        let err = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect_err("conflict");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("release_group"), "{msg}");
+        assert!(msg.contains(&rg_discid), "{msg}");
+        assert!(msg.contains(&rg_explicit), "{msg}");
     }
 }
