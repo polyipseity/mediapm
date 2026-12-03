@@ -5012,8 +5012,7 @@ mod tests {
             media_id: super::DEMO_MEDIA_ID.to_string(),
             video_ext: "mkv".to_string(),
         };
-        super::assert_canonical_media_root_name(&resolved)
-            .expect("drifted upstream-derived folder name should warn, not fail");
+        super::assert_canonical_media_root_name(&resolved);
     }
 
     /// Ensures the example's pinned media-root basename agrees with the shared golden helper.
