@@ -2786,8 +2786,13 @@ mod tests {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         };
-        let tags = build_ffmetadata_map(&payload, bool_flag("write_all_tags"), true, &genre_config)
-            .expect("tags");
+        let tags = build_ffmetadata_map(
+            &payload,
+            bool_flag("write_all_tags"),
+            bool_flag("enable_ratings"),
+            &genre_config,
+        )
+        .expect("tags");
 
         let mut actual_tags: Vec<Vec<String>> = Vec::new();
         for key in ["genre", "~usertags", "~rating", "musicbrainz_collectionid"] {
