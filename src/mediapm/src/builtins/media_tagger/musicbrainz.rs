@@ -760,27 +760,63 @@ async fn browse_recordings_by_work(
     struct BrowseResponse {
         #[serde(default)]
         recordings: Vec<Recording>,
+        #[serde(rename = "recording-count")]
+        recording_count: Option<u32>,
+        #[serde(rename = "recording-offset")]
+        recording_offset: Option<u32>,
     }
 
-    let mut url = base.join("recording").context("building MusicBrainz recording browse URL")?;
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs.append_pair("work", work_id);
-        pairs.append_pair("fmt", "json");
-        pairs.append_pair("inc", "releases artist-credits isrcs");
-        pairs.append_pair("limit", "100");
+    const PAGE_LIMIT: u32 = 100;
+    let mut all_recordings = Vec::new();
+    let mut offset: u32 = 0;
+
+    loop {
+        let mut url =
+            base.join("recording").context("building MusicBrainz recording browse URL")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("work", work_id);
+            pairs.append_pair("fmt", "json");
+            pairs.append_pair("inc", "releases artist-credits isrcs");
+            pairs.append_pair("limit", &PAGE_LIMIT.to_string());
+            pairs.append_pair("offset", &offset.to_string());
+        }
+
+        let (payload, _): (BrowseResponse, serde_json::Value) = fetch_entity(
+            client,
+            &url,
+            &format!("recordings for work '{work_id}' (offset {offset})"),
+            MusicBrainzRetryPolicy::production(),
+            request_timeout,
+            bearer_token,
+        )
+        .await?;
+
+        let fetched = payload.recordings.len() as u32;
+        let page_offset = payload.recording_offset.unwrap_or(offset);
+        all_recordings.extend(payload.recordings);
+
+        if fetched == 0 {
+            break;
+        }
+
+        let next_offset = page_offset.saturating_add(fetched);
+        if let Some(total) = payload.recording_count {
+            if next_offset >= total {
+                break;
+            }
+        } else if fetched < PAGE_LIMIT {
+            break;
+        }
+
+        // Guard against malformed responses that do not advance.
+        if next_offset <= offset {
+            break;
+        }
+        offset = next_offset;
     }
 
-    let (payload, _): (BrowseResponse, serde_json::Value) = fetch_entity(
-        client,
-        &url,
-        &format!("recordings for work '{work_id}'"),
-        MusicBrainzRetryPolicy::production(),
-        request_timeout,
-        bearer_token,
-    )
-    .await?;
-    Ok(payload.recordings)
+    Ok(all_recordings)
 }
 
 /// Fetches a single MusicBrainz release entity.

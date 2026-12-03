@@ -734,6 +734,36 @@ mod tests {
             resolve_ffprobe_executable_from_ffmpeg_executable(ffmpeg.to_string_lossy().as_ref());
         assert_eq!(resolved, ffprobe.to_string_lossy());
     }
+
+    #[test]
+    fn parse_slash_separated_u32_pair_accepts_track_formats() {
+        assert_eq!(parse_slash_separated_u32_pair("7/12"), (Some(7), Some(12)));
+        assert_eq!(parse_slash_separated_u32_pair("7 of 12"), (Some(7), Some(12)));
+        assert_eq!(parse_slash_separated_u32_pair("07"), (Some(7), None));
+        assert_eq!(parse_slash_separated_u32_pair("0/12"), (None, Some(12)));
+        assert_eq!(parse_slash_separated_u32_pair(""), (None, None));
+    }
+
+    #[test]
+    fn populate_media_facts_reads_track_total_for_discid_disambiguation() {
+        let entries = vec![
+            ("track".to_string(), "3/12".to_string()),
+            ("disc".to_string(), "1/2".to_string()),
+        ];
+        let mut facts = resolve::MediaFacts::default();
+        populate_media_facts_from_ffmetadata_map(&entries, &mut facts);
+        assert_eq!(facts.track_number, Some(3));
+        assert_eq!(facts.track_count, Some(12));
+        assert_eq!(facts.disc_number, Some(1));
+    }
+
+    #[test]
+    fn populate_media_facts_reads_tracktotal_tag() {
+        let entries = vec![("TRACKTOTAL".to_string(), "10".to_string())];
+        let mut facts = resolve::MediaFacts::default();
+        populate_media_facts_from_ffmetadata_map(&entries, &mut facts);
+        assert_eq!(facts.track_count, Some(10));
+    }
 }
 
 use self::acoustid::{decode_and_fingerprint_audio, lookup_acoustid_match};
@@ -1503,25 +1533,47 @@ async fn probe_media_facts(
     let mut facts = resolve::MediaFacts::default();
 
     if let Ok(existing) = extract_existing_ffmetadata_map(input_path, env_pairs).await {
-        for (key, value) in existing {
-            let lower = key.to_ascii_lowercase();
-            if facts.track_number.is_none()
-                && (lower == "track" || lower == "tracknumber" || lower == "track_number")
-            {
-                let first = value.split('/').next().unwrap_or(&value).trim();
-                facts.track_number = first.parse::<u32>().ok();
-            }
-            if facts.disc_number.is_none()
-                && (lower == "disc" || lower == "discnumber" || lower == "disc_number")
-            {
-                let first = value.split('/').next().unwrap_or(&value).trim();
-                facts.disc_number = first.parse::<u32>().ok();
-            }
-        }
+        populate_media_facts_from_ffmetadata_map(&existing, &mut facts);
     }
 
     facts.duration_ms = probe_media_duration_ms(input_path, env_pairs).await;
     facts
+}
+
+/// Populates track/disc/count facts from an extracted FFmetadata key/value map.
+///
+/// This is used by runtime probing and covered by unit tests so discid D14 can
+/// disambiguate by media track count without requiring an external ffprobe
+/// process in the test.
+fn populate_media_facts_from_ffmetadata_map(
+    entries: &[(String, String)],
+    facts: &mut resolve::MediaFacts,
+) {
+    for (key, value) in entries {
+        let lower = key.to_ascii_lowercase();
+        if (facts.track_number.is_none() || facts.track_count.is_none())
+            && (lower == "track" || lower == "tracknumber" || lower == "track_number")
+        {
+            let (number, total) = parse_slash_separated_u32_pair(value);
+            if facts.track_number.is_none() {
+                facts.track_number = number;
+            }
+            if facts.track_count.is_none() {
+                facts.track_count = total;
+            }
+        }
+        if facts.track_count.is_none()
+            && (lower == "tracktotal" || lower == "totaltracks" || lower == "track_total")
+        {
+            facts.track_count = value.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        }
+        if facts.disc_number.is_none()
+            && (lower == "disc" || lower == "discnumber" || lower == "disc_number")
+        {
+            let (number, _total) = parse_slash_separated_u32_pair(value);
+            facts.disc_number = number;
+        }
+    }
 }
 
 /// Probes media duration in whole milliseconds.
@@ -1564,6 +1616,27 @@ fn parse_ffprobe_duration_ms(value: &str) -> Option<u32> {
         return Some(u32::MAX);
     }
     Some(millis as u32)
+}
+
+/// Parses `N`, `N/M`, or `N of M` numeric fields into `(number, total)`.
+///
+/// Used by runtime media-fact probing for track/disc fields. Totals of zero
+/// are ignored because they do not provide a usable count.
+fn parse_slash_separated_u32_pair(value: &str) -> (Option<u32>, Option<u32>) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let (left, right) = if let Some((l, r)) = trimmed.split_once('/') {
+        (l, Some(r))
+    } else if let Some((l, r)) = trimmed.split_once(" of ") {
+        (l, Some(r))
+    } else {
+        (trimmed, None)
+    };
+    let number = left.trim().parse::<u32>().ok().filter(|n| *n > 0);
+    let total = right.and_then(|r| r.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+    (number, total)
 }
 
 /// Resolves ffprobe executable for internal tagger probes.

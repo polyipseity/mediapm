@@ -1928,4 +1928,194 @@ mod tests {
         assert!(msg.contains(&rg_discid), "{msg}");
         assert!(msg.contains(&rg_explicit), "{msg}");
     }
+
+    #[tokio::test]
+    async fn discid_multi_release_track_count_eliminates_to_one() {
+        let rec_a = "11111111-1111-1111-1111-111111111111";
+        let rec_b = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let rel_a = "22222222-2222-2222-2222-222222222222";
+        let rel_b = "33333333-3333-3333-3333-333333333333";
+        let rg_a = "44444444-4444-4444-4444-444444444444";
+        let rg_b = "55555555-5555-5555-5555-555555555555";
+        let track_a = "66666666-6666-6666-6666-666666666666";
+        let track_b1 = "77777777-7777-7777-7777-777777777777";
+        let track_b2 = "88888888-8888-8888-8888-888888888888";
+
+        let mut rel_one_track = release_with_media(&rel_a, "Single", rec_a, &track_a);
+        rel_one_track.release_group = Some(release_group(&rg_a, "RG A"));
+        let mut rel_two_tracks = release_with_media_tracks(
+            &rel_b,
+            "Double",
+            vec![
+                (track_b1.to_string(), rec_b.to_string(), "1".to_string(), 120_000),
+                (track_b2.to_string(), rec_b.to_string(), "2".to_string(), 121_000),
+            ],
+        );
+        rel_two_tracks.release_group = Some(release_group(&rg_b, "RG B"));
+
+        let rec = recording_with_releases(rec_a, "Rec A", vec![release(&rel_a, "Single")]);
+        let fetch = FakeFetch::default()
+            .with_discid(
+                "XzPS7vW.HPHsYemQh0HBUGr8vuU-",
+                vec![rel_two_tracks.clone(), rel_one_track.clone()],
+            )
+            .with_recording(rec)
+            .with_release(rel_one_track)
+            .with_release_group(release_group(&rg_a, "RG A"));
+
+        let identifiers = MediaIdentifiers {
+            discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+            musicbrainz_recording_id: Some(mbid(rec_a)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts { track_count: Some(1), ..MediaFacts::default() },
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_a));
+        let warn = resolution
+            .diagnostics
+            .iter()
+            .find(|d| d.is_warn())
+            .expect("warn for eliminated candidates");
+        let msg = warn.message();
+        assert!(msg.contains("track count"), "{msg}");
+        assert!(msg.contains(&rel_b), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn discid_multi_release_total_duration_eliminates_to_one() {
+        let rec_a = "11111111-1111-1111-1111-111111111111";
+        let rec_b = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let rel_short = "22222222-2222-2222-2222-222222222222";
+        let rel_long = "33333333-3333-3333-3333-333333333333";
+        let rg_short = "44444444-4444-4444-4444-444444444444";
+        let track_short = "66666666-6666-6666-6666-666666666666";
+        let track_long = "77777777-7777-7777-7777-777777777777";
+
+        let mut short = release_with_media(&rel_short, "Short", rec_a, &track_short);
+        short.release_group = Some(release_group(&rg_short, "RG short"));
+        let mut long = release_with_media(&rel_long, "Long", rec_b, &track_long);
+        if let Some(media) = long.media.as_mut() {
+            if let Some(medium) = media.first_mut() {
+                if let Some(tracks) = medium.tracks.as_mut() {
+                    if let Some(track) = tracks.first_mut() {
+                        track.length = Some(600_000);
+                    }
+                }
+            }
+        }
+
+        let rec = recording_with_releases(rec_a, "Rec A", vec![release(&rel_short, "Short")]);
+        let fetch = FakeFetch::default()
+            .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![long.clone(), short.clone()])
+            .with_recording(rec)
+            .with_release(short)
+            .with_release_group(release_group(&rg_short, "RG short"));
+
+        let identifiers = MediaIdentifiers {
+            discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+            musicbrainz_recording_id: Some(mbid(rec_a)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts { duration_ms: Some(181_000), ..MediaFacts::default() },
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_short));
+        let warn = resolution
+            .diagnostics
+            .iter()
+            .find(|d| d.is_warn())
+            .expect("warn for eliminated candidates");
+        assert!(warn.message().contains("total duration"), "{}", warn.message());
+        assert!(warn.message().contains(&rel_long), "{}", warn.message());
+    }
+
+    #[tokio::test]
+    async fn discid_only_infers_recording_release_and_group() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_id = "33333333-3333-3333-3333-333333333333";
+        let track_id = "44444444-4444-4444-4444-444444444444";
+        let mut rel = release_with_media(&rel_id, "Release", rec_id, &track_id);
+        rel.release_group = Some(release_group(&rg_id, "RG"));
+        let rec = recording_with_releases(rec_id, "Rec", vec![release(&rel_id, "Release")]);
+        let fetch = FakeFetch::default()
+            .with_discid("XzPS7vW.HPHsYemQh0HBUGr8vuU-", vec![rel.clone()])
+            .with_recording(rec)
+            .with_release(rel)
+            .with_release_group(release_group(&rg_id, "RG"));
+        let identifiers = MediaIdentifiers {
+            discid: Some(DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid")),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.recording.id, rec_id);
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id));
+        assert_eq!(resolution.release_group.as_ref().map(|rg| rg.id.as_str()), Some(rg_id));
+    }
+
+    #[tokio::test]
+    async fn iswc_multiple_recordings_prefer_recording_on_chosen_release() {
+        let rec_a = "11111111-1111-1111-1111-111111111111";
+        let rec_b = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let rel_chosen = "22222222-2222-2222-2222-222222222222";
+        let rel_other = "33333333-3333-3333-3333-333333333333";
+        let rg_id = "44444444-4444-4444-4444-444444444444";
+        let track_id = "55555555-5555-5555-5555-555555555555";
+
+        let mut rel = release_with_media(&rel_chosen, "Chosen", rec_a, &track_id);
+        rel.release_group = Some(release_group(&rg_id, "RG"));
+        let rec_a_sparse =
+            recording_with_releases(rec_a, "Rec A", vec![release(&rel_chosen, "Chosen")]);
+        let rec_b_sparse =
+            recording_with_releases(rec_b, "Rec B", vec![release(&rel_other, "Other")]);
+        let rec_a_full =
+            recording_with_releases(rec_a, "Rec A", vec![release(&rel_chosen, "Chosen")]);
+
+        let fetch = FakeFetch::default()
+            .with_iswc("T-034.524.680-1", vec![rec_b_sparse, rec_a_sparse])
+            .with_recording(rec_a_full)
+            .with_release(rel)
+            .with_release_group(release_group(&rg_id, "RG"));
+
+        let identifiers = MediaIdentifiers {
+            iswc: Some(Iswc::parse("T-034.524.680-1").expect("iswc")),
+            musicbrainz_release_id: Some(mbid(&rel_chosen)),
+            ..MediaIdentifiers::default()
+        };
+        let resolution = resolve_identity(
+            &identifiers,
+            MusicbrainzIdentity::Explicit,
+            &MediaFacts::default(),
+            &fetch,
+        )
+        .await
+        .expect("resolve");
+        assert_eq!(resolution.recording.id, rec_a);
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_chosen));
+        let warn = resolution
+            .diagnostics
+            .iter()
+            .find(|d| d.is_warn() && d.message().contains("iswc"))
+            .expect("iswc ambiguity warning");
+        assert!(warn.message().contains(&rec_b), "{}", warn.message());
+        assert!(warn.message().contains(&rec_a), "{}", warn.message());
+    }
 }
