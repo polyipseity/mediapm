@@ -566,6 +566,7 @@ pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
         "embed_only_one_front_image",
         "enable_logged_in_features_acoustid",
         "enable_logged_in_features_musicbrainz",
+        "enable_ratings",
         "enable_tag_saving",
         "ffmpeg_bin",
         "ffmpeg_version",

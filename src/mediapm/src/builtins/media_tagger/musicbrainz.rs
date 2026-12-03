@@ -1320,13 +1320,13 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
 pub(super) fn build_ffmetadata_map(
     payload: &MusicBrainzPayload,
     write_all_tags: bool,
+    enable_ratings: bool,
     genre_config: &GenreConfig,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let mut tags = BTreeMap::new();
 
     tags.insert("title".to_string(), payload.recording.title.clone());
     tags.insert("musicbrainz_recordingid".to_string(), payload.recording.id.clone());
-    tags.insert("musicbrainz_trackid".to_string(), payload.recording.id.clone());
 
     if let Some(artist) = artist_credit_text(payload.recording.artist_credit.as_deref()) {
         tags.insert("artist".to_string(), artist);
@@ -1387,6 +1387,7 @@ pub(super) fn build_ffmetadata_map(
         }
 
         if let Some(track_info) = resolve_track_position(&payload.recording.id, release) {
+            tags.insert("musicbrainz_trackid".to_string(), track_info.track_id);
             tags.insert("tracknumber".to_string(), track_info.track_number);
             tags.insert("discnumber".to_string(), track_info.disc_number.to_string());
             if let Some(total_tracks) = track_info.total_tracks {
@@ -1400,8 +1401,9 @@ pub(super) fn build_ffmetadata_map(
         }
     }
 
-    if let Some(rating) =
-        payload.recording_user_data.user_rating.or(payload.release_user_data.user_rating)
+    if enable_ratings
+        && let Some(rating) =
+            payload.recording_user_data.user_rating.or(payload.release_user_data.user_rating)
     {
         tags.insert("~rating".to_string(), rating.to_string());
     }
@@ -2026,6 +2028,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2099,6 +2102,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: false,
                 only_my_genres: false,
@@ -2129,6 +2133,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2159,6 +2164,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2191,6 +2197,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2236,6 +2243,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2267,6 +2275,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2306,15 +2315,15 @@ mod tests {
             folksonomy_tags,
         };
 
-        let genre_tags =
-            build_ffmetadata_map(&payload, false, &genre_cfg(false)).expect("genre source tags");
+        let genre_tags = build_ffmetadata_map(&payload, false, true, &genre_cfg(false))
+            .expect("genre source tags");
         assert_eq!(
             genre_values(&genre_tags),
             vec!["My-Genre", "Release-Genre"],
             "only_my_genres with folksonomy_tags=false should use user genres",
         );
 
-        let folksonomy_tags = build_ffmetadata_map(&payload, false, &genre_cfg(true))
+        let folksonomy_tags = build_ffmetadata_map(&payload, false, true, &genre_cfg(true))
             .expect("folksonomy source tags");
         assert_eq!(
             genre_values(&folksonomy_tags),
@@ -2353,6 +2362,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2395,6 +2405,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2425,6 +2436,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2450,6 +2462,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2475,6 +2488,7 @@ mod tests {
         let tags = build_ffmetadata_map(
             &payload,
             false,
+            true,
             &GenreConfig {
                 use_genres: true,
                 only_my_genres: false,
@@ -2496,6 +2510,86 @@ mod tests {
             genre_values(&tags).len() > 100,
             "unlimited should emit more than 100 genres when room exists"
         );
+    }
+
+    #[test]
+    fn musicbrainz_trackid_uses_track_mbid_distinct_from_recording() {
+        let recording: serde_json::Value =
+            serde_json::from_str(r#"{"id":"11111111-1111-1111-1111-111111111111","title":"Song"}"#)
+                .expect("recording json");
+        let release: serde_json::Value = serde_json::from_str(
+            r#"{
+                "id":"22222222-2222-2222-2222-222222222222",
+                "title":"Album",
+                "status":"Official",
+                "media":[{
+                    "id":"44444444-4444-4444-4444-444444444444",
+                    "position":1,
+                    "track-count":1,
+                    "tracks":[{
+                        "id":"33333333-3333-3333-3333-333333333333",
+                        "number":"1",
+                        "position":1,
+                        "title":"Song",
+                        "recording":{"id":"11111111-1111-1111-1111-111111111111","title":"Song"}
+                    }]
+                }]
+            }"#,
+        )
+        .expect("release json");
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(recording).expect("recording"),
+            release: Some(serde_json::from_value(release).expect("release")),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            true,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 100,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let recording_id =
+            tags.iter().find(|(k, _)| k == "musicbrainz_recordingid").map(|(_, v)| v.as_str());
+        let track_id =
+            tags.iter().find(|(k, _)| k == "musicbrainz_trackid").map(|(_, v)| v.as_str());
+        assert_eq!(recording_id, Some("11111111-1111-1111-1111-111111111111"));
+        assert_eq!(track_id, Some("33333333-3333-3333-3333-333333333333"));
+        assert_ne!(recording_id, track_id);
+    }
+
+    #[test]
+    fn enable_ratings_false_suppresses_rating_tag() {
+        let payload = genre_payload(&serde_json::json!([]), vec![], vec![], vec![], vec![]);
+        let mut payload = payload;
+        payload.recording_user_data.user_rating = Some(4);
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            false,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 100,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        assert!(tags.iter().all(|(k, _)| k != "~rating"), "rating must be suppressed: {tags:?}");
     }
 
     #[test]
@@ -2535,15 +2629,15 @@ mod tests {
             artists_genres: true,
             folksonomy_tags: false,
         };
-        let tags = build_ffmetadata_map(&empty_payload, false, &cfg).expect("tags");
+        let tags = build_ffmetadata_map(&empty_payload, false, true, &cfg).expect("tags");
         assert_eq!(genre_values(&tags), vec!["Electronic"]);
 
         let disabled = GenreConfig { artists_genres: false, ..cfg.clone() };
-        let tags = build_ffmetadata_map(&empty_payload, false, &disabled).expect("tags");
+        let tags = build_ffmetadata_map(&empty_payload, false, true, &disabled).expect("tags");
         assert!(genre_values(&tags).is_empty());
 
         let non_empty_payload = make_payload(serde_json::json!([{"name":"rock","count":10}]));
-        let tags = build_ffmetadata_map(&non_empty_payload, false, &cfg).expect("tags");
+        let tags = build_ffmetadata_map(&non_empty_payload, false, true, &cfg).expect("tags");
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
@@ -2572,11 +2666,11 @@ mod tests {
             artists_genres: false,
             folksonomy_tags: true,
         };
-        let tags = build_ffmetadata_map(&payload, false, &folksonomy).expect("tags");
+        let tags = build_ffmetadata_map(&payload, false, true, &folksonomy).expect("tags");
         assert_eq!(genre_values(&tags), vec!["Indie"]);
 
         let genres = GenreConfig { folksonomy_tags: false, ..folksonomy };
-        let tags = build_ffmetadata_map(&payload, false, &genres).expect("tags");
+        let tags = build_ffmetadata_map(&payload, false, true, &genres).expect("tags");
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
@@ -2692,7 +2786,7 @@ mod tests {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         };
-        let tags = build_ffmetadata_map(&payload, bool_flag("write_all_tags"), &genre_config)
+        let tags = build_ffmetadata_map(&payload, bool_flag("write_all_tags"), true, &genre_config)
             .expect("tags");
 
         let mut actual_tags: Vec<Vec<String>> = Vec::new();

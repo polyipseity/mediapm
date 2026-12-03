@@ -94,6 +94,7 @@ mod tests {
                 preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
                 track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
@@ -166,6 +167,7 @@ mod tests {
                 preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
                 track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
@@ -247,6 +249,7 @@ mod tests {
                 preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
                 track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
@@ -311,6 +314,7 @@ mod tests {
                 preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
                 track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
@@ -383,6 +387,7 @@ mod tests {
                 preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
                 preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
                 track_ars: DEFAULT_TRACK_ARS,
                 use_genres: DEFAULT_USE_GENRES,
@@ -875,6 +880,8 @@ pub const DEFAULT_PRESERVE_EXISTING_TAGS: bool = true;
 pub const DEFAULT_PRESERVE_EXISTING_STREAM_TAGS: bool = true;
 /// Managed default policy for writing tags to output media.
 pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
+/// Managed default for emitting rating tags.
+pub const DEFAULT_ENABLE_RATINGS: bool = true;
 /// Managed default release-relationship lookup toggle.
 ///
 /// Picard default: `release_ars = true`.
@@ -1051,6 +1058,8 @@ pub struct InternalMediaTaggerOptions {
     pub preserve_existing_stream_tags: bool,
     /// Whether metadata/tag writing is enabled for this invocation.
     pub enable_tag_saving: bool,
+    /// Whether rating tags should be emitted.
+    pub enable_ratings: bool,
     /// Whether release relationships should be considered by provider logic
     /// that depends on relationship metadata.
     pub release_ars: bool,
@@ -1363,6 +1372,7 @@ async fn run_internal_media_tagger_impl(
     let mut ffmetadata_map = build_ffmetadata_map(
         &metadata_payload,
         options.write_all_tags,
+        options.enable_ratings,
         &GenreConfig {
             use_genres: options.use_genres,
             only_my_genres: options.only_my_genres,

@@ -997,6 +997,7 @@ fn builtin_media_tagger_options(
         preserve_existing_tags: args.preserve_existing_tags,
         preserve_existing_stream_tags: args.preserve_existing_stream_tags,
         enable_tag_saving: args.enable_tag_saving,
+        enable_ratings: args.enable_ratings,
         release_ars: args.release_ars,
         track_ars: args.track_ars,
         use_genres: args.use_genres,

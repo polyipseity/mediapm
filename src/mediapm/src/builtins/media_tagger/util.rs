@@ -17,6 +17,8 @@ use super::{
 /// Track-position metadata resolved from release media structure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TrackPosition {
+    /// MusicBrainz track MBID (release-track id), not the recording MBID.
+    pub(super) track_id: String,
     /// Human-facing track number from the release tracklist.
     pub(super) track_number: String,
     /// One-based disc index in release media ordering.
@@ -45,6 +47,7 @@ pub(super) fn resolve_track_position(
             }
 
             return Some(TrackPosition {
+                track_id: track.id.clone(),
                 track_number: track.number.clone(),
                 disc_number: media.position.unwrap_or(1),
                 total_tracks: Some(media.track_count),

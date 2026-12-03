@@ -63,6 +63,8 @@ mod defaults {
     pub const DEFAULT_PRESERVE_EXISTING_STREAM_TAGS: bool = true;
     /// Whether tag writing is enabled.
     pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
+    /// Whether rating tags are emitted.
+    pub const DEFAULT_ENABLE_RATINGS: bool = true;
     /// Whether release relationships are processed.
     pub const DEFAULT_RELEASE_ARS: bool = true;
     /// Whether track-level relationships are processed.
@@ -82,9 +84,9 @@ mod defaults {
     /// Managed default for using folksonomy tags as genre source.
     pub const DEFAULT_FOLKSONOMY_TAGS: bool = true;
     /// Managed default maximum number of genre tags.
-    pub const DEFAULT_MAX_GENRES: usize = 5;
+    pub const DEFAULT_MAX_GENRES: usize = 100;
     /// Managed default minimum genre usage percentage.
-    pub const DEFAULT_MIN_GENRE_USAGE: u8 = 90;
+    pub const DEFAULT_MIN_GENRE_USAGE: u8 = 0;
     /// Managed default genre filter list.
     pub const DEFAULT_GENRES_FILTER: &str = "-seen live\n-favorites\n-fixme\n-owned";
     /// Managed default genre join separator.
@@ -97,12 +99,12 @@ use defaults::{
     DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
     DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
     DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_TAG_SAVING,
-    DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES,
-    DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES,
-    DEFAULT_PRESERVE_EXISTING_IMAGES, DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
-    DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS,
-    DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
+    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES,
+    DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT,
+    DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
+    DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
+    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
 };
 
 /// `mediapm` orchestration CLI.
@@ -604,6 +606,9 @@ pub struct InternalMediaTaggerArgs {
     /// Enable tag writing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_TAG_SAVING)]
     pub enable_tag_saving: bool,
+    /// Enable rating tag emission.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_RATINGS)]
+    pub enable_ratings: bool,
     /// Release relationship processing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_RELEASE_ARS)]
     pub release_ars: bool,
