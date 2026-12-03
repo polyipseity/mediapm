@@ -1093,27 +1093,56 @@ fn genre_name_matches(name: &str, include: &[regex::Regex], exclude: &[regex::Re
     true
 }
 
+fn iswbound(c: char) -> bool {
+    static WORD_BOUNDARY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = WORD_BOUNDARY.get_or_init(|| {
+        regex::Regex::new(r"[\p{Zs}\p{Sk}\p{P}]").expect("valid word-boundary regex")
+    });
+    let mut buf = [0_u8; 4];
+    re.is_match(c.encode_utf8(&mut buf))
+}
+
+/// Picard-compatible genre title casing.
+///
+/// Capitalizes the first character of each word on Unicode word boundaries,
+/// preserves inner capitalization, and treats apostrophes after letters as
+/// non-boundaries.
 fn titlecase_genre(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut new_word = true;
-    for ch in name.chars() {
-        if ch.is_alphanumeric() {
-            if new_word {
-                for uc in ch.to_uppercase() {
-                    out.push(uc);
-                }
-                new_word = false;
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut capitalized = String::with_capacity(name.len());
+    for uc in first.to_uppercase() {
+        capitalized.push(uc);
+    }
+    let mut capital = false;
+    let mut prev: char = first;
+    for t in chars {
+        let mut current = t;
+        if (t == '\u{2019}' || t == '\'') && prev.is_alphabetic() {
+            capital = false;
+        } else if iswbound(t) {
+            capital = true;
+        } else if capital && t.is_alphabetic() {
+            capital = false;
+            let mut upper = String::new();
+            for uc in t.to_uppercase() {
+                upper.push(uc);
+            }
+            if upper.chars().count() == 1 {
+                current = upper.chars().next().unwrap_or(t);
             } else {
-                for lc in ch.to_lowercase() {
-                    out.push(lc);
-                }
+                // Keep original if uppercase mapping is not a simple 1:1 char.
+                current = t;
             }
         } else {
-            out.push(ch);
-            new_word = true;
+            capital = false;
         }
+        capitalized.push(current);
+        prev = t;
     }
-    out
+    capitalized
 }
 
 fn add_genre_count(counts: &mut BTreeMap<String, (String, u32)>, name: &str, count: u32) {
@@ -1174,17 +1203,21 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
     let mut counts: BTreeMap<String, (String, u32)> = BTreeMap::new();
 
     if genre_config.only_my_genres {
-        for (name, _count) in &payload.recording_user_data.user_genres {
-            add_genre_count(&mut counts, name, 1);
-        }
-        for (name, _count) in &payload.release_user_data.user_genres {
-            add_genre_count(&mut counts, name, 1);
-        }
-        for (name, _count) in &payload.recording_user_data.user_tags {
-            add_genre_count(&mut counts, name, 1);
-        }
-        for (name, _count) in &payload.release_user_data.user_tags {
-            add_genre_count(&mut counts, name, 1);
+        let use_folksonomy = genre_config.folksonomy_tags;
+        if use_folksonomy {
+            for (name, _count) in &payload.recording_user_data.user_tags {
+                add_genre_count(&mut counts, name, 1);
+            }
+            for (name, _count) in &payload.release_user_data.user_tags {
+                add_genre_count(&mut counts, name, 1);
+            }
+        } else {
+            for (name, _count) in &payload.recording_user_data.user_genres {
+                add_genre_count(&mut counts, name, 1);
+            }
+            for (name, _count) in &payload.release_user_data.user_genres {
+                add_genre_count(&mut counts, name, 1);
+            }
         }
     } else {
         let folksonomy = genre_config.folksonomy_tags;
@@ -1281,7 +1314,6 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
     let mut names: Vec<String> =
         by_threshold.into_iter().map(|(n, _)| titlecase_genre(&n)).collect();
     names.sort();
-    names.dedup();
     names
 }
 
@@ -2255,7 +2287,7 @@ mod tests {
     }
 
     #[test]
-    fn build_ffmetadata_map_only_my_genres_uses_user_genres_and_tags_with_count_one() {
+    fn build_ffmetadata_map_only_my_genres_uses_selected_user_source() {
         let payload = genre_payload(
             &serde_json::json!([{ "name": "public", "count": 100 }]),
             vec![("my-genre".to_string(), 7)],
@@ -2263,14 +2295,69 @@ mod tests {
             vec![("release-genre".to_string(), 4)],
             vec![("release-tag".to_string(), 2)],
         );
+        let genre_cfg = |folksonomy_tags: bool| GenreConfig {
+            use_genres: true,
+            only_my_genres: true,
+            max_genres: 5,
+            min_genre_usage: 90,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags,
+        };
+
+        let genre_tags =
+            build_ffmetadata_map(&payload, false, &genre_cfg(false)).expect("genre source tags");
+        assert_eq!(
+            genre_values(&genre_tags),
+            vec!["My-Genre", "Release-Genre"],
+            "only_my_genres with folksonomy_tags=false should use user genres",
+        );
+
+        let folksonomy_tags = build_ffmetadata_map(&payload, false, &genre_cfg(true))
+            .expect("folksonomy source tags");
+        assert_eq!(
+            genre_values(&folksonomy_tags),
+            vec!["My-Tag", "Release-Tag"],
+            "only_my_genres with folksonomy_tags=true should use user tags as folksonomy",
+        );
+    }
+
+    #[test]
+    fn release_group_genres_contribute_to_genre_merge() {
+        let mut recording: serde_json::Value = serde_json::from_str(
+            r#"{"id":"11111111-1111-1111-1111-111111111111","title":"Song","genres":[]}"#,
+        )
+        .expect("recording json");
+        recording["genres"] = serde_json::json!([]);
+        let release: serde_json::Value = serde_json::from_str(
+            r#"{
+                "id":"22222222-2222-2222-2222-222222222222",
+                "title":"Album",
+                "status":"Official",
+                "genres":[],
+                "release-group":{
+                    "id":"33333333-3333-3333-3333-333333333333",
+                    "primary-type":"Album",
+                    "genres":[{"name":"ambient","count":5},{"name":"drone","count":4}]
+                }
+            }"#,
+        )
+        .expect("release json");
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(recording).expect("recording"),
+            release: Some(serde_json::from_value(release).expect("release")),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
         let tags = build_ffmetadata_map(
             &payload,
             false,
             &GenreConfig {
                 use_genres: true,
-                only_my_genres: true,
+                only_my_genres: false,
                 max_genres: 5,
-                min_genre_usage: 90,
+                min_genre_usage: 0,
                 genres_filter: String::new(),
                 join_genres: String::new(),
                 artists_genres: false,
@@ -2278,7 +2365,45 @@ mod tests {
             },
         )
         .expect("tags");
-        assert_eq!(genre_values(&tags), vec!["My-Genre", "My-Tag", "Release-Genre", "Release-Tag"]);
+        assert_eq!(genre_values(&tags), vec!["Ambient", "Drone"]);
+    }
+
+    #[test]
+    fn titlecase_genre_matches_picard_examples() {
+        assert_eq!(super::titlecase_genre("EBM"), "EBM");
+        assert_eq!(super::titlecase_genre("Rock'n'roll"), "Rock'n'roll");
+        assert_eq!(super::titlecase_genre("children's music"), "Children's Music");
+    }
+
+    #[test]
+    fn post_titlecase_dedup_removed_yields_cap_when_counts_distinct() {
+        let payload = genre_payload(
+            &serde_json::json!([
+                { "name": "US hip hop", "count": 10 },
+                { "name": "US hip-hop", "count": 9 },
+                { "name": "drum and bass", "count": 8 }
+            ]),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            &GenreConfig {
+                use_genres: true,
+                only_my_genres: false,
+                max_genres: 3,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        assert_eq!(genre_values(&tags).len(), 3);
     }
 
     #[test]
