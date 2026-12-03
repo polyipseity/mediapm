@@ -1297,11 +1297,11 @@ fn configure_document_for_online_demo(
     // applies. Offline also deselects every login-only user field, so the run
     // needs no MusicBrainz credentials even though those fields default to on.
     let mut media_tagger_options = BTreeMap::from([
+        ("musicbrainz_identity".to_string(), TransformInputValue::String("explicit".to_string())),
         (
-            "recording_mbid".to_string(),
+            "musicbrainz_recording_id".to_string(),
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RECORDING_MBID.to_string()),
         ),
-        ("release_mbid".to_string(), TransformInputValue::String(String::new())),
         ("write_all_images".to_string(), TransformInputValue::String("false".to_string())),
         ("write_all_tags".to_string(), TransformInputValue::String("true".to_string())),
         ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
@@ -1493,8 +1493,14 @@ fn configure_document_for_online_demo(
             description: DEMO_WORKFLOW_DESCRIPTION.to_string(),
             title: DEMO_EXPECTED_TITLE.to_string(),
             artist: String::new(),
-            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
-            identifiers: mediapm::config::MediaIdentifiers::default(),
+            musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Explicit,
+            identifiers: mediapm::config::MediaIdentifiers {
+                musicbrainz_recording_id: Some(
+                    mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
+                        .expect("demo recording MBID is valid"),
+                ),
+                ..mediapm::config::MediaIdentifiers::default()
+            },
             metadata: BTreeMap::from([
                 (
                     "title".to_string(),

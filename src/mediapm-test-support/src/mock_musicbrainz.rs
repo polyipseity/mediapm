@@ -86,6 +86,11 @@ impl MockMusicBrainz {
             .respond_with(ResponseTemplate::new(200).set_body_json(release_payload()))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/ws/2/release-group/{RELEASE_GROUP_MBID}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(release_group_payload()))
+            .mount(&server)
+            .await;
 
         Self { server }
     }
@@ -331,6 +336,19 @@ fn release_payload() -> serde_json::Value {
                     }
                 ]
             }
+        ]
+    })
+}
+
+/// The release-group payload in the ws/2 kebab-case shape the tagger parses.
+fn release_group_payload() -> serde_json::Value {
+    serde_json::json!({
+        "id": RELEASE_GROUP_MBID,
+        "title": RELEASE_TITLE,
+        "primary-type": "Single",
+        "artist-credit": artist_credit(),
+        "releases": [
+            {"id": RELEASE_MBID, "title": RELEASE_TITLE}
         ]
     })
 }
