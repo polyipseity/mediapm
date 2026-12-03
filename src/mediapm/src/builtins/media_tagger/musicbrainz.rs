@@ -1119,23 +1119,18 @@ fn titlecase_genre(name: &str) -> String {
     let mut capital = false;
     let mut prev: char = first;
     for t in chars {
-        let mut current = t;
+        let current = t;
         if (t == '\u{2019}' || t == '\'') && prev.is_alphabetic() {
             capital = false;
         } else if iswbound(t) {
             capital = true;
         } else if capital && t.is_alphabetic() {
             capital = false;
-            let mut upper = String::new();
             for uc in t.to_uppercase() {
-                upper.push(uc);
+                capitalized.push(uc);
             }
-            if upper.chars().count() == 1 {
-                current = upper.chars().next().unwrap_or(t);
-            } else {
-                // Keep original if uppercase mapping is not a simple 1:1 char.
-                current = t;
-            }
+            prev = t;
+            continue;
         } else {
             capital = false;
         }
@@ -2377,6 +2372,10 @@ mod tests {
 
     #[test]
     fn post_titlecase_dedup_removed_yields_cap_when_counts_distinct() {
+        // Pre-titlecase counting keys by lowercase name, so case-only variants
+        // never become separate post-titlecase outputs. This guard asserts that
+        // distinct keyed genres survive titlecasing/sort without post-titlecase
+        // dedup collapsing them below the cap, and pins exact output.
         let payload = genre_payload(
             &serde_json::json!([
                 { "name": "US hip hop", "count": 10 },
@@ -2403,7 +2402,7 @@ mod tests {
             },
         )
         .expect("tags");
-        assert_eq!(genre_values(&tags).len(), 3);
+        assert_eq!(genre_values(&tags), vec!["Drum And Bass", "US Hip Hop", "US Hip-Hop"],);
     }
 
     #[test]
