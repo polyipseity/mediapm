@@ -1640,6 +1640,7 @@ fn populate_media_facts_from_ffmetadata_map(
 /// with track/disc hints or warn on ambiguity.
 async fn probe_media_duration_ms(input_path: &Path, env_pairs: &[(String, String)]) -> Option<u32> {
     let ffprobe_executable = resolve_ffprobe_executable_for_media_tagger();
+    // child_env: env_pairs are already filtered through the child_env whitelist.
     let mut cmd = Command::new(&ffprobe_executable);
     cmd.env_clear();
     for (key, value) in env_pairs {

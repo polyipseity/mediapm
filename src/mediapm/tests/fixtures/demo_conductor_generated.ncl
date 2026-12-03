@@ -1125,6 +1125,10 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
+        artists_genres = {
+          kind = "string",
+          required = false,
+        },
         ca_providers = {
           kind = "string",
           required = false,
@@ -1173,6 +1177,10 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
+        enable_ratings = {
+          kind = "string",
+          required = false,
+        },
         enable_tag_saving = {
           kind = "string",
           required = false,
@@ -1182,6 +1190,10 @@ managed tool content root for sd
           required = false,
         },
         ffmpeg_version = {
+          kind = "string",
+          required = false,
+        },
+        folksonomy_tags = {
           kind = "string",
           required = false,
         },
@@ -1274,6 +1286,10 @@ managed tool content root for sd
           required = false,
         },
         save_images_to_tags = {
+          kind = "string",
+          required = false,
+        },
+        track_ars = {
           kind = "string",
           required = false,
         },

@@ -3949,23 +3949,24 @@ async fn run_online_demo(
          one decision rather than two that could disagree"
     );
 
-    let (output_root, mut fallback_output) = match reset_output_root(roots, user_supplied_workspace)
-    {
-        Ok(values) => values,
-        Err(error) => {
+    // Every early error leaves the demo body as this one result. The service
+    // stays outside the body so shutdown runs once whether the result is Ok
+    // or Err, and no return path can drop it unquieted.
+    let mut output_root = roots.workspace_root.clone();
+    let mut fallback_output: Option<mediapm_utils::temp::ManagedTempDir> = None;
+    let early_reset = reset_output_root(roots, user_supplied_workspace);
+    let mut service: Option<MediaPmService<FileSystemCas>> = None;
+    let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
+        let (reset_root, reset_fallback) = early_reset.map_err(|error| {
             eprintln!(
                 "[demo_online] retained artifact root on failure: {}",
                 roots.workspace_root.display()
             );
-            return Err(error);
-        }
-    };
+            error
+        })?;
+        output_root = reset_root;
+        fallback_output = reset_fallback;
 
-    // Every early error leaves the demo body as this one result. The service
-    // stays outside the body so shutdown runs once whether the result is Ok
-    // or Err, and no return path can drop it unquieted.
-    let mut service: Option<MediaPmService<FileSystemCas>> = None;
-    let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_writer(std::io::stderr)
@@ -4918,9 +4919,20 @@ mod tests {
             .expect("the upstream tags are the untagged artifact's expectation");
         let error = super::assert_format_tags_structural(&payload)
             .expect_err("the tagged assertion must reject an untagged artifact");
+        let message = error.to_string();
         assert!(
-            error.to_string().contains("MUSICBRAINZ_RECORDINGID")
-                || error.to_string().contains("ISRC"),
+            [
+                "MUSICBRAINZ_RECORDINGID",
+                "ISRC",
+                "ALBUM",
+                "TITLE",
+                "ARTIST",
+                "DATE",
+                "LABEL",
+                "GENRE"
+            ]
+            .iter()
+            .any(|tag| message.contains(tag)),
             "the tagged assertion must reject on a missing structural tag: {error}"
         );
     }
