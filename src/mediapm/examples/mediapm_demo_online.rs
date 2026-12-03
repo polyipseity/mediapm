@@ -3228,8 +3228,8 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         return Err("[ffprobe] tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to exist".into());
     };
     if !replaygain.contains("89.0") {
-        warn_upstream_derived(format!(
-            "tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'"
+        mediapm::output::print_warning(format!(
+            "upstream-derived drift (verification: https://rsgain.readthedocs.io/): tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'"
         ));
     }
     Ok(())
