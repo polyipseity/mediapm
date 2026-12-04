@@ -30,6 +30,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
     let file_type =
         probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
     let mut reader = probe.into_inner();
+    let mut report = TagWriteReport::default();
 
     match file_type {
         FileType::Mp4 => {
@@ -37,14 +38,14 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
                 .with_context(|| format!("failed to read mp4 {}", path.display()))?;
             drop(reader);
             let ilst = ensure_ilst(&mut file);
-            apply_payload(ilst, payload)?;
+            apply_payload(ilst, payload, &mut report)?;
             file.save_to_path(path, WriteOptions::default())
                 .with_context(|| format!("failed to write mp4 {}", path.display()))?;
         }
         other => bail!("unsupported mp4 container: {other:?}"),
     }
 
-    Ok(TagWriteReport::default())
+    Ok(report)
 }
 
 /// Reads MP4 ilst atoms from an MP4 container as a list-preserving payload.
@@ -79,9 +80,16 @@ fn ensure_ilst(file: &mut Mp4File) -> &mut Ilst {
     file.ilst_mut().expect("ilst was just inserted")
 }
 
-fn apply_payload(ilst: &mut Ilst, payload: &TagPayload) -> anyhow::Result<()> {
+fn apply_payload(
+    ilst: &mut Ilst,
+    payload: &TagPayload,
+    report: &mut TagWriteReport,
+) -> anyhow::Result<()> {
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
+        if entry.values.len() > 1 {
+            report.repeated.push(entry.name.clone());
+        }
         let data: Vec<AtomData> =
             entry.values.iter().map(|value| AtomData::UTF8(value.clone())).collect();
         let atom = Atom::from_collection(ident, data)
@@ -169,6 +177,12 @@ mod tests {
         ]);
         let report = mp4::write(&path, &payload).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "MP4 holds lists natively");
+        assert_eq!(
+            report.repeated,
+            vec!["\u{a9}ART".to_string(), "\u{a9}gen".to_string()],
+            "MP4 writes multi-value entries as repeated ilst data atoms"
+        );
+        assert!(report.dropped.is_empty(), "lossless MP4 write drops nothing");
         assert_eq!(
             mp4::read(&path).expect("read").get("\u{a9}ART"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])

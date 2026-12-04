@@ -108,11 +108,14 @@ fn ensure_flac_vorbis_comments(file: &mut FlacFile) -> &mut VorbisComments {
     file.vorbis_comments_mut().expect("vorbis comments were just inserted")
 }
 
-fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, _report: &mut TagWriteReport) {
+fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut TagWriteReport) {
     for entry in &payload.entries {
         // Replace existing values for this name, then insert every value as a
         // repeated Vorbis comment (xiph 5.2.2.1).
         tag.remove(&entry.name).for_each(drop);
+        if entry.values.len() > 1 {
+            report.repeated.push(entry.name.clone());
+        }
         for value in &entry.values {
             tag.push(entry.name.clone(), value.clone());
         }
@@ -146,6 +149,12 @@ mod tests {
         ]);
         let report = vorbis::write(&path, &payload).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "FLAC holds lists, so nothing is joined");
+        assert_eq!(
+            report.repeated,
+            vec!["ARTIST".to_string(), "ISRC".to_string()],
+            "FLAC writes multi-value entries as repeated Vorbis comments"
+        );
+        assert!(report.dropped.is_empty(), "lossless FLAC write drops nothing");
         let read_back = vorbis::read(&path).expect("read");
         assert_eq!(
             read_back.get("ARTIST"),

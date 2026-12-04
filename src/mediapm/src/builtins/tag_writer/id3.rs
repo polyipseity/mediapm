@@ -135,6 +135,9 @@ fn apply_payload(
             );
             tag.insert(Frame::Text(frame));
         } else {
+            if entry.values.len() > 1 {
+                report.repeated.push(entry.name.clone());
+            }
             let value = entry.values.join("\0");
             let frame = TextInformationFrame::new(
                 FrameId::Valid(Cow::Owned(entry.name.clone())),
@@ -186,6 +189,12 @@ mod tests {
         let report = id3::write(&path, &payload).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "ID3v2.4 holds lists natively");
         assert_eq!(
+            report.repeated,
+            vec!["TPE1".to_string()],
+            "ID3v2.4 writes multi-value entries as native null-separated lists"
+        );
+        assert!(report.dropped.is_empty(), "lossless ID3v2.4 write drops nothing");
+        assert_eq!(
             id3::read(&path).expect("read").get("TPE1"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
         );
@@ -202,6 +211,12 @@ mod tests {
         ]);
         let report = id3::write_versioned(&path, &payload, Id3Version::V23).expect("write");
         assert_eq!(report.joined, vec!["TPE1".to_string()]);
+        assert_eq!(
+            report.repeated,
+            Vec::<String>::new(),
+            "ID3v2.3 joins multi-value entries instead of repeating them"
+        );
+        assert!(report.dropped.is_empty(), "ID3v2.3 join drops nothing");
         assert_eq!(
             id3::read(&path).expect("read").get("TPE1"),
             Some(&["Sonny Rollins; Sonny Stitt".to_string()][..])

@@ -195,7 +195,8 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
         Vec::new()
     };
 
-    apply_payload(&mut tags, payload)?;
+    let mut report = TagWriteReport::default();
+    apply_payload(&mut tags, payload, &mut report)?;
     let new_tags_bytes = build_tags_element(&tags);
     replace_or_append_segment_element(
         &mut file_bytes,
@@ -206,7 +207,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
     )?;
 
     write_file_bytes(path, &file_bytes)?;
-    Ok(TagWriteReport::default())
+    Ok(report)
 }
 
 /// Reads Matroska Tags as a list-preserving payload.
@@ -334,7 +335,11 @@ fn is_front_cover_file_name(file_name: &str) -> bool {
     !rest.is_empty()
 }
 
-fn apply_payload(tags: &mut Vec<TagElement>, payload: &TagPayload) -> anyhow::Result<()> {
+fn apply_payload(
+    tags: &mut Vec<TagElement>,
+    payload: &TagPayload,
+    report: &mut TagWriteReport,
+) -> anyhow::Result<()> {
     let mut target_index = None;
     for (index, tag) in tags.iter().enumerate() {
         if tag.target_type_value()? == DEFAULT_TARGET_TYPE_VALUE {
@@ -356,6 +361,9 @@ fn apply_payload(tags: &mut Vec<TagElement>, payload: &TagPayload) -> anyhow::Re
     tags[target_index].simple_tags.retain(|simple| !payload_names.contains(simple.name.as_str()));
 
     for entry in &payload.entries {
+        if entry.values.len() > 1 {
+            report.repeated.push(entry.name.clone());
+        }
         for value in &entry.values {
             tags[target_index].simple_tags.push(SimpleTagElement {
                 name: entry.name.clone(),
@@ -1207,6 +1215,12 @@ mod tests {
         ]);
         let report = matroska::write(&path, &payload).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "Matroska uses one SimpleTag per value");
+        assert_eq!(
+            report.repeated,
+            vec!["ARTIST".to_string(), "ISRC".to_string()],
+            "Matroska writes multi-value entries as repeated SimpleTags"
+        );
+        assert!(report.dropped.is_empty(), "lossless Matroska write drops nothing");
         assert_eq!(
             matroska::read(&path).expect("read").get("ARTIST"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
