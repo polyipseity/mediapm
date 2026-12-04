@@ -40,7 +40,7 @@ use mediapm_cli::{
     MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
 #[cfg(feature = "media-tagger")]
-use mediapm_cli::{InternalMediaTaggerArgs, InternalTagWriterArgs};
+use mediapm_cli::{InternalMediaTagEditArgs, InternalMediaTaggerArgs};
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 #[cfg(feature = "cli")]
@@ -706,7 +706,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 run_builtin_media_tagger(*args, &paths).await
             }
             #[cfg(feature = "media-tagger")]
-            BuiltinCommand::TagWriter(args) => run_builtin_tag_writer(args).await,
+            BuiltinCommand::MediaTagEdit(args) => run_builtin_media_tag_edit(args).await,
         },
         Command::Cas(args) => {
             let effective_store = MediaPmPaths::from_root(&cli.root).runtime_root.join("store");
@@ -1055,18 +1055,18 @@ async fn run_builtin_media_tagger(
     mediapm::builtins::media_tagger::run_internal_media_tagger(options, &env_pairs).await
 }
 
-/// Executes builtin tag-writer command invocation via `run_tag_writer`.
+/// Executes builtin media-tag-edit command invocation via `run_media_tag_edit`.
 #[cfg(feature = "media-tagger")]
-async fn run_builtin_tag_writer(args: InternalTagWriterArgs) -> anyhow::Result<()> {
+async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
     let payload_bytes = tokio::fs::read(&args.payload)
         .await
         .with_context(|| format!("reading tag payload '{}'", args.payload))?;
-    let payload: mediapm::builtins::tag_writer::payload::TagPayload =
+    let payload: mediapm::builtins::media_tag_edit::payload::TagPayload =
         serde_json::from_slice(&payload_bytes)
             .with_context(|| format!("parsing tag payload '{}'", args.payload))?;
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-    mediapm::builtins::tag_writer::run_tag_writer(
-        mediapm::builtins::tag_writer::TagWriterOptions {
+    mediapm::builtins::media_tag_edit::run_media_tag_edit(
+        mediapm::builtins::media_tag_edit::MediaTagEditOptions {
             input: std::path::PathBuf::from(args.input),
             payload,
             cover_images: Vec::new(),
@@ -1711,8 +1711,8 @@ mod tests {
             super::Command::Builtin { command } => match *command {
                 super::BuiltinCommand::MediaTagger(tagger_args) => Ok(*tagger_args),
                 #[cfg(feature = "media-tagger")]
-                super::BuiltinCommand::TagWriter(_) => {
-                    panic!("expected media-tagger route, got tag-writer")
+                super::BuiltinCommand::MediaTagEdit(_) => {
+                    panic!("expected media-tagger route, got media-tag-edit")
                 }
             },
             other => panic!("expected builtin route, got {other:?}"),

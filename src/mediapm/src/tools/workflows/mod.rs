@@ -12,12 +12,12 @@ pub(crate) mod definition;
 pub(crate) mod deno;
 pub(crate) mod ffmpeg;
 #[cfg(feature = "media-tagger")]
+pub(crate) mod media_tag_edit;
+#[cfg(feature = "media-tagger")]
 pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
 pub(crate) mod sd;
 pub(crate) mod spec;
-#[cfg(feature = "media-tagger")]
-pub(crate) mod tag_writer;
 pub(crate) mod variant_binding;
 pub(crate) mod yt_dlp;
 pub(crate) mod yt_dlp_inputs;
@@ -1650,7 +1650,7 @@ mod tests {
 
     #[cfg(feature = "media-tagger")]
     #[test]
-    fn media_tagger_step_expands_to_metadata_apply_and_tag_writer_steps() {
+    fn media_tagger_step_expands_to_metadata_apply_and_media_tag_edit_steps() {
         let document = media_document(
             "tag-a",
             media_source(
@@ -1664,7 +1664,11 @@ mod tests {
                 )],
             ),
         );
-        let generated_doc = tools_document(&["media-tagger", "ffmpeg", "tag-writer"]);
+        let generated_doc = tools_document(&[
+            "media-tagger",
+            "ffmpeg",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+        ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
 
@@ -1676,8 +1680,8 @@ mod tests {
         assert_eq!(metadata.tool, "media-tagger");
         assert_eq!(apply.id, "step-0-0-media-tagger-default-to-tagged-apply");
         assert_eq!(apply.tool, "ffmpeg");
-        assert_eq!(writer.id, "step-0-0-media-tagger-default-to-tagged-tag-writer");
-        assert_eq!(writer.tool, "tag-writer");
+        assert_eq!(writer.id, "step-0-0-media-tagger-default-to-tagged-media-tag-edit");
+        assert_eq!(writer.tool, crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID);
 
         let metadata_output = metadata.outputs.get("content").expect("metadata content output");
         assert_eq!(metadata_output.save, SaveMode::Full);
@@ -2296,7 +2300,12 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["import", "media-tagger", "ffmpeg", "tag-writer"]);
+        let generated_doc = tools_document(&[
+            "import",
+            "media-tagger",
+            "ffmpeg",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+        ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
         doc.workflows.extend(plan.workflows.into_values());
@@ -2430,8 +2439,14 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc =
-            tools_document(&["import", "ffmpeg", "rsgain", "media-tagger", "sd", "tag-writer"]);
+        let generated_doc = tools_document(&[
+            "import",
+            "ffmpeg",
+            "rsgain",
+            "media-tagger",
+            "sd",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+        ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
         doc.workflows.extend(plan.workflows.into_values());

@@ -2,7 +2,7 @@
 //!
 //! Matroska is not supported by lofty 0.25.5, so this module implements the
 //! small EBML subset needed for Tags/SimpleTag and Attachments/AttachedFile.
-//! The writer follows the in-place rewrite strategy from the tag-writer plan:
+//! The writer follows the in-place rewrite strategy from the media-tag-edit plan:
 //! if an existing `Tags` element is large enough, overwrite it and Void-pad the
 //! remainder; otherwise append a new `Tags` element at the segment end.
 
@@ -13,7 +13,7 @@ use anyhow::{Context as _, anyhow, bail};
 
 use super::cover_art::CoverImage;
 use super::payload::TagPayload;
-use super::report::TagWriteReport;
+use super::report::TagEditReport;
 
 const EBML_ID: u32 = 0x1A45_DFA3;
 const SEGMENT_ID: u32 = 0x1853_8067;
@@ -42,7 +42,7 @@ const CRC32_ID: u32 = 0xBF;
 
 /// Default tag target type for per-track metadata (Matroska `TargetTypeValue` 30).
 ///
-/// The tag-writer payload does not carry tag levels, so we emit track-level
+/// The media-tag-edit payload does not carry tag levels, so we emit track-level
 /// tags by default. This keeps emitted tags readable and matches per-track
 /// tagging use.
 const DEFAULT_TARGET_TYPE_VALUE: u64 = 30;
@@ -181,7 +181,7 @@ impl TagElement {
 ///
 /// Returns an error if the file cannot be read, is not a Matroska EBML file,
 /// or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
     let mut file_bytes = std::fs::read(path)
         .with_context(|| format!("failed to read matroska file {}", path.display()))?;
     let segment = find_segment(&file_bytes)
@@ -195,7 +195,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
         Vec::new()
     };
 
-    let mut report = TagWriteReport::default();
+    let mut report = TagEditReport::default();
     apply_payload(&mut tags, payload, &mut report)?;
     let new_tags_bytes = build_tags_element(&tags);
     replace_or_append_segment_element(
@@ -338,7 +338,7 @@ fn is_front_cover_file_name(file_name: &str) -> bool {
 fn apply_payload(
     tags: &mut Vec<TagElement>,
     payload: &TagPayload,
-    report: &mut TagWriteReport,
+    report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
     let mut target_index = None;
     for (index, tag) in tags.iter().enumerate() {
@@ -1199,8 +1199,8 @@ fn write_vint_with_len(out: &mut Vec<u8>, value: u64, len: usize) {
 #[cfg(test)]
 mod tests {
     use super as matroska;
-    use crate::builtins::tag_writer::payload::TagPayload;
-    use crate::builtins::tag_writer::testutil::write_silent_mkv;
+    use crate::builtins::media_tag_edit::payload::TagPayload;
+    use crate::builtins::media_tag_edit::testutil::write_silent_mkv;
 
     #[test]
     fn mkv_round_trips_repeated_simple_tags() {
@@ -1474,7 +1474,7 @@ mod tests {
         matroska::write_file_bytes(&path, &file_bytes).expect("write seeded");
 
         let new_cover =
-            crate::builtins::tag_writer::cover_art::CoverImage::front_png(vec![0x89, 0x50]);
+            crate::builtins::media_tag_edit::cover_art::CoverImage::front_png(vec![0x89, 0x50]);
         matroska::write_attachments(&path, &[new_cover]).expect("write attachments");
 
         let file_bytes = std::fs::read(&path).expect("read back");

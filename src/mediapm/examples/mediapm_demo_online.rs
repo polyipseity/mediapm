@@ -1294,7 +1294,7 @@ fn configure_document_for_online_demo(
             },
         ),
         (
-            "tag-writer".to_string(),
+            "media-tag-edit".to_string(),
             ToolRequirement {
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::new(),

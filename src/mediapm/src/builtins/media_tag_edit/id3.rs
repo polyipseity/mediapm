@@ -13,7 +13,7 @@ use lofty::probe::Probe;
 use lofty::tag::TagExt;
 
 use super::payload::TagPayload;
-use super::report::TagWriteReport;
+use super::report::TagEditReport;
 
 /// Supported `ID3v2` write versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub enum Id3Version {
 ///
 /// Returns an error if the file cannot be read, is not a supported ID3
 /// container, or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
     write_versioned(path, payload, Id3Version::V24)
 }
 
@@ -41,7 +41,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
 /// `ID3v2` version.
 ///
 /// For `ID3v2.3`, multiple values for one frame are joined with `"; "` and the
-/// frame name is recorded in [`TagWriteReport::joined`].
+/// frame name is recorded in [`TagEditReport::joined`].
 ///
 /// # Errors
 ///
@@ -51,9 +51,9 @@ pub fn write_versioned(
     path: &Path,
     payload: &TagPayload,
     version: Id3Version,
-) -> anyhow::Result<TagWriteReport> {
+) -> anyhow::Result<TagEditReport> {
     let mut tag = read_or_create_id3v2(path)?;
-    let mut report = TagWriteReport::default();
+    let mut report = TagEditReport::default();
     apply_payload(&mut tag, payload, version, &mut report);
     let write_options = write_options_for_version(version);
     tag.save_to_path(path, write_options)
@@ -114,7 +114,7 @@ fn apply_payload(
     tag: &mut Id3v2Tag,
     payload: &TagPayload,
     version: Id3Version,
-    report: &mut TagWriteReport,
+    report: &mut TagEditReport,
 ) {
     for entry in &payload.entries {
         let id = FrameId::Valid(Cow::Owned(entry.name.clone()));
@@ -174,8 +174,8 @@ fn read_tag(tag: &Id3v2Tag) -> TagPayload {
 mod tests {
     use super as id3;
     use super::Id3Version;
-    use crate::builtins::tag_writer::payload::TagPayload;
-    use crate::builtins::tag_writer::testutil::write_silent_mp3;
+    use crate::builtins::media_tag_edit::payload::TagPayload;
+    use crate::builtins::media_tag_edit::testutil::write_silent_mp3;
 
     #[test]
     fn id3v24_keeps_multiple_values_in_one_frame() {

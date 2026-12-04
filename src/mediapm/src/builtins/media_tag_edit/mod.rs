@@ -1,4 +1,4 @@
-//! Tag-writer builtin: a typed, list-preserving hand-off from the media tagger
+//! Media-tag-edit builtin: a typed, list-preserving hand-off from the media tagger
 //! to a container-aware writer.
 
 pub mod cover_art;
@@ -18,11 +18,11 @@ use lofty::probe::Probe;
 
 use self::cover_art::CoverImage;
 use self::payload::TagPayload;
-use self::report::TagWriteReport;
+use self::report::TagEditReport;
 
-/// Options for one tag-writer invocation.
+/// Options for one media-tag-edit invocation.
 #[derive(Debug, Clone, Default)]
-pub struct TagWriterOptions {
+pub struct MediaTagEditOptions {
     /// Media file to write tags into.
     pub input: PathBuf,
     /// Typed, list-preserving tag payload to apply.
@@ -40,27 +40,29 @@ pub struct TagWriterOptions {
 ///
 /// Returns an error if the payload is invalid, the container is unsupported,
 /// or any backend write fails.
-pub async fn run_tag_writer(
-    options: TagWriterOptions,
+pub async fn run_media_tag_edit(
+    options: MediaTagEditOptions,
     _env_pairs: &[(String, String)],
-) -> anyhow::Result<TagWriteReport> {
+) -> anyhow::Result<TagEditReport> {
     options.payload.validate().map_err(|message| anyhow!(message))?;
 
     let input = options.input.clone();
     let payload = options.payload.clone();
     let cover_images = options.cover_images.clone();
 
-    tokio::task::spawn_blocking(move || run_tag_writer_blocking(&input, &payload, &cover_images))
-        .await
-        .context("tag-writer blocking task panicked")?
+    tokio::task::spawn_blocking(move || {
+        run_media_tag_edit_blocking(&input, &payload, &cover_images)
+    })
+    .await
+    .context("media-tag-edit blocking task panicked")?
 }
 
-/// Synchronous tag-writer implementation used by the blocking wrapper and tests.
-fn run_tag_writer_blocking(
+/// Synchronous media-tag-edit implementation used by the blocking wrapper and tests.
+fn run_media_tag_edit_blocking(
     input: &Path,
     payload: &TagPayload,
     cover_images: &[CoverImage],
-) -> anyhow::Result<TagWriteReport> {
+) -> anyhow::Result<TagEditReport> {
     let kind = container_kind(input)?;
     let report = match kind {
         ContainerKind::Vorbis => vorbis::write(input, payload)?,
@@ -100,7 +102,7 @@ fn container_kind(path: &Path) -> anyhow::Result<ContainerKind> {
         FileType::Flac | FileType::Vorbis | FileType::Opus => Ok(ContainerKind::Vorbis),
         FileType::Mpeg => Ok(ContainerKind::Id3),
         FileType::Mp4 => Ok(ContainerKind::Mp4),
-        other => bail!("unsupported tag-writer container: {other:?}"),
+        other => bail!("unsupported media-tag-edit container: {other:?}"),
     }
 }
 
@@ -118,7 +120,7 @@ pub(crate) mod testutil {
     use std::path::Path;
     use std::process::Command;
 
-    /// Writes a minimal valid silent FLAC file for tag-writer tests.
+    /// Writes a minimal valid silent FLAC file for media-tag-edit tests.
     pub(crate) fn write_silent_flac(path: &Path) {
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
         let mut cmd = Command::new("ffmpeg");
@@ -143,7 +145,7 @@ pub(crate) mod testutil {
         assert!(status.success(), "ffmpeg failed to create silent flac fixture");
     }
 
-    /// Writes a minimal valid silent MP3 file for tag-writer tests.
+    /// Writes a minimal valid silent MP3 file for media-tag-edit tests.
     pub(crate) fn write_silent_mp3(path: &Path) {
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
         let mut cmd = Command::new("ffmpeg");
@@ -170,7 +172,7 @@ pub(crate) mod testutil {
         assert!(status.success(), "ffmpeg failed to create silent mp3 fixture");
     }
 
-    /// Writes a minimal valid silent M4A file for tag-writer tests.
+    /// Writes a minimal valid silent M4A file for media-tag-edit tests.
     pub(crate) fn write_silent_m4a(path: &Path) {
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
         let mut cmd = Command::new("ffmpeg");
@@ -197,7 +199,7 @@ pub(crate) mod testutil {
         assert!(status.success(), "ffmpeg failed to create silent m4a fixture");
     }
 
-    /// Writes a minimal valid silent Matroska file for tag-writer tests.
+    /// Writes a minimal valid silent Matroska file for media-tag-edit tests.
     pub(crate) fn write_silent_mkv(path: &Path) {
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
         let mut cmd = Command::new("ffmpeg");
@@ -225,7 +227,7 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
-    use super::{TagWriterOptions, cover_art, payload, run_tag_writer, testutil, vorbis};
+    use super::{MediaTagEditOptions, cover_art, payload, run_media_tag_edit, testutil, vorbis};
 
     #[tokio::test]
     async fn existing_cover_art_is_preserved_when_no_new_cover_art_is_produced() {
@@ -238,8 +240,8 @@ mod tests {
 
         let payload =
             payload::TagPayload::from_pairs(vec![("ARTIST".to_string(), "X".to_string())]);
-        run_tag_writer(
-            TagWriterOptions { input: input.clone(), payload, ..Default::default() },
+        run_media_tag_edit(
+            MediaTagEditOptions { input: input.clone(), payload, ..Default::default() },
             &[],
         )
         .await
@@ -276,8 +278,8 @@ mod tests {
             "tagger must emit every artist value as a list element"
         );
 
-        run_tag_writer(
-            TagWriterOptions {
+        run_media_tag_edit(
+            MediaTagEditOptions {
                 input: input.clone(),
                 payload: payload.clone(),
                 ..Default::default()

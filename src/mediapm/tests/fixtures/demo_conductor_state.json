@@ -223,10 +223,10 @@
         }
       ]
     },
-    "blake3:c126a540b628705fba63fdbc51030484d7f1e17f7814286ca6eebe8621454823": {
+    "blake3:c03465dced1eb8450401c56b0d9e387ea2ba8576f7110c7fa1c9fa13c8a58ad4": {
       "key_version": 7,
       "attempted_key_version_nk": 7,
-      "tool_call_id": "tag-writer",
+      "tool_call_id": "media-tag-edit",
       "command_args": [],
       "env_vars_ck": {},
       "materialized_inputs": {},
@@ -259,7 +259,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-3-0-media-tagger-audio-to-audio-tag-writer"
+          "step_id": "step-3-0-media-tagger-audio-to-audio-media-tag-edit"
         }
       ]
     },

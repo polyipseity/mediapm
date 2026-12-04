@@ -193,13 +193,16 @@ fn run_document(
         crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
     )
     .into_spec();
-    let tag_writer_spec_for_plan =
-        crate::tools::workflows::tag_writer::build_tag_writer_spec().into_spec();
+    let media_tag_edit_spec_for_plan =
+        crate::tools::workflows::media_tag_edit::build_media_tag_edit_spec().into_spec();
     let generated = NickelDocument {
         tools: BTreeMap::from([
             ("media-tagger".to_string(), tagger_spec_for_plan),
             ("ffmpeg@stub".to_string(), ffmpeg_spec_for_plan),
-            ("tag-writer".to_string(), tag_writer_spec_for_plan),
+            (
+                crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID.to_string(),
+                media_tag_edit_spec_for_plan,
+            ),
         ]),
         ..NickelDocument::default()
     };
@@ -216,7 +219,7 @@ fn run_document(
     assert_eq!(
         steps.len(),
         3,
-        "a media-tagger step synthesizes metadata, ffmpeg apply, and tag-writer steps",
+        "a media-tagger step synthesizes metadata, ffmpeg apply, and media-tag-edit steps",
     );
     assert_eq!(
         metadata_step.tool, "media-tagger",

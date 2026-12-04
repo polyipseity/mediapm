@@ -10,9 +10,9 @@
 //! pipeline by hand; it is no longer what a workflow step reaches.
 
 #[cfg(feature = "media-tagger")]
-pub mod media_tagger;
+pub mod media_tag_edit;
 #[cfg(feature = "media-tagger")]
-pub mod tag_writer;
+pub mod media_tagger;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,13 +21,13 @@ use mediapm_conductor::error::ConductorError;
 use mediapm_conductor::tools::{HostBuiltin, HostBuiltins};
 
 #[cfg(feature = "media-tagger")]
+use crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
+#[cfg(feature = "media-tagger")]
 use crate::tools::workflows::media_tagger::MEDIA_TAGGER_BUILTIN_ID;
 #[cfg(feature = "media-tagger")]
-use crate::tools::workflows::tag_writer::TAG_WRITER_BUILTIN_ID;
+use media_tag_edit::host::MediaTagEditBuiltin;
 #[cfg(feature = "media-tagger")]
 use media_tagger::host::MediaTaggerBuiltin;
-#[cfg(feature = "media-tagger")]
-use tag_writer::host::TagWriterBuiltin;
 
 /// The builtin ids mediapm's host supplies to a conductor run.
 ///
@@ -38,7 +38,7 @@ use tag_writer::host::TagWriterBuiltin;
 /// builtin catalogue; the conductor's own production builtins are a separate
 /// set ([`mediapm_conductor::tools::production_builtins`]).
 #[cfg(feature = "media-tagger")]
-pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAGGER_BUILTIN_ID, TAG_WRITER_BUILTIN_ID];
+pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAGGER_BUILTIN_ID, MEDIA_TAG_EDIT_BUILTIN_ID];
 
 /// The builtin ids mediapm's host supplies to a conductor run.
 ///
@@ -94,7 +94,7 @@ pub(crate) fn host_builtins(
     #[cfg(feature = "media-tagger")]
     let entries: Vec<Arc<dyn HostBuiltin>> = vec![
         Arc::new(MediaTaggerBuiltin::new(env_pairs, auth_file)) as Arc<dyn HostBuiltin>,
-        Arc::new(TagWriterBuiltin) as Arc<dyn HostBuiltin>,
+        Arc::new(MediaTagEditBuiltin) as Arc<dyn HostBuiltin>,
     ];
     #[cfg(not(feature = "media-tagger"))]
     let entries: Vec<Arc<dyn HostBuiltin>> = {
@@ -129,8 +129,10 @@ pub(crate) fn host_builtin_tool_spec(tool_id: &str) -> Option<mediapm_conductor:
         return Some(crate::tools::workflows::media_tagger::build_media_tagger_spec().into_spec());
     }
     #[cfg(feature = "media-tagger")]
-    if tool_id.eq_ignore_ascii_case(TAG_WRITER_BUILTIN_ID) {
-        return Some(crate::tools::workflows::tag_writer::build_tag_writer_spec().into_spec());
+    if tool_id.eq_ignore_ascii_case(MEDIA_TAG_EDIT_BUILTIN_ID) {
+        return Some(
+            crate::tools::workflows::media_tag_edit::build_media_tag_edit_spec().into_spec(),
+        );
     }
     None
 }

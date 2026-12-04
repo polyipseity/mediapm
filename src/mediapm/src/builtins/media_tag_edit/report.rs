@@ -2,7 +2,7 @@
 
 /// Describes how a tag write was adapted to the target container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TagWriteReport {
+pub struct TagEditReport {
     /// Tag names that were written as repeated container fields.
     pub repeated: Vec<String>,
     /// Tag names whose multiple values were joined into one container field.

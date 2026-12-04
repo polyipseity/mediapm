@@ -1,4 +1,4 @@
-//! Cover-art types and per-container cover-art writes for the tag writer.
+//! Cover-art types and per-container cover-art writes for the media tag edit.
 
 use std::path::Path;
 
@@ -269,7 +269,7 @@ fn read_front_mp4(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 mod tests {
     use super as cover_art;
     use super::CoverImage;
-    use crate::builtins::tag_writer::testutil::{
+    use crate::builtins::media_tag_edit::testutil::{
         write_silent_flac, write_silent_m4a, write_silent_mkv, write_silent_mp3,
     };
 

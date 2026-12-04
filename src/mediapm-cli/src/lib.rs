@@ -542,9 +542,9 @@ pub enum BuiltinCommand {
     /// subcommand is not the path that reaches it.
     #[cfg(feature = "media-tagger")]
     MediaTagger(Box<InternalMediaTaggerArgs>),
-    /// Run internal tag-writer (container-aware tag application) by hand.
+    /// Run internal media-tag-edit (container-aware tag application) by hand.
     #[cfg(feature = "media-tagger")]
-    TagWriter(InternalTagWriterArgs),
+    MediaTagEdit(InternalMediaTagEditArgs),
 }
 
 /// Arguments for `builtin media-tagger`.
@@ -689,10 +689,10 @@ pub struct InternalMediaTaggerArgs {
     pub iswc: Option<String>,
 }
 
-/// Arguments for `builtin tag-writer`.
+/// Arguments for `builtin media-tag-edit`.
 #[cfg(feature = "media-tagger")]
 #[derive(Debug, Args)]
-pub struct InternalTagWriterArgs {
+pub struct InternalMediaTagEditArgs {
     /// Input media file path.
     #[arg(short, long)]
     pub input: String,

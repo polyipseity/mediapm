@@ -256,16 +256,16 @@ pub(super) fn write_ffmetadata_document(
     Ok(())
 }
 
-/// Writes the typed, list-preserving tag payload consumed by the tag-writer.
+/// Writes the typed, list-preserving tag payload consumed by media-tag-edit.
 ///
 /// The payload preserves repeated metadata keys as list values, which is the
-/// contract the writer needs for container-correct multi-value tags.
+/// contract the editor needs for container-correct multi-value tags.
 pub(super) fn write_tag_payload_document(
     output_path: &Path,
     metadata_map: &[(String, String)],
 ) -> anyhow::Result<()> {
     let payload =
-        crate::builtins::tag_writer::payload::TagPayload::from_pairs(metadata_map.to_vec());
+        crate::builtins::media_tag_edit::payload::TagPayload::from_pairs(metadata_map.to_vec());
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).with_context(|| {
             format!("creating tag-payload output directory '{}'", parent.display())

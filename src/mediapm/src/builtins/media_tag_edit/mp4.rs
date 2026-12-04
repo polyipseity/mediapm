@@ -10,7 +10,7 @@ use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::probe::Probe;
 
 use super::payload::TagPayload;
-use super::report::TagWriteReport;
+use super::report::TagEditReport;
 
 /// Writes a list-preserving tag payload to an MP4 container.
 ///
@@ -22,7 +22,7 @@ use super::report::TagWriteReport;
 ///
 /// Returns an error if the file cannot be read, is not an MP4 container, or
 /// cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
     let probe = Probe::open(path)
         .with_context(|| format!("failed to open {}", path.display()))?
         .guess_file_type()
@@ -30,7 +30,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
     let file_type =
         probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
     let mut reader = probe.into_inner();
-    let mut report = TagWriteReport::default();
+    let mut report = TagEditReport::default();
 
     match file_type {
         FileType::Mp4 => {
@@ -83,7 +83,7 @@ fn ensure_ilst(file: &mut Mp4File) -> &mut Ilst {
 fn apply_payload(
     ilst: &mut Ilst,
     payload: &TagPayload,
-    report: &mut TagWriteReport,
+    report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
@@ -161,8 +161,8 @@ fn ident_name(ident: &AtomIdent<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super as mp4;
-    use crate::builtins::tag_writer::payload::TagPayload;
-    use crate::builtins::tag_writer::testutil::write_silent_m4a;
+    use crate::builtins::media_tag_edit::payload::TagPayload;
+    use crate::builtins::media_tag_edit::testutil::write_silent_m4a;
 
     #[test]
     fn m4a_round_trips_two_artist_values() {

@@ -5,7 +5,7 @@
 //! proving the wiring: the source content reaches the step as an input, the
 //! step's command runs, and its declared capture records an output.
 //!
-//! Tag application is covered by the tag-writer builtin and its tests; this
+//! Tag application is covered by the media-tag-edit builtin and its tests; this
 //! module covers the remux half of the 3-step synthesis.
 //!
 //! # The stub needs no build step of its own
@@ -100,7 +100,13 @@ fn generated_document() -> NickelDocument {
         tools: BTreeMap::from([
             ("media-tagger@stub".to_string(), resolvable_tool("media-tagger")),
             ("ffmpeg@stub".to_string(), resolvable_tool("ffmpeg")),
-            ("tag-writer@stub".to_string(), resolvable_tool("tag-writer")),
+            (
+                format!(
+                    "{}@stub",
+                    crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID
+                ),
+                resolvable_tool(crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID),
+            ),
         ]),
         ..NickelDocument::default()
     }

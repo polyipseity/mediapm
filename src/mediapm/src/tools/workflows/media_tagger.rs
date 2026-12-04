@@ -33,9 +33,9 @@ use super::ffmpeg::{
     ffmpeg_input_content_name, ffmpeg_output_capture_name, ffmpeg_output_file_path,
     ffmpeg_output_path_input_name,
 };
-use super::tag_writer::{
-    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, TAG_WRITER_BUILTIN_ID,
-    TAG_WRITER_OUTPUT_FILE,
+use super::media_tag_edit::{
+    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
+    MEDIA_TAG_EDIT_OUTPUT_FILE,
 };
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
@@ -70,7 +70,7 @@ pub(crate) const MEDIA_TAGGER_BUILTIN_ID: &str = "media-tagger";
 const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
 
 /// Synthesizes one media-tagger step as a metadata-fetch + ffmpeg-remux +
-/// tag-writer chain.
+/// media-tag-edit chain.
 ///
 /// Each variant-flow mapping produces three consecutive [`WorkflowStepSpec`]s:
 ///
@@ -78,7 +78,7 @@ const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
 ///   the typed tag payload on `OUTPUT_CONTENT`, and
 /// - a **remux** step running ffmpeg as a stream-preserving remux only (no tag
 ///   values injected), and
-/// - a **writer** step running the `tag-writer` builtin, applying the typed
+/// - a **writer** step running the `media-tag-edit` builtin, applying the typed
 ///   payload to the remuxed file.
 ///
 /// The writer step's output registers as the `mapping.output` variant producer.
@@ -86,7 +86,7 @@ const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
 /// # Errors
 ///
 /// Returns `MediaPmError::Workflow` when the input variant has no producer,
-/// the `ffmpeg` or `tag-writer` dependency tool is not active, or the output
+/// the `ffmpeg` or `media-tag-edit` dependency tool is not active, or the output
 /// variant is missing.
 #[expect(
     clippy::too_many_arguments,
@@ -114,7 +114,7 @@ pub(crate) fn synthesize_media_tagger_step(
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
     let writer_tool_id = super::resolve_selected_dependency_tool_id(
-        TAG_WRITER_BUILTIN_ID,
+        MEDIA_TAG_EDIT_BUILTIN_ID,
         generated_doc,
         deployments,
     )?;
@@ -135,7 +135,7 @@ pub(crate) fn synthesize_media_tagger_step(
         let base_step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
         let metadata_step_id = format!("{base_step_id}-metadata");
         let remux_step_id = format!("{base_step_id}-apply");
-        let writer_step_id = format!("{base_step_id}-tag-writer");
+        let writer_step_id = format!("{base_step_id}-media-tag-edit");
         let output_binding = resolve_step_output_binding(
             step.tool,
             &step.output_variants,
@@ -242,8 +242,10 @@ pub(crate) fn synthesize_media_tagger_step(
                 writer_output_name.clone(),
                 OutputCaptureSpec {
                     name: writer_output_name.clone(),
-                    capture: CaptureKind::parse_token(&format!("file:{TAG_WRITER_OUTPUT_FILE}"))
-                        .expect("valid tag-writer output capture token"),
+                    capture: CaptureKind::parse_token(&format!(
+                        "file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"
+                    ))
+                    .expect("valid media-tag-edit output capture token"),
                     save: variant_to_output_capture_spec(
                         &writer_output_name,
                         &mapping.output,
@@ -363,7 +365,7 @@ fn media_tagger_step_option_bool(step: &MediaStep, key: &str) -> bool {
 /// Builds the remux step's input bindings for one variant flow.
 ///
 /// The remux step is a stream-preserving ffmpeg remux only: it copies streams
-/// without injecting tag values. The tag-writer step applies tags afterwards.
+/// without injecting tag values. The media-tag-edit step applies tags afterwards.
 fn build_media_tagger_apply_inputs(
     step: &MediaStep,
     input_binding: &str,
@@ -511,7 +513,7 @@ fn resolve_media_tagger_ffmpeg_bin(step: &MediaStep) -> String {
 /// Builds media-tagger output capture spec map.
 ///
 /// The primary content output is the typed tag payload consumed by the
-/// tag-writer. The `FFmetadata` document is still written as an inspection
+/// media-tag-edit. The `FFmetadata` document is still written as an inspection
 /// artifact, but it is not the workflow's primary content contract.
 ///
 /// These are live defaults, so the cover-art folder tolerates an empty match:
@@ -863,7 +865,7 @@ mod tests {
 
     /// The apply/remux step is stream-preserving only and carries no tag values.
     ///
-    /// Tag values are applied by the tag-writer step after the remux. The ffmpeg
+    /// Tag values are applied by the media-tag-edit step after the remux. The ffmpeg
     /// remux must not receive ffmetadata content, metadata mapping, or typed tag
     /// payloads.
     #[test]
@@ -905,7 +907,7 @@ mod tests {
     /// No ffmpeg step in the generated media-tagger workflow receives tag values.
     ///
     /// The remux step must be a stream-preserving ffmpeg pass only; tag values
-    /// travel through the typed payload to the tag-writer step.
+    /// travel through the typed payload to the media-tag-edit step.
     #[test]
     fn no_ffmpeg_step_in_the_generated_workflow_receives_tag_values() {
         let mut options = BTreeMap::new();

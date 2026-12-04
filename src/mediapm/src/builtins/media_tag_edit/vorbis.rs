@@ -11,7 +11,7 @@ use lofty::ogg::{OpusFile, VorbisFile};
 use lofty::probe::Probe;
 
 use super::payload::TagPayload;
-use super::report::TagWriteReport;
+use super::report::TagEditReport;
 
 /// Writes a list-preserving tag payload to a Vorbis-comment container.
 ///
@@ -22,7 +22,7 @@ use super::report::TagWriteReport;
 ///
 /// Returns an error if the file cannot be read, is not a supported
 /// Vorbis-comment container, or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport> {
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
     let probe = Probe::open(path)
         .with_context(|| format!("failed to open {}", path.display()))?
         .guess_file_type()
@@ -30,7 +30,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagWriteReport
     let file_type =
         probe.file_type().ok_or_else(|| anyhow!("unrecognised file type: {}", path.display()))?;
     let mut reader = probe.into_inner();
-    let mut report = TagWriteReport::default();
+    let mut report = TagEditReport::default();
 
     match file_type {
         FileType::Flac => {
@@ -108,7 +108,7 @@ fn ensure_flac_vorbis_comments(file: &mut FlacFile) -> &mut VorbisComments {
     file.vorbis_comments_mut().expect("vorbis comments were just inserted")
 }
 
-fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut TagWriteReport) {
+fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut TagEditReport) {
     for entry in &payload.entries {
         // Replace existing values for this name, then insert every value as a
         // repeated Vorbis comment (xiph 5.2.2.1).
@@ -132,8 +132,8 @@ fn vorbis_pairs(tag: Option<&VorbisComments>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super as vorbis;
-    use crate::builtins::tag_writer::payload::TagPayload;
-    use crate::builtins::tag_writer::testutil::write_silent_flac;
+    use crate::builtins::media_tag_edit::payload::TagPayload;
+    use crate::builtins::media_tag_edit::testutil::write_silent_flac;
 
     #[test]
     fn flac_round_trips_three_artist_values() {

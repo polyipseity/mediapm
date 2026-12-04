@@ -1,4 +1,4 @@
-//! `tag-writer` as a host builtin.
+//! `media-tag-edit` as a host builtin.
 //!
 //! The writer applies a typed [`TagPayload`] (and optional cover art) to a
 //! staged media file in the step sandbox. It runs in-process as a host builtin
@@ -15,23 +15,23 @@ use mediapm_conductor::tools::{
 };
 
 use crate::conductor_bridge::constants::INPUT_CONTENT;
-use crate::tools::workflows::tag_writer::{
-    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, TAG_WRITER_BUILTIN_ID,
-    TAG_WRITER_OUTPUT_FILE,
+use crate::tools::workflows::media_tag_edit::{
+    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
+    MEDIA_TAG_EDIT_OUTPUT_FILE,
 };
 
 use super::cover_art::{CoverImage, CoverKind};
 use super::payload::TagPayload;
-use super::{TagWriterOptions, run_tag_writer};
+use super::{MediaTagEditOptions, run_media_tag_edit};
 
-/// The `tag-writer` builtin runner mediapm registers on every run.
+/// The `media-tag-edit` builtin runner mediapm registers on every run.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TagWriterBuiltin;
+pub(crate) struct MediaTagEditBuiltin;
 
 #[async_trait]
-impl HostBuiltin for TagWriterBuiltin {
+impl HostBuiltin for MediaTagEditBuiltin {
     fn id(&self) -> &str {
-        TAG_WRITER_BUILTIN_ID
+        MEDIA_TAG_EDIT_BUILTIN_ID
     }
 
     async fn run(
@@ -44,26 +44,28 @@ impl HostBuiltin for TagWriterBuiltin {
         let payload = read_payload(request.args, request.cas).await?;
         let cover_images = read_cover_art(request.args, request.cas).await?;
 
-        let output_path = request.sandbox_dir.join(TAG_WRITER_OUTPUT_FILE);
+        let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
         if let Some(parent) = output_path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|error| {
                 ConductorError::Workflow(format!(
-                    "tag-writer could not create output directory '{}': {error}",
+                    "media-tag-edit could not create output directory '{}': {error}",
                     parent.display()
                 ))
             })?;
         }
         tokio::fs::copy(&input_path, &output_path).await.map_err(|error| {
             ConductorError::Workflow(format!(
-                "tag-writer could not stage output '{}' from '{}': {error}",
+                "media-tag-edit could not stage output '{}' from '{}': {error}",
                 output_path.display(),
                 input_path.display()
             ))
         })?;
 
-        run_tag_writer(TagWriterOptions { input: output_path, payload, cover_images }, &[])
+        run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
             .await
-            .map_err(|error| ConductorError::Workflow(format!("tag-writer failed: {error:#}")))?;
+            .map_err(|error| {
+                ConductorError::Workflow(format!("media-tag-edit failed: {error:#}"))
+            })?;
 
         Ok(HostBuiltinOutput::default())
     }
@@ -78,17 +80,19 @@ async fn stage_content(
 ) -> Result<PathBuf, ConductorError> {
     let hash_text = args.get(key).map(String::as_str).map(str::trim).unwrap_or_default();
     if hash_text.is_empty() {
-        return Err(ConductorError::Workflow(format!("tag-writer missing required input '{key}'")));
+        return Err(ConductorError::Workflow(format!(
+            "media-tag-edit missing required input '{key}'"
+        )));
     }
 
     let hash = hash_text.parse::<mediapm_cas::Hash>().map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer input '{key}' is not a content hash ('{hash_text}'): {error}"
+            "media-tag-edit input '{key}' is not a content hash ('{hash_text}'): {error}"
         ))
     })?;
     let bytes = cas.get(hash).await.map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer could not read input '{key}' from the store ('{hash}'): {error}"
+            "media-tag-edit could not read input '{key}' from the store ('{hash}'): {error}"
         ))
     })?;
 
@@ -96,14 +100,14 @@ async fn stage_content(
     if let Some(parent) = staged.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(|error| {
             ConductorError::Workflow(format!(
-                "tag-writer could not create staging directory '{}': {error}",
+                "media-tag-edit could not create staging directory '{}': {error}",
                 parent.display()
             ))
         })?;
     }
     tokio::fs::write(&staged, &bytes).await.map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer could not stage '{key}' at '{}': {error}",
+            "media-tag-edit could not stage '{key}' at '{}': {error}",
             staged.display()
         ))
     })?;
@@ -118,23 +122,23 @@ async fn read_payload(
         args.get(INPUT_TAG_PAYLOAD_CONTENT).map(String::as_str).map(str::trim).unwrap_or_default();
     if hash_text.is_empty() {
         return Err(ConductorError::Workflow(format!(
-            "tag-writer missing required input '{INPUT_TAG_PAYLOAD_CONTENT}'"
+            "media-tag-edit missing required input '{INPUT_TAG_PAYLOAD_CONTENT}'"
         )));
     }
 
     let hash = hash_text.parse::<mediapm_cas::Hash>().map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer input '{INPUT_TAG_PAYLOAD_CONTENT}' is not a content hash ('{hash_text}'): {error}"
+            "media-tag-edit input '{INPUT_TAG_PAYLOAD_CONTENT}' is not a content hash ('{hash_text}'): {error}"
         ))
     })?;
     let bytes = cas.get(hash).await.map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer could not read input '{INPUT_TAG_PAYLOAD_CONTENT}' from the store ('{hash}'): {error}"
+            "media-tag-edit could not read input '{INPUT_TAG_PAYLOAD_CONTENT}' from the store ('{hash}'): {error}"
         ))
     })?;
 
     serde_json::from_slice::<TagPayload>(&bytes).map_err(|error| {
-        ConductorError::Workflow(format!("tag-writer could not parse tag payload: {error}"))
+        ConductorError::Workflow(format!("media-tag-edit could not parse tag payload: {error}"))
     })
 }
 
@@ -152,12 +156,12 @@ async fn read_cover_art(
 
     let hash = hash_text.parse::<mediapm_cas::Hash>().map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer input '{INPUT_COVER_ART_CONTENT}' is not a content hash ('{hash_text}'): {error}"
+            "media-tag-edit input '{INPUT_COVER_ART_CONTENT}' is not a content hash ('{hash_text}'): {error}"
         ))
     })?;
     let bytes = cas.get(hash).await.map_err(|error| {
         ConductorError::Workflow(format!(
-            "tag-writer could not read input '{INPUT_COVER_ART_CONTENT}' from the store ('{hash}'): {error}"
+            "media-tag-edit could not read input '{INPUT_COVER_ART_CONTENT}' from the store ('{hash}'): {error}"
         ))
     })?;
 
@@ -167,7 +171,9 @@ async fn read_cover_art(
 fn decode_cover_art_zip(bytes: &[u8]) -> Result<Vec<CoverImage>, ConductorError> {
     let reader = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(reader).map_err(|error| {
-        ConductorError::Workflow(format!("tag-writer could not read cover-art archive: {error}"))
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not read cover-art archive: {error}"
+        ))
     })?;
 
     let mut images = Vec::new();
@@ -180,7 +186,7 @@ fn decode_cover_art_zip(bytes: &[u8]) -> Result<Vec<CoverImage>, ConductorError>
                 let mut buf = Vec::new();
                 entry.read_to_end(&mut buf).map_err(|error| {
                     ConductorError::Workflow(format!(
-                        "tag-writer could not read '{flag_name}' from cover-art archive: {error}"
+                        "media-tag-edit could not read '{flag_name}' from cover-art archive: {error}"
                     ))
                 })?;
                 buf
@@ -188,7 +194,7 @@ fn decode_cover_art_zip(bytes: &[u8]) -> Result<Vec<CoverImage>, ConductorError>
             Err(zip::result::ZipError::FileNotFound) => break,
             Err(error) => {
                 return Err(ConductorError::Workflow(format!(
-                    "tag-writer could not read '{flag_name}' from cover-art archive: {error}"
+                    "media-tag-edit could not read '{flag_name}' from cover-art archive: {error}"
                 )));
             }
         };
@@ -199,13 +205,13 @@ fn decode_cover_art_zip(bytes: &[u8]) -> Result<Vec<CoverImage>, ConductorError>
 
         let mut entry = archive.by_name(&image_name).map_err(|error| {
             ConductorError::Workflow(format!(
-                "tag-writer could not read '{image_name}' from cover-art archive: {error}"
+                "media-tag-edit could not read '{image_name}' from cover-art archive: {error}"
             ))
         })?;
         let mut data = Vec::new();
         entry.read_to_end(&mut data).map_err(|error| {
             ConductorError::Workflow(format!(
-                "tag-writer could not read '{image_name}' from cover-art archive: {error}"
+                "media-tag-edit could not read '{image_name}' from cover-art archive: {error}"
             ))
         })?;
         if data.is_empty() {

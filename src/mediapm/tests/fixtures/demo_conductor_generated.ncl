@@ -1200,10 +1200,10 @@ managed tool content root for sd
         max_retries = 0,
       },
     },
-    "tag-writer" = {
-      builtin_id = "tag-writer",
+    "media-tag-edit" = {
+      builtin_id = "media-tag-edit",
       kind = "builtin",
-      name = "tag-writer",
+      name = "media-tag-edit",
       inputs = {
         content = {
           kind = "string",
@@ -1806,7 +1806,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             "step-3-0-media-tagger-audio-to-audio-metadata",
             "step-3-0-media-tagger-audio-to-audio-apply",
           ],
-          id = "step-3-0-media-tagger-audio-to-audio-tag-writer",
+          id = "step-3-0-media-tagger-audio-to-audio-media-tag-edit",
           inputs = {
             content = "${step_output.step-3-0-media-tagger-audio-to-audio-apply.primary}",
             cover_art_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.sandbox_artifacts}",
@@ -1819,7 +1819,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
               name = "content",
             },
           },
-          tool = "tag-writer",
+          tool = "media-tag-edit",
         },
       ],
     },
