@@ -269,6 +269,71 @@ pub fn write_attachments(path: &Path, images: &[CoverImage]) -> anyhow::Result<(
     Ok(())
 }
 
+/// Reads the front cover image bytes from a Matroska Attachments element.
+///
+/// Returns the first managed cover attachment named `cover.<ext>` (the front
+/// cover slot written by [`write_attachments`]). Other managed cover names such
+/// as `cover-N.<ext>` are ignored so a non-front managed cover is not mistaken
+/// for the front.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not a Matroska EBML file.
+pub fn read_front_attachment(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let file_bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read matroska file {}", path.display()))?;
+    let segment = find_segment(&file_bytes)
+        .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
+    let Some(attachments) = find_top_level_element(&file_bytes, &segment, ATTACHMENTS_ID) else {
+        return Ok(None);
+    };
+
+    let mut cursor = attachments.data_start;
+    while cursor < attachments.data_end {
+        let Some(header) = read_element_header(&file_bytes, cursor, attachments.data_end) else {
+            break;
+        };
+        if header.id == ATTACHED_FILE_ID {
+            let attached = &file_bytes[header.data_start..header.data_end];
+            let mut file_name = String::new();
+            let mut file_data: Option<Vec<u8>> = None;
+            let mut inner = 0usize;
+            while inner < attached.len() {
+                let Some(child) = read_element_header(attached, inner, attached.len()) else {
+                    break;
+                };
+                let payload = &attached[child.data_start..child.data_end];
+                match child.id {
+                    FILE_NAME_ID => {
+                        file_name = read_utf8(payload)
+                            .with_context(|| "reading Matroska AttachedFile FileName")?;
+                    }
+                    FILE_DATA_ID => {
+                        file_data = Some(payload.to_vec());
+                    }
+                    _ => {}
+                }
+                inner = child.data_end;
+            }
+            if is_front_cover_file_name(&file_name)
+                && let Some(data) = file_data
+            {
+                return Ok(Some(data));
+            }
+        }
+        cursor = header.data_end;
+    }
+
+    Ok(None)
+}
+
+fn is_front_cover_file_name(file_name: &str) -> bool {
+    let Some(rest) = file_name.strip_prefix("cover.") else {
+        return false;
+    };
+    !rest.is_empty()
+}
+
 fn apply_payload(tags: &mut Vec<TagElement>, payload: &TagPayload) -> anyhow::Result<()> {
     let mut target_index = None;
     for (index, tag) in tags.iter().enumerate() {
