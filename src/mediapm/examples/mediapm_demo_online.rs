@@ -294,6 +294,12 @@ const DEMO_EXPECTED_YT_DLP_STEP_COUNT: usize = 1;
 /// finds a route for it and the mock's request record names it.
 const DEMO_MEDIA_TAGGER_RECORDING_MBID: &str = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
 
+/// The release MBID the demo's tagging step binds alongside the recording.
+///
+/// Pinning the release keeps the release-level metadata (album, date, label)
+/// on one known release instead of letting the tagger pick by similarity.
+const DEMO_MEDIA_TAGGER_RELEASE_MBID: &str = "7171f94c-7307-4ca7-a2db-a5e4be09cdac";
+
 /// Tool-sync deadline in seconds.
 ///
 /// Cold provisioning downloads deno, ffmpeg, and yt-dlp. The observed cold
@@ -1336,6 +1342,10 @@ fn configure_document_for_online_demo(
             "musicbrainz_recording_id".to_string(),
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RECORDING_MBID.to_string()),
         ),
+        (
+            "musicbrainz_release_id".to_string(),
+            TransformInputValue::String(DEMO_MEDIA_TAGGER_RELEASE_MBID.to_string()),
+        ),
         ("write_all_images".to_string(), TransformInputValue::String("false".to_string())),
         ("write_all_tags".to_string(), TransformInputValue::String("true".to_string())),
         ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
@@ -1532,6 +1542,10 @@ fn configure_document_for_online_demo(
                 musicbrainz_recording_id: Some(
                     mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
                         .expect("demo recording MBID is valid"),
+                ),
+                musicbrainz_release_id: mediapm::config::ReleaseChoice::Explicit(
+                    mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RELEASE_MBID)
+                        .expect("demo release MBID is valid"),
                 ),
                 ..mediapm::config::MediaIdentifiers::default()
             },
@@ -2540,48 +2554,30 @@ fn assert_no_mediapm_marker_in_hierarchy_paths(interpolated_root: &Path) -> Exam
     Ok(())
 }
 
-#[must_use]
-fn ffprobe_payload_has_required_replaygain_tags(payload: &serde_json::Value) -> bool {
-    let observed_keys = ffprobe_payload_observed_tag_keys(payload);
+fn payload_observed_tag_keys(
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
+) -> BTreeSet<String> {
+    payload
+        .entries
+        .iter()
+        .filter(|entry| entry.values.iter().any(|value| !value.trim().is_empty()))
+        .map(|entry| entry.name.to_ascii_lowercase())
+        .collect()
+}
 
+#[must_use]
+fn payload_has_required_replaygain_tags(
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
+) -> bool {
+    let observed_keys = payload_observed_tag_keys(payload);
     DEMO_REPLAYGAIN_REQUIRED_TAG_KEYS.iter().all(|key| observed_keys.contains(*key))
 }
 
 #[must_use]
-fn ffprobe_payload_observed_tag_keys(payload: &serde_json::Value) -> BTreeSet<String> {
-    let mut observed_keys = BTreeSet::new();
-
-    let mut collect_tag_keys = |value: &serde_json::Value| {
-        if let Some(tags) = value.as_object() {
-            for (key, raw_value) in tags {
-                if raw_value.as_str().is_some_and(|text| !text.trim().is_empty()) {
-                    observed_keys.insert(key.to_ascii_lowercase());
-                }
-            }
-        }
-    };
-
-    if let Some(format_tags) = payload.get("format").and_then(|format| format.get("tags")) {
-        collect_tag_keys(format_tags);
-    }
-
-    if let Some(streams) = payload.get("streams").and_then(serde_json::Value::as_array) {
-        for stream in streams {
-            if let Some(tags) = stream.get("tags") {
-                collect_tag_keys(tags);
-            }
-        }
-    }
-
-    observed_keys
-}
-
-#[must_use]
-fn ffprobe_payload_unexpected_single_track_replaygain_tags(
-    payload: &serde_json::Value,
+fn payload_unexpected_single_track_replaygain_tags(
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
 ) -> Vec<&'static str> {
-    let observed_keys = ffprobe_payload_observed_tag_keys(payload);
-
+    let observed_keys = payload_observed_tag_keys(payload);
     DEMO_REPLAYGAIN_DISALLOWED_TAG_KEYS
         .iter()
         .copied()
@@ -2719,54 +2715,20 @@ fn assert_fixture_media_facts(path: &Path, context: &str) -> ExampleResult<()> {
     Ok(())
 }
 
-fn probe_replaygain_tags_with_ffprobe(
+fn probe_replaygain_tags(
     tagged_video_path: &Path,
-    env_pairs: &[(String, String)],
-) -> ExampleResult<serde_json::Value> {
-    let ffprobe_command = demo_ffprobe_command();
-    let mut cmd = Command::new(ffprobe_command);
-    mediapm_utils::child_env::apply_std(&mut cmd, env_pairs);
-    let output = cmd
-        .arg("-v")
-        .arg("error")
-        .arg("-show_entries")
-        .arg("format_tags:stream_tags")
-        .arg("-of")
-        .arg("json")
-        .arg(tagged_video_path)
-        .output()
-        .map_err(|error| {
-            format!(
-                "failed to launch ffprobe command '{}' for '{}': {error}",
-                ffprobe_command,
-                tagged_video_path.display()
-            )
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!(
-            "ffprobe failed for '{}' with status {}: {stderr}",
-            tagged_video_path.display(),
-            output.status
-        )
-        .into());
-    }
-
-    serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!("ffprobe JSON decode failed for '{}': {error}", tagged_video_path.display()).into()
-    })
+) -> ExampleResult<mediapm::builtins::media_tag_edit::payload::TagPayload> {
+    read_tag_payload_from_media(tagged_video_path)
 }
 
 async fn assert_tagged_media_replaygain_tags(tagged_video_path: &Path) -> ExampleResult<()> {
-    let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     let mut last_error = String::new();
 
     for attempt in 1..=DEMO_REPLAYGAIN_FFPROBE_MAX_ATTEMPTS {
-        match probe_replaygain_tags_with_ffprobe(tagged_video_path, &env_pairs) {
-            Ok(payload) if ffprobe_payload_has_required_replaygain_tags(&payload) => {
+        match probe_replaygain_tags(tagged_video_path) {
+            Ok(payload) if payload_has_required_replaygain_tags(&payload) => {
                 let unexpected_album_family =
-                    ffprobe_payload_unexpected_single_track_replaygain_tags(&payload);
+                    payload_unexpected_single_track_replaygain_tags(&payload);
                 if !unexpected_album_family.is_empty() {
                     return Err(format!(
                         "tagged media '{}' exposed album ReplayGain tags {:?} in default single-track mode",
@@ -2779,7 +2741,7 @@ async fn assert_tagged_media_replaygain_tags(tagged_video_path: &Path) -> Exampl
             }
             Ok(_) => {
                 last_error = format!(
-                    "ffprobe did not expose required ReplayGain tags {DEMO_REPLAYGAIN_REQUIRED_TAG_KEYS:?}"
+                    "did not expose required ReplayGain tags {DEMO_REPLAYGAIN_REQUIRED_TAG_KEYS:?}"
                 );
             }
             Err(error) => {
@@ -2794,7 +2756,7 @@ async fn assert_tagged_media_replaygain_tags(tagged_video_path: &Path) -> Exampl
     }
 
     Err(format!(
-        "tagged media '{}' never exposed ReplayGain tags after {} ffprobe attempts: {}",
+        "tagged media '{}' never exposed ReplayGain tags after {} attempts: {}",
         tagged_video_path.display(),
         DEMO_REPLAYGAIN_FFPROBE_MAX_ATTEMPTS,
         last_error
@@ -3089,18 +3051,6 @@ fn assert_eq_field(stream: &serde_json::Value, field: &str, expected: &str) -> E
     Ok(())
 }
 
-fn assert_tag_eq(
-    tags: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    expected: &str,
-) -> ExampleResult<()> {
-    let actual = tags.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
-    if actual != expected {
-        return Err(format!("[ffprobe] tag '{key}' expected '{expected}', got '{actual}'").into());
-    }
-    Ok(())
-}
-
 fn assert_video_stream_properties(payload: &serde_json::Value) -> ExampleResult<()> {
     let streams = payload
         .get("streams")
@@ -3144,6 +3094,44 @@ fn assert_audio_stream_properties(payload: &serde_json::Value) -> ExampleResult<
     Ok(())
 }
 
+fn tag_values<'a>(
+    payload: &'a mediapm::builtins::media_tag_edit::payload::TagPayload,
+    name: &str,
+) -> &'a [String] {
+    payload.get(name).unwrap_or(&[])
+}
+
+fn tag_first_value<'a>(
+    payload: &'a mediapm::builtins::media_tag_edit::payload::TagPayload,
+    name: &str,
+) -> &'a str {
+    payload.get(name).and_then(|values| values.first()).map(String::as_str).unwrap_or("")
+}
+
+fn tag_has_name(
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
+    name: &str,
+) -> bool {
+    payload.get(name).is_some()
+}
+
+fn tag_list_contains_case_insensitive(values: &[String], expected: &str) -> bool {
+    let expected = expected.to_ascii_lowercase();
+    values.iter().any(|value| value.to_ascii_lowercase() == expected)
+}
+
+fn format_tag_value_list(values: &[String]) -> String {
+    values.iter().map(|value| format!("'{value}'")).collect::<Vec<_>>().join(", ")
+}
+
+fn read_tag_payload_from_media(
+    path: &Path,
+) -> ExampleResult<mediapm::builtins::media_tag_edit::payload::TagPayload> {
+    mediapm::builtins::media_tag_edit::read_tag_payload(path).map_err(|error| {
+        format!("[tags] failed to read tags from '{}': {error}", path.display()).into()
+    })
+}
+
 /// Asserts the tags the pre-tagging artifact must carry, which are the upstream download's own.
 ///
 /// `provider_title` is the live yt-dlp title read from `sidecars/info.json`, so the title check
@@ -3157,20 +3145,24 @@ fn assert_audio_stream_properties(payload: &serde_json::Value) -> ExampleResult<
 /// against hand-written payloads. If the live run disagrees, make those fields tolerant rather
 /// than pinning upstream's mapping here.
 fn assert_untagged_format_tags(
-    payload: &serde_json::Value,
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
     provider_title: &str,
 ) -> ExampleResult<()> {
-    let format_tags = payload
-        .get("format")
-        .and_then(|format| format.get("tags"))
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
-    assert_tag_eq(format_tags, "title", provider_title)?;
-    assert_tag_eq(format_tags, "ARTIST", DEMO_METADATA_ARTIST)?;
-    let comment = format_tags.get("COMMENT").and_then(serde_json::Value::as_str).unwrap_or("");
+    let title = tag_first_value(payload, "title");
+    if title != provider_title {
+        return Err(format!("[tags] tag 'title' expected '{provider_title}', got '{title}'").into());
+    }
+    let artist = tag_first_value(payload, "ARTIST");
+    if artist != DEMO_METADATA_ARTIST {
+        return Err(format!(
+            "[tags] tag 'ARTIST' expected '{DEMO_METADATA_ARTIST}', got '{artist}'"
+        )
+        .into());
+    }
+    let comment = tag_first_value(payload, "COMMENT");
     if !comment.contains(ONLINE_DEMO_YT_DLP_VIDEO_ID) {
         return Err(format!(
-            "[ffprobe] tag 'COMMENT' expected to contain video ID '{ONLINE_DEMO_YT_DLP_VIDEO_ID}', got '{comment}'",
+            "[tags] tag 'COMMENT' expected to contain video ID '{ONLINE_DEMO_YT_DLP_VIDEO_ID}', got '{comment}'",
         )
         .into());
     }
@@ -3185,9 +3177,9 @@ fn assert_untagged_format_tags(
         "REPLAYGAIN_TRACK_GAIN",
         "REPLAYGAIN_REFERENCE_LOUDNESS",
     ] {
-        if format_tags.contains_key(key) {
+        if tag_has_name(payload, key) {
             return Err(format!(
-                "[ffprobe] tag '{key}' must be absent from the untagged artifact: media-tagger and rsgain write it"
+                "[tags] tag '{key}' must be absent from the untagged artifact: media-tagger and rsgain write it"
             )
             .into());
         }
@@ -3216,23 +3208,17 @@ fn warn_upstream_derived_if_resolved(
     }
 }
 
-fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
-    let Some(format_tags) = payload
-        .get("format")
-        .and_then(|format| format.get("tags"))
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Vec::new();
-    };
-
-    let recording_url = format_tags
+fn format_tag_drift_warnings(
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
+) -> Vec<String> {
+    let recording_url = payload
         .get("MUSICBRAINZ_RECORDINGID")
-        .and_then(serde_json::Value::as_str)
-        .map(musicbrainz_recording_verification_url);
-    let release_url = format_tags
+        .and_then(|values| values.first())
+        .map(|id| musicbrainz_recording_verification_url(id));
+    let release_url = payload
         .get("MUSICBRAINZ_ALBUMID")
-        .and_then(serde_json::Value::as_str)
-        .map(musicbrainz_release_verification_url);
+        .and_then(|values| values.first())
+        .map(|id| musicbrainz_release_verification_url(id));
 
     let mut warnings = Vec::new();
     for (key, expected, verification_url) in [
@@ -3241,7 +3227,8 @@ fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
         ("ALBUM", "Never Gonna Give You Up", release_url.as_deref()),
         ("DATE", "1987-07-27", release_url.as_deref()),
     ] {
-        if let Some(actual) = format_tags.get(key).and_then(serde_json::Value::as_str)
+        let actual = tag_first_value(payload, key);
+        if !actual.is_empty()
             && actual != expected
             && let Some(verification_url) = verification_url
         {
@@ -3252,7 +3239,8 @@ fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
         }
     }
 
-    if let Some(label) = format_tags.get("LABEL").and_then(serde_json::Value::as_str)
+    let label = tag_first_value(payload, "LABEL");
+    if !label.is_empty()
         && !label.starts_with("RCA")
         && let Some(verification_url) = release_url.as_deref()
     {
@@ -3262,19 +3250,40 @@ fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
         ));
     }
 
-    if let Some(genre) = format_tags.get("GENRE").and_then(serde_json::Value::as_str)
-        && !genre.contains("blue-eyed soul")
-        && !genre.contains("dance")
-        && let Some(verification_url) = recording_url.as_deref()
-    {
-        warnings.push(upstream_drift_warning(
-            verification_url,
-            format!("tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"),
-        ));
+    let genre_values = tag_values(payload, "GENRE");
+    if !genre_values.is_empty() {
+        for expected in ["blue-eyed soul", "dance"] {
+            if !tag_list_contains_case_insensitive(genre_values, expected)
+                && let Some(verification_url) = recording_url.as_deref()
+            {
+                warnings.push(upstream_drift_warning(
+                    verification_url,
+                    format!(
+                        "tag 'GENRE' missing expected value '{expected}'; got [{}]",
+                        format_tag_value_list(genre_values)
+                    ),
+                ));
+            }
+        }
     }
 
-    if let Some(replaygain) =
-        format_tags.get("REPLAYGAIN_REFERENCE_LOUDNESS").and_then(serde_json::Value::as_str)
+    let isrc_values = tag_values(payload, "ISRC");
+    if !isrc_values.is_empty() {
+        let expected = "GB5KW2103369";
+        if !tag_list_contains_case_insensitive(isrc_values, expected)
+            && let Some(verification_url) = recording_url.as_deref()
+        {
+            warnings.push(upstream_drift_warning(
+                verification_url,
+                format!(
+                    "tag 'ISRC' missing expected value '{expected}'; got [{}]",
+                    format_tag_value_list(isrc_values)
+                ),
+            ));
+        }
+    }
+
+    if let Some(replaygain) = payload.get("REPLAYGAIN_REFERENCE_LOUDNESS").and_then(|v| v.first())
         && !replaygain.contains("89.0")
     {
         warnings.push(format!(
@@ -3288,18 +3297,12 @@ fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
 /// Asserts the tags the post-tagging artifact must carry.
 ///
 /// Upstream-derived `MusicBrainz` metadata values warn with a verification URL and do not fail the
-/// demo (D18). Structural pipeline checks still abort. Drift warnings are appended to `warning_sink`
+/// demo. Structural pipeline checks still abort. Drift warnings are appended to `warning_sink`
 /// so callers can observe the exact emitted warning text.
 fn assert_format_tags_structural(
-    payload: &serde_json::Value,
+    payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
     warning_sink: &mut Vec<String>,
 ) -> ExampleResult<()> {
-    let format_tags = payload
-        .get("format")
-        .and_then(|format| format.get("tags"))
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
-
     for warning in format_tag_drift_warnings(payload) {
         mediapm::output::print_warning(&warning);
         warning_sink.push(warning);
@@ -3319,15 +3322,15 @@ fn assert_format_tags_structural(
         "MUSICBRAINZ_RECORDINGID",
         "REPLAYGAIN_REFERENCE_LOUDNESS",
     ] {
-        if !format_tags.contains_key(key) {
-            return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
+        if !tag_has_name(payload, key) {
+            return Err(format!("[tags] tag '{key}' expected to exist").into());
         }
     }
 
-    let comment = format_tags.get("COMMENT").and_then(serde_json::Value::as_str).unwrap_or("");
+    let comment = tag_first_value(payload, "COMMENT");
     if !comment.contains(ONLINE_DEMO_YT_DLP_VIDEO_ID) {
         return Err(format!(
-            "[ffprobe] tag 'COMMENT' expected to contain video ID '{ONLINE_DEMO_YT_DLP_VIDEO_ID}', got '{comment}'",
+            "[tags] tag 'COMMENT' expected to contain video ID '{ONLINE_DEMO_YT_DLP_VIDEO_ID}', got '{comment}'",
         )
         .into());
     }
@@ -3372,9 +3375,9 @@ fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
     }
     assert_video_stream_properties(&payload)?;
     assert_audio_stream_properties(&payload)?;
-    let full_payload = ffprobe_json_payload(path, "format_tags:stream_tags", &env_pairs)?;
+    let tag_payload = read_tag_payload_from_media(path)?;
     let mut drift_warnings = Vec::new();
-    assert_format_tags_structural(&full_payload, &mut drift_warnings)?;
+    assert_format_tags_structural(&tag_payload, &mut drift_warnings)?;
     // Warnings are already printed inside assert_format_tags_structural; sink kept for testability.
     let _ = drift_warnings;
     Ok(())
@@ -3421,8 +3424,8 @@ fn assert_untagged_media_metadata(path: &Path, provider_title: &str) -> ExampleR
     }
     assert_video_stream_properties(&payload)?;
     assert_audio_stream_properties(&payload)?;
-    let full_payload = ffprobe_json_payload(path, "format_tags:stream_tags", &env_pairs)?;
-    assert_untagged_format_tags(&full_payload, provider_title)?;
+    let tag_payload = read_tag_payload_from_media(path)?;
+    assert_untagged_format_tags(&tag_payload, provider_title)?;
     Ok(())
 }
 
@@ -3862,6 +3865,91 @@ struct OfflineRun<'a> {
     _seams: SeamGuard<'a>,
 }
 
+/// Mounts mock responses for the pinned release used by the demo config.
+///
+/// The default mock serves a different release ID. The demo pins
+/// `DEMO_MEDIA_TAGGER_RELEASE_MBID`, so the offline route must answer that
+/// release and expose it as a recording candidate.
+async fn mount_pinned_release_override(mock: &MockMusicBrainz) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let recording_id = DEMO_MEDIA_TAGGER_RECORDING_MBID;
+    let release_id = DEMO_MEDIA_TAGGER_RELEASE_MBID;
+    let release_group_id = "22222222-2222-2222-2222-222222222222";
+    let artist_id = "33d21b86-dc54-47b2-9258-92d5b42c99a1";
+    let artist_name = DEMO_METADATA_ARTIST;
+    let title = DEMO_EXPECTED_TITLE;
+    let date = "1987-07-27";
+
+    let artist_credit = serde_json::json!([
+        {
+            "name": artist_name,
+            "joinphrase": "",
+            "artist": {"id": artist_id, "name": artist_name}
+        }
+    ]);
+
+    let recording_payload = serde_json::json!({
+        "id": recording_id,
+        "title": title,
+        "artist-credit": artist_credit,
+        "isrcs": ["GBARL9300135"],
+        "first-release-date": date,
+        "releases": [
+            {"id": release_id, "title": title, "first-release-date": date}
+        ]
+    });
+    let release_payload = serde_json::json!({
+        "id": release_id,
+        "title": title,
+        "date": date,
+        "country": "GB",
+        "barcode": "5012394144777",
+        "artist-credit": artist_credit,
+        "release-group": {"id": release_group_id, "title": title},
+        "label-info": [
+            {
+                "catalog-number": "PB 41447",
+                "label": {"id": "99999999-9999-9999-9999-999999999999", "name": "RCA Victor"}
+            }
+        ],
+        "media": [
+            {
+                "id": "55555555-5555-5555-5555-555555555555",
+                "format": "Vinyl",
+                "position": 1,
+                "track-count": 1,
+                "disc-count": 1,
+                "track-offset": 0,
+                "tracks": [
+                    {
+                        "id": "66666666-6666-6666-6666-666666666666",
+                        "title": title,
+                        "number": "1",
+                        "position": 1,
+                        "length": 213_000,
+                        "recording": {"id": recording_id, "title": title}
+                    }
+                ]
+            }
+        ]
+    });
+
+    Mock::given(method("GET"))
+        .and(path(format!("/ws/2/recording/{recording_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(recording_payload))
+        .with_priority(1)
+        .mount(mock.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/ws/2/release/{release_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(release_payload))
+        .with_priority(1)
+        .mount(mock.server())
+        .await;
+}
+
 impl<'a> OfflineRun<'a> {
     /// Mounts the chain and both mocks, and installs the environment they need.
     ///
@@ -3885,6 +3973,7 @@ impl<'a> OfflineRun<'a> {
         let upstream = MockUpstream::start().await;
         let _upstreams = stub_media::mount_managed_tool_upstreams(&upstream).await;
         let mock = MockMusicBrainz::start().await;
+        mount_pinned_release_override(&mock).await;
 
         let environment = SeamGuard::borrowing(env_lock, &chain_environment(&chain)?);
         let seams = SeamGuard::borrowing(env_lock, &upstream.seam_pairs());
@@ -4994,20 +5083,16 @@ mod tests {
     /// assertion has to accept.
     #[test]
     fn untagged_format_tags_accept_the_upstream_download() {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": UPSTREAM_TITLE,
-                    "ARTIST": super::DEMO_METADATA_ARTIST,
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                    "DATE": "20091025",
-                    "GENRE": "Music",
-                }
-            }
-        });
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), UPSTREAM_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("DATE".to_string(), "20091025".to_string()),
+            ("GENRE".to_string(), "Music".to_string()),
+        ]);
 
         super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE)
             .expect("the upstream download's own tags must satisfy the untagged assertion");
@@ -5031,18 +5116,18 @@ mod tests {
             "REPLAYGAIN_TRACK_GAIN",
             "REPLAYGAIN_REFERENCE_LOUDNESS",
         ] {
-            let mut tags = serde_json::Map::new();
-            tags.insert("title".to_string(), serde_json::json!(UPSTREAM_TITLE));
-            tags.insert("ARTIST".to_string(), serde_json::json!(super::DEMO_METADATA_ARTIST));
-            tags.insert(
-                "COMMENT".to_string(),
-                serde_json::json!(format!(
-                    "https://www.youtube.com/watch?v={}",
-                    super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                )),
-            );
-            tags.insert(key.to_string(), serde_json::json!("present"));
-            let payload = serde_json::json!({ "format": { "tags": tags } });
+            let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("title".to_string(), UPSTREAM_TITLE.to_string()),
+                ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+                (
+                    "COMMENT".to_string(),
+                    format!(
+                        "https://www.youtube.com/watch?v={}",
+                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
+                    ),
+                ),
+                (key.to_string(), "present".to_string()),
+            ]);
 
             let error = super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE)
                 .expect_err("a later step's tag must not appear on the untagged artifact");
@@ -5056,18 +5141,14 @@ mod tests {
     /// untagged one pins upstream's title and their absence. A payload cannot satisfy both.
     #[test]
     fn the_two_artifact_tag_assertions_disagree() {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": UPSTREAM_TITLE,
-                    "ARTIST": super::DEMO_METADATA_ARTIST,
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                }
-            }
-        });
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), UPSTREAM_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+        ]);
 
         super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE)
             .expect("the upstream tags are the untagged artifact's expectation");
@@ -5101,59 +5182,108 @@ mod tests {
     /// without measuring one fails here rather than only in a live run.
     #[test]
     fn tagged_format_tags_accept_what_the_tagging_steps_write() {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": super::DEMO_EXPECTED_TITLE,
-                    "ARTIST": super::DEMO_METADATA_ARTIST,
-                    "ALBUM": "Never Gonna Give You Up",
-                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
-                    "DATE": "1987-07-27",
-                    "LABEL": "RCA Victor",
-                    "GENRE": "blue-eyed soul; dance; dance-pop",
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                    "ISRC": "GB5KW2103369",
-                    "MUSICBRAINZ_ARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMID": "7171f94c-7307-4ca7-a2db-a5e4be09cdac",
-                    "MUSICBRAINZ_RECORDINGID": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
-                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
-                }
-            }
-        });
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), super::DEMO_EXPECTED_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
+            ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("DATE".to_string(), "1987-07-27".to_string()),
+            ("LABEL".to_string(), "RCA Victor".to_string()),
+            ("GENRE".to_string(), "blue-eyed soul".to_string()),
+            ("GENRE".to_string(), "dance".to_string()),
+            ("GENRE".to_string(), "dance-pop".to_string()),
+            ("GENRE".to_string(), "synth-pop".to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            (
+                "MUSICBRAINZ_ARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            (
+                "MUSICBRAINZ_ALBUMARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            ("MUSICBRAINZ_ALBUMID".to_string(), "7171f94c-7307-4ca7-a2db-a5e4be09cdac".to_string()),
+            (
+                "MUSICBRAINZ_RECORDINGID".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
 
         super::assert_format_tags_structural(&payload, &mut Vec::new())
             .expect("the names the tagging steps write must satisfy the tagged assertion");
     }
 
+    /// List-aware comparison: a missing expected value warns and names the missing value.
+    #[test]
+    fn list_aware_tag_comparison_warns_and_names_missing_value() {
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), super::DEMO_EXPECTED_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
+            ("DATE".to_string(), "1987-07-27".to_string()),
+            ("LABEL".to_string(), "RCA Victor".to_string()),
+            ("GENRE".to_string(), "blue-eyed soul".to_string()),
+            ("GENRE".to_string(), "dance-pop".to_string()),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            ("ISRC".to_string(), "GB5KW2202504".to_string()),
+            (
+                "MUSICBRAINZ_RECORDINGID".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
+            ("MUSICBRAINZ_ALBUMID".to_string(), "7171f94c-7307-4ca7-a2db-a5e4be09cdac".to_string()),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
+
+        let warnings = super::format_tag_drift_warnings(&payload);
+        assert_eq!(warnings.len(), 1, "only the missing GENRE anchor should warn: {warnings:?}");
+        assert!(
+            warnings[0].contains("tag 'GENRE' missing expected value 'dance'"),
+            "warning must name the missing expected value: {:?}",
+            warnings[0]
+        );
+        assert!(
+            warnings[0].contains("'blue-eyed soul'") && warnings[0].contains("'dance-pop'"),
+            "warning must show the actual list: {:?}",
+            warnings[0]
+        );
+    }
+
     #[test]
     fn upstream_derived_tag_mismatch_warns_and_returns_ok() {
-        let mut payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": super::DEMO_EXPECTED_TITLE,
-                    "ARTIST": super::DEMO_METADATA_ARTIST,
-                    "ALBUM": "Never Gonna Give You Up",
-                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
-                    "DATE": "1987-07-27",
-                    "LABEL": "RCA Victor",
-                    "GENRE": "synthpop",
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                    "ISRC": "GB5KW2103369",
-                    "MUSICBRAINZ_ARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMID": "7171f94c-7307-4ca7-a2db-a5e4be09cdac",
-                    "MUSICBRAINZ_RECORDINGID": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
-                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
-                }
-            }
-        });
+        let mut payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), super::DEMO_EXPECTED_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
+            ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("DATE".to_string(), "1987-07-27".to_string()),
+            ("LABEL".to_string(), "RCA Victor".to_string()),
+            ("GENRE".to_string(), "dance".to_string()),
+            ("GENRE".to_string(), "synth-pop".to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            (
+                "MUSICBRAINZ_ARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            (
+                "MUSICBRAINZ_ALBUMARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            ("MUSICBRAINZ_ALBUMID".to_string(), "7171f94c-7307-4ca7-a2db-a5e4be09cdac".to_string()),
+            (
+                "MUSICBRAINZ_RECORDINGID".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
 
         let mut warnings = Vec::new();
         super::assert_format_tags_structural(&payload, &mut warnings)
@@ -5161,34 +5291,35 @@ mod tests {
 
         let recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
         let recording_url = format!("https://musicbrainz.org/recording/{recording_id}");
-        let expected_warning = format!(
-            "upstream-derived drift (verification: {recording_url}): tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got 'synthpop'"
-        );
         assert_eq!(
-            warnings,
-            vec![expected_warning.clone()],
-            "drift warning sink must record the exact warning text plus the URL"
+            warnings.len(),
+            1,
+            "one missing expected GENRE value should produce one warning: {warnings:?}"
+        );
+        let warning = &warnings[0];
+        assert!(
+            warning.contains("tag 'GENRE' missing expected value 'blue-eyed soul'"),
+            "drift warning must name the missing expected value: {warning}"
         );
         assert!(
-            warnings.iter().any(|warning| warning.contains(recording_id)),
-            "drift warning must name the recording id the run resolved: {warnings:?}"
+            warning.contains("dance") && warning.contains("synth-pop"),
+            "drift warning must show the actual list: {warning}"
         );
         assert!(
-            warnings.iter().any(|warning| warning.contains(&recording_url)),
-            "drift warning must include the recording verification URL: {warnings:?}"
+            warning.contains(recording_id),
+            "drift warning must name the recording id the run resolved: {warning}"
         );
         assert!(
-            warnings
-                .iter()
-                .all(|warning| !warning.contains("11111111-1111-1111-1111-111111111111")),
-            "the mock fixture id must never reach a user-facing URL: {warnings:?}"
+            warning.contains(&recording_url),
+            "drift warning must include the recording verification URL: {warning}"
+        );
+        assert!(
+            !warning.contains("11111111-1111-1111-1111-111111111111"),
+            "the mock fixture id must never reach a user-facing URL: {warning}"
         );
 
         // structural mismatch still errors
-        payload["format"]["tags"]
-            .as_object_mut()
-            .expect("tags object")
-            .remove("MUSICBRAINZ_RECORDINGID");
+        payload.entries.retain(|entry| entry.name != "MUSICBRAINZ_RECORDINGID");
         let err = super::assert_format_tags_structural(&payload, &mut Vec::new())
             .expect_err("missing structural MB tag must still fail");
         assert!(err.to_string().contains("MUSICBRAINZ_RECORDINGID"), "{err}");
@@ -5210,29 +5341,34 @@ mod tests {
     }
 
     fn demo_evidence() -> DemoEvidence {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": "Different Title",
-                    "ARTIST": "Different Artist",
-                    "ALBUM": "Different Album",
-                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
-                    "DATE": "1988-01-01",
-                    "LABEL": "Not RCA",
-                    "GENRE": "synthpop",
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                    "ISRC": "GB5KW2103369",
-                    "MUSICBRAINZ_ARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
-                    "MUSICBRAINZ_ALBUMID": "7171f94c-7307-4ca7-a2db-a5e4be09cdac",
-                    "MUSICBRAINZ_RECORDINGID": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
-                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
-                }
-            }
-        });
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), "Different Title".to_string()),
+            ("ARTIST".to_string(), "Different Artist".to_string()),
+            ("ALBUM".to_string(), "Different Album".to_string()),
+            ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("DATE".to_string(), "1988-01-01".to_string()),
+            ("LABEL".to_string(), "Not RCA".to_string()),
+            ("GENRE".to_string(), "synthpop".to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            (
+                "MUSICBRAINZ_ARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            (
+                "MUSICBRAINZ_ALBUMARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            ("MUSICBRAINZ_ALBUMID".to_string(), "7171f94c-7307-4ca7-a2db-a5e4be09cdac".to_string()),
+            (
+                "MUSICBRAINZ_RECORDINGID".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
         let warnings = super::format_tag_drift_warnings(&payload);
         let warned_urls = warnings
             .iter()
@@ -5243,15 +5379,9 @@ mod tests {
                 url.contains("musicbrainz.org/").then_some(url)
             })
             .collect();
-        let format_tags = payload
-            .get("format")
-            .and_then(|format| format.get("tags"))
-            .and_then(serde_json::Value::as_object)
-            .expect("fixture payload has format.tags");
         let observed_ids = ["MUSICBRAINZ_RECORDINGID", "MUSICBRAINZ_ALBUMID"]
             .into_iter()
-            .filter_map(|key| format_tags.get(key).and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
+            .filter_map(|key| payload.get(key).and_then(|values| values.first()).cloned())
             .collect();
         DemoEvidence { warned_urls, observed_ids }
     }
@@ -5273,25 +5403,21 @@ mod tests {
 
     #[test]
     fn drift_warning_is_dropped_when_entity_was_not_resolved() {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "title": "Different Title",
-                    "ARTIST": "Different Artist",
-                    "ALBUM": "Different Album",
-                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
-                    "DATE": "1988-01-01",
-                    "LABEL": "Not RCA",
-                    "GENRE": "synthpop",
-                    "COMMENT": format!(
-                        "https://www.youtube.com/watch?v={}",
-                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
-                    ),
-                    "ISRC": "GB5KW2103369",
-                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
-                }
-            }
-        });
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), "Different Title".to_string()),
+            ("ARTIST".to_string(), "Different Artist".to_string()),
+            ("ALBUM".to_string(), "Different Album".to_string()),
+            ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("DATE".to_string(), "1988-01-01".to_string()),
+            ("LABEL".to_string(), "Not RCA".to_string()),
+            ("GENRE".to_string(), "synthpop".to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
         let warnings = super::format_tag_drift_warnings(&payload);
         assert!(
             warnings.iter().all(|warning| !warning.contains("musicbrainz.org/")),
@@ -6857,71 +6983,44 @@ mod tests {
         );
     }
 
-    /// Ensures ReplayGain payload detection requires single-track gain/peak
+    /// Ensures ReplayGain tag detection requires single-track gain/peak
     /// keys plus reference loudness.
     #[test]
-    fn ffprobe_payload_detection_requires_track_gain_peak_and_reference_loudness() {
-        let payload_with_required_keys = serde_json::json!({
-            "format": {
-                "tags": {
-                    "REPLAYGAIN_TRACK_GAIN": "-8.30 dB",
-                    "replaygain_reference_loudness": "89.0 dB"
-                }
-            },
-            "streams": [
-                {
-                    "tags": {
-                        "replaygain_track_peak": "0.991"
-                    }
-                }
-            ]
-        });
-        assert!(super::ffprobe_payload_has_required_replaygain_tags(&payload_with_required_keys));
+    fn replaygain_tag_detection_requires_track_gain_peak_and_reference_loudness() {
+        let payload_with_required_keys =
+            mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("REPLAYGAIN_TRACK_GAIN".to_string(), "-8.30 dB".to_string()),
+                ("replaygain_reference_loudness".to_string(), "89.0 dB".to_string()),
+                ("replaygain_track_peak".to_string(), "0.991".to_string()),
+            ]);
+        assert!(super::payload_has_required_replaygain_tags(&payload_with_required_keys));
 
-        let payload_missing_reference_loudness = serde_json::json!({
-            "format": {
-                "tags": {
-                    "replaygain_track_gain": "-8.30 dB"
-                }
-            },
-            "streams": [
-                {
-                    "tags": {
-                        "replaygain_track_peak": "0.991"
-                    }
-                }
-            ]
-        });
-        assert!(!super::ffprobe_payload_has_required_replaygain_tags(
-            &payload_missing_reference_loudness
-        ));
+        let payload_missing_reference_loudness =
+            mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("replaygain_track_gain".to_string(), "-8.30 dB".to_string()),
+                ("replaygain_track_peak".to_string(), "0.991".to_string()),
+            ]);
+        assert!(!super::payload_has_required_replaygain_tags(&payload_missing_reference_loudness));
 
-        let payload_missing_track_peak = serde_json::json!({
-            "format": {
-                "tags": {
-                    "replaygain_track_gain": "-8.30 dB",
-                    "replaygain_reference_loudness": "89.0 dB"
-                }
-            }
-        });
-        assert!(!super::ffprobe_payload_has_required_replaygain_tags(&payload_missing_track_peak));
+        let payload_missing_track_peak =
+            mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("replaygain_track_gain".to_string(), "-8.30 dB".to_string()),
+                ("replaygain_reference_loudness".to_string(), "89.0 dB".to_string()),
+            ]);
+        assert!(!super::payload_has_required_replaygain_tags(&payload_missing_track_peak));
     }
 
     /// Ensures single-track mode rejects album-family ReplayGain tags.
     #[test]
-    fn ffprobe_payload_single_track_detection_reports_unexpected_album_tags() {
-        let payload = serde_json::json!({
-            "format": {
-                "tags": {
-                    "replaygain_track_gain": "-8.30 dB",
-                    "replaygain_track_peak": "0.991",
-                    "replaygain_album_gain": "-8.11 dB"
-                }
-            }
-        });
+    fn replaygain_single_track_detection_reports_unexpected_album_tags() {
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("replaygain_track_gain".to_string(), "-8.30 dB".to_string()),
+            ("replaygain_track_peak".to_string(), "0.991".to_string()),
+            ("replaygain_album_gain".to_string(), "-8.11 dB".to_string()),
+        ]);
 
         assert_eq!(
-            super::ffprobe_payload_unexpected_single_track_replaygain_tags(&payload),
+            super::payload_unexpected_single_track_replaygain_tags(&payload),
             vec!["replaygain_album_gain"]
         );
     }
