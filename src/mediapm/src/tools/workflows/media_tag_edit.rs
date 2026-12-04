@@ -21,14 +21,24 @@ pub(crate) const INPUT_TAG_PAYLOAD_CONTENT: &str = "tag_payload_content";
 /// Step input name carrying cover-art slot artifacts as a folder-capture zip.
 pub(crate) const INPUT_COVER_ART_CONTENT: &str = "cover_art_content";
 
-/// Fixed sandbox output file name for the tagged media file.
+/// Step input selecting the operation. Supported values: `apply` (default),
+/// `export_ffmetadata`, `apply_ffmetadata`.
+pub(crate) const INPUT_ACTION: &str = "action";
+
+/// Step input carrying an ffmetadata document (used by export/apply-ffmetadata modes).
+pub(crate) const INPUT_FFMETADATA_CONTENT: &str = "ffmetadata_content";
+
+/// Step input carrying extra ffmetadata-style `key=value` lines merged during apply.
+pub(crate) const INPUT_METADATA: &str = "metadata";
+
+/// Fixed sandbox output file name for the tagged media file or exported ffmetadata.
 pub(crate) const MEDIA_TAG_EDIT_OUTPUT_FILE: &str = "output/tagged";
 
 /// Builds the tool definition for the host-supplied `media-tag-edit` builtin.
 ///
 /// The tool is a payload-free host builtin: no command, no content map. It
-/// reads the media content and tag payload from step inputs and writes a
-/// tagged media file into the sandbox.
+/// reads media content and mode-specific inputs from the step and writes the
+/// result to the sandbox.
 #[must_use]
 pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
     let inputs = BTreeMap::from([
@@ -43,11 +53,32 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
             INPUT_TAG_PAYLOAD_CONTENT.to_string(),
             mediapm_conductor::ToolInputSpec {
                 kind: mediapm_conductor::ToolInputKind::String,
-                required: true,
+                required: false,
             },
         ),
         (
             INPUT_COVER_ART_CONTENT.to_string(),
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_conductor::ToolInputKind::String,
+                required: false,
+            },
+        ),
+        (
+            INPUT_ACTION.to_string(),
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_conductor::ToolInputKind::String,
+                required: false,
+            },
+        ),
+        (
+            INPUT_FFMETADATA_CONTENT.to_string(),
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_conductor::ToolInputKind::String,
+                required: false,
+            },
+        ),
+        (
+            INPUT_METADATA.to_string(),
             mediapm_conductor::ToolInputSpec {
                 kind: mediapm_conductor::ToolInputKind::String,
                 required: false,
@@ -66,12 +97,17 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
         },
     )]);
 
+    let default_inputs = BTreeMap::from([(
+        "action".to_string(),
+        mediapm_conductor::InputBinding::String("apply".to_string()),
+    )]);
+
     ToolDefinition::new(ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: MEDIA_TAG_EDIT_BUILTIN_ID.to_string() },
         name: MEDIA_TAG_EDIT_BUILTIN_ID.to_string(),
         inputs,
-        default_inputs: BTreeMap::new(),
+        default_inputs,
         outputs,
         runtime: ToolRuntime { impure: false, ..ToolRuntime::default() },
     })
@@ -91,9 +127,16 @@ mod tests {
         assert_eq!(spec.name, MEDIA_TAG_EDIT_BUILTIN_ID);
         assert!(runtime.content_map.is_empty());
         assert!(!runtime.impure);
-        assert!(spec.inputs.contains_key(INPUT_CONTENT));
-        assert!(spec.inputs.contains_key(INPUT_TAG_PAYLOAD_CONTENT));
-        assert!(spec.inputs.contains_key(INPUT_COVER_ART_CONTENT));
+        assert!(spec.inputs[INPUT_CONTENT].required);
+        assert!(!spec.inputs[INPUT_TAG_PAYLOAD_CONTENT].required);
+        assert!(!spec.inputs[INPUT_COVER_ART_CONTENT].required);
+        assert!(!spec.inputs[INPUT_ACTION].required);
+        assert!(!spec.inputs[INPUT_FFMETADATA_CONTENT].required);
+        assert!(!spec.inputs[INPUT_METADATA].required);
+        assert_eq!(
+            spec.default_inputs.get(INPUT_ACTION),
+            Some(&mediapm_conductor::InputBinding::String("apply".to_string()))
+        );
         assert!(spec.outputs.contains_key(OUTPUT_CONTENT));
     }
 

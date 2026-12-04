@@ -16,13 +16,14 @@ use mediapm_conductor::tools::{
 
 use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::tools::workflows::media_tag_edit::{
-    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
-    MEDIA_TAG_EDIT_OUTPUT_FILE,
+    INPUT_ACTION, INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_METADATA,
+    INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE,
 };
 
 use super::cover_art::{CoverImage, CoverKind};
+use super::ffmetadata;
 use super::payload::TagPayload;
-use super::{MediaTagEditOptions, run_media_tag_edit};
+use super::{MediaTagEditOptions, export_ffmetadata, read_tag_payload, run_media_tag_edit};
 
 /// The `media-tag-edit` builtin runner mediapm registers on every run.
 #[derive(Debug, Clone, Default)]
@@ -38,37 +39,155 @@ impl HostBuiltin for MediaTagEditBuiltin {
         &self,
         request: HostBuiltinRequest<'_>,
     ) -> Result<HostBuiltinOutput, ConductorError> {
-        let input_path =
-            stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
-                .await?;
-        let payload = read_payload(request.args, request.cas).await?;
-        let cover_images = read_cover_art(request.args, request.cas).await?;
-
-        let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
-        if let Some(parent) = output_path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|error| {
-                ConductorError::Workflow(format!(
-                    "media-tag-edit could not create output directory '{}': {error}",
-                    parent.display()
-                ))
-            })?;
+        let action = request
+            .args
+            .get(INPUT_ACTION)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("apply");
+        match action {
+            "apply" => run_apply(&request).await,
+            "export_ffmetadata" | "export" => run_export_ffmetadata(&request).await,
+            "apply_ffmetadata" => run_apply_ffmetadata(&request).await,
+            other => Err(ConductorError::Workflow(format!(
+                "media-tag-edit unknown action '{other}' (expected apply, export_ffmetadata, or apply_ffmetadata)"
+            ))),
         }
-        tokio::fs::copy(&input_path, &output_path).await.map_err(|error| {
-            ConductorError::Workflow(format!(
-                "media-tag-edit could not stage output '{}' from '{}': {error}",
-                output_path.display(),
-                input_path.display()
-            ))
+    }
+}
+
+async fn run_apply(request: &HostBuiltinRequest<'_>) -> Result<HostBuiltinOutput, ConductorError> {
+    let input_path =
+        stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
+            .await?;
+    let payload = read_payload(request.args, request.cas).await?;
+    let cover_images = read_cover_art(request.args, request.cas).await?;
+
+    let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    prepare_output(&input_path, &output_path).await?;
+
+    run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
+        .await
+        .map_err(|error| ConductorError::Workflow(format!("media-tag-edit failed: {error:#}")))?;
+
+    Ok(HostBuiltinOutput::default())
+}
+
+async fn run_export_ffmetadata(
+    request: &HostBuiltinRequest<'_>,
+) -> Result<HostBuiltinOutput, ConductorError> {
+    let input_path =
+        stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
+            .await?;
+    let document = tokio::task::spawn_blocking(move || export_ffmetadata(&input_path))
+        .await
+        .map_err(|error| {
+            ConductorError::Workflow(format!("media-tag-edit export task panicked: {error}"))
+        })?
+        .map_err(|error| {
+            ConductorError::Workflow(format!("media-tag-edit export failed: {error:#}"))
         })?;
 
-        run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
-            .await
-            .map_err(|error| {
-                ConductorError::Workflow(format!("media-tag-edit failed: {error:#}"))
-            })?;
-
-        Ok(HostBuiltinOutput::default())
+    let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|error| {
+            ConductorError::Workflow(format!(
+                "media-tag-edit could not create output directory '{}': {error}",
+                parent.display()
+            ))
+        })?;
     }
+    tokio::fs::write(&output_path, document).await.map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not write ffmetadata output '{}': {error}",
+            output_path.display()
+        ))
+    })?;
+
+    Ok(HostBuiltinOutput::default())
+}
+
+async fn run_apply_ffmetadata(
+    request: &HostBuiltinRequest<'_>,
+) -> Result<HostBuiltinOutput, ConductorError> {
+    let input_path =
+        stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
+            .await?;
+    let ffmetadata_text = read_cas_text(request.args, request.cas, INPUT_FFMETADATA_CONTENT, true)
+        .await?
+        .unwrap_or_default();
+    let extra_metadata = request
+        .args
+        .get(INPUT_METADATA)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    let cover_images = read_cover_art(request.args, request.cas).await?;
+
+    let input_for_read = input_path.clone();
+    let merged_payload = tokio::task::spawn_blocking(move || {
+        let existing_payload = read_tag_payload(&input_for_read)?;
+        let existing_pairs: Vec<(String, String)> = existing_payload
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry.values.iter().map(move |value| (entry.name.clone(), value.clone()))
+            })
+            .collect();
+
+        let mut generated_pairs = ffmetadata::parse_global_only(&ffmetadata_text)?;
+        if !extra_metadata.trim().is_empty() {
+            let extra_doc = format!(";FFMETADATA1\n{extra_metadata}\n");
+            let extra_pairs = ffmetadata::parse_global_only(&extra_doc)?;
+            generated_pairs.extend(extra_pairs);
+        }
+
+        let merged = ffmetadata::merge_maps(existing_pairs, generated_pairs);
+        Ok::<TagPayload, anyhow::Error>(TagPayload::from_pairs(merged))
+    })
+    .await
+    .map_err(|error| {
+        ConductorError::Workflow(format!("media-tag-edit apply_ffmetadata task panicked: {error}"))
+    })?
+    .map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not prepare ffmetadata payload: {error:#}"
+        ))
+    })?;
+
+    let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    prepare_output(&input_path, &output_path).await?;
+
+    run_media_tag_edit(
+        MediaTagEditOptions { input: output_path, payload: merged_payload, cover_images },
+        &[],
+    )
+    .await
+    .map_err(|error| ConductorError::Workflow(format!("media-tag-edit failed: {error:#}")))?;
+
+    Ok(HostBuiltinOutput::default())
+}
+
+async fn prepare_output(input_path: &Path, output_path: &Path) -> Result<(), ConductorError> {
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|error| {
+            ConductorError::Workflow(format!(
+                "media-tag-edit could not create output directory '{}': {error}",
+                parent.display()
+            ))
+        })?;
+    }
+    tokio::fs::copy(input_path, output_path).await.map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not stage output '{}' from '{}': {error}",
+            output_path.display(),
+            input_path.display()
+        ))
+    })?;
+    Ok(())
 }
 
 async fn stage_content(
@@ -112,6 +231,45 @@ async fn stage_content(
         ))
     })?;
     Ok(staged)
+}
+
+async fn read_cas_text(
+    args: &BTreeMap<String, String>,
+    cas: &dyn HostBuiltinCas,
+    key: &str,
+    required: bool,
+) -> Result<Option<String>, ConductorError> {
+    let Some(hash_text) = args.get(key).map(String::as_str).map(str::trim) else {
+        if required {
+            return Err(ConductorError::Workflow(format!(
+                "media-tag-edit missing required input '{key}'"
+            )));
+        }
+        return Ok(None);
+    };
+    if hash_text.is_empty() {
+        if required {
+            return Err(ConductorError::Workflow(format!(
+                "media-tag-edit missing required input '{key}'"
+            )));
+        }
+        return Ok(None);
+    }
+
+    let hash = hash_text.parse::<mediapm_cas::Hash>().map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit input '{key}' is not a content hash ('{hash_text}'): {error}"
+        ))
+    })?;
+    let bytes = cas.get(hash).await.map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not read input '{key}' from the store ('{hash}'): {error}"
+        ))
+    })?;
+    let text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+        ConductorError::Workflow(format!("media-tag-edit input '{key}' is not UTF-8 text: {error}"))
+    })?;
+    Ok(Some(text))
 }
 
 async fn read_payload(
@@ -263,5 +421,112 @@ mod tests {
         let images = decode_cover_art_zip(buf.get_ref()).expect("decode");
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime, "image/png");
+    }
+
+    /// Host action dispatch (export_ffmetadata -> apply_ffmetadata) preserves
+    /// multi-value tags and exercises the workflow arg keys.
+    #[tokio::test]
+    async fn host_dispatch_export_and_apply_ffmetadata_preserves_multi_value_tags() {
+        struct MockCas {
+            objects: std::collections::BTreeMap<mediapm_cas::Hash, bytes::Bytes>,
+        }
+
+        #[async_trait::async_trait]
+        impl HostBuiltinCas for MockCas {
+            async fn get(
+                &self,
+                hash: mediapm_cas::Hash,
+            ) -> Result<bytes::Bytes, mediapm_cas::CasError> {
+                self.objects.get(&hash).cloned().ok_or(mediapm_cas::CasError::NotFound(hash))
+            }
+        }
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let source = dir.path().join("source.flac");
+        crate::builtins::media_tag_edit::testutil::write_silent_flac(&source);
+
+        // Seed multi-value tags on the source (real file, no ffprobe).
+        let source_payload =
+            crate::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("ARTIST".to_string(), "Sonny Rollins".to_string()),
+                ("ARTIST".to_string(), "Sonny Stitt".to_string()),
+                ("GENRE".to_string(), "Jazz".to_string()),
+                ("GENRE".to_string(), "Bebop".to_string()),
+                ("ENGINEER".to_string(), "Alice".to_string()),
+                ("ENGINEER".to_string(), "Bob".to_string()),
+                ("TITLE".to_string(), "Eternal Triangle".to_string()),
+            ]);
+        crate::builtins::media_tag_edit::run_media_tag_edit(
+            crate::builtins::media_tag_edit::MediaTagEditOptions {
+                input: source.clone(),
+                payload: source_payload.clone(),
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("seed source tags");
+
+        let source_bytes = std::fs::read(&source).expect("read source");
+        let source_hash = mediapm_cas::Hash::from_content(&source_bytes);
+
+        let mut cas = MockCas { objects: std::collections::BTreeMap::new() };
+        cas.objects.insert(source_hash, bytes::Bytes::from(source_bytes));
+
+        let builtin = MediaTagEditBuiltin;
+
+        // Export through host action dispatch (workflow arg keys).
+        let export_sandbox = dir.path().join("sandbox-export");
+        std::fs::create_dir_all(&export_sandbox).expect("export sandbox");
+        let export_args = std::collections::BTreeMap::from([
+            (INPUT_ACTION.to_string(), "export_ffmetadata".to_string()),
+            (INPUT_CONTENT.to_string(), source_hash.to_string()),
+        ]);
+        builtin
+            .run(HostBuiltinRequest {
+                args: &export_args,
+                cas: &cas,
+                outermost_config_dir: dir.path(),
+                sandbox_dir: &export_sandbox,
+            })
+            .await
+            .expect("export_ffmetadata dispatch");
+
+        let exported = std::fs::read_to_string(export_sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE))
+            .expect("exported ffmetadata");
+
+        // Simulate the sd rewrite step: mutate TITLE only, keep repeated keys.
+        let rewritten = exported.replace("Eternal Triangle", "Eternal Triangle (remastered)");
+        let rewritten_hash = mediapm_cas::Hash::from_content(rewritten.as_bytes());
+        cas.objects.insert(rewritten_hash, bytes::Bytes::from(rewritten));
+
+        // Apply through host action dispatch (workflow arg keys).
+        let apply_sandbox = dir.path().join("sandbox-apply");
+        std::fs::create_dir_all(&apply_sandbox).expect("apply sandbox");
+        let apply_args = std::collections::BTreeMap::from([
+            (INPUT_ACTION.to_string(), "apply_ffmetadata".to_string()),
+            (INPUT_CONTENT.to_string(), source_hash.to_string()),
+            (INPUT_FFMETADATA_CONTENT.to_string(), rewritten_hash.to_string()),
+            (INPUT_METADATA.to_string(), "replaygain_reference_loudness=89.0 dB".to_string()),
+        ]);
+        builtin
+            .run(HostBuiltinRequest {
+                args: &apply_args,
+                cas: &cas,
+                outermost_config_dir: dir.path(),
+                sandbox_dir: &apply_sandbox,
+            })
+            .await
+            .expect("apply_ffmetadata dispatch");
+
+        let output = apply_sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+        let written = crate::builtins::media_tag_edit::vorbis::read(&output).expect("read output");
+        assert_eq!(
+            written.get("ARTIST"),
+            Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
+        );
+        assert_eq!(written.get("GENRE"), Some(&["Jazz".to_string(), "Bebop".to_string()][..]));
+        assert_eq!(written.get("ENGINEER"), Some(&["Alice".to_string(), "Bob".to_string()][..]));
+        assert_eq!(written.get("TITLE"), Some(&["Eternal Triangle (remastered)".to_string()][..]));
     }
 }

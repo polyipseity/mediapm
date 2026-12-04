@@ -696,9 +696,18 @@ pub struct InternalMediaTagEditArgs {
     /// Input media file path.
     #[arg(short, long)]
     pub input: String,
-    /// Tag payload JSON file path.
+    /// Tag payload JSON file path (apply mode).
     #[arg(long)]
-    pub payload: String,
+    pub payload: Option<String>,
+    /// ffmetadata file path. Read for apply-ffmetadata; written for `--export`.
+    #[arg(long)]
+    pub ffmetadata: Option<String>,
+    /// Output file path. Defaults to the input for apply modes.
+    #[arg(short, long)]
+    pub output: Option<String>,
+    /// Export tags from the input as an ffmetadata document.
+    #[arg(long)]
+    pub export: bool,
 }
 
 /// Generic passthrough argument holder.

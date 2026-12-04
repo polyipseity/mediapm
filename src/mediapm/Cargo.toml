@@ -24,7 +24,6 @@ media-tagger = [
   "dep:async-trait",
   "dep:chromaprint-next",
   "dep:musicbrainz_rs",
-  "dep:ffmetadata",
   "dep:lofty",
   "mediapm-cli?/media-tagger",
 ]
@@ -56,7 +55,6 @@ chromaprint-next = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "std"], optional = true }
 clap_complete = { workspace = true, optional = true }
 dotenvy.workspace = true
-ffmetadata = { workspace = true, optional = true }
 futures-util.workspace = true
 libc.workspace = true
 lofty = { workspace = true, optional = true }

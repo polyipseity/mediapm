@@ -80,6 +80,39 @@ fn run_media_tag_edit_blocking(
     Ok(report)
 }
 
+/// Reads the container's tags as a list-preserving payload.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or its container is unsupported.
+pub fn read_tag_payload(input: &Path) -> anyhow::Result<TagPayload> {
+    let kind = container_kind(input)?;
+    match kind {
+        ContainerKind::Vorbis => vorbis::read(input),
+        ContainerKind::Id3 => id3::read(input),
+        ContainerKind::Mp4 => mp4::read(input),
+        ContainerKind::Matroska => matroska::read(input),
+    }
+}
+
+/// Exports the container's tags as a lossless ffmetadata document.
+///
+/// The document preserves repeated keys as repeated entries and escapes
+/// metadata values in ffmetadata format.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or its container is unsupported.
+pub fn export_ffmetadata(input: &Path) -> anyhow::Result<String> {
+    let payload = read_tag_payload(input)?;
+    let pairs: Vec<(String, String)> = payload
+        .entries
+        .iter()
+        .flat_map(|entry| entry.values.iter().map(move |value| (entry.name.clone(), value.clone())))
+        .collect();
+    Ok(ffmetadata::render(&pairs))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContainerKind {
     Vorbis,
@@ -297,5 +330,116 @@ mod tests {
             "what the tagger emitted must be what the container holds"
         );
         assert_eq!(written.get("GENRE"), payload.get("GENRE"));
+    }
+
+    /// I9: the export -> sd-style rewrite -> apply-ffmetadata chain preserves
+    /// multi-value tags. The real ffmetadata export/apply code runs; the sd
+    /// rewrite is the same text substitution the chain configures.
+    #[tokio::test]
+    async fn i9_rsgain_tag_chain_preserves_multi_value_tags_end_to_end() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+
+        // Source media with multi-value tags that must survive the chain.
+        let source = dir.path().join("source.flac");
+        testutil::write_silent_flac(&source);
+        let source_payload = payload::TagPayload::from_pairs(vec![
+            ("ARTIST".to_string(), "Sonny Rollins".to_string()),
+            ("ARTIST".to_string(), "Sonny Stitt".to_string()),
+            ("GENRE".to_string(), "Jazz".to_string()),
+            ("GENRE".to_string(), "Bebop".to_string()),
+            ("ENGINEER".to_string(), "Alice".to_string()),
+            ("ENGINEER".to_string(), "Bob".to_string()),
+            ("TITLE".to_string(), "Eternal Triangle".to_string()),
+        ]);
+        run_media_tag_edit(
+            MediaTagEditOptions {
+                input: source.clone(),
+                payload: source_payload.clone(),
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("write source tags");
+
+        // rsgain-tagged extracted audio (analysis output carries ReplayGain tags).
+        let rsgain_output = dir.path().join("rsgain.flac");
+        testutil::write_silent_flac(&rsgain_output);
+        let rg_payload = payload::TagPayload::from_pairs(vec![
+            ("REPLAYGAIN_TRACK_GAIN".to_string(), "-7.20 dB".to_string()),
+            ("REPLAYGAIN_TRACK_PEAK".to_string(), "0.987654".to_string()),
+            ("R128_TRACK_GAIN".to_string(), "123".to_string()),
+        ]);
+        run_media_tag_edit(
+            MediaTagEditOptions {
+                input: rsgain_output.clone(),
+                payload: rg_payload,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("write replaygain tags");
+
+        // Export (media-tag-edit export_ffmetadata).
+        let exported = super::export_ffmetadata(&rsgain_output).expect("export ffmetadata");
+
+        // sd rewrites (same patterns as the rsgain workflow).
+        let rewritten = exported.replace("REPLAYGAIN_", "replaygain_");
+        let rewritten = rewritten.replace("R128_", "R128_");
+
+        // Apply merged ffmetadata to the source (media-tag-edit apply_ffmetadata logic).
+        let existing = super::read_tag_payload(&source).expect("read source");
+        let existing_pairs: Vec<(String, String)> = existing
+            .entries
+            .iter()
+            .flat_map(|entry| entry.values.iter().map(move |v| (entry.name.clone(), v.clone())))
+            .collect();
+        let mut generated =
+            super::ffmetadata::parse_global_only(&rewritten).expect("parse rewritten");
+        let extra = super::ffmetadata::parse_global_only(
+            ";FFMETADATA1\nreplaygain_reference_loudness=89.0 dB\n",
+        )
+        .expect("parse extra");
+        generated.extend(extra);
+        let merged = super::ffmetadata::merge_maps(existing_pairs, generated);
+        let merged_payload = payload::TagPayload::from_pairs(merged);
+
+        run_media_tag_edit(
+            MediaTagEditOptions {
+                input: source.clone(),
+                payload: merged_payload,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("apply merged ffmetadata");
+
+        // Read back with our own reader and compare against lists.
+        let written = super::read_tag_payload(&source).expect("read back");
+        assert_eq!(
+            written.get("ARTIST"),
+            Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..]),
+            "artist list must survive"
+        );
+        assert_eq!(
+            written.get("GENRE"),
+            Some(&["Jazz".to_string(), "Bebop".to_string()][..]),
+            "genre list must survive"
+        );
+        assert_eq!(
+            written.get("ENGINEER"),
+            Some(&["Alice".to_string(), "Bob".to_string()][..]),
+            "engineer list must survive"
+        );
+        assert_eq!(written.get("TITLE"), Some(&["Eternal Triangle".to_string()][..]));
+        assert_eq!(written.get("replaygain_TRACK_GAIN"), Some(&["-7.20 dB".to_string()][..]));
+        assert_eq!(written.get("replaygain_TRACK_PEAK"), Some(&["0.987654".to_string()][..]));
+        assert_eq!(written.get("R128_TRACK_GAIN"), Some(&["123".to_string()][..]));
+        assert_eq!(
+            written.get("replaygain_reference_loudness"),
+            Some(&["89.0 dB".to_string()][..])
+        );
     }
 }

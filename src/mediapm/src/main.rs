@@ -1058,19 +1058,99 @@ async fn run_builtin_media_tagger(
 /// Executes builtin media-tag-edit command invocation via `run_media_tag_edit`.
 #[cfg(feature = "media-tagger")]
 async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
-    let payload_bytes = tokio::fs::read(&args.payload)
+    use std::path::PathBuf;
+
+    use mediapm::builtins::media_tag_edit::{self, ffmetadata, payload::TagPayload};
+
+    let input = PathBuf::from(&args.input);
+
+    if args.export {
+        let output = args
+            .ffmetadata
+            .as_deref()
+            .or(args.output.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("--export requires --ffmetadata or --output"))?;
+        let document =
+            tokio::task::spawn_blocking(move || media_tag_edit::export_ffmetadata(&input))
+                .await
+                .map_err(|error| anyhow::anyhow!("media-tag-edit export task panicked: {error}"))??;
+        tokio::fs::write(output, document)
+            .await
+            .with_context(|| format!("writing ffmetadata '{output}'"))?;
+        return Ok(());
+    }
+
+    let output = PathBuf::from(args.output.as_deref().unwrap_or(&args.input));
+
+    if let Some(ffmetadata_path) = args.ffmetadata.as_deref() {
+        let ffmetadata_text = tokio::fs::read_to_string(ffmetadata_path)
+            .await
+            .with_context(|| format!("reading ffmetadata '{ffmetadata_path}'"))?;
+        let merged_payload = tokio::task::spawn_blocking({
+            let input = input.clone();
+            move || {
+                let existing_payload = media_tag_edit::read_tag_payload(&input)?;
+                let existing_pairs: Vec<(String, String)> = existing_payload
+                    .entries
+                    .iter()
+                    .flat_map(|entry| {
+                        entry.values.iter().map(move |value| (entry.name.clone(), value.clone()))
+                    })
+                    .collect();
+                let generated_pairs = ffmetadata::parse_global_only(&ffmetadata_text)?;
+                let merged = ffmetadata::merge_maps(existing_pairs, generated_pairs);
+                Ok::<TagPayload, anyhow::Error>(TagPayload::from_pairs(merged))
+            }
+        })
         .await
-        .with_context(|| format!("reading tag payload '{}'", args.payload))?;
-    let payload: mediapm::builtins::media_tag_edit::payload::TagPayload =
-        serde_json::from_slice(&payload_bytes)
-            .with_context(|| format!("parsing tag payload '{}'", args.payload))?;
+        .map_err(|error| anyhow::anyhow!("media-tag-edit apply task panicked: {error}"))??;
+
+        if output != input {
+            if let Some(parent) = output.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .with_context(|| format!("creating output directory '{}'", parent.display()))?;
+            }
+            tokio::fs::copy(&input, &output).await.with_context(|| {
+                format!("copying '{}' to '{}'", input.display(), output.display())
+            })?;
+        }
+        let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
+        media_tag_edit::run_media_tag_edit(
+            media_tag_edit::MediaTagEditOptions {
+                input: output,
+                payload: merged_payload,
+                cover_images: Vec::new(),
+            },
+            &env_pairs,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let payload_path = args.payload.as_deref().ok_or_else(|| {
+        anyhow::anyhow!("media-tag-edit apply requires --payload or --ffmetadata")
+    })?;
+    let payload_bytes = tokio::fs::read(payload_path)
+        .await
+        .with_context(|| format!("reading tag payload '{payload_path}'"))?;
+    let payload: TagPayload = serde_json::from_slice(&payload_bytes)
+        .with_context(|| format!("parsing tag payload '{payload_path}'"))?;
+
+    if output != input {
+        if let Some(parent) = output.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("creating output directory '{}'", parent.display()))?;
+        }
+        tokio::fs::copy(&input, &output)
+            .await
+            .with_context(|| format!("copying '{}' to '{}'", input.display(), output.display()))?;
+    }
+
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-    mediapm::builtins::media_tag_edit::run_media_tag_edit(
-        mediapm::builtins::media_tag_edit::MediaTagEditOptions {
-            input: std::path::PathBuf::from(args.input),
-            payload,
-            cover_images: Vec::new(),
-        },
+    media_tag_edit::run_media_tag_edit(
+        media_tag_edit::MediaTagEditOptions { input: output, payload, cover_images: Vec::new() },
         &env_pairs,
     )
     .await?;

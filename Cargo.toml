@@ -55,7 +55,6 @@ console = "0.15"
 dashmap = "6.1.0"
 dirs = "6.0.0"
 dotenvy = "0.15.7"
-ffmetadata = "0.1.2"
 flate2 = "1.1.4"
 futures-util = "0.3.31"
 indicatif = { version = "0.17", features = ["tokio"] }

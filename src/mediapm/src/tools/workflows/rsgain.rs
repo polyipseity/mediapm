@@ -15,8 +15,8 @@ use mediapm_conductor::{
 use mediapm_conductor::tools::helpers::build_os_conditional_selector;
 
 use crate::conductor_bridge::constants::{
-    INPUT_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_LEADING_ARGS, INPUT_SD_PATTERN,
-    INPUT_SD_REPLACEMENT, INPUT_TRAILING_ARGS, OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
+    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT, INPUT_TRAILING_ARGS,
+    OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
 };
 use crate::config::output_types::ResolvedStepVariantFlow;
 use crate::config::source_types::step_option_scalar;
@@ -27,6 +27,10 @@ use super::definition::ToolDefinition;
 use super::ffmpeg::{
     ffmpeg_input_content_name, ffmpeg_output_capture_name, ffmpeg_output_file_regex,
     ffmpeg_output_path_input_name, ffmpeg_sandbox_output_path,
+};
+use super::media_tag_edit::{
+    INPUT_ACTION as INPUT_MEDIA_TAG_EDIT_ACTION, INPUT_FFMETADATA_CONTENT,
+    INPUT_METADATA as INPUT_MEDIA_TAG_EDIT_METADATA, MEDIA_TAG_EDIT_BUILTIN_ID,
 };
 use super::spec::{TokenSpec, assemble_tool_spec, command_option_tokens_for_tool};
 use super::yt_dlp_inputs::resolve_step_output_binding;
@@ -43,11 +47,11 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 ];
 
 /// Expands one `rsgain` config step into ffmpeg extract → rsgain → metadata export →
-/// sd rewrite → ffmpeg apply.
+/// sd rewrite → tag apply.
 ///
-/// Cross-step `ffmpeg` and `sd` dependencies are consumed here: ffmpeg extracts
-/// audio and metadata, `sd` normalizes `ReplayGain` tag names for ffmetadata merge,
-/// and the final ffmpeg apply step writes tags back onto the source container.
+/// ffmpeg extracts analysis audio (metadata stripped). `sd` normalizes ReplayGain
+/// tag names in the exported ffmetadata. `media-tag-edit` exports tags and applies
+/// the merged ffmetadata back onto the source container.
 ///
 /// # Errors
 ///
@@ -77,6 +81,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_selected_dependency_tool_id("ffmpeg", generated_doc, deployments)?;
     let sd_tool_id = resolve_selected_dependency_tool_id("sd", generated_doc, deployments)?;
+    let media_tag_edit_tool_id =
+        resolve_selected_dependency_tool_id(MEDIA_TAG_EDIT_BUILTIN_ID, generated_doc, deployments)?;
     let rsgain_tool_id = if tool_id.is_empty() {
         resolve_step_tool_id(MediaStepTool::Rsgain, generated_doc, deployments)?
     } else {
@@ -99,10 +105,10 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let base_step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
         let extract_step_id = format!("{base_step_id}-ffmpeg-extract");
         let rsgain_step_id = format!("{base_step_id}-rsgain");
-        let metadata_export_step_id = format!("{base_step_id}-ffmpeg-export-metadata");
+        let metadata_export_step_id = format!("{base_step_id}-media-tag-edit-export-metadata");
         let metadata_rewrite_step_id = format!("{base_step_id}-sd-rewrite-metadata");
         let metadata_r128_rewrite_step_id = format!("{base_step_id}-sd-rewrite-r128-metadata");
-        let apply_step_id = format!("{base_step_id}-ffmpeg-apply");
+        let apply_step_id = format!("{base_step_id}-media-tag-edit-apply");
 
         let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
             MediaPmError::Workflow(format!(
@@ -128,6 +134,14 @@ pub(crate) fn synthesize_rsgain_step_chain(
         )?;
         let apply_output_extension =
             resolve_rsgain_output_extension(Some(&output_config.extension), producer);
+        if let (Some(requested), Some(source_ext)) =
+            (apply_output_extension.as_deref(), producer.output_extension())
+            && !requested.eq_ignore_ascii_case(source_ext)
+        {
+            return Err(MediaPmError::Workflow(format!(
+                "media '{media_id}' step #{step_index} output extension '{requested}' differs from source extension '{source_ext}'; rsgain applies tags in place and cannot change the container"
+            )));
+        }
         let apply_output_capture = ffmpeg_output_capture_name(0);
         let apply_save_mode = resolve_variant_save(
             output_config.save,
@@ -202,30 +216,29 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
-        let metadata_export_inputs = BTreeMap::from([
-            (
-                ffmpeg_input_content_name(0),
-                format!("${{step_output.{rsgain_step_id}.{}}}", output_binding.output_name),
-            ),
-            (ffmpeg_output_path_input_name(0), ffmpeg_sandbox_output_path(0, Some("ffmeta"))),
-            (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_TRAILING_ARGS.to_string(), r#"["-f","ffmetadata"]"#.to_string()),
-            ("codec_copy".to_string(), "true".to_string()),
-            ("movflags".to_string(), String::new()),
-            ("an".to_string(), "true".to_string()),
-            ("vn".to_string(), "true".to_string()),
-            ("sn".to_string(), "true".to_string()),
-            ("dn".to_string(), "true".to_string()),
-        ]);
-
         workflow.steps.push(WorkflowStepSpec {
             id: metadata_export_step_id.clone(),
-            tool: ffmpeg_tool_id.clone(),
-            inputs: metadata_export_inputs,
+            tool: media_tag_edit_tool_id.clone(),
+            inputs: BTreeMap::from([
+                (
+                    INPUT_CONTENT.to_string(),
+                    format!("${{step_output.{rsgain_step_id}.{}}}", output_binding.output_name),
+                ),
+                (INPUT_MEDIA_TAG_EDIT_ACTION.to_string(), "export_ffmetadata".to_string()),
+            ]),
             depends_on: vec![rsgain_step_id.clone()],
             outputs: BTreeMap::from([(
-                apply_output_capture.clone(),
-                ffmpeg_slot_output_capture(0),
+                OUTPUT_CONTENT.to_string(),
+                OutputCaptureSpec {
+                    name: OUTPUT_CONTENT.to_string(),
+                    capture: CaptureKind::parse_token(&format!(
+                        "file:{}",
+                        super::media_tag_edit::MEDIA_TAG_EDIT_OUTPUT_FILE
+                    ))
+                    .expect("valid media-tag-edit ffmetadata export capture token"),
+                    save: SaveMode::True,
+                    allow_empty: false,
+                },
             )]),
             runtime: None,
         });
@@ -233,7 +246,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let metadata_rewrite_inputs = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
-                format!("${{step_output.{metadata_export_step_id}.{apply_output_capture}}}"),
+                format!("${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"),
             ),
             (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
             (INPUT_TRAILING_ARGS.to_string(), "[]".to_string()),
@@ -271,44 +284,33 @@ pub(crate) fn synthesize_rsgain_step_chain(
         });
 
         let mut apply_depends_on = vec![metadata_r128_rewrite_step_id.clone()];
-        let mut apply_inputs = BTreeMap::from([
-            (ffmpeg_input_content_name(0), input_binding),
-            (
-                INPUT_FFMETADATA_CONTENT.to_string(),
-                format!("${{step_output.{metadata_r128_rewrite_step_id}.{OUTPUT_CONTENT}}}"),
-            ),
-            (
-                ffmpeg_output_path_input_name(0),
-                ffmpeg_sandbox_output_path(0, apply_output_extension.as_deref()),
-            ),
-            (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_TRAILING_ARGS.to_string(), r#"["-map","0","-map_metadata","1"]"#.to_string()),
-            ("metadata".to_string(), "replaygain_reference_loudness=89.0 dB".to_string()),
-            ("map_metadata".to_string(), "0".to_string()),
-            ("codec_copy".to_string(), "true".to_string()),
-            ("movflags".to_string(), String::new()),
-        ]);
-        if let Some(container) =
-            apply_output_extension.as_deref().map(ffmpeg_container_for_extension)
-        {
-            apply_inputs.insert("container".to_string(), container);
-        }
         if let Some(step_dependency) = input_dependency {
             apply_depends_on.push(step_dependency);
         }
 
         workflow.steps.push(WorkflowStepSpec {
             id: apply_step_id.clone(),
-            tool: ffmpeg_tool_id.clone(),
-            inputs: apply_inputs,
+            tool: media_tag_edit_tool_id.clone(),
+            inputs: BTreeMap::from([
+                (INPUT_CONTENT.to_string(), input_binding),
+                (
+                    INPUT_FFMETADATA_CONTENT.to_string(),
+                    format!("${{step_output.{metadata_r128_rewrite_step_id}.{OUTPUT_CONTENT}}}"),
+                ),
+                (INPUT_MEDIA_TAG_EDIT_ACTION.to_string(), "apply_ffmetadata".to_string()),
+                (
+                    INPUT_MEDIA_TAG_EDIT_METADATA.to_string(),
+                    "replaygain_reference_loudness=89.0 dB".to_string(),
+                ),
+            ]),
             depends_on: apply_depends_on,
             outputs: BTreeMap::from([(
-                apply_output_capture.clone(),
+                OUTPUT_CONTENT.to_string(),
                 OutputCaptureSpec {
-                    name: apply_output_capture.clone(),
+                    name: OUTPUT_CONTENT.to_string(),
                     capture: CaptureKind::parse_token(&format!(
-                        "file_regex:{}",
-                        ffmpeg_output_file_regex(0)
+                        "file:{}",
+                        super::media_tag_edit::MEDIA_TAG_EDIT_OUTPUT_FILE
                     ))
                     .expect("valid rsgain apply capture token"),
                     save: apply_save_mode,
@@ -322,7 +324,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
             mapping.output.clone(),
             VariantProducer::StepOutput {
                 step_id: apply_step_id,
-                output_name: apply_output_capture,
+                output_name: OUTPUT_CONTENT.to_string(),
                 zip_member: output_binding.zip_member,
                 extension: apply_output_extension,
             },
@@ -370,7 +372,7 @@ fn resolve_rsgain_input_extension(
 
 /// Resolves the effective output extension for the final ffmpeg apply step.
 #[must_use]
-fn resolve_rsgain_output_extension(
+pub(super) fn resolve_rsgain_output_extension(
     configured_extension: Option<&str>,
     input_producer: &VariantProducer,
 ) -> Option<String> {
@@ -426,14 +428,6 @@ fn sd_output_capture() -> OutputCaptureSpec {
             .expect("valid rsgain sd output capture token"),
         save: SaveMode::True,
         allow_empty: false,
-    }
-}
-
-fn ffmpeg_container_for_extension(extension: &str) -> String {
-    match extension.trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "mkv" | "mka" | "mks" | "mk3d" => "matroska".to_string(),
-        "mp4" | "m4a" | "m4v" | "m4b" | "m4r" | "3gp" | "3g2" => "mp4".to_string(),
-        other => other.to_string(),
     }
 }
 

@@ -1620,22 +1620,34 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd"]);
+        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("remote-a")];
 
         assert_eq!(workflow.steps.len(), 8);
         let download = &workflow.steps[0];
         let ffmpeg_step = &workflow.steps[1];
+        let rsgain_export = workflow
+            .steps
+            .iter()
+            .find(|step| step.id.ends_with("-media-tag-edit-export-metadata"))
+            .expect("rsgain metadata export step");
         let rsgain_apply = workflow
             .steps
             .iter()
-            .find(|step| step.id.ends_with("-ffmpeg-apply"))
+            .find(|step| step.id.ends_with("-media-tag-edit-apply"))
             .expect("rsgain apply step");
         assert_eq!(download.id, "step-0-0-yt-dlp-default-to-default");
         assert_eq!(ffmpeg_step.id, "step-1-ffmpeg");
         assert_eq!(download.depends_on.len(), 0, "the download step is the workflow's first");
         assert_eq!(ffmpeg_step.depends_on, vec![download.id.clone()]);
+        assert_eq!(rsgain_export.tool, "media-tag-edit");
+        assert_eq!(
+            rsgain_export.inputs.get("action").map(String::as_str),
+            Some("export_ffmetadata")
+        );
+        assert_eq!(rsgain_apply.tool, "media-tag-edit");
+        assert_eq!(rsgain_apply.inputs.get("action").map(String::as_str), Some("apply_ffmetadata"));
         assert!(
             rsgain_apply.depends_on.iter().any(|dep| dep.contains("sd-rewrite-r128-metadata")),
             "apply step should depend on sd metadata rewrite: {:?}",
@@ -1646,6 +1658,60 @@ mod tests {
             Some("output-0.mkv"),
             "ffmpeg step must bind sandbox output path for slot 0"
         );
+    }
+
+    #[test]
+    fn rsgain_chain_does_not_map_metadata_through_tag_carrying_inputs() {
+        let document = media_document(
+            "rg-a",
+            media_source(
+                "",
+                vec![("default", AAA_HASH)],
+                vec![media_step(
+                    MediaStepTool::Rsgain,
+                    vec!["default"],
+                    vec![("normalized", generic_output_variant("output_content"))],
+                    vec![],
+                )],
+            ),
+        );
+        let generated_doc = tools_document(&["ffmpeg", "rsgain", "sd", "media-tag-edit"]);
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = &plan.workflows[&managed_workflow_name("rg-a")];
+
+        assert_eq!(workflow.steps.len(), 6);
+        assert!(
+            workflow.steps.iter().any(|step| step.id.ends_with("-media-tag-edit-export-metadata"))
+        );
+        assert!(workflow.steps.iter().any(|step| step.id.ends_with("-media-tag-edit-apply")));
+
+        for step in &workflow.steps {
+            if let Some(value) = step.inputs.get("map_metadata") {
+                assert_eq!(
+                    value, "-1",
+                    "step '{}' sets map_metadata={value:?}; only the pre-tag extract strip (-1) is allowed in the rsgain chain",
+                    step.id
+                );
+            }
+            let trailing = step.inputs.get("trailing_args").map(String::as_str).unwrap_or("[]");
+            let trailing: Vec<String> = serde_json::from_str(trailing).unwrap_or_default();
+            let mut iter = trailing.iter();
+            while let Some(token) = iter.next() {
+                if token == "-map_metadata" {
+                    let value = iter.next().map(String::as_str).unwrap_or("");
+                    assert_eq!(
+                        value, "-1",
+                        "step '{}' passes -map_metadata {value:?}; tag-carrying metadata mapping is forbidden in the rsgain chain",
+                        step.id
+                    );
+                }
+                assert!(
+                    !token.starts_with("-map_metadata:"),
+                    "step '{}' passes {token:?}; tag-carrying metadata mapping is forbidden in the rsgain chain",
+                    step.id
+                );
+            }
+        }
     }
 
     #[cfg(feature = "media-tagger")]
@@ -1962,14 +2028,14 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd"]);
+        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("normalized-a")];
 
-        let apply_step_id = "step-2-0-rsgain-normalized-to-normalized-ffmpeg-apply";
+        let apply_step_id = "step-2-0-rsgain-normalized-to-normalized-media-tag-edit-apply";
         let apply_step =
             workflow.steps.iter().find(|step| step.id == apply_step_id).expect("rsgain apply step");
-        assert!(apply_step.outputs.contains_key("primary"));
+        assert!(apply_step.outputs.contains_key("content"));
     }
 
     #[test]
@@ -2389,7 +2455,7 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["import", "ffmpeg", "rsgain", "sd"]);
+        let generated_doc = tools_document(&["import", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
         doc.workflows.extend(plan.workflows.into_values());

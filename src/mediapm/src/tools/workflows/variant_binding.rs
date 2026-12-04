@@ -18,7 +18,8 @@ use crate::conductor_bridge::constants::OUTPUT_YT_DLP_ARCHIVE_FILE;
 use super::ffmpeg::ffmpeg_output_capture_name;
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
-    FfmpegSlotLimits, VariantProducer, ffmpeg_step_id, media_step_id, resolve_step_variant_flow,
+    FfmpegSlotLimits, VariantProducer, ffmpeg_step_id, media_step_id,
+    resolve_input_variant_producer, resolve_step_variant_flow,
 };
 
 /// Resolved workflow output binding that produces one media variant.
@@ -137,8 +138,9 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
                     step,
                     &mappings,
                     ffmpeg_slot_limits,
+                    &producer_snapshot,
                     &mut variant_producers,
-                );
+                )?;
             }
         }
     }
@@ -322,22 +324,56 @@ fn register_rsgain_variant_producers(
     step: &MediaStep,
     mappings: &[ResolvedStepVariantFlow],
     _ffmpeg_slot_limits: FfmpegSlotLimits,
+    producer_snapshot: &BTreeMap<String, VariantProducer>,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
-) {
+) -> Result<(), MediaPmError> {
     for (mapping_index, mapping) in mappings.iter().enumerate() {
+        let producer = resolve_input_variant_producer(&mapping.input, producer_snapshot)
+            .ok_or_else(|| {
+                MediaPmError::Workflow(format!(
+                    "step #{step_index} references unknown input variant '{}'",
+                    mapping.input
+                ))
+            })?;
+        let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
+            MediaPmError::Workflow(format!(
+                "missing output variant '{}' while resolving output policy",
+                mapping.output
+            ))
+        })?;
+        let OutputVariantValue::Generic(output_config) = output_variant_value else {
+            return Err(MediaPmError::Workflow(format!(
+                "step #{step_index} output variant '{}' must decode as rsgain generic output config",
+                mapping.output
+            )));
+        };
+        let apply_output_extension = super::rsgain::resolve_rsgain_output_extension(
+            Some(&output_config.extension),
+            producer,
+        );
+        if let (Some(requested), Some(source_ext)) =
+            (apply_output_extension.as_deref(), producer.output_extension())
+            && !requested.eq_ignore_ascii_case(source_ext)
+        {
+            return Err(MediaPmError::Workflow(format!(
+                "step #{step_index} output extension '{requested}' differs from source extension '{source_ext}'; rsgain applies tags in place and cannot change the container"
+            )));
+        }
+
         let base_step_id = media_step_id(step_index, mapping_index, tool, mapping);
-        let apply_step_id = format!("{base_step_id}-ffmpeg-apply");
-        let apply_output_name = ffmpeg_output_capture_name(0);
+        let apply_step_id = format!("{base_step_id}-media-tag-edit-apply");
+        let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();
         variant_producers.insert(
             mapping.output.clone(),
             VariantProducer::StepOutput {
                 step_id: apply_step_id,
                 output_name: apply_output_name,
                 zip_member: None,
-                extension: generic_output_extension(step.output_variants.get(&mapping.output)),
+                extension: apply_output_extension,
             },
         );
     }
+    Ok(())
 }
 
 #[must_use]
