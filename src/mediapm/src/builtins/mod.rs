@@ -23,7 +23,11 @@ use mediapm_conductor::tools::{HostBuiltin, HostBuiltins};
 #[cfg(feature = "media-tagger")]
 use crate::tools::workflows::media_tagger::MEDIA_TAGGER_BUILTIN_ID;
 #[cfg(feature = "media-tagger")]
+use crate::tools::workflows::tag_writer::TAG_WRITER_BUILTIN_ID;
+#[cfg(feature = "media-tagger")]
 use media_tagger::host::MediaTaggerBuiltin;
+#[cfg(feature = "media-tagger")]
+use tag_writer::host::TagWriterBuiltin;
 
 /// The builtin ids mediapm's host supplies to a conductor run.
 ///
@@ -34,7 +38,7 @@ use media_tagger::host::MediaTaggerBuiltin;
 /// builtin catalogue; the conductor's own production builtins are a separate
 /// set ([`mediapm_conductor::tools::production_builtins`]).
 #[cfg(feature = "media-tagger")]
-pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAGGER_BUILTIN_ID];
+pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAGGER_BUILTIN_ID, TAG_WRITER_BUILTIN_ID];
 
 /// The builtin ids mediapm's host supplies to a conductor run.
 ///
@@ -88,8 +92,10 @@ pub(crate) fn host_builtins(
     auth_file: Option<PathBuf>,
 ) -> Result<HostBuiltins, ConductorError> {
     #[cfg(feature = "media-tagger")]
-    let entries: Vec<Arc<dyn HostBuiltin>> =
-        vec![Arc::new(MediaTaggerBuiltin::new(env_pairs, auth_file)) as Arc<dyn HostBuiltin>];
+    let entries: Vec<Arc<dyn HostBuiltin>> = vec![
+        Arc::new(MediaTaggerBuiltin::new(env_pairs, auth_file)) as Arc<dyn HostBuiltin>,
+        Arc::new(TagWriterBuiltin) as Arc<dyn HostBuiltin>,
+    ];
     #[cfg(not(feature = "media-tagger"))]
     let entries: Vec<Arc<dyn HostBuiltin>> = {
         let _ = env_pairs;
@@ -121,6 +127,10 @@ pub(crate) fn host_builtin_tool_spec(tool_id: &str) -> Option<mediapm_conductor:
     #[cfg(feature = "media-tagger")]
     if tool_id.eq_ignore_ascii_case(MEDIA_TAGGER_BUILTIN_ID) {
         return Some(crate::tools::workflows::media_tagger::build_media_tagger_spec().into_spec());
+    }
+    #[cfg(feature = "media-tagger")]
+    if tool_id.eq_ignore_ascii_case(TAG_WRITER_BUILTIN_ID) {
+        return Some(crate::tools::workflows::tag_writer::build_tag_writer_spec().into_spec());
     }
     None
 }

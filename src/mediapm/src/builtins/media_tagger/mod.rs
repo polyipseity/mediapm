@@ -804,7 +804,10 @@ use self::musicbrainz::{
     GenreConfig, MUSICBRAINZ_FETCH_DEADLINE, MusicBrainzFetchShape, build_ffmetadata_map,
     fetch_musicbrainz_payloads,
 };
-use self::util::{merge_ffmetadata_maps, resolve_ffmpeg_executable, write_ffmetadata_document};
+use self::util::{
+    merge_ffmetadata_maps, resolve_ffmpeg_executable, write_ffmetadata_document,
+    write_tag_payload_document,
+};
 
 /// Canonical `AcoustID` lookup endpoint owned by the always-compiled auth module.
 pub use crate::auth::acoustid::DEFAULT_ACOUSTID_ENDPOINT;
@@ -1127,10 +1130,17 @@ pub async fn run_internal_media_tagger(
         Ok(()) => Ok(()),
         Err(error) => {
             let fallback_map = fallback_ffmetadata_map(fallback_input.as_deref(), env_pairs).await;
+            let payload_path = output_path.with_file_name("output.tags.json");
             if let Err(write_error) = write_ffmetadata_document(&output_path, &fallback_map) {
                 return Err(error.context(format!(
                     "failed to persist fallback ffmetadata output '{}' after tagging error: {write_error}",
                     output_path.display()
+                )));
+            }
+            if let Err(write_error) = write_tag_payload_document(&payload_path, &fallback_map) {
+                return Err(error.context(format!(
+                    "failed to persist fallback tag-payload output '{}' after tagging error: {write_error}",
+                    payload_path.display()
                 )));
             }
 
@@ -1178,7 +1188,9 @@ async fn run_internal_media_tagger_impl(
         )
         .await
         .context("writing media-tagger cover-art slot artifacts")?;
+        let payload_path = options.output_path.with_file_name("output.tags.json");
         write_ffmetadata_document(&options.output_path, &fallback_map)?;
+        write_tag_payload_document(&payload_path, &fallback_map)?;
         return Ok(());
     }
 
@@ -1188,7 +1200,9 @@ async fn run_internal_media_tagger_impl(
         } else {
             Vec::new()
         };
+        let payload_path = options.output_path.with_file_name("output.tags.json");
         write_ffmetadata_document(&options.output_path, &fallback_map)?;
+        write_tag_payload_document(&payload_path, &fallback_map)?;
         return Ok(());
     }
 
@@ -1437,7 +1451,10 @@ async fn run_internal_media_tagger_impl(
     .await
     .context("writing media-tagger cover-art slot artifacts")?;
 
-    write_ffmetadata_document(&options.output_path, &ffmetadata_map)
+    let payload_path = options.output_path.with_file_name("output.tags.json");
+    write_ffmetadata_document(&options.output_path, &ffmetadata_map)?;
+    write_tag_payload_document(&payload_path, &ffmetadata_map)?;
+    Ok(())
 }
 
 struct RuntimeResolutionFetch {

@@ -16,6 +16,8 @@ pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
 pub(crate) mod sd;
 pub(crate) mod spec;
+#[cfg(feature = "media-tagger")]
+pub(crate) mod tag_writer;
 pub(crate) mod variant_binding;
 pub(crate) mod yt_dlp;
 pub(crate) mod yt_dlp_inputs;

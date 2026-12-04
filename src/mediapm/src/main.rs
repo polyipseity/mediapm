@@ -11,6 +11,8 @@
 use std::path::PathBuf;
 
 #[cfg(feature = "cli")]
+use anyhow::Context as _;
+#[cfg(feature = "cli")]
 use clap::{CommandFactory, Parser};
 #[cfg(feature = "cli")]
 use mediapm::MediaPmService;
@@ -32,13 +34,13 @@ use mediapm::{
 };
 #[cfg(all(feature = "cli", feature = "media-tagger"))]
 use mediapm_cli::BuiltinCommand;
-#[cfg(feature = "media-tagger")]
-use mediapm_cli::InternalMediaTaggerArgs;
 #[cfg(feature = "cli")]
 use mediapm_cli::{
     Cli, Command, GlobalCommand, GlobalToolCacheCommand, HierarchyCommand, HierarchyPresetArg,
     MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
+#[cfg(feature = "media-tagger")]
+use mediapm_cli::{InternalMediaTaggerArgs, InternalTagWriterArgs};
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 #[cfg(feature = "cli")]
@@ -703,6 +705,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 run_builtin_media_tagger(args, &paths).await
             }
+            #[cfg(feature = "media-tagger")]
+            BuiltinCommand::TagWriter(args) => run_builtin_tag_writer(args).await,
         },
         Command::Cas(args) => {
             let effective_store = MediaPmPaths::from_root(&cli.root).runtime_root.join("store");
@@ -1033,6 +1037,28 @@ async fn run_builtin_media_tagger(
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     let options = builtin_media_tagger_options(args, paths)?;
     mediapm::builtins::media_tagger::run_internal_media_tagger(options, &env_pairs).await
+}
+
+/// Executes builtin tag-writer command invocation via `run_tag_writer`.
+#[cfg(feature = "media-tagger")]
+async fn run_builtin_tag_writer(args: InternalTagWriterArgs) -> anyhow::Result<()> {
+    let payload_bytes = tokio::fs::read(&args.payload)
+        .await
+        .with_context(|| format!("reading tag payload '{}'", args.payload))?;
+    let payload: mediapm::builtins::tag_writer::payload::TagPayload =
+        serde_json::from_slice(&payload_bytes)
+            .with_context(|| format!("parsing tag payload '{}'", args.payload))?;
+    let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
+    mediapm::builtins::tag_writer::run_tag_writer(
+        mediapm::builtins::tag_writer::TagWriterOptions {
+            input: std::path::PathBuf::from(args.input),
+            payload,
+            cover_images: Vec::new(),
+        },
+        &env_pairs,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Executes CAS CLI passthrough in-process.

@@ -13,6 +13,7 @@ pub(crate) mod import;
 pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
 pub(crate) mod sd;
+pub(crate) mod tag_writer;
 pub(crate) mod yt_dlp;
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1004,6 +1005,24 @@ pub(crate) async fn resolve_tool_fetch(
                 },
             )
         }
+        n if n.eq_ignore_ascii_case("tag-writer") => {
+            let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
+            let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
+            (
+                tag_writer::sources(),
+                ResolvedToolMetadata {
+                    human_readable_version: hr,
+                    canonical_version: canonical.clone(),
+                    metadata_cached: false,
+                    metadata_fetch_count: 0,
+                    // WHY: tag-writer is a host builtin shipped inside mediapm;
+                    // its step dispatches in-process and has no upstream release.
+                    resolved_tag: None,
+                    resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    resolved_vcs_hash: Some(canonical),
+                },
+            )
+        }
         n if n.eq_ignore_ascii_case("sd") => {
             if let Some(tag) = pinned_tag(version_target) {
                 resolve_pinned_github_tool("chmln", "sd", tag, tracker_ref, sd::sources_for_release)
@@ -1066,7 +1085,9 @@ mod tests {
 
         seed_all_tools_metadata(&cache, "default").await;
 
-        for name in &["ffmpeg", "yt-dlp", "deno", "rsgain", "media-tagger", "import", "sd"] {
+        for name in
+            &["ffmpeg", "yt-dlp", "deno", "rsgain", "media-tagger", "import", "sd", "tag-writer"]
+        {
             let result = resolve_tool_fetch(
                 name,
                 &VersionSpec::Latest,
@@ -1130,7 +1151,7 @@ mod tests {
                         Some("d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3")
                     );
                 }
-                "media-tagger" | "import" => {
+                "media-tagger" | "import" | "tag-writer" => {
                     assert!(!canonical.is_empty(), "{name} canonical_version should not be empty");
                     assert_eq!(metadata.resolved_tag, None);
                     assert_eq!(
@@ -1144,7 +1165,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            if *name == "import" || *name == "media-tagger" {
+            if *name == "import" || *name == "media-tagger" || *name == "tag-writer" {
                 // A builtin: mediapm dispatches it in-process, so the provider
                 // has nothing to fetch. The identity it reports is what the sync
                 // records and what makes an unchanged library skippable on the
@@ -2247,7 +2268,7 @@ mod tests {
 
         seed_jellyfin_metadata(&cache, "default").await;
 
-        for tool in &["ffmpeg", "yt-dlp", "deno", "rsgain", "sd", "media-tagger"] {
+        for tool in &["ffmpeg", "yt-dlp", "deno", "rsgain", "sd", "media-tagger", "tag-writer"] {
             let (_, metadata1) = resolve_tool_fetch(
                 tool,
                 &VersionSpec::Latest,
@@ -2338,7 +2359,7 @@ mod tests {
             }
         }
 
-        // media-tagger is a host builtin: it has no payload to fetch, so the
+        // host builtins have no payload to fetch, so the
         // provider answers with no source at all.
         {
             let (fetch, _metadata) = resolve_tool_fetch(

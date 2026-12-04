@@ -1173,7 +1173,7 @@ managed tool content root for sd
       },
       outputs = {
         content = {
-          capture = "file:metadata/output.ffmeta",
+          capture = "file:metadata/output.tags.json",
           name = "content",
         },
         process_code = {
@@ -1196,6 +1196,36 @@ managed tool content root for sd
       },
       runtime = {
         impure = true,
+        max_concurrent_calls = 0,
+        max_retries = 0,
+      },
+    },
+    "tag-writer" = {
+      builtin_id = "tag-writer",
+      kind = "builtin",
+      name = "tag-writer",
+      inputs = {
+        content = {
+          kind = "string",
+          required = true,
+        },
+        cover_art_content = {
+          kind = "string",
+          required = false,
+        },
+        tag_payload_content = {
+          kind = "string",
+          required = true,
+        },
+      },
+      outputs = {
+        content = {
+          capture = "file:output/tagged",
+          name = "content",
+        },
+      },
+      runtime = {
+        impure = false,
         max_concurrent_calls = 0,
         max_retries = 0,
       },
@@ -1737,9 +1767,14 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           max_retries = 0,
           outputs = {
             content = {
-              capture = "file:metadata/output.ffmeta",
+              capture = "file:metadata/output.tags.json",
               name = "content",
               save = "full",
+            },
+            sandbox_artifacts = {
+              allow_empty = true,
+              capture = "folder:coverart",
+              name = "sandbox_artifacts",
             },
           },
           tool = "media-tagger",
@@ -1747,17 +1782,14 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         {
           depends_on = [
             "step-2-0-rsgain-audio-to-audio",
-            "step-3-0-media-tagger-audio-to-audio-metadata",
           ],
           id = "step-3-0-media-tagger-audio-to-audio-apply",
           inputs = {
             codec_copy = "true",
-            ffmetadata_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.content}",
             input_content_0 = "${step_output.step-2-0-rsgain-audio-to-audio.output_content}",
             leading_args = "[]",
-            map_metadata = "1",
             output_path_0 = "output-0.mkv",
-            trailing_args = "[]",
+            trailing_args = "[\"-map\",\"0\"]",
             vn = "false",
           },
           max_retries = 0,
@@ -1768,6 +1800,26 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
             },
           },
           tool = "ffmpeg",
+        },
+        {
+          depends_on = [
+            "step-3-0-media-tagger-audio-to-audio-metadata",
+            "step-3-0-media-tagger-audio-to-audio-apply",
+          ],
+          id = "step-3-0-media-tagger-audio-to-audio-tag-writer",
+          inputs = {
+            content = "${step_output.step-3-0-media-tagger-audio-to-audio-apply.primary}",
+            cover_art_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.sandbox_artifacts}",
+            tag_payload_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.content}",
+          },
+          max_retries = 0,
+          outputs = {
+            content = {
+              capture = "file:output/tagged",
+              name = "content",
+            },
+          },
+          tool = "tag-writer",
         },
       ],
     },

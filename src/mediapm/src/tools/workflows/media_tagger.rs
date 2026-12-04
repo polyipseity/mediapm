@@ -19,8 +19,8 @@ use mediapm_conductor::{
 };
 
 use crate::conductor_bridge::constants::{
-    INPUT_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS,
-    OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
+    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
+    OUTPUT_SANDBOX_ARTIFACTS,
 };
 use crate::conductor_bridge::sync::{ToolDeployments, find_active_tool_spec};
 use crate::config::MediaStep;
@@ -33,17 +33,27 @@ use super::ffmpeg::{
     ffmpeg_input_content_name, ffmpeg_output_capture_name, ffmpeg_output_file_path,
     ffmpeg_output_path_input_name,
 };
+use super::tag_writer::{
+    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, TAG_WRITER_BUILTIN_ID,
+    TAG_WRITER_OUTPUT_FILE,
+};
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
     AutoSaveContext, FfmpegSlotLimits, VariantProducer, media_step_id,
     resolve_input_variant_producer, step_option_input_bindings, variant_to_output_capture_spec,
 };
 
-/// Fixed sandbox output file path for media-tagger `FFmetadata` documents.
+/// Fixed sandbox output file path for the media-tagger tag payload.
 ///
 /// The tagging step captures it as a `file:` output and the host builtin writes
 /// it at the same sandbox-relative path, so the capture and the write cannot
 /// disagree about where the document lands.
+pub(crate) const MEDIA_TAGGER_PAYLOAD_FILE: &str = "metadata/output.tags.json";
+
+/// Fixed sandbox output file path for the inspection `FFmetadata` artifact.
+///
+/// Kept for one release as an inspection artifact; the workflow consumes the
+/// typed tag payload instead.
 pub(crate) const MEDIA_TAGGER_OUTPUT_FILE: &str = "metadata/output.ffmeta";
 
 /// The builtin id `media-tagger` is dispatched by.
@@ -59,33 +69,28 @@ pub(crate) const MEDIA_TAGGER_BUILTIN_ID: &str = "media-tagger";
 /// output regardless of the container-override extension.
 const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
 
-/// Synthesizes one media-tagger step as a metadata-fetch + ffmpeg-apply pair.
+/// Synthesizes one media-tagger step as a metadata-fetch + ffmpeg-remux +
+/// tag-writer chain.
 ///
-/// Each variant-flow mapping produces two consecutive [`WorkflowStepSpec`]s:
+/// Each variant-flow mapping produces three consecutive [`WorkflowStepSpec`]s:
 ///
-/// - a **metadata** step running the managed `media-tagger` tool (`tool_id`,
-///   resolved upstream by name), feeding the source content plus the step's
-///   option inputs and emitting an `FFmetadata` document on `OUTPUT_CONTENT`
-///   (`SaveMode::Full`), and
-/// - an **apply** step running the selected ffmpeg tool (the `ffmpeg`
-///   dependency), merging the metadata back into a copy of the source bytes
-///   with `map_metadata`, `codec_copy`, and `vn` fixed inputs, an optional
-///   `container` override, and a `primary` output capture matching the
-///   ffmpeg slot-0 output file.
+/// - a **metadata** step running the managed `media-tagger` builtin, emitting
+///   the typed tag payload on `OUTPUT_CONTENT`, and
+/// - a **remux** step running ffmpeg as a stream-preserving remux only (no tag
+///   values injected), and
+/// - a **writer** step running the `tag-writer` builtin, applying the typed
+///   payload to the remuxed file.
 ///
-/// The apply step's `depends_on` chains the metadata step; the metadata step
-/// depends only on the input producer. The `mapping.output` variant producer
-/// registers against the apply step so downstream steps consume the merged
-/// file.
+/// The writer step's output registers as the `mapping.output` variant producer.
 ///
 /// # Errors
 ///
 /// Returns `MediaPmError::Workflow` when the input variant has no producer,
-/// the `ffmpeg` dependency tool is not active, or the output variant is
-/// missing.
+/// the `ffmpeg` or `tag-writer` dependency tool is not active, or the output
+/// variant is missing.
 #[expect(
     clippy::too_many_arguments,
-    reason = "media-tagger synthesis creates dependent metadata and apply steps while preserving explicit planning inputs and tool resolution state"
+    reason = "media-tagger synthesis creates dependent metadata, remux, and writer steps while preserving explicit planning inputs and tool resolution state"
 )]
 pub(crate) fn synthesize_media_tagger_step(
     workflow: &mut WorkflowSpec,
@@ -104,6 +109,11 @@ pub(crate) fn synthesize_media_tagger_step(
     source_identifiers: &crate::config::MediaIdentifiers,
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
+    let writer_tool_id = super::resolve_selected_dependency_tool_id(
+        TAG_WRITER_BUILTIN_ID,
+        generated_doc,
+        deployments,
+    )?;
     let ffmpeg_bin_for_metadata = resolve_media_tagger_ffmpeg_bin(step);
 
     let mut pending_variant_updates = Vec::new();
@@ -120,9 +130,8 @@ pub(crate) fn synthesize_media_tagger_step(
 
         let base_step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
         let metadata_step_id = format!("{base_step_id}-metadata");
-        let apply_step_id = format!("{base_step_id}-apply");
-        // media-tagger dispatch omits ffmpeg slot limits (only ffmpeg slots
-        // are bounded), so the default zeroed limits are used for the binding.
+        let remux_step_id = format!("{base_step_id}-apply");
+        let writer_step_id = format!("{base_step_id}-tag-writer");
         let output_binding = resolve_step_output_binding(
             step.tool,
             &step.output_variants,
@@ -135,9 +144,10 @@ pub(crate) fn synthesize_media_tagger_step(
                 mapping.output
             ))
         })?;
-        let apply_output_name = ffmpeg_output_capture_name(0);
+        let remux_output_name = ffmpeg_output_capture_name(0);
+        let writer_output_name = OUTPUT_CONTENT.to_string();
 
-        // Metadata step: run media-tagger to produce the FFmetadata document.
+        // Metadata step: run media-tagger to produce the typed tag payload.
         let mut metadata_depends_on = Vec::new();
         if let Some(step_dependency) = input_dependency.clone() {
             metadata_depends_on.push(step_dependency);
@@ -154,34 +164,47 @@ pub(crate) fn synthesize_media_tagger_step(
                 source_identifiers,
             ),
             depends_on: metadata_depends_on,
-            outputs: BTreeMap::from([(
-                OUTPUT_CONTENT.to_string(),
-                OutputCaptureSpec {
-                    name: OUTPUT_CONTENT.to_string(),
-                    capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_OUTPUT_FILE}"))
-                        .expect("valid media-tagger output capture token"),
-                    save: SaveMode::Full,
-                    allow_empty: false,
-                },
-            )]),
+            outputs: BTreeMap::from([
+                (
+                    OUTPUT_CONTENT.to_string(),
+                    OutputCaptureSpec {
+                        name: OUTPUT_CONTENT.to_string(),
+                        capture: CaptureKind::parse_token(&format!(
+                            "file:{MEDIA_TAGGER_PAYLOAD_FILE}"
+                        ))
+                        .expect("valid media-tagger payload capture token"),
+                        save: SaveMode::Full,
+                        allow_empty: false,
+                    },
+                ),
+                (
+                    OUTPUT_SANDBOX_ARTIFACTS.to_string(),
+                    OutputCaptureSpec {
+                        name: OUTPUT_SANDBOX_ARTIFACTS.to_string(),
+                        capture: CaptureKind::parse_token("folder:coverart")
+                            .expect("valid media-tagger coverart capture token"),
+                        save: SaveMode::True,
+                        allow_empty: true,
+                    },
+                ),
+            ]),
             runtime: None,
         });
 
-        // Apply step: merge the metadata back into a copy of the source.
-        let mut apply_depends_on = Vec::new();
+        // Remux step: stream-preserving ffmpeg remux only; no tag values.
+        let mut remux_depends_on = Vec::new();
         if let Some(step_dependency) = input_dependency {
-            apply_depends_on.push(step_dependency);
+            remux_depends_on.push(step_dependency);
         }
-        apply_depends_on.push(metadata_step_id.clone());
         workflow.steps.push(WorkflowStepSpec {
-            id: apply_step_id.clone(),
+            id: remux_step_id.clone(),
             tool: ffmpeg_tool_id.clone(),
-            inputs: build_media_tagger_apply_inputs(step, &input_binding, &metadata_step_id),
-            depends_on: apply_depends_on,
+            inputs: build_media_tagger_apply_inputs(step, &input_binding),
+            depends_on: remux_depends_on,
             outputs: BTreeMap::from([(
-                apply_output_name.clone(),
+                remux_output_name.clone(),
                 build_media_tagger_apply_output(
-                    &apply_output_name,
+                    &remux_output_name,
                     &mapping.output,
                     output_variant_value,
                     step_index,
@@ -192,11 +215,51 @@ pub(crate) fn synthesize_media_tagger_step(
             runtime: None,
         });
 
+        // Writer step: apply typed payload (and cover art) to the remuxed file.
+        workflow.steps.push(WorkflowStepSpec {
+            id: writer_step_id.clone(),
+            tool: writer_tool_id.clone(),
+            inputs: BTreeMap::from([
+                (
+                    INPUT_CONTENT.to_string(),
+                    format!("${{step_output.{remux_step_id}.{remux_output_name}}}"),
+                ),
+                (
+                    INPUT_TAG_PAYLOAD_CONTENT.to_string(),
+                    format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
+                ),
+                (
+                    INPUT_COVER_ART_CONTENT.to_string(),
+                    format!("${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"),
+                ),
+            ]),
+            depends_on: vec![metadata_step_id.clone(), remux_step_id.clone()],
+            outputs: BTreeMap::from([(
+                writer_output_name.clone(),
+                OutputCaptureSpec {
+                    name: writer_output_name.clone(),
+                    capture: CaptureKind::parse_token(&format!("file:{TAG_WRITER_OUTPUT_FILE}"))
+                        .expect("valid tag-writer output capture token"),
+                    save: variant_to_output_capture_spec(
+                        &writer_output_name,
+                        &mapping.output,
+                        output_variant_value,
+                        step_index,
+                        context,
+                        step.tool.is_impure(),
+                    )?
+                    .save,
+                    allow_empty: false,
+                },
+            )]),
+            runtime: None,
+        });
+
         pending_variant_updates.push((
             mapping.output.clone(),
             VariantProducer::StepOutput {
-                step_id: apply_step_id,
-                output_name: apply_output_name,
+                step_id: writer_step_id,
+                output_name: writer_output_name,
                 zip_member: output_binding.zip_member,
                 extension: None,
             },
@@ -296,29 +359,17 @@ fn media_tagger_step_option_bool(step: &MediaStep, key: &str) -> bool {
     }
 }
 
-/// Builds the apply step's input bindings for one variant flow.
+/// Builds the remux step's input bindings for one variant flow.
 ///
-/// The apply step runs the selected ffmpeg tool: slot-0 content input,
-/// `INPUT_FFMETADATA_CONTENT` bound to the metadata step's `OUTPUT_CONTENT`,
-/// slot-0 output path, fixed `map_metadata` and `codec_copy` values, and
-/// preservation controls derived from the step options. By default every
-/// source stream and its stream tags are kept; explicit `false` options strip
-/// stream metadata (`-map_metadata:s -1`) or remove attached-picture video
-/// streams while keeping ordinary video (`-map 0 -map -v -map V`). An optional
-/// `container` override comes from `output_container`.
+/// The remux step is a stream-preserving ffmpeg remux only: it copies streams
+/// without injecting tag values. The tag-writer step applies tags afterwards.
 fn build_media_tagger_apply_inputs(
     step: &MediaStep,
     input_binding: &str,
-    metadata_step_id: &str,
 ) -> BTreeMap<String, String> {
     let mut inputs = BTreeMap::from([(ffmpeg_input_content_name(0), input_binding.to_string())]);
-    inputs.insert(
-        INPUT_FFMETADATA_CONTENT.to_string(),
-        format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
-    );
     inputs.insert(ffmpeg_output_path_input_name(0), ffmpeg_output_file_path(0));
     inputs.insert(INPUT_LEADING_ARGS.to_string(), "[]".to_string());
-    inputs.insert("map_metadata".to_string(), "1".to_string());
     inputs.insert("codec_copy".to_string(), "true".to_string());
     // No explicit `-vn`: the stream mapping below decides which video streams,
     // if any, reach the output.
@@ -327,9 +378,6 @@ fn build_media_tagger_apply_inputs(
     let preserve_stream_tags = media_tagger_step_option_bool(step, "preserve_existing_stream_tags");
     let preserve_images = media_tagger_step_option_bool(step, "preserve_existing_images");
 
-    // Select every source stream explicitly so attached pictures survive the
-    // default preserve case. Dropping existing images removes attached-picture
-    // video streams and attachment streams but keeps ordinary video and audio.
     let mut trailing_args = if preserve_images {
         vec!["-map".to_string(), "0".to_string()]
     } else {
@@ -461,6 +509,10 @@ fn resolve_media_tagger_ffmpeg_bin(step: &MediaStep) -> String {
 
 /// Builds media-tagger output capture spec map.
 ///
+/// The primary content output is the typed tag payload consumed by the
+/// tag-writer. The FFmetadata document is still written as an inspection
+/// artifact, but it is not the workflow's primary content contract.
+///
 /// These are live defaults, so the cover-art folder tolerates an empty match:
 /// whether a release has artwork is the provider's answer, not the run's, and a
 /// track without it must not fail the step.
@@ -471,7 +523,7 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
             OUTPUT_CONTENT.to_string(),
             OutputCaptureSpec {
                 name: OUTPUT_CONTENT.to_string(),
-                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_OUTPUT_FILE}"))
+                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_PAYLOAD_FILE}"))
                     .expect("valid media-tagger default output capture token"),
                 save: SaveMode::True,
                 allow_empty: false,
@@ -525,7 +577,7 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
 /// The tool is a builtin mediapm's host supplies for its own id: it declares no
 /// command and carries no payload, so a step naming it runs the host runner
 /// in-process instead of spawning a binary. The declared outputs are the
-/// captures every run records — the `FFmetadata` document and the cover-art
+/// captures every run records — the typed tag payload and the cover-art
 /// folder — and each step says which of them it saves.
 ///
 /// The declared inputs enumerate every option a `media-tagger` step may bind.
@@ -808,22 +860,17 @@ mod tests {
         }
     }
 
-    /// The apply step's fixed merge bindings and the file it writes.
+    /// The apply/remux step is stream-preserving only and carries no tag values.
     ///
-    /// The user-level guarantee: an apply step merges the metadata document into a
-    /// copy of the source instead of re-encoding it. `map_metadata=1` names the
-    /// metadata document as the global merge source, `codec_copy=true` keeps the
-    /// streams untouched, and the default trailing args map every source stream so
-    /// existing content and attached pictures survive. The output path is the
-    /// slot-0 file the step's own capture matches.
+    /// Tag values are applied by the tag-writer step after the remux. The ffmpeg
+    /// remux must not receive ffmetadata content, metadata mapping, or typed tag
+    /// payloads.
     #[test]
-    fn build_media_tagger_apply_inputs_fixes_the_merge_bindings() {
+    fn build_media_tagger_apply_inputs_is_a_stream_preserving_remux_without_tag_values() {
         let step = media_tagger_step(None);
-        let metadata_step_id = "step-0-0-media-tagger-default-to-tagged-metadata";
         let source_binding = "${external_data.blake3:abc}";
-        let inputs = build_media_tagger_apply_inputs(&step, source_binding, metadata_step_id);
+        let inputs = build_media_tagger_apply_inputs(&step, source_binding);
 
-        assert_eq!(inputs.get("map_metadata").map(String::as_str), Some("1"));
         assert_eq!(inputs.get("codec_copy").map(String::as_str), Some("true"));
         assert_eq!(inputs.get("vn").map(String::as_str), Some("false"));
         assert_eq!(inputs.get(INPUT_LEADING_ARGS).map(String::as_str), Some("[]"));
@@ -831,11 +878,6 @@ mod tests {
             inputs.get(INPUT_TRAILING_ARGS).map(String::as_str),
             Some("[\"-map\",\"0\"]"),
             "default preservation keeps every source stream, including attached pictures",
-        );
-        assert_eq!(
-            inputs.get(INPUT_FFMETADATA_CONTENT).map(String::as_str),
-            Some(format!("${{step_output.{metadata_step_id}.content}}").as_str()),
-            "the metadata document is the step's second input, so the merge source is the step that wrote it",
         );
         assert_eq!(
             inputs.get(&ffmpeg_input_content_name(0)).map(String::as_str),
@@ -847,13 +889,57 @@ mod tests {
             Some(ffmpeg_output_file_path(0).as_str()),
             "the output path is the slot-0 file the apply capture matches",
         );
+        for forbidden in ["ffmetadata_content", "map_metadata", "tag_payload_content"] {
+            assert!(
+                !inputs.contains_key(forbidden),
+                "remux step must not receive tag-bearing input '{forbidden}': {inputs:?}"
+            );
+        }
         assert!(
             !inputs.contains_key("container"),
             "a step that names no output_container must not constrain the muxer",
         );
     }
 
-    /// Stream-tag and image preservation flags control apply-step stripping.
+    /// No ffmpeg step in the generated media-tagger workflow receives tag values.
+    ///
+    /// The remux step must be a stream-preserving ffmpeg pass only; tag values
+    /// travel through the typed payload to the tag-writer step.
+    #[test]
+    fn no_ffmpeg_step_in_the_generated_workflow_receives_tag_values() {
+        let mut options = BTreeMap::new();
+        options.insert(
+            "preserve_existing_stream_tags".to_string(),
+            TransformInputValue::String("false".to_string()),
+        );
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options,
+        };
+        let inputs = build_media_tagger_apply_inputs(&step, "${external_data.blake3:abc}");
+
+        for forbidden in ["ffmetadata_content", "map_metadata", "tag_payload_content"] {
+            assert!(
+                !inputs.contains_key(forbidden),
+                "ffmpeg remux input '{forbidden}' must not be present: {inputs:?}"
+            );
+        }
+        let trailing_args = inputs.get(INPUT_TRAILING_ARGS).expect("trailing args present");
+        let parsed: Vec<String> =
+            serde_json::from_str(trailing_args).expect("trailing args are valid JSON");
+        assert!(
+            !parsed.iter().any(|arg| arg == "-metadata" || arg == "-map_metadata"),
+            "ffmpeg remux trailing args must not inject or map tag metadata: {parsed:?}"
+        );
+        assert!(
+            !parsed.iter().any(|arg| arg.contains("ffmetadata")),
+            "ffmpeg remux trailing args must not reference ffmetadata: {parsed:?}"
+        );
+    }
+
+    /// Stream-tag and image preservation flags control remux-step stripping.
     #[test]
     fn build_media_tagger_apply_inputs_respects_preservation_flags() {
         let mut options = BTreeMap::new();
@@ -871,7 +957,7 @@ mod tests {
             output_variants: BTreeMap::new(),
             options,
         };
-        let inputs = build_media_tagger_apply_inputs(&step, "input", "meta");
+        let inputs = build_media_tagger_apply_inputs(&step, "input");
 
         assert_eq!(
             inputs.get(INPUT_TRAILING_ARGS).map(String::as_str),
@@ -880,6 +966,12 @@ mod tests {
             ),
             "explicit false strips attached-picture video streams and source stream tags",
         );
+        for forbidden in ["ffmetadata_content", "map_metadata", "tag_payload_content"] {
+            assert!(
+                !inputs.contains_key(forbidden),
+                "remux step must not receive tag-bearing input '{forbidden}': {inputs:?}"
+            );
+        }
     }
 
     /// Applies ffmpeg with the tagger apply-step mapping/metadata args and
@@ -1059,7 +1151,7 @@ mod tests {
     #[test]
     fn build_media_tagger_apply_inputs_forwards_a_container_override() {
         let step = media_tagger_step(Some("mp4"));
-        let inputs = build_media_tagger_apply_inputs(&step, "input", "meta");
+        let inputs = build_media_tagger_apply_inputs(&step, "input");
 
         assert_eq!(inputs.get("container").map(String::as_str), Some("mp4"));
     }
