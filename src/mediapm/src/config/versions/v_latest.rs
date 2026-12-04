@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v8.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v9.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v8.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v9.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -60,13 +60,6 @@ pub struct RuntimePathsConfigLatest {
     pub env_file: Option<String>,
     #[serde(default)]
     pub env_generated_file: Option<String>,
-    /// Legacy location for the auth file path.
-    ///
-    /// Prefer `auth.file` at the document top level. This field remains so
-    /// existing v8 documents that still name `runtime.paths.auth_file` keep
-    /// loading until T10 migrates them. When both are set, `auth.file` wins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_file: Option<String>,
 }
 
 /// Wire shape of the `auth` config block.
@@ -260,21 +253,9 @@ pub struct MediaRuntimeStorageLatest {
 }
 
 /// Resolves the `auth` block into the option-free model.
-///
-/// `legacy_runtime_paths_auth_file` is the old `runtime.paths.auth_file`
-/// value. It is used only when `auth.file` is absent, so existing v8
-/// documents keep working until T10 removes the legacy location.
 #[must_use]
-pub fn resolve_auth_config(
-    auth: &AuthConfigLatest,
-    legacy_runtime_paths_auth_file: Option<&str>,
-) -> super::super::AuthConfig {
-    let file = auth
-        .file
-        .clone()
-        .or_else(|| legacy_runtime_paths_auth_file.map(str::to_owned))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
+pub fn resolve_auth_config(auth: &AuthConfigLatest) -> super::super::AuthConfig {
+    let file = auth.file.clone().map(std::path::PathBuf::from).unwrap_or_default();
     super::super::AuthConfig {
         file,
         auto_refresh: auth.auto_refresh.unwrap_or_else(defaults::default_auth_auto_refresh),
@@ -413,7 +394,7 @@ pub fn resolve_runtime_storage(
                 .profiler_enabled
                 .unwrap_or_else(defaults::default_profiler_enabled),
         },
-        auth: resolve_auth_config(auth, latest.paths.auth_file.as_deref()),
+        auth: resolve_auth_config(auth),
         path_sanitization: latest.path_sanitization.clone().unwrap_or(SanitizeNamesConfig::Inherit),
         instance_key_secret: super::super::InstanceKeySecretConfig {
             use_secret: latest.instance_key_secret.use_secret,

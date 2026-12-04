@@ -3,7 +3,7 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v7.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v9.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
@@ -11,7 +11,9 @@
 //! `migrate_v3_to_v4` and `migrate_v5_to_v4`, `v5.ncl` exports
 //! `migrate_v4_to_v5` and `migrate_v6_to_v5`, `v6.ncl` exports
 //! `migrate_v5_to_v6` and `migrate_v7_to_v6`, `v7.ncl` exports
-//! `migrate_v6_to_v7`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v6_to_v7` and `migrate_v8_to_v7`, `v8.ncl` exports
+//! `migrate_v7_to_v8` and `migrate_v9_to_v8`, `v9.ncl` exports
+//! `migrate_v8_to_v9`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -99,9 +101,12 @@ pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
 /// The `v7.ncl` contract, which owns the migrations up from `v6` and down
 /// from `v8`.
 pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
-/// The `v8.ncl` contract, the active version, which owns the migration up
-/// from `v7`.
+/// The `v8.ncl` contract, which owns the migrations up from `v7` and down
+/// from `v9`.
 pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
+/// The `v9.ncl` contract, the active version, which owns the migration up
+/// from `v8`.
+pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -119,6 +124,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v6.ncl", V6_NCL_SOURCE),
     ("v7.ncl", V7_NCL_SOURCE),
     ("v8.ncl", V8_NCL_SOURCE),
+    ("v9.ncl", V9_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -161,11 +167,8 @@ pub fn resolve_runtime_storage(
 ///
 /// This is the read-direction boundary entry point for auth settings.
 #[must_use]
-pub fn resolve_auth_config(
-    auth: &AuthConfigLatest,
-    legacy_runtime_paths_auth_file: Option<&str>,
-) -> super::AuthConfig {
-    v_latest::resolve_auth_config(auth, legacy_runtime_paths_auth_file)
+pub fn resolve_auth_config(auth: &AuthConfigLatest) -> super::AuthConfig {
+    v_latest::resolve_auth_config(auth)
 }
 
 /// Resolves the materialization preference order a document asks for.
@@ -351,7 +354,6 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             mediapm_schema_dir: Some(spelled_path("mediapm_schema_dir")),
             env_file: Some(spelled_path("env_file")),
             env_generated_file: Some(spelled_path("env_generated_file")),
-            auth_file: None,
         },
         materialization: RuntimeMaterializationConfigLatest {
             materialization_preference_order: Some(
@@ -426,6 +428,7 @@ fn apply_version_contract(
     let v6_path = dir.path().join("v6.ncl");
     let v7_path = dir.path().join("v7.ncl");
     let v8_path = dir.path().join("v8.ncl");
+    let v9_path = dir.path().join("v9.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -469,6 +472,11 @@ fn apply_version_contract(
     std::fs::write(&v8_path, V8_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v8.ncl".to_string(),
         path: v8_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v9.ncl".to_string(),
+        path: v9_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -676,9 +684,30 @@ pub fn validate_v8_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v8_contract("validate_document_v8", source)
 }
 
+/// Applies one V9 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v9_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v9", contract_name, source)
+}
+
+/// Validates one V9 mediapm document source against the embedded `v9.ncl`
+/// `MediaPmDocumentV9` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v9_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v9_contract("validate_document_v9", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing `mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`,
-/// `v5.ncl`, `v6.ncl`, `v7.ncl`, and `v8.ncl`).
+/// `v5.ncl`, `v6.ncl`, `v7.ncl`, `v8.ncl`, and `v9.ncl`).
 ///
 /// # Errors
 ///
@@ -699,6 +728,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v6_path = dir.path().join("v6.ncl");
     let v7_path = dir.path().join("v7.ncl");
     let v8_path = dir.path().join("v8.ncl");
+    let v9_path = dir.path().join("v9.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -745,6 +775,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         path: v8_path.clone(),
         source: err,
     })?;
+    std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v9.ncl".to_string(),
+        path: v9_path.clone(),
+        source: err,
+    })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
             operation: "write registry expression wrapper".to_string(),
@@ -763,9 +798,9 @@ mod tests {
         RuntimePathsConfigLatest,
     };
     use super::{
-        RuntimeBoundaryDeviations, resolve_materialization_preference_order,
-        resolve_runtime_storage, runtime_boundary, spelled_path, validate_v5_document,
-        validate_v6_document, validate_v8_document,
+        RuntimeBoundaryDeviations, evaluate_mod_ncl_expression,
+        resolve_materialization_preference_order, resolve_runtime_storage, runtime_boundary,
+        spelled_path, validate_v9_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -861,25 +896,23 @@ mod tests {
         );
     }
 
-    /// Verifies a v5 document can state `runtime.paths.auth_file` and the
-    /// stated path reaches the resolved auth config.
+    /// Verifies a v5 document that states `runtime.paths.auth_file` still
+    /// reaches the resolved auth config after migration to the active version.
     ///
-    /// The Nickel contract closes `runtime.paths` and the Rust boundary uses
-    /// `deny_unknown_fields`, so a key missing from either side would make a
-    /// legal document fail to load or silently fall back to the default auth
-    /// file. The legacy location is kept readable until T10 migrates it.
+    /// v9 moved the setting to `auth.file`; the v8->v9 migration carries the
+    /// legacy path forward.
     #[test]
     fn parity_v5_runtime_paths_auth_file_reaches_resolved_auth_config() {
         let source = r#"{
           version = 5,
           runtime = { paths = { auth_file = "/state/custom-auth.json" } },
         }"#;
-        let value = validate_v5_document(source)
-            .expect("the active Nickel contract must accept runtime.paths.auth_file");
-        assert_eq!(value["runtime"]["paths"]["auth_file"], "/state/custom-auth.json");
-
-        let document: MediaPmDocument = serde_json::from_value(value)
-            .expect("the strict Rust boundary must accept the contract's auth_file key");
+        let value = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to shared.current_version ({source})"
+        ))
+        .expect("v5 document with legacy auth_file must migrate to the active version");
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("migrated document must deserialize");
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &document.auth,
@@ -889,18 +922,18 @@ mod tests {
         assert_eq!(resolved.auth.file, PathBuf::from("/state/custom-auth.json"));
     }
 
-    /// Verifies the v8 auth block reaches the resolved config.
+    /// Verifies the v9 auth block reaches the resolved config.
     #[test]
-    fn parity_v8_auth_block_reaches_resolved_auth_config() {
+    fn parity_v9_auth_block_reaches_resolved_auth_config() {
         let source = r#"{
-          version = 8,
+          version = 9,
           auth = {
             file = "/state/custom-auth.json",
             auto_refresh = false,
             identity_cache_ttl_seconds = 3600,
           },
         }"#;
-        let value = validate_v8_document(source)
+        let value = validate_v9_document(source)
             .expect("the active Nickel contract must accept the auth block");
         assert_eq!(value["auth"]["file"], "/state/custom-auth.json");
         assert_eq!(value["auth"]["auto_refresh"], false);
@@ -919,16 +952,19 @@ mod tests {
         assert_eq!(resolved.auth.identity_cache_ttl_seconds, 3600);
     }
 
-    /// Verifies `auth.file` takes precedence over the legacy `runtime.paths.auth_file`.
+    /// Verifies `auth.file` wins when a migrated v8-shaped document carried both
+    /// the legacy runtime path and the top-level auth block.
     #[test]
-    fn auth_file_prefers_top_level_auth_over_legacy_runtime_path() {
+    fn migration_v8_to_v9_prefers_top_level_auth_file_over_legacy_runtime_path() {
         let source = r#"{
           version = 8,
           runtime = { paths = { auth_file = "/legacy/auth.json" } },
           auth = { file = "/preferred/auth.json" },
         }"#;
-        let value = validate_v8_document(source).expect("v8 must accept both auth locations");
-        let document: MediaPmDocument = serde_json::from_value(value).expect("boundary accepts");
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 9 ({source})"))
+            .expect("v8-shaped document with both auth locations must migrate to v9");
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("migrated document must deserialize");
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &document.auth,
@@ -1119,27 +1155,18 @@ mod tests {
             boundary.path_sanitization.is_none(),
             "the boundary deviation carries no sanitization setting"
         );
-        assert!(
-            boundary.paths.auth_file.is_none(),
-            "auth_file stays absent: its default follows the effective mediapm_dir, not a fixed workspace-relative path"
-        );
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset `auth_file` and satisfies the active v6 contract.
-    ///
-    /// v6 declares the key `optional`, which means absent; an emitted JSON
-    /// `null` is rejected by the contract even though serde accepts it back.
+    /// unset legacy `auth_file` and satisfies the active v9 contract.
     #[test]
-    fn parity_boundary_document_omits_unset_auth_file_and_validates_v6() {
+    fn parity_boundary_document_omits_unset_auth_file_and_validates_v9() {
         let mut document = MediaPmDocument {
             runtime: runtime_boundary(RuntimeBoundaryDeviations::default()),
             ..MediaPmDocument::default()
         };
-        // The boundary's unset `path_sanitization` is a separate null-emission
-        // defect, and the unit variants of its untagged enum also serialize as
-        // null. State a contract-valid custom map so this test isolates the
-        // `auth_file` key rather than failing on an unrelated field.
+        // `path_sanitization` serializes as null through its enum shape in
+        // some forms; keep this test focused on the auth/path surface.
         document.runtime.path_sanitization = Some(crate::config::SanitizeNamesConfig::Custom(
             std::collections::BTreeMap::from([('<', '_')]),
         ));
@@ -1150,11 +1177,11 @@ mod tests {
         let source = String::from_utf8(rendered).expect("rendered Nickel source is UTF-8");
         assert!(
             !source.contains("auth_file"),
-            "an unset auth_file must be omitted, not rendered as null:\n{source}"
+            "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v6_document(&source)
-            .expect("a boundary-built document must satisfy the active v6 contract");
+        let validated = validate_v9_document(&source)
+            .expect("a boundary-built document must satisfy the active v9 contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"

@@ -1492,6 +1492,31 @@ mod tests {
         );
     }
 
+    /// A tool rename changes the tool call id, so the old cached instance key
+    /// is not reused. State is not migrated; the miss is the mechanism.
+    #[test]
+    fn renamed_tool_call_id_misses_the_old_instance_key() {
+        let command_args = [DerivedHash::Unkeyed(Hash::from_content(b"argv"))];
+        let output_tokens = BTreeMap::from([("out".to_owned(), "file:out.mkv".to_owned())]);
+        let materialized_inputs =
+            BTreeMap::from([("inputs/x".to_owned(), Hash::from_content(b"staged"))]);
+        let old = derive_instance_key_v9(
+            "tools.tag-writer",
+            &command_args,
+            &output_tokens,
+            &materialized_inputs,
+            ResolvedSecretMode::Unkeyed,
+        );
+        let renamed = derive_instance_key_v9(
+            "tools.media-tag-edit",
+            &command_args,
+            &output_tokens,
+            &materialized_inputs,
+            ResolvedSecretMode::Unkeyed,
+        );
+        assert_ne!(old, renamed);
+    }
+
     /// Migration fails for unregistered pairs.
     #[test]
     fn migrate_terms_rejects_unregistered_pairs() {

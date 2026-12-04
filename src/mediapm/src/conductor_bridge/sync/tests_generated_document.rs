@@ -415,3 +415,46 @@ fn generated_document_states_only_overridden_policies() {
         "a tool using the default retry count must not restate it"
     );
 }
+
+/// A stale generated document that still names the old `tag-writer` tool id is
+/// regenerated on the normal sync path. The generated document is machine-owned
+/// and rewritten by reconciliation, so a leftover old key must be dropped rather
+/// than causing a load/migration failure.
+#[tokio::test]
+async fn stale_generated_document_with_old_tag_writer_tool_id_is_regenerated() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    let (sd_spec, sd_runtime) =
+        crate::tools::workflows::sd::build_sd_spec(BTreeMap::new(), &BTreeMap::new()).into_parts();
+    let mut stale = NickelDocument::default();
+    // Simulate a stale generated doc left behind before the tool-id rename.
+    stale.tools.insert("tag-writer".to_string(), ToolSpec { runtime: sd_runtime, ..sd_spec });
+    save_conductor_generated_document(&paths, &stale).expect("save stale generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let regenerated =
+        load_conductor_generated_document(&paths).expect("load regenerated generated document");
+    assert!(
+        !regenerated.tools.contains_key("tag-writer"),
+        "stale old tool id must be removed by regeneration: {:?}",
+        regenerated.tools.keys().collect::<Vec<_>>()
+    );
+}

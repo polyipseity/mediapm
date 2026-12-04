@@ -1,4 +1,4 @@
-# V8 document schema contracts for mediapm Nickel config (active version).
+# V8 document schema contracts for mediapm Nickel config.
 #
 # STRICT closed-contract surface (S-C1..S-C7 shape): every record is closed
 # (unknown fields are rejected at evaluation time instead of being silently
@@ -355,14 +355,6 @@ let RuntimePathsConfigV8 = {
 }
 in
 
-# ||| Auth configuration (mirrors `AuthConfigLatest`).  Closed: no open `..` tail.
-let AuthConfigV8 = {
-  file | String | optional,
-  auto_refresh | Bool | optional,
-  identity_cache_ttl_seconds | IntegerNumberV8 | optional,
-}
-in
-
 # ||| Runtime materialization configuration (mirrors
 # ||| `MediaRuntimeStorageLatest::materialization`).  Closed: no open `..` tail.
 let RuntimeMaterializationConfigV8 = {
@@ -451,7 +443,6 @@ let MediaPmDocumentV8 = {
   hierarchy | Array HierarchyNodeV8 | default = [],
   tools | { _ : ToolRequirementV8 } | default = {},
   runtime | MediaRuntimeStorageV8 | default = {},
-  auth | AuthConfigV8 | default = {},
 }
 in
 
@@ -472,7 +463,6 @@ let _sanitize_names_config_v8 = SanitizeNamesConfigV8 in
 let _payload_staging_v8 = PayloadStagingV8 in
 let _config_payload_staging_v8 = ConfigPayloadStagingV8 in
 let _instance_key_secret_config_v8 = InstanceKeySecretConfigV8 in
-let _auth_config_v8 = AuthConfigV8 in
 
 # ||| Removes `name` when it is there.
 # |||
@@ -581,6 +571,104 @@ let migrate_v7_to_v8_fn = fun data =>
 in
 
 
+# ||| Renames tool keys and dependency keys in one tools record for v9->v8.
+let migrate_tools_v9_to_v8 = fun tools =>
+  let rebuilt =
+    std.array.fold_left
+      (fun acc key =>
+        let value = std.record.get key tools in
+        let new_key = if key == "media-tag-edit" then "tag-writer" else key in
+        if std.record.has_field new_key acc then
+          std.fail_with "config migration v9->v8: duplicate tool key '%{new_key}' after renaming 'media-tag-edit'"
+        else
+          let migrated_value =
+            if std.record.has_field "dependencies" value then
+              let deps = value.dependencies in
+              let rebuilt_deps =
+                std.array.fold_left
+                  (fun dacc dep_key =>
+                    let dep_value = std.record.get dep_key deps in
+                    let new_dep_key = if dep_key == "media-tag-edit" then "tag-writer" else dep_key in
+                    if std.record.has_field new_dep_key dacc then
+                      std.fail_with "config migration v9->v8: duplicate tool dependency key '%{new_dep_key}' after renaming 'media-tag-edit'"
+                    else
+                      dacc & { "%{new_dep_key}" = dep_value }
+                  )
+                  {}
+                  (std.record.fields deps)
+              in
+              (drop_field_v8 "dependencies" value) & { dependencies = rebuilt_deps }
+            else
+              value
+          in
+          acc & { "%{new_key}" = migrated_value }
+      )
+      {}
+      (std.record.fields tools)
+  in
+  rebuilt
+in
+
+# ||| Migration edge INTO V8 from V9 (placement policy: each version file owns
+# ||| the migration into that version; `mod.ncl` only dispatches).
+# |||
+# ||| V8 predates the top-level `auth` block and the `media-tag-edit` tool id.
+# ||| This hop moves `auth.file` back to `runtime.paths.auth_file`, drops the
+# ||| v9-only auth knobs, and renames the tool key back to `tag-writer`.
+let migrate_v9_to_v8_fn = fun data =>
+  let without_version = drop_field_v8 "version" data in
+  let auth_file =
+    if std.record.has_field "auth" without_version then
+      let auth = without_version.auth in
+      if std.record.has_field "file" auth then auth.file else null
+    else
+      null
+  in
+  let without_auth =
+    if std.record.has_field "auth" without_version then
+      drop_field_v8 "auth" without_version
+    else
+      without_version
+  in
+  let with_runtime =
+    if auth_file == null then
+      without_auth
+    else
+      let runtime = if std.record.has_field "runtime" without_auth then without_auth.runtime else {} in
+      let paths = if std.record.has_field "paths" runtime then runtime.paths else {} in
+      let paths_with_file =
+        if std.record.has_field "auth_file" paths then
+          paths
+        else
+          paths & { auth_file = auth_file }
+      in
+      let runtime_with_paths =
+        (if std.record.has_field "paths" runtime then drop_field_v8 "paths" runtime else runtime)
+        & { paths = paths_with_file }
+      in
+      (if std.record.has_field "runtime" without_auth then drop_field_v8 "runtime" without_auth else without_auth)
+      & { runtime = runtime_with_paths }
+  in
+  let with_tools =
+    if std.record.has_field "tools" with_runtime then
+      (drop_field_v8 "tools" with_runtime) & { tools = migrate_tools_v9_to_v8 with_runtime.tools }
+    else
+      with_runtime
+  in
+  let with_runtime_tools =
+    if std.record.has_field "runtime" with_tools then
+      let runtime = with_tools.runtime in
+      if std.record.has_field "tools" runtime then
+        (drop_field_v8 "runtime" with_tools)
+        & { runtime = (drop_field_v8 "tools" runtime) & { tools = migrate_tools_v9_to_v8 runtime.tools } }
+      else
+        with_tools
+    else
+      with_tools
+  in
+  with_runtime_tools & { version = 8 }
+in
+
 {
   # ||| Validates one V8 mediapm document, filling in defaults.
   validate_document_v8 = fun document => document | _media_pm_document_v8,
@@ -588,6 +676,8 @@ in
   envelope_contract_v8 = _media_pm_document_v8,
   # ||| Migrates one V7 document to V8.
   migrate_v7_to_v8 = migrate_v7_to_v8_fn,
+  # ||| Migrates one V9 document down to V8.
+  migrate_v9_to_v8 = migrate_v9_to_v8_fn,
   MbidV8 = MbidV8,
   IsrcV8 = IsrcV8,
   DiscIdV8 = DiscIdV8,
@@ -598,7 +688,6 @@ in
   PayloadStagingV8 = _payload_staging_v8,
   ConfigPayloadStagingV8 = _config_payload_staging_v8,
   InstanceKeySecretConfigV8 = _instance_key_secret_config_v8,
-  AuthConfigV8 = _auth_config_v8,
   MediaPmDocumentV8 = _media_pm_document_v8,
   ConfigVersionSpecV8 = _config_version_spec_v8,
   VersionSpecV8 = _version_spec_v8,

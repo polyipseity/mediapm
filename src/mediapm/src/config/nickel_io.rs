@@ -567,4 +567,100 @@ mod tests {
             "legacy recheck_seconds = 0 must migrate to always"
         );
     }
+
+    /// A v8 document with the old tool id and legacy auth path migrates to v9.
+    #[test]
+    fn v8_tag_writer_and_legacy_auth_path_migrate_to_v9() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = root.path().join("mediapm.ncl");
+        std::fs::write(
+            &path,
+            r#"{
+  version = 8,
+  tools = {
+    "tag-writer" = {
+      version_spec = "latest",
+      dependencies = { "tag-writer" = "latest" },
+    },
+  },
+  runtime = {
+    paths = { auth_file = "/state/custom-auth.json" },
+  },
+}
+"#,
+        )
+        .expect("write v8 document");
+
+        let document = load_mediapm_document(&path).expect("v8 document should migrate");
+        assert_eq!(document.version, 9);
+        assert!(
+            document.tools.contains_key("media-tag-edit"),
+            "tool key must be renamed: {:?}",
+            document.tools.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !document.tools.contains_key("tag-writer"),
+            "old tool key must be removed: {:?}",
+            document.tools.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            document.tools["media-tag-edit"].dependencies.contains_key("media-tag-edit"),
+            "dependency key must be renamed: {:?}",
+            document.tools["media-tag-edit"].dependencies.keys().collect::<Vec<_>>()
+        );
+
+        let resolved = crate::config::versions::resolve_runtime_storage(
+            &document.runtime,
+            &document.auth,
+            &crate::config::RuntimeBasePaths {
+                workspace_root: "/w".into(),
+                mediapm_dir: "/m".into(),
+            },
+        );
+        assert_eq!(resolved.auth.file, std::path::PathBuf::from("/state/custom-auth.json"));
+
+        let round_trip_path = root.path().join("mediapm-roundtrip.ncl");
+        save_mediapm_document(&round_trip_path, &document).expect("save migrated document");
+        let round_tripped =
+            load_mediapm_document(&round_trip_path).expect("round-tripped document should load");
+        assert_eq!(round_tripped.version, 9);
+        assert!(round_tripped.tools.contains_key("media-tag-edit"));
+
+        let rendered =
+            std::fs::read_to_string(&round_trip_path).expect("read round-tripped source");
+        assert!(
+            !rendered.contains("tag-writer"),
+            "round-tripped document must not keep the old tool id:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("auth_file"),
+            "round-tripped document must not keep the legacy auth path:\n{rendered}"
+        );
+    }
+
+    /// A v8 document that would leave the old tool id in place is diagnosed.
+    #[test]
+    fn v8_tag_writer_collision_is_diagnosed() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = root.path().join("mediapm.ncl");
+        std::fs::write(
+            &path,
+            r#"{
+  version = 8,
+  tools = {
+    "tag-writer" = { version_spec = "latest" },
+    "media-tag-edit" = { version_spec = "latest" },
+  },
+}
+"#,
+        )
+        .expect("write v8 document");
+
+        let error = load_mediapm_document(&path).expect_err("collision must be diagnosed");
+        let message = error.to_string();
+        assert!(
+            message.contains("tag-writer") || message.contains("media-tag-edit"),
+            "diagnostic must name the colliding tool id: {message}"
+        );
+    }
 }
