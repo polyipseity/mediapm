@@ -92,6 +92,10 @@ const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
     clippy::too_many_arguments,
     reason = "media-tagger synthesis creates dependent metadata, remux, and writer steps while preserving explicit planning inputs and tool resolution state"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "synthesis is a linear 3-step expansion (metadata, remux, writer) kept in one place for clarity"
+)]
 pub(crate) fn synthesize_media_tagger_step(
     workflow: &mut WorkflowSpec,
     media_id: &str,
@@ -507,7 +511,7 @@ fn resolve_media_tagger_ffmpeg_bin(step: &MediaStep) -> String {
 /// Builds media-tagger output capture spec map.
 ///
 /// The primary content output is the typed tag payload consumed by the
-/// tag-writer. The FFmetadata document is still written as an inspection
+/// tag-writer. The `FFmetadata` document is still written as an inspection
 /// artifact, but it is not the workflow's primary content contract.
 ///
 /// These are live defaults, so the cover-art folder tolerates an empty match:

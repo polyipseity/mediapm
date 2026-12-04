@@ -448,10 +448,7 @@ mod tests {
     /// a timing-flaky measurement.
     #[test]
     fn remove_retry_budget_stays_under_three_seconds() {
-        assert!(
-            REMOVE_DIR_ALL_BUDGET_MS < 3_000,
-            "worst-case retry budget must stay under 3 s: {REMOVE_DIR_ALL_BUDGET_MS}ms"
-        );
+        const { assert!(REMOVE_DIR_ALL_BUDGET_MS < 3_000) };
         assert_eq!(REMOVE_DIR_ALL_BUDGET_MS, 2_900);
     }
 
@@ -467,10 +464,8 @@ mod tests {
             source: injected,
         });
 
-        let expected = format!(
-            "after {} attempts over {}ms",
-            REMOVE_DIR_ALL_ATTEMPTS, REMOVE_DIR_ALL_BUDGET_MS
-        );
+        let expected =
+            format!("after {REMOVE_DIR_ALL_ATTEMPTS} attempts over {REMOVE_DIR_ALL_BUDGET_MS}ms");
         let message = wrapped.to_string();
         assert!(
             message.contains(&expected),
@@ -516,10 +511,8 @@ mod tests {
         fs::set_permissions(&parent, permissions).expect("unlock the parent for cleanup");
 
         let message = error.to_string();
-        let expected = format!(
-            "after {} attempts over {}ms",
-            REMOVE_DIR_ALL_ATTEMPTS, REMOVE_DIR_ALL_BUDGET_MS
-        );
+        let expected =
+            format!("after {REMOVE_DIR_ALL_ATTEMPTS} attempts over {REMOVE_DIR_ALL_BUDGET_MS}ms");
         assert!(
             message.contains(&expected),
             "message must name the attempt count and budget: {message}"

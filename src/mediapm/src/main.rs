@@ -703,7 +703,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                run_builtin_media_tagger(args, &paths).await
+                run_builtin_media_tagger(*args, &paths).await
             }
             #[cfg(feature = "media-tagger")]
             BuiltinCommand::TagWriter(args) => run_builtin_tag_writer(args).await,
@@ -1709,7 +1709,11 @@ mod tests {
         let parsed = Cli::try_parse_from(argv)?;
         match parsed.command {
             super::Command::Builtin { command } => match *command {
-                super::BuiltinCommand::MediaTagger(tagger_args) => Ok(tagger_args),
+                super::BuiltinCommand::MediaTagger(tagger_args) => Ok(*tagger_args),
+                #[cfg(feature = "media-tagger")]
+                super::BuiltinCommand::TagWriter(_) => {
+                    panic!("expected media-tagger route, got tag-writer")
+                }
             },
             other => panic!("expected builtin route, got {other:?}"),
         }

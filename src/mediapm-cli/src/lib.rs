@@ -541,7 +541,7 @@ pub enum BuiltinCommand {
     /// A workflow's tagging step runs the same pipeline as a host builtin; this
     /// subcommand is not the path that reaches it.
     #[cfg(feature = "media-tagger")]
-    MediaTagger(InternalMediaTaggerArgs),
+    MediaTagger(Box<InternalMediaTaggerArgs>),
     /// Run internal tag-writer (container-aware tag application) by hand.
     #[cfg(feature = "media-tagger")]
     TagWriter(InternalTagWriterArgs),
@@ -912,7 +912,7 @@ mod auth_shape_tests {
     }
 
     /// I16: clap parses `--callback-port` on the login subcommand for any
-    /// service. Dispatch rejection for AcoustID is by-design not testable in
+    /// service. Dispatch rejection for `AcoustID` is by-design not testable in
     /// this crate because `mediapm-cli` is a definition-only crate (no storage,
     /// no I/O, no dispatch; see the crate doc). This test pins the parse side
     /// and the exact command shape that `mediapm` dispatch consumes; the

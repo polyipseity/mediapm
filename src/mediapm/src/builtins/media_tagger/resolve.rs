@@ -965,8 +965,8 @@ fn score_track_count(release: &Release, facts: &MediaFacts) -> f64 {
         if actual == expected {
             return 1.0;
         }
-        let diff = actual.abs_diff(expected) as f64;
-        let denom = expected.max(actual).max(1) as f64;
+        let diff = f64::from(actual.abs_diff(expected));
+        let denom = f64::from(expected.max(actual).max(1));
         let score = (1.0 - (diff / denom)).max(0.0);
         if score > best {
             best = score;
@@ -977,8 +977,8 @@ fn score_track_count(release: &Release, facts: &MediaFacts) -> f64 {
     if total == expected {
         return 1.0;
     }
-    let diff = total.abs_diff(expected) as f64;
-    let denom = expected.max(total).max(1) as f64;
+    let diff = f64::from(total.abs_diff(expected));
+    let denom = f64::from(expected.max(total).max(1));
     best.max((1.0 - (diff / denom)).max(0.0))
 }
 
@@ -989,12 +989,12 @@ fn score_duration(release: &Release, facts: &MediaFacts) -> f64 {
     let Some(actual) = release_total_duration_ms(release) else {
         return 0.5;
     };
-    let diff = actual.abs_diff(expected) as f64;
-    let tol = (expected as f64 * 0.10).max(10_000.0);
+    let diff = f64::from(actual.abs_diff(expected));
+    let tol = (f64::from(expected) * 0.10).max(10_000.0);
     if diff <= tol {
         1.0 - (diff / (tol * 2.0))
     } else {
-        let denom = expected.max(actual).max(1) as f64;
+        let denom = f64::from(expected.max(actual).max(1));
         (1.0 - (diff / denom)).max(0.0) * 0.5
     }
 }
@@ -1118,6 +1118,10 @@ fn date_precision(date: &str) -> u8 {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "title lengths are small; f64 mantissa is sufficient for similarity scoring"
+)]
 fn normalized_string_similarity(a: &str, b: &str) -> f64 {
     if a == b {
         return 1.0;
@@ -2162,7 +2166,11 @@ mod tests {
         assert!(
             resolution.diagnostics.iter().any(|d| d.message().contains(track_a)),
             "a diagnostic must mention the unchosen track: {:?}",
-            resolution.diagnostics.iter().map(|d| d.message()).collect::<Vec<_>>()
+            resolution
+                .diagnostics
+                .iter()
+                .map(super::ResolutionDiagnostic::message)
+                .collect::<Vec<_>>()
         );
     }
 

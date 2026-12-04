@@ -321,20 +321,15 @@ impl MusicbrainzIdentity {
 /// `auto` picks a release by Picard-style similarity from the recording
 /// candidates; `none` disables release selection; an explicit MBID pins the
 /// release. The default is `auto`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ReleaseChoice {
     /// Pick the best matching release automatically.
+    #[default]
     Auto,
     /// Do not select a release.
     None,
-    /// Pin to an explicit MusicBrainz release.
+    /// Pin to an explicit `MusicBrainz` release.
     Explicit(Mbid),
-}
-
-impl Default for ReleaseChoice {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 impl ReleaseChoice {

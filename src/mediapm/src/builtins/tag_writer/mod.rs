@@ -105,9 +105,9 @@ fn container_kind(path: &Path) -> anyhow::Result<ContainerKind> {
 }
 
 fn is_matroska(path: &Path) -> anyhow::Result<bool> {
+    use std::io::Read as _;
     let mut file = std::fs::File::open(path)
         .with_context(|| format!("failed to open {} for container detection", path.display()))?;
-    use std::io::Read as _;
     let mut buf = [0_u8; 4];
     let read = file.read(&mut buf)?;
     Ok(read == 4 && buf == [0x1A, 0x45, 0xDF, 0xA3])
