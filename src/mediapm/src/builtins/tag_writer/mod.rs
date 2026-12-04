@@ -229,7 +229,7 @@ mod tests {
 
     #[tokio::test]
     async fn existing_cover_art_is_preserved_when_no_new_cover_art_is_produced() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let input = dir.path().join("in.flac");
         testutil::write_silent_flac(&input);
 
@@ -259,7 +259,7 @@ mod tests {
     /// stores every value in the container.
     #[tokio::test]
     async fn the_tagger_hands_lists_to_the_writer_and_the_written_file_keeps_them() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let input = dir.path().join("in.flac");
         testutil::write_silent_flac(&input);
 

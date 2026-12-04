@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn flac_carries_a_front_picture_block() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.flac");
         write_silent_flac(&path);
         cover_art::write(&path, &[CoverImage::front_png(b"png-bytes")]).expect("write");
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn mkv_carries_a_front_attachment() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
         cover_art::write(&path, &[CoverImage::front_png(b"png-bytes")]).expect("write");
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn mp3_carries_a_front_apic() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mp3");
         write_silent_mp3(&path);
         cover_art::write(&path, &[CoverImage::front_png(b"png-bytes")]).expect("write");
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn mp4_carries_a_front_covr() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.m4a");
         write_silent_m4a(&path);
         cover_art::write(&path, &[CoverImage::front_png(b"png-bytes")]).expect("write");

@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn id3v24_keeps_multiple_values_in_one_frame() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mp3");
         write_silent_mp3(&path);
         let payload = TagPayload::from_pairs(vec![
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn id3v23_reports_the_join_it_performed() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t23.mp3");
         write_silent_mp3(&path);
         let payload = TagPayload::from_pairs(vec![

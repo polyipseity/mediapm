@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn flac_round_trips_three_artist_values() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.flac");
         write_silent_flac(&path);
         let payload = TagPayload::from_pairs(vec![

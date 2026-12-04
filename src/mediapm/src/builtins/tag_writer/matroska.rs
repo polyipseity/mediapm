@@ -1196,7 +1196,7 @@ mod tests {
 
     #[test]
     fn mkv_round_trips_repeated_simple_tags() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
         let payload = TagPayload::from_pairs(vec![
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn rewriting_tags_does_not_append_a_second_tag_set() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
         let payload = TagPayload::from_pairs(vec![("ARTIST".into(), "A".into())]);
@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn track_level_payload_write_preserves_same_named_album_level_simple_tag() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
 
@@ -1320,7 +1320,7 @@ mod tests {
 
     #[test]
     fn rewriting_tags_preserves_non_text_and_unknown_simple_tag_children() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
 
@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn write_attachments_preserves_non_cover_attached_files() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
 

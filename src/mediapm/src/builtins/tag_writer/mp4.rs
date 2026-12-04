@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn m4a_round_trips_two_artist_values() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.m4a");
         write_silent_m4a(&path);
         let payload = TagPayload::from_pairs(vec![
