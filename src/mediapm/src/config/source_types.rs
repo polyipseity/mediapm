@@ -715,3 +715,53 @@ pub fn step_option_scalar<'a>(step: &'a MediaStep, key: &str) -> Option<&'a str>
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// I20: D5 identity/identifier invariants must hold for a hand-constructed
+    /// struct literal, not only for deserialized input. A struct literal can
+    /// bypass the custom `Deserialize`, so callers that construct
+    /// `MediaSourceSpec` directly must still be able to validate it.
+    #[test]
+    fn d5_invalid_struct_literal_is_rejected_by_validate_identity_combinations() {
+        let invalid_none_with_identifier = MediaSourceSpec {
+            musicbrainz_identity: MusicbrainzIdentity::None,
+            identifiers: MediaIdentifiers {
+                isrc: Some(Isrc::parse("USRC17607839").expect("valid ISRC")),
+                ..MediaIdentifiers::default()
+            },
+            ..MediaSourceSpec::default()
+        };
+        let err = invalid_none_with_identifier
+            .validate_identity_combinations()
+            .expect_err("D5: identity=none must not have identifiers");
+        assert!(err.contains("must not have identifiers"), "unexpected error: {err}");
+        assert!(err.contains("isrc"), "error must name the set field: {err}");
+
+        let invalid_acoustid_with_identifier = MediaSourceSpec {
+            musicbrainz_identity: MusicbrainzIdentity::Acoustid,
+            identifiers: MediaIdentifiers {
+                musicbrainz_recording_id: Some(
+                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("valid MBID"),
+                ),
+                ..MediaIdentifiers::default()
+            },
+            ..MediaSourceSpec::default()
+        };
+        let err = invalid_acoustid_with_identifier
+            .validate_identity_combinations()
+            .expect_err("D5: identity=acoustid must not have identifiers");
+        assert!(err.contains("must not have identifiers"), "unexpected error: {err}");
+
+        let invalid_explicit_without_identifier = MediaSourceSpec {
+            musicbrainz_identity: MusicbrainzIdentity::Explicit,
+            ..MediaSourceSpec::default()
+        };
+        let err = invalid_explicit_without_identifier
+            .validate_identity_combinations()
+            .expect_err("D5: identity=explicit requires at least one identifier");
+        assert!(err.contains("requires at least one identifier"), "unexpected error: {err}");
+    }
+}

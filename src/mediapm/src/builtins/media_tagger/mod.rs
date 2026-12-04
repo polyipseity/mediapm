@@ -785,6 +785,47 @@ mod tests {
         populate_media_facts_from_ffmetadata_map(&entries, &mut facts);
         assert_eq!(facts.track_count, Some(10));
     }
+
+    /// I21: `track_count` must be covered at the probe layer, not only at the
+    /// FFmetadata parsing layer. This exercises `probe_media_facts`, the path
+    /// the tagger uses, against a real ffmpeg-produced media file.
+    #[tokio::test]
+    async fn probe_media_facts_reads_track_count_from_ffprobe_backed_probe() {
+        let tmp = mediapm_utils::temp::output_dir().expect("tempdir");
+        let media_path = tmp.path().join("track-count.mka");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=mono",
+                "-t",
+                "0.1",
+                "-metadata",
+                "track=3/12",
+                "-c:a",
+                "flac",
+            ])
+            .arg(&media_path)
+            .status()
+            .expect("ffmpeg available for probe-layer track_count test");
+        assert!(status.success(), "ffmpeg must create the probe fixture");
+
+        let facts = super::probe_media_facts(Some(&media_path), &test_env_pairs()).await;
+        assert_eq!(
+            facts.track_count,
+            Some(12),
+            "probe layer must expose track_count from the media the tagger probes"
+        );
+        assert_eq!(
+            facts.track_number,
+            Some(3),
+            "probe layer must expose track_number alongside track_count"
+        );
+    }
 }
 
 use self::acoustid::{decode_and_fingerprint_audio, lookup_acoustid_match};

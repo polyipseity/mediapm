@@ -4791,63 +4791,76 @@ mod tests {
 
     /// A failing demo run through `run_online_demo` must keep the durable default
     /// root and emit the retained-artifact path contract on stderr.
-    #[tokio::test]
-    async fn demo_online_failing_run_leaves_default_durable_root() {
-        let temp = mediapm_utils::temp::output_dir().expect("temp durable root parent");
-        let durable_root = temp.path().join("demo-online");
-        std::fs::create_dir_all(&durable_root).expect("create durable root");
-        let stale = durable_root.join("stale.txt");
-        std::fs::write(&stale, b"stale").expect("seed stale file");
+    /// I19: this was `#[tokio::test]` inside an example with `#[tokio::main]`.
+    /// Keep it as a blocking call into an explicit current-thread runtime so the
+    /// test does not nest a runtime under the example's main runtime.
+    #[test]
+    fn demo_online_failing_run_leaves_default_durable_root() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let temp = mediapm_utils::temp::output_dir().expect("temp durable root parent");
+                let durable_root = temp.path().join("demo-online");
+                std::fs::create_dir_all(&durable_root).expect("create durable root");
+                let stale = durable_root.join("stale.txt");
+                std::fs::write(&stale, b"stale").expect("seed stale file");
 
-        let mut args = super::DemoArgs::default();
-        args.example.workspace_root = Some(durable_root.clone());
-        let roots = ExampleRoots::resolve_without_auth(
-            &args.example,
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-        )
-        .expect("resolve durable roots");
+                let mut args = super::DemoArgs::default();
+                args.example.workspace_root = Some(durable_root.clone());
+                let roots = ExampleRoots::resolve_without_auth(
+                    &args.example,
+                    Path::new(env!("CARGO_MANIFEST_DIR")),
+                )
+                .expect("resolve durable roots");
 
-        let bad_auth = temp.path().join("bad-auth.json");
-        std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
+                let bad_auth = temp.path().join("bad-auth.json");
+                std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
 
-        super::RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().clear());
-        let error = super::run_online_demo(
-            super::ToolRoute::RealUpstream,
-            None,
-            &roots,
-            std::time::Duration::from_secs(1),
-            false,
-            Some(&bad_auth),
-            false,
-        )
-        .await
-        .expect_err("malformed online auth should fail the demo run");
+                super::RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().clear());
+                let error = super::run_online_demo(
+                    super::ToolRoute::RealUpstream,
+                    None,
+                    &roots,
+                    std::time::Duration::from_secs(1),
+                    false,
+                    Some(&bad_auth),
+                    false,
+                )
+                .await
+                .expect_err("malformed online auth should fail the demo run");
 
-        assert!(
-            error.to_string().contains("online demo preflight could not read"),
-            "failure should come from the preflight seam: {error}"
-        );
-        assert!(!stale.exists(), "default durable root is wiped at the start of a failing run");
-        assert!(durable_root.exists(), "failing run must leave the durable default root on disk");
-
-        let expected = super::retained_failure_root_messages(&durable_root, "online demo run");
-        assert_eq!(
-            expected[0],
-            format!(
-                "[demo_online] retained artifact root after online demo run failure: {}",
-                durable_root.display()
-            ),
-            "I18: retained-failure message must name the failing stage exactly"
-        );
-        super::RETAINED_FAILURE_LINES.with(|buf| {
-            let emitted = buf.borrow();
-            for line in &expected {
                 assert!(
-                    emitted.iter().any(|entry| entry == line),
-                    "failing run must emit retained artifact path line {line:?}; got {emitted:?}"
+                    error.to_string().contains("online demo preflight could not read"),
+                    "failure should come from the preflight seam: {error}"
                 );
-            }
-        });
+                assert!(!stale.exists(), "default durable root is wiped at the start of a failing run");
+                assert!(
+                    durable_root.exists(),
+                    "failing run must leave the durable default root on disk"
+                );
+
+                let expected =
+                    super::retained_failure_root_messages(&durable_root, "online demo run");
+                assert_eq!(
+                    expected[0],
+                    format!(
+                        "[demo_online] retained artifact root after online demo run failure: {}",
+                        durable_root.display()
+                    ),
+                    "I18: retained-failure message must name the failing stage exactly"
+                );
+                super::RETAINED_FAILURE_LINES.with(|buf| {
+                    let emitted = buf.borrow();
+                    for line in &expected {
+                        assert!(
+                            emitted.iter().any(|entry| entry == line),
+                            "failing run must emit retained artifact path line {line:?}; got {emitted:?}"
+                        );
+                    }
+                });
+            });
     }
 
     /// An explicit workspace root is caller-owned and must never be deleted by
@@ -5654,35 +5667,44 @@ mod tests {
     /// The demo's auth command must write to the exact path the online route
     /// resolves, so a login made here is seen by the preflight and the service.
     #[cfg(feature = "cli")]
-    #[tokio::test]
-    async fn auth_command_writes_the_resolved_example_auth_file() {
-        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
-        let requested = dir.path().join("auth.json");
-        let resolved = mediapm_example_support::resolve_example_auth_file(
-            Some(&requested),
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-        )
-        .expect("resolve the example auth file");
-        assert_eq!(resolved, requested, "an explicit flag must name the shared path");
+    /// I19: converted from `#[tokio::test]` to a blocking call into an explicit
+    /// current-thread runtime because this test lives inside a `#[tokio::main]`
+    /// example.
+    #[test]
+    fn auth_command_writes_the_resolved_example_auth_file() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+                let requested = dir.path().join("auth.json");
+                let resolved = mediapm_example_support::resolve_example_auth_file(
+                    Some(&requested),
+                    Path::new(env!("CARGO_MANIFEST_DIR")),
+                )
+                .expect("resolve the example auth file");
+                assert_eq!(resolved, requested, "an explicit flag must name the shared path");
 
-        let args = super::parse_auth_args(
-            ["auth", "--offline", "login", "acoustid"].map(std::ffi::OsString::from),
-        )
-        .expect("the auth command must parse");
-        let prompt = FixedSecretPrompt(RefCell::new(vec![
-            "demo-offline-key".to_owned(),
-            "demo-offline-user-key".to_owned(),
-        ]));
-        super::run_auth_command(args, &resolved, &prompt)
-            .await
-            .expect("the auth command must dispatch through the shared API");
+                let args = super::parse_auth_args(
+                    ["auth", "--offline", "login", "acoustid"].map(std::ffi::OsString::from),
+                )
+                .expect("the auth command must parse");
+                let prompt = FixedSecretPrompt(RefCell::new(vec![
+                    "demo-offline-key".to_owned(),
+                    "demo-offline-user-key".to_owned(),
+                ]));
+                super::run_auth_command(args, &resolved, &prompt)
+                    .await
+                    .expect("the auth command must dispatch through the shared API");
 
-        let stored = mediapm::auth::store::load_auth_file(&requested)
-            .expect("load the shared auth file")
-            .expect("auth file must exist");
-        let credential = stored.services.acoustid.expect("acoustid credentials");
-        assert_eq!(credential.api_key, "demo-offline-key");
-        assert_eq!(credential.user_api_key, "demo-offline-user-key");
+                let stored = mediapm::auth::store::load_auth_file(&requested)
+                    .expect("load the shared auth file")
+                    .expect("auth file must exist");
+                let credential = stored.services.acoustid.expect("acoustid credentials");
+                assert_eq!(credential.api_key, "demo-offline-key");
+                assert_eq!(credential.user_api_key, "demo-offline-user-key");
+            });
     }
 
     /// Even a flag-shaped stray argument is a dispatch: the demo has no help mode.
@@ -7023,30 +7045,39 @@ mod tests {
     /// is invisible to it however many bytes it holds. Materializing each hash
     /// is also what a sync does before it links an object, so the store this
     /// test measures is the shape the demo measures.
-    #[tokio::test]
-    async fn store_size_sums_every_materialized_blob() -> super::ExampleResult<()> {
-        let temp = mediapm_utils::temp::output_dir().expect("tempdir");
-        let cas_root = temp.path().join("store");
-        let cas = FileSystemCas::open(&cas_root).await?;
+    /// I19: converted from `#[tokio::test]` to a blocking call into an explicit
+    /// current-thread runtime because this test lives inside a `#[tokio::main]`
+    /// example.
+    #[test]
+    fn store_size_sums_every_materialized_blob() -> super::ExampleResult<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let temp = mediapm_utils::temp::output_dir().expect("tempdir");
+                let cas_root = temp.path().join("store");
+                let cas = FileSystemCas::open(&cas_root).await?;
 
-        // Two payloads of different lengths, so the expected total differs from
-        // either one and a walk that returned a single object's length fails.
-        let payloads: [&[u8]; 2] =
-            [b"first blob payload", b"a second, deliberately longer blob payload"];
-        let mut expected = 0u64;
-        for payload in payloads {
-            let hash = cas.put(payload.to_vec().into()).await?;
-            cas.ensure_blob_materialized(hash).await?;
-            expected += payload.len() as u64;
-        }
+                // Two payloads of different lengths, so the expected total differs from
+                // either one and a walk that returned a single object's length fails.
+                let payloads: [&[u8]; 2] =
+                    [b"first blob payload", b"a second, deliberately longer blob payload"];
+                let mut expected = 0u64;
+                for payload in payloads {
+                    let hash = cas.put(payload.to_vec().into()).await?;
+                    cas.ensure_blob_materialized(hash).await?;
+                    expected += payload.len() as u64;
+                }
 
-        assert_eq!(
-            super::summarize_store_size(&cas, &cas_root).await?,
-            expected,
-            "the walk must sum every materialized blob, not one of them and not zero"
-        );
+                assert_eq!(
+                    super::summarize_store_size(&cas, &cas_root).await?,
+                    expected,
+                    "the walk must sum every materialized blob, not one of them and not zero"
+                );
 
-        Ok(())
+                Ok(())
+            })
     }
 
     /// The provider title the recorded demo metadata pins, which upstream's own title extends.

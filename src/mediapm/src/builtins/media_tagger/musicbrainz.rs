@@ -15,7 +15,7 @@
 //! host:port-based. Fresh cache hits short-circuit fetches; fetch failures are
 //! not masked by stale cache rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -348,6 +348,8 @@ fn recording_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.include_user_tags || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-tags");
     }
+    let mut seen = BTreeSet::new();
+    includes.retain(|inc| seen.insert(*inc));
     includes
 }
 
@@ -361,7 +363,10 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
         includes.push("annotation");
     }
     if shape.write_all_tags || shape.release_ars || shape.track_ars {
-        includes.extend(["recording-level-rels", "release-group-level-rels"]);
+        includes.push("release-group-level-rels");
+    }
+    if shape.release_ars || shape.track_ars {
+        includes.push("recording-level-rels");
     }
     if shape.release_ars || shape.track_ars {
         includes.extend([
@@ -389,6 +394,8 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.include_user_tags || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-tags");
     }
+    let mut seen = BTreeSet::new();
+    includes.retain(|inc| seen.insert(*inc));
     includes
 }
 
@@ -1173,6 +1180,20 @@ fn add_mb_tags(
     }
 }
 
+/// MusicBrainz "Various Artists" special artist.
+/// Source: Picard `picard/const/__init__.py` defines
+/// `VARIOUS_ARTISTS_ID = '89ad4ac3-39f7-470e-963a-56509c546377'`.
+const VARIOUS_ARTISTS_ID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+fn release_artist_is_various_artists(
+    artist_credit: Option<&[musicbrainz_rs::entity::artist_credit::ArtistCredit]>,
+) -> bool {
+    matches!(
+        artist_credit,
+        Some([credit]) if credit.artist.id == VARIOUS_ARTISTS_ID
+    )
+}
+
 fn add_artist_credit_genres(
     counts: &mut BTreeMap<String, (String, u32)>,
     artist_credit: Option<&[musicbrainz_rs::entity::artist_credit::ArtistCredit]>,
@@ -1272,20 +1293,25 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
 
         let has_entity_source = !counts.is_empty();
         if !has_entity_source && genre_config.artists_genres {
-            add_artist_credit_genres(
-                &mut counts,
-                payload.recording.artist_credit.as_deref(),
-                folksonomy,
-            );
-            if let Some(release) = payload.release.as_ref() {
+            // I22: Picard artist-genres fallback chain (track.py _merge_folksonomy_tags):
+            // VA album artist -> track artists; non-VA album -> album artists.
+            // For standalone recordings (no release), keep the track-artist fallback.
+            let release_artist_credit =
+                payload.release.as_ref().and_then(|r| r.artist_credit.as_deref());
+            if release_artist_is_various_artists(release_artist_credit) {
+                add_artist_credit_genres(
+                    &mut counts,
+                    payload.recording.artist_credit.as_deref(),
+                    folksonomy,
+                );
+            } else if let Some(release) = payload.release.as_ref() {
                 add_artist_credit_genres(&mut counts, release.artist_credit.as_deref(), folksonomy);
-                if let Some(release_group) = release.release_group.as_ref() {
-                    add_artist_credit_genres(
-                        &mut counts,
-                        release_group.artist_credit.as_deref(),
-                        folksonomy,
-                    );
-                }
+            } else {
+                add_artist_credit_genres(
+                    &mut counts,
+                    payload.recording.artist_credit.as_deref(),
+                    folksonomy,
+                );
             }
         }
     }
@@ -1462,6 +1488,7 @@ pub(super) fn build_ffmetadata_map(
     }
 
     let mut entries: Vec<(String, String)> = tags.into_iter().collect();
+    insert_relation_tags(&mut entries, payload);
     if !genre_values.is_empty() {
         if genre_config.join_genres.is_empty() {
             for value in genre_values {
@@ -1477,6 +1504,62 @@ pub(super) fn build_ffmetadata_map(
     entries.truncate(super::MAX_FLATTENED_METADATA_ENTRIES);
 
     Ok(entries)
+}
+
+/// I23: observable path for track/release relation tags. Maps simple
+/// artist-recording and artist-release relations present in the payload to
+/// Picard-compatible tag names. The mapping is intentionally minimal (common
+/// relation types) but real: relations fetched via track_ars/release_ars become
+/// visible tags instead of being silently dropped.
+fn insert_relation_tags(entries: &mut Vec<(String, String)>, payload: &MusicBrainzPayload) {
+    fn relation_artist_name(
+        relation: &musicbrainz_rs::entity::relations::Relation,
+    ) -> Option<&str> {
+        match &relation.content {
+            musicbrainz_rs::entity::relations::RelationContent::Artist(artist) => {
+                Some(artist.name.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    let mut apply_artist_relation = |relation: &musicbrainz_rs::entity::relations::Relation| {
+        let Some(artist_name) = relation_artist_name(relation) else {
+            return;
+        };
+        let tag_name = match relation.relation_type.as_str() {
+            "composer" => "composer",
+            "lyricist" => "lyricist",
+            "writer" => "writer",
+            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => "arranger",
+            "producer" => "producer",
+            "remixer" => "remixer",
+            "conductor" => "conductor",
+            "mix" => "mixer",
+            "engineer" | "audio" | "sound" | "live sound" => "engineer",
+            "mix-DJ" => "djmixer",
+            "audio director" | "video director" => "director",
+            _ => return,
+        };
+        let already_present =
+            entries.iter().any(|(key, value)| key == tag_name && value == artist_name);
+        if !already_present {
+            entries.push((tag_name.to_string(), artist_name.to_string()));
+        }
+    };
+
+    if let Some(relations) = payload.recording.relations.as_ref() {
+        for relation in relations {
+            apply_artist_relation(relation);
+        }
+    }
+    if let Some(release) = payload.release.as_ref()
+        && let Some(relations) = release.relations.as_ref()
+    {
+        for relation in relations {
+            apply_artist_relation(relation);
+        }
+    }
 }
 
 /// Inserts optional Picard-compatible tags from flattened MusicBrainz payloads.
@@ -2391,6 +2474,11 @@ mod tests {
         assert_eq!(super::titlecase_genre("EBM"), "EBM");
         assert_eq!(super::titlecase_genre("Rock'n'roll"), "Rock'n'roll");
         assert_eq!(super::titlecase_genre("children's music"), "Children's Music");
+        // I26: multi-char uppercase tokens are preserved by Picard's titlecase
+        // (picard/util/__init__.py titlecase: inner-word chars pass through
+        // unchanged unless at a word boundary).
+        assert_eq!(super::titlecase_genre("DJ mix"), "DJ Mix");
+        assert_eq!(super::titlecase_genre("MC hammer"), "MC Hammer");
     }
 
     #[test]
@@ -2483,7 +2571,13 @@ mod tests {
             },
         )
         .expect("tags");
-        assert_eq!(genre_values(&tags).len(), 100);
+        let values = genre_values(&tags);
+        assert_eq!(values.len(), 100, "cap must apply to value count");
+        let expected: Vec<String> = (0..100).map(|i| format!("Genre {i:03}")).collect();
+        assert_eq!(
+            values, expected,
+            "cap must keep the top 100 genre values, not just truncate by length"
+        );
     }
 
     #[test]
@@ -2649,6 +2743,110 @@ mod tests {
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
+    /// I22: artists_genres fallback chain must be Picard-exact:
+    /// VA album artist -> track artists; non-VA album -> album artists.
+    /// Source: Picard `track.py` `_merge_folksonomy_tags` uses
+    /// `VARIOUS_ARTISTS_ID = '89ad4ac3-39f7-470e-963a-56509c546377'`
+    /// (`picard/const/__init__.py`).
+    #[test]
+    fn artists_genres_fallback_chain_va_uses_track_artists_album_artist_case_uses_album_artists() {
+        let va_id = "89ad4ac3-39f7-470e-963a-56509c546377";
+        let cfg = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: true,
+            folksonomy_tags: false,
+        };
+
+        // VA case: album artist is Various Artists; fallback must use track artists only.
+        let va_payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Track",
+                "artist-credit": [{
+                    "name": "Track Artist",
+                    "artist": {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Track Artist",
+                        "sort-name": "Track Artist",
+                        "genres": [{"name": "electronic", "count": 5}]
+                    }
+                }]
+            }))
+            .expect("recording"),
+            release: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "title": "Compilation",
+                    "artist-credit": [{
+                        "name": "Various Artists",
+                        "artist": {
+                            "id": va_id,
+                            "name": "Various Artists",
+                            "sort-name": "Various Artists",
+                            "genres": [{"name": "classical", "count": 10}]
+                        }
+                    }]
+                }))
+                .expect("release"),
+            ),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(&va_payload, false, true, &cfg).expect("tags");
+        assert_eq!(
+            genre_values(&tags),
+            vec!["Electronic"],
+            "VA album-artist case must fall back to track artists only"
+        );
+
+        // Album-artist case (non-VA): fallback must use album artists only.
+        let album_artist_payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Track",
+                "artist-credit": [{
+                    "name": "Track Artist",
+                    "artist": {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Track Artist",
+                        "sort-name": "Track Artist",
+                        "genres": [{"name": "electronic", "count": 5}]
+                    }
+                }]
+            }))
+            .expect("recording"),
+            release: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "title": "Album",
+                    "artist-credit": [{
+                        "name": "Album Artist",
+                        "artist": {
+                            "id": "44444444-4444-4444-4444-444444444444",
+                            "name": "Album Artist",
+                            "sort-name": "Album Artist",
+                            "genres": [{"name": "classical", "count": 10}]
+                        }
+                    }]
+                }))
+                .expect("release"),
+            ),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(&album_artist_payload, false, true, &cfg).expect("tags");
+        assert_eq!(
+            genre_values(&tags),
+            vec!["Classical"],
+            "non-VA album-artist case must fall back to album artists only"
+        );
+    }
+
     #[test]
     fn folksonomy_tags_switches_genre_source() {
         let payload = MusicBrainzPayload {
@@ -2710,6 +2908,50 @@ mod tests {
         assert!(!recording_inc.contains(&"artist-rels"));
         assert!(!recording_inc.contains(&"recording-rels"));
         assert!(!recording_inc.contains(&"work-rels"));
+    }
+
+    /// I24: `work-level-rels` must not be fetched twice when both
+    /// `write_all_tags` and `track_ars` are enabled.
+    #[test]
+    fn recording_includes_dedupes_work_level_rels() {
+        let shape = MusicBrainzFetchShape {
+            write_all_tags: true,
+            release_ars: false,
+            track_ars: true,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+        };
+        let recording_inc = recording_includes(&shape);
+        let count = recording_inc.iter().filter(|inc| **inc == "work-level-rels").count();
+        assert_eq!(count, 1, "work-level-rels must appear once; got {recording_inc:?}");
+    }
+
+    /// I25: `recording-level-rels` is only needed for track/release relation
+    /// mapping, not for `write_all_tags` flattening alone.
+    #[test]
+    fn release_includes_omits_recording_level_rels_for_write_all_tags_only() {
+        let shape = MusicBrainzFetchShape {
+            write_all_tags: true,
+            release_ars: false,
+            track_ars: false,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+        };
+        let release_inc = release_includes(&shape);
+        assert!(
+            !release_inc.contains(&"recording-level-rels"),
+            "write_all_tags alone must not over-fetch recording-level-rels; got {release_inc:?}"
+        );
     }
 
     #[test]
@@ -2868,5 +3110,46 @@ mod tests {
             actual.dedup();
             assert_eq!(actual, entry.values, "{} inc set differs", entry.entity);
         }
+    }
+
+    /// I23: when track_ars (recording-level relations) are present in the
+    /// payload, relation tags must be observable in ffmetadata output.
+    #[test]
+    fn track_ars_relation_tags_are_emitted_as_observable_ffmetadata_entries() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "relations": [{
+                    "type": "composer",
+                    "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+                    "direction": "backward",
+                    "artist": {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Composer Person",
+                        "sort-name": "Person, Composer"
+                    }
+                }]
+            }))
+            .expect("recording with composer relation"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let cfg = GenreConfig {
+            use_genres: false,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: false,
+        };
+        let tags = build_ffmetadata_map(&payload, false, true, &cfg).expect("tags");
+        assert!(
+            tags.iter().any(|(k, v)| k == "composer" && v == "Composer Person"),
+            "track_ars relation composer tag must be observable; got {tags:?}"
+        );
     }
 }

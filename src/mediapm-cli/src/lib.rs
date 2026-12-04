@@ -912,20 +912,35 @@ mod auth_shape_tests {
     }
 
     /// I16: clap parses `--callback-port` on the login subcommand for any
-    /// service; dispatch rejects it for AcoustID. This pins the parse side in
-    /// the CLI crate; the dispatch rejection is pinned in
-    /// `mediapm::auth::cli::tests::run_rejects_callback_port_for_acoustid_login`.
+    /// service. Dispatch rejection for AcoustID is by-design not testable in
+    /// this crate because `mediapm-cli` is a definition-only crate (no storage,
+    /// no I/O, no dispatch; see the crate doc). This test pins the parse side
+    /// and the exact command shape that `mediapm` dispatch consumes; the
+    /// dispatch rejection is pinned in
+    /// `mediapm::auth::cli::tests::run_rejects_callback_port_for_acoustid_login`
+    /// and
+    /// `mediapm::auth::service::tests::endpoint_overrides_run_rejects_callback_port_for_acoustid_login`.
     #[test]
-    fn auth_login_parses_callback_port_for_acoustid_and_dispatch_rejects_it() {
+    fn auth_login_parses_callback_port_for_acoustid_dispatch_by_design_in_mediapm() {
         let cli =
             Cli::parse_from(["mediapm", "auth", "login", "acoustid", "--callback-port", "49312"]);
         let Command::Auth { command, .. } = cli.command else {
             panic!("auth subcommand expected");
         };
+        // Parse pin: the CLI carries the port through to dispatch.
         assert!(matches!(
             command,
             AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) }
         ));
+        // By-design pin: mediapm-cli exposes no dispatch API; dispatch is owned
+        // by `mediapm::auth::cli::run` / `mediapm::auth::service`, which reject
+        // this shape for AcoustID (pinned by the tests named in the doc above).
+        let crate_doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
+        assert!(
+            crate_doc.contains("no storage, no I/O, no dispatch"),
+            "I16 by-design: mediapm-cli must remain definition-only; if dispatch was added, \
+             move the dispatch-rejection test into this crate"
+        );
     }
 
     #[test]
