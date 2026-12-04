@@ -56,9 +56,9 @@ pub use conductor_bridge::sync::{ToolDeployments, content_map_hash, find_active_
 pub use config::ToolRecheck;
 pub use config::versions::{
     apply_v1_contract, apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v5_contract,
-    apply_v6_contract, apply_v7_contract, evaluate_mod_ncl_expression, validate_v1_document,
-    validate_v2_document, validate_v3_document, validate_v4_document, validate_v5_document,
-    validate_v6_document, validate_v7_document,
+    apply_v6_contract, apply_v7_contract, apply_v8_contract, evaluate_mod_ncl_expression,
+    validate_v1_document, validate_v2_document, validate_v3_document, validate_v4_document,
+    validate_v5_document, validate_v6_document, validate_v7_document, validate_v8_document,
 };
 pub use config::{
     ConfigPayloadStaging, DiscId, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
@@ -67,7 +67,7 @@ pub use config::{
     MediaMetadataValue, MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaPmDocument,
     MediaPmState, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
     MusicbrainzIdentity, OutputCaptureKind, OutputSaveConfig, OutputVariantValue, PayloadStaging,
-    PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode,
+    PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode, ReleaseChoice,
     SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement, TransformInputValue, VerifyStrategy,
     YtDlpOutputKind, YtDlpOutputVariantConfig, flatten_hierarchy_value, load_mediapm_document,
     load_mediapm_state_document, nest_hierarchy_value, regex_variant_selector,

@@ -316,6 +316,110 @@ impl MusicbrainzIdentity {
     }
 }
 
+/// Release-selection policy for `musicbrainz_release_id`.
+///
+/// `auto` picks a release by Picard-style similarity from the recording
+/// candidates; `none` disables release selection; an explicit MBID pins the
+/// release. The default is `auto`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseChoice {
+    /// Pick the best matching release automatically.
+    Auto,
+    /// Do not select a release.
+    None,
+    /// Pin to an explicit MusicBrainz release.
+    Explicit(Mbid),
+}
+
+impl Default for ReleaseChoice {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl ReleaseChoice {
+    /// Returns the explicit MBID, if this is a pinned release.
+    #[must_use]
+    pub fn as_explicit_mbid(&self) -> Option<&Mbid> {
+        match self {
+            Self::Explicit(mbid) => Some(mbid),
+            Self::Auto | Self::None => Option::None,
+        }
+    }
+
+    /// Returns `true` when the field is pinned to an explicit identifier.
+    #[must_use]
+    pub fn is_explicit(&self) -> bool {
+        matches!(self, Self::Explicit(_))
+    }
+
+    /// Returns `true` when the selection is `auto`.
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// Returns the canonical config spelling.
+    #[must_use]
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::None => "none".to_string(),
+            Self::Explicit(mbid) => mbid.as_str().to_string(),
+        }
+    }
+}
+
+impl fmt::Display for ReleaseChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::None => f.write_str("none"),
+            Self::Explicit(mbid) => f.write_str(mbid.as_str()),
+        }
+    }
+}
+
+impl std::str::FromStr for ReleaseChoice {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let trimmed = value.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "auto" {
+            return Ok(Self::Auto);
+        }
+        if lower == "none" {
+            return Ok(Self::None);
+        }
+        if let Ok(mbid) = Mbid::parse(trimmed) {
+            return Ok(Self::Explicit(mbid));
+        }
+        Err(format!(
+            "invalid musicbrainz_release_id '{trimmed}': expected \"auto\", \"none\", or a MusicBrainz UUID (8-4-4-4-12 hexadecimal form)"
+        ))
+    }
+}
+
+impl serde::Serialize for ReleaseChoice {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ReleaseChoice {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        value.parse().map_err(D::Error::custom)
+    }
+}
+
 /// Flat source-level identifier record.
 ///
 /// All fields are optional; which combinations are valid is determined by
@@ -326,9 +430,9 @@ pub struct MediaIdentifiers {
     /// `MusicBrainz` recording identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_recording_id: Option<Mbid>,
-    /// `MusicBrainz` release identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub musicbrainz_release_id: Option<Mbid>,
+    /// `MusicBrainz` release identifier. Absent defaults to `auto`.
+    #[serde(default, skip_serializing_if = "ReleaseChoice::is_auto")]
+    pub musicbrainz_release_id: ReleaseChoice,
     /// `MusicBrainz` release-group identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_release_group_id: Option<Mbid>,
@@ -347,11 +451,15 @@ pub struct MediaIdentifiers {
 }
 
 impl MediaIdentifiers {
-    /// Returns true when no identifier is set.
+    /// Returns true when no pinned identifier is set.
+    ///
+    /// `musicbrainz_release_id` counts as set only when it pins an explicit
+    /// MBID; `auto` and `none` are release-selection policies, not identity
+    /// pins.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.musicbrainz_recording_id.is_none()
-            && self.musicbrainz_release_id.is_none()
+            && !self.musicbrainz_release_id.is_explicit()
             && self.musicbrainz_release_group_id.is_none()
             && self.musicbrainz_track_id.is_none()
             && self.isrc.is_none()
@@ -359,14 +467,14 @@ impl MediaIdentifiers {
             && self.iswc.is_none()
     }
 
-    /// Returns the names of identifier fields that are set.
+    /// Returns the names of pinned identifier fields that are set.
     #[must_use]
     pub fn set_field_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
         if self.musicbrainz_recording_id.is_some() {
             names.push("musicbrainz_recording_id");
         }
-        if self.musicbrainz_release_id.is_some() {
+        if self.musicbrainz_release_id.is_explicit() {
             names.push("musicbrainz_release_id");
         }
         if self.musicbrainz_release_group_id.is_some() {

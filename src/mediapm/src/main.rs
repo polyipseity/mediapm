@@ -804,7 +804,15 @@ fn parse_media_add_identity(
             "musicbrainz-recording-id",
             &args.musicbrainz_recording_id,
         )?,
-        musicbrainz_release_id: parse_mbid("musicbrainz-release-id", &args.musicbrainz_release_id)?,
+        musicbrainz_release_id: args
+            .musicbrainz_release_id
+            .as_ref()
+            .map(|v| {
+                v.parse::<mediapm::config::ReleaseChoice>()
+                    .map_err(|e| anyhow::anyhow!("--musicbrainz-release-id: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         musicbrainz_release_group_id: parse_mbid(
             "musicbrainz-release-group-id",
             &args.musicbrainz_release_group_id,
@@ -945,7 +953,15 @@ fn builtin_media_tagger_options(
             "musicbrainz-recording-id",
             args.musicbrainz_recording_id,
         )?,
-        musicbrainz_release_id: parse_mbid("musicbrainz-release-id", args.musicbrainz_release_id)?,
+        musicbrainz_release_id: args
+            .musicbrainz_release_id
+            .as_ref()
+            .map(|v| {
+                v.parse::<mediapm::config::ReleaseChoice>()
+                    .map_err(|e| anyhow::anyhow!("--musicbrainz-release-id: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         musicbrainz_release_group_id: parse_mbid(
             "musicbrainz-release-group-id",
             args.musicbrainz_release_group_id,

@@ -598,6 +598,49 @@ let migrate_v6_to_v7_fn = fun data =>
   with_media & { version = 7 }
 in
 
+# ||| Migrates one V8 document down to V7.
+# ||| V8 adds `auto`/`none` for `musicbrainz_release_id`; V7 only accepts an
+# ||| explicit MBID or an absent field. `auto` is dropped (absent in v7 means
+# ||| no explicit pin). `none` is preserved so v7 validation rejects it
+# ||| explicitly rather than silently inverting semantics to auto-selection.
+let migrate_v8_to_v7_fn = fun data =>
+  let without_version = drop_field_v7 "version" data in
+  let with_media =
+    if std.record.has_field "media" without_version then
+      (drop_field_v7 "media" without_version)
+      & {
+        media = std.record.map (fun _id source =>
+          if std.record.has_field "identifiers" source then
+            let ids = source.identifiers in
+            let rel =
+              if std.record.has_field "musicbrainz_release_id" ids then
+                ids.musicbrainz_release_id
+              else
+                null
+            in
+            let cleaned_ids =
+              if rel == null then
+                ids
+              else if std.is_string rel then
+                let lower = std.string.lowercase (std.string.trim rel) in
+                if lower == "auto" then
+                  drop_field_v7 "musicbrainz_release_id" ids
+                else
+                  ids
+              else
+                ids
+            in
+            (drop_field_v7 "identifiers" source) & { identifiers = cleaned_ids }
+          else
+            source
+        ) without_version.media
+      }
+    else
+      without_version
+  in
+  with_media & { version = 7 }
+in
+
 
 {
   # ||| Validates one V7 mediapm document, filling in defaults.
@@ -606,6 +649,8 @@ in
   envelope_contract_v7 = _media_pm_document_v7,
   # ||| Migrates one V6 document to V7.
   migrate_v6_to_v7 = migrate_v6_to_v7_fn,
+  # ||| Migrates one V8 document down to V7.
+  migrate_v8_to_v7 = migrate_v8_to_v7_fn,
   MbidV7 = MbidV7,
   IsrcV7 = IsrcV7,
   DiscIdV7 = DiscIdV7,

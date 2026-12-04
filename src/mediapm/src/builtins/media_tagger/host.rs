@@ -417,9 +417,16 @@ fn parse_media_identifiers(
             .transpose()
     };
 
+    let musicbrainz_release_id = match optional_text(args, "musicbrainz_release_id") {
+        Some(value) => value.parse::<crate::config::ReleaseChoice>().map_err(|e| {
+            ConductorError::Workflow(format!("media-tagger option 'musicbrainz_release_id': {e}"))
+        })?,
+        None => crate::config::ReleaseChoice::Auto,
+    };
+
     Ok(crate::config::MediaIdentifiers {
         musicbrainz_recording_id: parse_mbid("musicbrainz_recording_id")?,
-        musicbrainz_release_id: parse_mbid("musicbrainz_release_id")?,
+        musicbrainz_release_id,
         musicbrainz_release_group_id: parse_mbid("musicbrainz_release_group_id")?,
         musicbrainz_track_id: parse_mbid("musicbrainz_track_id")?,
         isrc: parse_isrc()?,

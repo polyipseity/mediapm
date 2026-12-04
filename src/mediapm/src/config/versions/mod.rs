@@ -87,6 +87,7 @@ pub(crate) const V2_NCL_SOURCE: &str = include_str!("v2.ncl");
 /// from `v4`.
 pub(crate) const V3_NCL_SOURCE: &str = include_str!("v3.ncl");
 /// The `v4.ncl` contract, which owns the migration up from `v3` and down
+/// The `v4.ncl` contract, which owns the migrations up from `v3` and down
 /// from `v5`.
 pub(crate) const V4_NCL_SOURCE: &str = include_str!("v4.ncl");
 /// The `v5.ncl` contract, which owns the migrations up from `v4` and down
@@ -95,9 +96,12 @@ pub(crate) const V5_NCL_SOURCE: &str = include_str!("v5.ncl");
 /// The `v6.ncl` contract, which owns the migrations up from `v5` and down
 /// from `v7`.
 pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
-/// The `v7.ncl` contract, the active version, which owns the migration up
-/// from `v6`.
+/// The `v7.ncl` contract, which owns the migrations up from `v6` and down
+/// from `v8`.
 pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
+/// The `v8.ncl` contract, the active version, which owns the migration up
+/// from `v7`.
+pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -114,6 +118,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v5.ncl", V5_NCL_SOURCE),
     ("v6.ncl", V6_NCL_SOURCE),
     ("v7.ncl", V7_NCL_SOURCE),
+    ("v8.ncl", V8_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -407,6 +412,7 @@ fn apply_version_contract(
     let v5_path = dir.path().join("v5.ncl");
     let v6_path = dir.path().join("v6.ncl");
     let v7_path = dir.path().join("v7.ncl");
+    let v8_path = dir.path().join("v8.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -445,6 +451,11 @@ fn apply_version_contract(
     std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v7.ncl".to_string(),
         path: v7_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v8_path, V8_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v8.ncl".to_string(),
+        path: v8_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -631,9 +642,30 @@ pub fn validate_v7_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v7_contract("validate_document_v7", source)
 }
 
+/// Applies one V8 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v8_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v8", contract_name, source)
+}
+
+/// Validates one V8 mediapm document source against the embedded `v8.ncl`
+/// `MediaPmDocumentV8` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v8_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v8_contract("validate_document_v8", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing `mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`,
-/// `v5.ncl`, `v6.ncl`, and `v7.ncl`).
+/// `v5.ncl`, `v6.ncl`, `v7.ncl`, and `v8.ncl`).
 ///
 /// # Errors
 ///
@@ -653,6 +685,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v5_path = dir.path().join("v5.ncl");
     let v6_path = dir.path().join("v6.ncl");
     let v7_path = dir.path().join("v7.ncl");
+    let v8_path = dir.path().join("v8.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -692,6 +725,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v7.ncl".to_string(),
         path: v7_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v8_path, V8_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v8.ncl".to_string(),
+        path: v8_path.clone(),
         source: err,
     })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))

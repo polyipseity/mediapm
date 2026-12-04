@@ -316,10 +316,7 @@ fn build_media_tagger_metadata_inputs(
             "musicbrainz_recording_id",
             source_identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str().to_string()),
         ),
-        (
-            "musicbrainz_release_id",
-            source_identifiers.musicbrainz_release_id.as_ref().map(|v| v.as_str().to_string()),
-        ),
+        ("musicbrainz_release_id", Some(source_identifiers.musicbrainz_release_id.as_str())),
         (
             "musicbrainz_release_group_id",
             source_identifiers

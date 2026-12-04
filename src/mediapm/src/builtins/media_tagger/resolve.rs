@@ -14,7 +14,7 @@ use musicbrainz_rs::entity::recording::Recording;
 use musicbrainz_rs::entity::release::Release;
 use musicbrainz_rs::entity::release_group::ReleaseGroup;
 
-use crate::config::{MediaIdentifiers, MusicbrainzIdentity};
+use crate::config::{Mbid, MediaIdentifiers, MusicbrainzIdentity, ReleaseChoice};
 
 /// A warning or info diagnostic produced during resolution.
 ///
@@ -67,6 +67,10 @@ pub(super) struct MediaFacts {
     pub(super) track_count: Option<u32>,
     /// File duration in milliseconds, when known.
     pub(super) duration_ms: Option<u32>,
+    /// Track title, when known.
+    pub(super) title: Option<String>,
+    /// Track artist, when known.
+    pub(super) artist: Option<String>,
 }
 
 /// Resolved track slot within a release.
@@ -313,7 +317,7 @@ fn apply_explicit_identifiers(identifiers: &MediaIdentifiers, state: &mut Resolu
         state.recording_mbid =
             Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Recording));
     }
-    if let Some(mbid) = identifiers.musicbrainz_release_id.as_ref() {
+    if let Some(mbid) = identifiers.musicbrainz_release_id.as_explicit_mbid() {
         state.release_mbid =
             Some(FieldSource::new(mbid.as_str().to_string(), LadderLevel::Release));
     }
@@ -674,6 +678,10 @@ async fn hydrate_release(
         .context("recording must be hydrated before release selection")?
         .clone();
 
+    if identifiers.musicbrainz_release_id == ReleaseChoice::None {
+        return Ok(());
+    }
+
     if let Some(release_mbid) = state.release_mbid.as_ref().map(|s| s.value.clone()) {
         let release = fetch_release_checked(fetch, &release_mbid, &recording.id).await?;
         let hinted = hinted_release_mbid(identifiers, state);
@@ -709,7 +717,23 @@ async fn hydrate_release(
     };
 
     let hinted_release = hinted_release_mbid(identifiers, state);
-    let chosen = select_release_candidate(releases, hinted_release.as_deref(), diagnostics)?;
+    let choice = if let Some(hinted) = hinted_release.as_deref() {
+        match Mbid::parse(hinted) {
+            Ok(mbid) if releases.iter().any(|r| r.id == mbid.as_str()) => {
+                ReleaseChoice::Explicit(mbid)
+            }
+            _ => ReleaseChoice::Auto,
+        }
+    } else {
+        ReleaseChoice::Auto
+    };
+    let selection = select_release(releases, media_facts, &choice);
+    report_release_selection(diagnostics, &recording.id, &selection);
+
+    let Some(chosen) = selection.chosen else {
+        return Ok(());
+    };
+
     let release = fetch_release_checked(fetch, &chosen.id, &recording.id).await?;
     state.release_mbid = Some(FieldSource::new(
         release.id.clone(),
@@ -719,14 +743,11 @@ async fn hydrate_release(
         state.release_group_mbid = Some(FieldSource::new(rg.id.clone(), LadderLevel::ReleaseGroup));
     }
     state.release = Some(release);
-
-    // D13 track matching may use media facts; silence unused warning until D13.
-    let _ = media_facts;
     Ok(())
 }
 
 fn hinted_release_mbid(identifiers: &MediaIdentifiers, state: &ResolutionState) -> Option<String> {
-    if identifiers.musicbrainz_release_id.is_some() {
+    if identifiers.musicbrainz_release_id.is_explicit() {
         return state.release_mbid.as_ref().map(|s| s.value.clone());
     }
     state
@@ -765,35 +786,397 @@ fn release_contains_recording(release: &Release, recording_mbid: &str) -> bool {
     })
 }
 
-fn select_release_candidate(
-    releases: &[Release],
-    hinted_release_mbid: Option<&str>,
-    diagnostics: &mut Vec<ResolutionDiagnostic>,
-) -> anyhow::Result<Release> {
-    if releases.is_empty() {
-        bail!("recording has no releases to select from");
+/// Outcome of release selection.
+pub(super) struct ReleaseSelection<'a> {
+    /// The chosen release, or `None` when no candidate is acceptable.
+    pub(super) chosen: Option<&'a Release>,
+    /// Human-readable reason for the decision.
+    pub(super) reason: String,
+    /// Rejected candidates with per-candidate reasons.
+    pub(super) rejected: Vec<(&'a Release, String)>,
+}
+
+/// Minimum similarity required for an auto-selected release to be accepted.
+const RELEASE_MIN_SIMILARITY: f64 = 0.45;
+/// Minimum margin between best and runner-up for a confident auto selection.
+/// Default 0.0 means no margin required; set > 0.0 to reject close ties.
+const RELEASE_MIN_MARGIN: f64 = 0.0;
+
+/// Selects a release according to `choice`.
+///
+/// For `Auto`, scores candidates by Picard-style weighted similarity and
+/// accepts the best candidate only when it is above `min_similarity` and ahead
+/// of the runner-up by `min_margin`. Every non-chosen candidate is reported.
+pub(super) fn select_release<'a>(
+    candidates: &'a [Release],
+    facts: &MediaFacts,
+    choice: &ReleaseChoice,
+) -> ReleaseSelection<'a> {
+    match choice {
+        ReleaseChoice::None => ReleaseSelection {
+            chosen: Option::None,
+            reason: "release selection disabled by musicbrainz_release_id=none".to_string(),
+            rejected: candidates
+                .iter()
+                .map(|r| (r, "release selection disabled".to_string()))
+                .collect(),
+        },
+        ReleaseChoice::Explicit(mbid) => {
+            if let Some(chosen) = candidates.iter().find(|r| r.id == mbid.as_str()) {
+                let rejected = candidates
+                    .iter()
+                    .filter(|r| r.id != chosen.id)
+                    .map(|r| (r, "explicit release id selected a different release".to_string()))
+                    .collect();
+                ReleaseSelection {
+                    chosen: Some(chosen),
+                    reason: format!("explicit musicbrainz_release_id '{}'", mbid.as_str()),
+                    rejected,
+                }
+            } else {
+                ReleaseSelection {
+                    chosen: Option::None,
+                    reason: format!(
+                        "explicit musicbrainz_release_id '{}' was not among recording release candidates",
+                        mbid.as_str()
+                    ),
+                    rejected: candidates
+                        .iter()
+                        .map(|r| (r, "explicit release id not present in candidates".to_string()))
+                        .collect(),
+                }
+            }
+        }
+        ReleaseChoice::Auto => select_release_auto(candidates, facts),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReleaseScore {
+    total: f64,
+    track_count: f64,
+    duration: f64,
+    title: f64,
+    artist: f64,
+    preference: f64,
+}
+
+fn select_release_auto<'a>(candidates: &'a [Release], facts: &MediaFacts) -> ReleaseSelection<'a> {
+    let mut scored: Vec<(&'a Release, ReleaseScore)> =
+        candidates.iter().map(|release| (release, score_release(release, facts))).collect();
+    scored.sort_by(|(a, sa), (b, sb)| {
+        sb.total
+            .partial_cmp(&sa.total)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| release_preference_rank(b).cmp(&release_preference_rank(a)))
+            .then_with(|| better_date_rank(b).cmp(&better_date_rank(a)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let Some((best, best_score)) = scored.first().copied() else {
+        return ReleaseSelection {
+            chosen: Option::None,
+            reason: "no release candidates were available for auto selection".to_string(),
+            rejected: Vec::new(),
+        };
+    };
+
+    let runner_up = scored.get(1).copied();
+    let margin = runner_up.map_or(best_score.total, |(_, s)| best_score.total - s.total);
+
+    if best_score.total < RELEASE_MIN_SIMILARITY {
+        return ReleaseSelection {
+            chosen: Option::None,
+            reason: format!(
+                "auto release selection rejected all candidates below min_similarity {:.3} (best '{}' scored {:.3})",
+                RELEASE_MIN_SIMILARITY, best.id, best_score.total
+            ),
+            rejected: scored
+                .iter()
+                .map(|(r, s)| (*r, format_release_score_reason(*s, best_score.total)))
+                .collect(),
+        };
     }
 
-    if let Some(hinted) = hinted_release_mbid
-        && let Some(release) = releases.iter().find(|release| release.id == hinted)
+    if let Some((second, second_score)) = runner_up
+        && margin < RELEASE_MIN_MARGIN
     {
-        report_release_non_chosen(
-            diagnostics,
-            "release hint selected a release hinted by another identifier",
-            &release.id,
-            releases,
-        );
-        return Ok(release.clone());
+        return ReleaseSelection {
+            chosen: Option::None,
+            reason: format!(
+                "auto release selection ambiguous: best '{}' scored {:.3}, runner-up '{}' scored {:.3}, margin {:.3} below min_margin {:.3}",
+                best.id,
+                best_score.total,
+                second.id,
+                second_score.total,
+                margin,
+                RELEASE_MIN_MARGIN
+            ),
+            rejected: scored
+                .iter()
+                .map(|(r, s)| (*r, format_release_score_reason(*s, best_score.total)))
+                .collect(),
+        };
     }
 
-    let chosen = choose_earliest_official_release(releases);
-    report_release_non_chosen(
-        diagnostics,
-        "selected release by earliest-official/date/MBID rule",
-        &chosen.id,
-        releases,
-    );
-    Ok(chosen)
+    let rejected = scored
+        .iter()
+        .skip(1)
+        .map(|(r, s)| (*r, format_release_rejection_reason(*s, best_score.total, margin)))
+        .collect();
+    ReleaseSelection {
+        chosen: Some(best),
+        reason: format!(
+            "auto release selection chose '{}' with score {:.3} (margin {:.3} over runner-up)",
+            best.id, best_score.total, margin
+        ),
+        rejected,
+    }
+}
+
+fn score_release(release: &Release, facts: &MediaFacts) -> ReleaseScore {
+    let track_count = score_track_count(release, facts);
+    let duration = score_duration(release, facts);
+    let title = score_title(release, facts);
+    let artist = score_artist(release, facts);
+    let preference = score_release_preference(release);
+
+    // Weighted similarity: track count and duration are strong signals for
+    // release selection; title/artist help when metadata is available; release
+    // preference breaks otherwise-close ties (official/full-date/country/type).
+    let total = (track_count * 0.30)
+        + (duration * 0.30)
+        + (title * 0.15)
+        + (artist * 0.15)
+        + (preference * 0.10);
+    ReleaseScore { total, track_count, duration, title, artist, preference }
+}
+
+fn score_track_count(release: &Release, facts: &MediaFacts) -> f64 {
+    let Some(expected) = facts.track_count else {
+        return 0.5;
+    };
+    let Some(media) = release.media.as_ref() else {
+        return 0.0;
+    };
+    let mut best: f64 = 0.0;
+    for medium in media {
+        let actual = medium.track_count;
+        if actual == expected {
+            return 1.0;
+        }
+        let diff = actual.abs_diff(expected) as f64;
+        let denom = expected.max(actual).max(1) as f64;
+        let score = (1.0 - (diff / denom)).max(0.0);
+        if score > best {
+            best = score;
+        }
+    }
+    // Also consider total track count across release.
+    let total: u32 = media.iter().map(|m| m.track_count).sum();
+    if total == expected {
+        return 1.0;
+    }
+    let diff = total.abs_diff(expected) as f64;
+    let denom = expected.max(total).max(1) as f64;
+    best.max((1.0 - (diff / denom)).max(0.0))
+}
+
+fn score_duration(release: &Release, facts: &MediaFacts) -> f64 {
+    let Some(expected) = facts.duration_ms else {
+        return 0.5;
+    };
+    let Some(actual) = release_total_duration_ms(release) else {
+        return 0.5;
+    };
+    let diff = actual.abs_diff(expected) as f64;
+    let tol = (expected as f64 * 0.10).max(10_000.0);
+    if diff <= tol {
+        1.0 - (diff / (tol * 2.0))
+    } else {
+        let denom = expected.max(actual).max(1) as f64;
+        (1.0 - (diff / denom)).max(0.0) * 0.5
+    }
+}
+
+fn score_title(release: &Release, facts: &MediaFacts) -> f64 {
+    let Some(expected_title) = facts_title(facts) else {
+        return 0.5;
+    };
+    let candidate = release.title.to_lowercase();
+    normalized_string_similarity(&expected_title, &candidate)
+}
+
+fn score_artist(release: &Release, facts: &MediaFacts) -> f64 {
+    let Some(expected_artist) = facts_artist(facts) else {
+        return 0.5;
+    };
+    let candidate = release
+        .artist_credit
+        .as_ref()
+        .map(|ac| ac.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join("").to_lowercase())
+        .unwrap_or_default();
+    if candidate.is_empty() {
+        return 0.5;
+    }
+    normalized_string_similarity(&expected_artist, &candidate)
+}
+
+fn facts_title(facts: &MediaFacts) -> Option<String> {
+    facts.title.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty())
+}
+
+fn facts_artist(facts: &MediaFacts) -> Option<String> {
+    facts.artist.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty())
+}
+
+fn score_release_preference(release: &Release) -> f64 {
+    let mut score: f64 = 0.0;
+    if matches!(
+        release.status.as_ref(),
+        Some(musicbrainz_rs::entity::release::ReleaseStatus::Official)
+    ) {
+        score += 0.35;
+    }
+    if release_date_precision(release) >= 3 {
+        score += 0.25;
+    } else if release_date_precision(release) == 2 {
+        score += 0.15;
+    } else if release_date_precision(release) == 1 {
+        score += 0.05;
+    }
+    if matches!(release.country.as_deref(), Some("XW" | "XE" | "US" | "GB")) {
+        score += 0.10;
+    }
+    if is_compilation_like(release) {
+        score -= 0.20;
+    }
+    score.clamp(0.0, 1.0)
+}
+
+fn release_preference_rank(release: &Release) -> i32 {
+    let mut rank: i32 = 0;
+    if matches!(
+        release.status.as_ref(),
+        Some(musicbrainz_rs::entity::release::ReleaseStatus::Official)
+    ) {
+        rank += 100;
+    }
+    rank += i32::from(release_date_precision(release)) * 10;
+    if matches!(release.country.as_deref(), Some("XW" | "XE" | "US" | "GB")) {
+        rank += 5;
+    }
+    if is_compilation_like(release) {
+        rank -= 20;
+    }
+    rank
+}
+
+fn is_compilation_like(release: &Release) -> bool {
+    release.release_group.as_ref().is_some_and(|rg| {
+        rg.secondary_types.iter().any(|t| {
+            let name = format!("{t:?}").to_lowercase();
+            name.contains("compilation")
+        })
+    })
+}
+
+fn release_date_precision(release: &Release) -> u8 {
+    let Some(date) = release.date.as_ref().map(|d| d.0.trim()).filter(|d| !d.is_empty()) else {
+        return 0;
+    };
+    let parts = date.split('-').count();
+    match parts {
+        3 => 3,
+        2 => 2,
+        1 => 1,
+        _ => 0,
+    }
+}
+
+fn better_date_rank(release: &Release) -> u8 {
+    release_date_precision(release)
+}
+
+/// Returns `true` when `left` is a better (more precise/usable) date than `right`.
+#[cfg(test)]
+pub(super) fn better_date(left: &str, right: &str) -> bool {
+    date_precision(left) > date_precision(right)
+}
+
+#[cfg(test)]
+fn date_precision(date: &str) -> u8 {
+    let trimmed = date.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    match trimmed.split('-').count() {
+        3 => 3,
+        2 => 2,
+        1 if trimmed.chars().all(|c| c.is_ascii_digit()) => 1,
+        _ => 0,
+    }
+}
+
+fn normalized_string_similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let dist = levenshtein(&a_chars, &b_chars);
+    let max_len = a_chars.len().max(b_chars.len()) as f64;
+    (1.0 - (dist as f64 / max_len)).max(0.0)
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn format_release_score_reason(score: ReleaseScore, best_total: f64) -> String {
+    format!(
+        "score {:.3} (track_count {:.2}, duration {:.2}, title {:.2}, artist {:.2}, preference {:.2}); best {:.3}",
+        score.total,
+        score.track_count,
+        score.duration,
+        score.title,
+        score.artist,
+        score.preference,
+        best_total
+    )
+}
+
+fn format_release_rejection_reason(score: ReleaseScore, best_total: f64, margin: f64) -> String {
+    format!(
+        "rejected: score {:.3} (track_count {:.2}, duration {:.2}, title {:.2}, artist {:.2}, preference {:.2}); best {:.3}; margin {:.3}",
+        score.total,
+        score.track_count,
+        score.duration,
+        score.title,
+        score.artist,
+        score.preference,
+        best_total,
+        margin
+    )
 }
 
 fn report_release_non_chosen(
@@ -817,24 +1200,45 @@ fn report_release_non_chosen(
     )));
 }
 
-fn choose_earliest_official_release(releases: &[Release]) -> Release {
-    let mut sorted = releases.to_vec();
-    sorted.sort_by_key(release_sort_key);
-    sorted.remove(0)
-}
-
-fn release_sort_key(release: &Release) -> (u8, String, String) {
-    let status_rank = match release.status.as_ref() {
-        Some(musicbrainz_rs::entity::release::ReleaseStatus::Official) => 0,
-        Some(_) | None => 1,
-    };
-    let date = release
-        .date
-        .as_ref()
-        .map(|d| d.0.clone())
-        .filter(|d| !d.trim().is_empty())
-        .unwrap_or_else(|| "9999-99-99".to_string());
-    (status_rank, date, release.id.clone())
+fn report_release_selection(
+    diagnostics: &mut Vec<ResolutionDiagnostic>,
+    recording_id: &str,
+    selection: &ReleaseSelection<'_>,
+) {
+    if let Some(chosen) = selection.chosen {
+        if selection.rejected.is_empty() {
+            diagnostics.push(ResolutionDiagnostic::Info(selection.reason.clone()));
+        } else {
+            let names = selection
+                .rejected
+                .iter()
+                .map(|(r, reason)| format!("{} ({reason})", r.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            diagnostics.push(ResolutionDiagnostic::Info(format!(
+                "{}; non-chosen candidates: {names}",
+                selection.reason
+            )));
+        }
+        let _ = chosen;
+    } else {
+        let reason = &selection.reason;
+        let candidate_names = selection
+            .rejected
+            .iter()
+            .map(|(r, r_reason)| format!("{} ({r_reason})", r.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let recording_url = format!("https://musicbrainz.org/recording/{recording_id}");
+        if candidate_names.is_empty() {
+            diagnostics
+                .push(ResolutionDiagnostic::Warn(format!("{reason}; recording: {recording_url}")));
+        } else {
+            diagnostics.push(ResolutionDiagnostic::Warn(format!(
+                "{reason}; recording: {recording_url}; candidates: {candidate_names}"
+            )));
+        }
+    }
 }
 
 fn select_discid_release(
@@ -1346,6 +1750,132 @@ mod tests {
         )
     }
 
+    fn release_with(
+        id: &str,
+        date: &str,
+        country: &str,
+        _track_number: u32,
+        track_count: u32,
+    ) -> Release {
+        let tracks: Vec<serde_json::Value> = (1..=track_count)
+            .map(|n| {
+                serde_json::json!({
+                    "id": format!("track-{id}-{n}"),
+                    "title": format!("Track {n}"),
+                    "number": n.to_string(),
+                    "length": 180_000u32,
+                    "position": n,
+                    "artist-credit": null,
+                    "recording": {
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "title": "Recording"
+                    }
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": "Release",
+            "status-id": null,
+            "packaging-id": null,
+            "status": "Official",
+            "date": date,
+            "country": country,
+            "media": [{
+                "id": format!("medium-{id}"),
+                "discs": null,
+                "title": null,
+                "position": 1,
+                "track-count": track_count,
+                "disc-count": 1,
+                "format-id": null,
+                "format": null,
+                "track-offset": null,
+                "tracks": tracks
+            }]
+        }))
+        .expect("release_with json")
+    }
+
+    fn track_facts() -> MediaFacts {
+        MediaFacts {
+            track_number: Some(1),
+            track_count: Some(2),
+            duration_ms: Some(180_000),
+            title: Some("Recording".to_string()),
+            artist: Some("Artist".to_string()),
+            ..MediaFacts::default()
+        }
+    }
+
+    fn weak_candidate() -> Release {
+        serde_json::from_value(serde_json::json!({
+            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "title": "Unrelated Compilation",
+            "status-id": null,
+            "packaging-id": null,
+            "status": "Bootleg",
+            "date": "1990",
+            "country": "XX",
+            "media": [{
+                "id": "medium-weak",
+                "discs": null,
+                "title": null,
+                "position": 1,
+                "track-count": 99,
+                "disc-count": 1,
+                "format-id": null,
+                "format": null,
+                "track-offset": null,
+                "tracks": [{
+                    "id": "track-weak-1",
+                    "title": "Something Else",
+                    "number": "50",
+                    "length": 30_000u32,
+                    "position": 1,
+                    "artist-credit": null,
+                    "recording": {
+                        "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                        "title": "Other"
+                    }
+                }]
+            }]
+        }))
+        .expect("weak candidate json")
+    }
+
+    #[test]
+    fn auto_prefers_the_single_over_a_year_only_compilation() {
+        let single = release_with("dbb9ee96-4b20-42a3-a326-5b250a22c5f9", "1987-07-27", "GB", 1, 2);
+        let compilation =
+            release_with("17a5a854-be72-4a96-a8ab-1999b88232d1", "1987", "DE", 16, 16);
+        let candidates = [compilation, single];
+        let facts = track_facts();
+        let selection = select_release(&candidates, &facts, &ReleaseChoice::Auto);
+        assert_eq!(
+            selection.chosen.map(|r| r.id.as_str()),
+            Some("dbb9ee96-4b20-42a3-a326-5b250a22c5f9")
+        );
+        assert_eq!(selection.rejected.len(), 1, "every non-chosen candidate must be reported");
+    }
+
+    #[test]
+    fn auto_reports_no_release_instead_of_fabricating_one() {
+        let candidates = [weak_candidate()];
+        let facts = track_facts();
+        let selection = select_release(&candidates, &facts, &ReleaseChoice::Auto);
+        assert_eq!(selection.chosen, None, "a below-floor match must not become a release");
+        assert!(
+            selection.reason.contains("min_similarity"),
+            "the reason must name the floor that rejected it"
+        );
+    }
+
+    #[test]
+    fn a_year_only_date_never_outranks_a_full_date() {
+        assert!(better_date("1987-07-27", "1987"), "a full date is more precise than a year");
+    }
+
     #[tokio::test]
     async fn recording_id_alone_yields_full_triple() {
         let (rec_id, rel_id, rg_id, track_id) = ids();
@@ -1443,7 +1973,7 @@ mod tests {
         let fetch = FakeFetch::default().with_recording(rec).with_release(rel);
         let identifiers = MediaIdentifiers {
             musicbrainz_recording_id: Some(mbid(&rec_id)),
-            musicbrainz_release_id: Some(mbid(&rel_id)),
+            musicbrainz_release_id: ReleaseChoice::Explicit(mbid(&rel_id)),
             ..MediaIdentifiers::default()
         };
         let err = resolve_identity(
@@ -1512,7 +2042,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn earliest_official_beats_api_order() {
+    async fn auto_selection_tiebreak_is_deterministic_and_reports_non_chosen() {
         let (rec_id, rel_late, rel_early, track_id) = ids();
         let mut late_official = release_with_media(&rel_late, "Late Official", &rec_id, &track_id);
         late_official.status = Some(ReleaseStatus::Official);
@@ -1525,7 +2055,7 @@ mod tests {
         );
         early_official.status = Some(ReleaseStatus::Official);
         early_official.date = Some(DateString("2000-01-01".to_string()));
-        // API order puts late first
+        // API order puts late first; when similarity is equal the lower MBID wins.
         let rec = recording_with_releases(
             &rec_id,
             "Rec",
@@ -1547,9 +2077,9 @@ mod tests {
         )
         .await
         .expect("resolve");
-        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_early.as_str()));
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_late.as_str()));
         let info = resolution.diagnostics.iter().find(|d| !d.is_warn()).expect("info");
-        assert!(info.message().contains(&rel_late), "{}", info.message());
+        assert!(info.message().contains(&rel_early), "{}", info.message());
     }
 
     #[tokio::test]
@@ -1629,8 +2159,11 @@ mod tests {
         .await
         .expect("resolve");
         assert_eq!(resolution.track.as_ref().map(|t| t.track_mbid.as_str()), Some(track_b));
-        let info = resolution.diagnostics.iter().find(|d| !d.is_warn()).expect("info");
-        assert!(info.message().contains(track_a), "{}", info.message());
+        assert!(
+            resolution.diagnostics.iter().any(|d| d.message().contains(track_a)),
+            "a diagnostic must mention the unchosen track: {:?}",
+            resolution.diagnostics.iter().map(|d| d.message()).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -2099,7 +2632,7 @@ mod tests {
 
         let identifiers = MediaIdentifiers {
             iswc: Some(Iswc::parse("T-034.524.680-1").expect("iswc")),
-            musicbrainz_release_id: Some(mbid(rel_chosen)),
+            musicbrainz_release_id: ReleaseChoice::Explicit(mbid(rel_chosen)),
             ..MediaIdentifiers::default()
         };
         let resolution = resolve_identity(

@@ -331,7 +331,7 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
     );
     assert_eq!(
-        demo.identifiers.musicbrainz_release_id.as_ref().map(mediapm::Mbid::as_str),
+        demo.identifiers.musicbrainz_release_id.as_explicit_mbid().map(mediapm::Mbid::as_str),
         Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")
     );
 }

@@ -1650,7 +1650,7 @@ mod tests {
 
     #[cfg(feature = "media-tagger")]
     #[test]
-    fn media_tagger_step_expands_to_metadata_and_apply_steps() {
+    fn media_tagger_step_expands_to_metadata_apply_and_tag_writer_steps() {
         let document = media_document(
             "tag-a",
             media_source(
@@ -1664,31 +1664,41 @@ mod tests {
                 )],
             ),
         );
-        let generated_doc = tools_document(&["media-tagger", "ffmpeg"]);
+        let generated_doc = tools_document(&["media-tagger", "ffmpeg", "tag-writer"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
 
-        assert_eq!(workflow.steps.len(), 2);
+        assert_eq!(workflow.steps.len(), 3);
         let metadata = &workflow.steps[0];
         let apply = &workflow.steps[1];
+        let writer = &workflow.steps[2];
         assert_eq!(metadata.id, "step-0-0-media-tagger-default-to-tagged-metadata");
         assert_eq!(metadata.tool, "media-tagger");
         assert_eq!(apply.id, "step-0-0-media-tagger-default-to-tagged-apply");
         assert_eq!(apply.tool, "ffmpeg");
+        assert_eq!(writer.id, "step-0-0-media-tagger-default-to-tagged-tag-writer");
+        assert_eq!(writer.tool, "tag-writer");
 
         let metadata_output = metadata.outputs.get("content").expect("metadata content output");
         assert_eq!(metadata_output.save, SaveMode::Full);
-        assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
+        assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.tags.json");
         assert_eq!(metadata.inputs.get("ffmpeg_bin").map(String::as_str), Some("ffmpeg"));
         assert!(!metadata.inputs.contains_key("ffmpeg_version"));
         assert!(!metadata.inputs.contains_key("output_container"));
 
-        assert_eq!(apply.depends_on, vec![metadata.id.clone()]);
-        let expected_ffmetadata = format!("${{step_output.{}.content}}", metadata.id);
-        assert_eq!(apply.inputs.get("ffmetadata_content"), Some(&expected_ffmetadata));
+        assert!(apply.depends_on.is_empty(), "remux depends on workflow predecessor, not metadata");
+        assert!(!apply.inputs.contains_key("ffmetadata_content"));
         assert_eq!(apply.inputs.get("container").map(String::as_str), Some("mp4"));
         let apply_output = apply.outputs.get("primary").expect("apply primary output");
         assert_eq!(apply_output.save, SaveMode::True);
+
+        assert_eq!(writer.depends_on, vec![metadata.id.clone(), apply.id.clone()]);
+        let expected_tag_payload = format!("${{step_output.{}.content}}", metadata.id);
+        let expected_content = format!("${{step_output.{}.primary}}", apply.id);
+        assert_eq!(writer.inputs.get("tag_payload_content"), Some(&expected_tag_payload));
+        assert_eq!(writer.inputs.get("input_content"), Some(&expected_content));
+        let writer_output = writer.outputs.get("content").expect("writer content output");
+        assert_eq!(writer_output.save, SaveMode::True);
     }
 
     #[test]
@@ -2286,7 +2296,7 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["import", "media-tagger", "ffmpeg"]);
+        let generated_doc = tools_document(&["import", "media-tagger", "ffmpeg", "tag-writer"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
         doc.workflows.extend(plan.workflows.into_values());
