@@ -2430,7 +2430,8 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["import", "ffmpeg", "rsgain", "media-tagger", "sd"]);
+        let generated_doc =
+            tools_document(&["import", "ffmpeg", "rsgain", "media-tagger", "sd", "tag-writer"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let mut doc = generated_doc;
         doc.workflows.extend(plan.workflows.into_values());
