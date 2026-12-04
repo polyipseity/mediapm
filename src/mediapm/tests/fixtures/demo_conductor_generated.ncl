@@ -1173,7 +1173,7 @@ managed tool content root for sd
       },
       outputs = {
         content = {
-          capture = "file:metadata/output.tags.json",
+          capture = "file:metadata/output.ffmeta",
           name = "content",
         },
         process_code = {
@@ -1202,9 +1202,16 @@ managed tool content root for sd
     },
     "media-tag-edit" = {
       builtin_id = "media-tag-edit",
+      default_inputs = {
+        action = "apply",
+      },
       kind = "builtin",
       name = "media-tag-edit",
       inputs = {
+        action = {
+          kind = "string",
+          required = false,
+        },
         content = {
           kind = "string",
           required = true,
@@ -1213,9 +1220,13 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
-        tag_payload_content = {
+        ffmetadata_content = {
           kind = "string",
-          required = true,
+          required = false,
+        },
+        metadata = {
+          kind = "string",
+          required = false,
         },
       },
       outputs = {
@@ -1767,7 +1778,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           max_retries = 0,
           outputs = {
             content = {
-              capture = "file:metadata/output.tags.json",
+              capture = "file:metadata/output.ffmeta",
               name = "content",
               save = "full",
             },
@@ -1810,7 +1821,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           inputs = {
             content = "${step_output.step-3-0-media-tagger-audio-to-audio-apply.primary}",
             cover_art_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.sandbox_artifacts}",
-            tag_payload_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.content}",
+            ffmetadata_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.content}",
           },
           max_retries = 0,
           outputs = {

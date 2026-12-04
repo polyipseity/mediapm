@@ -34,7 +34,7 @@ use super::ffmpeg::{
     ffmpeg_output_path_input_name,
 };
 use super::media_tag_edit::{
-    INPUT_COVER_ART_CONTENT, INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
+    INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
     MEDIA_TAG_EDIT_OUTPUT_FILE,
 };
 use super::yt_dlp_inputs::resolve_step_output_binding;
@@ -43,17 +43,12 @@ use super::{
     resolve_input_variant_producer, step_option_input_bindings, variant_to_output_capture_spec,
 };
 
-/// Fixed sandbox output file path for the media-tagger tag payload.
+/// Fixed sandbox output file path for the ffmetadata artifact.
 ///
 /// The tagging step captures it as a `file:` output and the host builtin writes
 /// it at the same sandbox-relative path, so the capture and the write cannot
-/// disagree about where the document lands.
-pub(crate) const MEDIA_TAGGER_PAYLOAD_FILE: &str = "metadata/output.tags.json";
-
-/// Fixed sandbox output file path for the inspection `FFmetadata` artifact.
-///
-/// Kept for one release as an inspection artifact; the workflow consumes the
-/// typed tag payload instead.
+/// disagree about where the document lands. This document is the stable
+/// inter-step contract between the tagger and the media-tag-edit step.
 pub(crate) const MEDIA_TAGGER_OUTPUT_FILE: &str = "metadata/output.ffmeta";
 
 /// The builtin id `media-tagger` is dispatched by.
@@ -75,11 +70,11 @@ const MEDIA_TAGGER_APPLY_OUTPUT_FILE_REGEX: &str = r"^output-0(?:[.][^/\\]+)?$";
 /// Each variant-flow mapping produces three consecutive [`WorkflowStepSpec`]s:
 ///
 /// - a **metadata** step running the managed `media-tagger` builtin, emitting
-///   the typed tag payload on `OUTPUT_CONTENT`, and
+///   the ffmetadata document on `OUTPUT_CONTENT`, and
 /// - a **remux** step running ffmpeg as a stream-preserving remux only (no tag
 ///   values injected), and
-/// - a **writer** step running the `media-tag-edit` builtin, applying the typed
-///   payload to the remuxed file.
+/// - a **writer** step running the `media-tag-edit` builtin, applying the
+///   ffmetadata to the remuxed file.
 ///
 /// The writer step's output registers as the `mapping.output` variant producer.
 ///
@@ -151,7 +146,7 @@ pub(crate) fn synthesize_media_tagger_step(
         let remux_output_name = ffmpeg_output_capture_name(0);
         let writer_output_name = OUTPUT_CONTENT.to_string();
 
-        // Metadata step: run media-tagger to produce the typed tag payload.
+        // Metadata step: run media-tagger to produce the ffmetadata document.
         let mut metadata_depends_on = Vec::new();
         if let Some(step_dependency) = input_dependency.clone() {
             metadata_depends_on.push(step_dependency);
@@ -174,9 +169,9 @@ pub(crate) fn synthesize_media_tagger_step(
                     OutputCaptureSpec {
                         name: OUTPUT_CONTENT.to_string(),
                         capture: CaptureKind::parse_token(&format!(
-                            "file:{MEDIA_TAGGER_PAYLOAD_FILE}"
+                            "file:{MEDIA_TAGGER_OUTPUT_FILE}"
                         ))
-                        .expect("valid media-tagger payload capture token"),
+                        .expect("valid media-tagger output capture token"),
                         save: SaveMode::Full,
                         allow_empty: false,
                     },
@@ -219,7 +214,7 @@ pub(crate) fn synthesize_media_tagger_step(
             runtime: None,
         });
 
-        // Writer step: apply typed payload (and cover art) to the remuxed file.
+        // Writer step: apply ffmetadata (and cover art) to the remuxed file.
         workflow.steps.push(WorkflowStepSpec {
             id: writer_step_id.clone(),
             tool: writer_tool_id.clone(),
@@ -229,7 +224,7 @@ pub(crate) fn synthesize_media_tagger_step(
                     format!("${{step_output.{remux_step_id}.{remux_output_name}}}"),
                 ),
                 (
-                    INPUT_TAG_PAYLOAD_CONTENT.to_string(),
+                    INPUT_FFMETADATA_CONTENT.to_string(),
                     format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
                 ),
                 (
@@ -512,9 +507,9 @@ fn resolve_media_tagger_ffmpeg_bin(step: &MediaStep) -> String {
 
 /// Builds media-tagger output capture spec map.
 ///
-/// The primary content output is the typed tag payload consumed by the
-/// media-tag-edit. The `FFmetadata` document is still written as an inspection
-/// artifact, but it is not the workflow's primary content contract.
+/// The primary content output is the ffmetadata document consumed by
+/// media-tag-edit. The typed tag payload remains an internal representation
+/// parsed by the editor, not the step contract.
 ///
 /// These are live defaults, so the cover-art folder tolerates an empty match:
 /// whether a release has artwork is the provider's answer, not the run's, and a
@@ -526,7 +521,7 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
             OUTPUT_CONTENT.to_string(),
             OutputCaptureSpec {
                 name: OUTPUT_CONTENT.to_string(),
-                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_PAYLOAD_FILE}"))
+                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAGGER_OUTPUT_FILE}"))
                     .expect("valid media-tagger default output capture token"),
                 save: SaveMode::True,
                 allow_empty: false,
@@ -580,7 +575,7 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
 /// The tool is a builtin mediapm's host supplies for its own id: it declares no
 /// command and carries no payload, so a step naming it runs the host runner
 /// in-process instead of spawning a binary. The declared outputs are the
-/// captures every run records — the typed tag payload and the cover-art
+/// captures every run records — the ffmetadata document and the cover-art
 /// folder — and each step says which of them it saves.
 ///
 /// The declared inputs enumerate every option a `media-tagger` step may bind.

@@ -1,7 +1,7 @@
 //! Media-tag-edit workflow step synthesis.
 //!
 //! Produces the host-builtin tool spec and helpers for the `media-tag-edit`
-//! step that applies typed tag payloads to media containers.
+//! step that applies ffmetadata to media containers.
 
 use std::collections::BTreeMap;
 
@@ -15,9 +15,6 @@ use super::definition::ToolDefinition;
 /// The builtin id `media-tag-edit` is dispatched by.
 pub(crate) const MEDIA_TAG_EDIT_BUILTIN_ID: &str = "media-tag-edit";
 
-/// Step input name carrying the serialized [`crate::builtins::media_tag_edit::payload::TagPayload`].
-pub(crate) const INPUT_TAG_PAYLOAD_CONTENT: &str = "tag_payload_content";
-
 /// Step input name carrying cover-art slot artifacts as a folder-capture zip.
 pub(crate) const INPUT_COVER_ART_CONTENT: &str = "cover_art_content";
 
@@ -25,7 +22,7 @@ pub(crate) const INPUT_COVER_ART_CONTENT: &str = "cover_art_content";
 /// `export_ffmetadata`, `apply_ffmetadata`.
 pub(crate) const INPUT_ACTION: &str = "action";
 
-/// Step input carrying an ffmetadata document (used by export/apply-ffmetadata modes).
+/// Step input carrying an ffmetadata document.
 pub(crate) const INPUT_FFMETADATA_CONTENT: &str = "ffmetadata_content";
 
 /// Step input carrying extra ffmetadata-style `key=value` lines merged during apply.
@@ -47,13 +44,6 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
             mediapm_conductor::ToolInputSpec {
                 kind: mediapm_conductor::ToolInputKind::String,
                 required: true,
-            },
-        ),
-        (
-            INPUT_TAG_PAYLOAD_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
             },
         ),
         (
@@ -128,7 +118,7 @@ mod tests {
         assert!(runtime.content_map.is_empty());
         assert!(!runtime.impure);
         assert!(spec.inputs[INPUT_CONTENT].required);
-        assert!(!spec.inputs[INPUT_TAG_PAYLOAD_CONTENT].required);
+        assert!(!spec.inputs.contains_key("tag_payload_content"));
         assert!(!spec.inputs[INPUT_COVER_ART_CONTENT].required);
         assert!(!spec.inputs[INPUT_ACTION].required);
         assert!(!spec.inputs[INPUT_FFMETADATA_CONTENT].required);

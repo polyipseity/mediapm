@@ -62,6 +62,46 @@
         }
       ]
     },
+    "blake3:1a2534040a44c0090a4be953d4a64bb62d46e5deb86c02c87066a68b37cf8369": {
+      "key_version": 7,
+      "attempted_key_version_nk": 7,
+      "tool_call_id": "media-tag-edit",
+      "command_args": [],
+      "env_vars_ck": {},
+      "materialized_inputs": {},
+      "outputs": {
+        "content": {
+          "capture": "file:content",
+          "hash_nk": "blake3:2222222222222222222222222222222222222222222222222222222222222222",
+          "saved_nk": true
+        },
+        "process_code": {
+          "capture": "process_code",
+          "hash_nk": "blake3:4d067153ac729a4a7e8220c97935ffba67487860d58298ceeb23864369867d9f",
+          "saved_nk": true
+        },
+        "stderr": {
+          "capture": "stderr",
+          "hash_nk": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "saved_nk": true
+        },
+        "stdout": {
+          "capture": "stdout",
+          "hash_nk": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "saved_nk": true
+        }
+      },
+      "impure_nk": false,
+      "invalidated_at_nk": null,
+      "executed_at_nk": 1785987882536740000,
+      "last_referenced_at_nk": 1785987892262614000,
+      "step_ids_nk": [
+        {
+          "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
+          "step_id": "step-3-0-media-tagger-audio-to-audio-media-tag-edit"
+        }
+      ]
+    },
     "blake3:2808d6974cf3c6811c543a1cf9e030b3366816f8d2207b3237a9b8a1ae77ca13": {
       "key_version": 7,
       "attempted_key_version_nk": 7,
@@ -220,46 +260,6 @@
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
           "step_id": "step-1-ffmpeg"
-        }
-      ]
-    },
-    "blake3:c03465dced1eb8450401c56b0d9e387ea2ba8576f7110c7fa1c9fa13c8a58ad4": {
-      "key_version": 7,
-      "attempted_key_version_nk": 7,
-      "tool_call_id": "media-tag-edit",
-      "command_args": [],
-      "env_vars_ck": {},
-      "materialized_inputs": {},
-      "outputs": {
-        "content": {
-          "capture": "file:content",
-          "hash_nk": "blake3:2222222222222222222222222222222222222222222222222222222222222222",
-          "saved_nk": true
-        },
-        "process_code": {
-          "capture": "process_code",
-          "hash_nk": "blake3:4d067153ac729a4a7e8220c97935ffba67487860d58298ceeb23864369867d9f",
-          "saved_nk": true
-        },
-        "stderr": {
-          "capture": "stderr",
-          "hash_nk": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-          "saved_nk": true
-        },
-        "stdout": {
-          "capture": "stdout",
-          "hash_nk": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-          "saved_nk": true
-        }
-      },
-      "impure_nk": false,
-      "invalidated_at_nk": null,
-      "executed_at_nk": 1785987882536740000,
-      "last_referenced_at_nk": 1785987892262614000,
-      "step_ids_nk": [
-        {
-          "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-3-0-media-tagger-audio-to-audio-media-tag-edit"
         }
       ]
     },

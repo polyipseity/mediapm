@@ -1,8 +1,9 @@
 //! `media-tag-edit` as a host builtin.
 //!
-//! The writer applies a typed [`TagPayload`] (and optional cover art) to a
-//! staged media file in the step sandbox. It runs in-process as a host builtin
-//! like the `media-tagger`.
+//! The writer applies tags from an ffmetadata document (and optional cover art)
+//! to a staged media file in the step sandbox. It parses the ffmetadata into a
+//! typed [`TagPayload`] internally. It runs in-process as a host builtin like
+//! the `media-tagger`.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -17,7 +18,7 @@ use mediapm_conductor::tools::{
 use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::tools::workflows::media_tag_edit::{
     INPUT_ACTION, INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_METADATA,
-    INPUT_TAG_PAYLOAD_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE,
+    MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE,
 };
 
 use super::cover_art::{CoverImage, CoverKind};
@@ -61,7 +62,7 @@ async fn run_apply(request: &HostBuiltinRequest<'_>) -> Result<HostBuiltinOutput
     let input_path =
         stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
             .await?;
-    let payload = read_payload(request.args, request.cas).await?;
+    let payload = read_ffmetadata_payload(request.args, request.cas).await?;
     let cover_images = read_cover_art(request.args, request.cas).await?;
 
     let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
@@ -272,32 +273,43 @@ async fn read_cas_text(
     Ok(Some(text))
 }
 
-async fn read_payload(
+async fn read_ffmetadata_payload(
     args: &BTreeMap<String, String>,
     cas: &dyn HostBuiltinCas,
 ) -> Result<TagPayload, ConductorError> {
     let hash_text =
-        args.get(INPUT_TAG_PAYLOAD_CONTENT).map(String::as_str).map(str::trim).unwrap_or_default();
+        args.get(INPUT_FFMETADATA_CONTENT).map(String::as_str).map(str::trim).unwrap_or_default();
     if hash_text.is_empty() {
         return Err(ConductorError::Workflow(format!(
-            "media-tag-edit missing required input '{INPUT_TAG_PAYLOAD_CONTENT}'"
+            "media-tag-edit missing required input '{INPUT_FFMETADATA_CONTENT}'"
         )));
     }
 
     let hash = hash_text.parse::<mediapm_cas::Hash>().map_err(|error| {
         ConductorError::Workflow(format!(
-            "media-tag-edit input '{INPUT_TAG_PAYLOAD_CONTENT}' is not a content hash ('{hash_text}'): {error}"
+            "media-tag-edit input '{INPUT_FFMETADATA_CONTENT}' is not a content hash ('{hash_text}'): {error}"
         ))
     })?;
     let bytes = cas.get(hash).await.map_err(|error| {
         ConductorError::Workflow(format!(
-            "media-tag-edit could not read input '{INPUT_TAG_PAYLOAD_CONTENT}' from the store ('{hash}'): {error}"
+            "media-tag-edit could not read input '{INPUT_FFMETADATA_CONTENT}' from the store ('{hash}'): {error}"
         ))
     })?;
-
-    serde_json::from_slice::<TagPayload>(&bytes).map_err(|error| {
-        ConductorError::Workflow(format!("media-tag-edit could not parse tag payload: {error}"))
-    })
+    let text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit input '{INPUT_FFMETADATA_CONTENT}' is not UTF-8 text: {error}"
+        ))
+    })?;
+    let pairs = ffmetadata::parse(&text)
+        .map_err(|error| {
+            ConductorError::Workflow(format!(
+                "media-tag-edit could not parse ffmetadata input '{INPUT_FFMETADATA_CONTENT}': {error:#}"
+            ))
+        })?
+        .into_iter()
+        .map(|(key, value)| (ffmetadata::sanitize_metadata_key(&key), value))
+        .collect::<Vec<_>>();
+    Ok(TagPayload::from_pairs(pairs))
 }
 
 async fn read_cover_art(
@@ -528,5 +540,71 @@ mod tests {
         assert_eq!(written.get("GENRE"), Some(&["Jazz".to_string(), "Bebop".to_string()][..]));
         assert_eq!(written.get("ENGINEER"), Some(&["Alice".to_string(), "Bob".to_string()][..]));
         assert_eq!(written.get("TITLE"), Some(&["Eternal Triangle (remastered)".to_string()][..]));
+    }
+
+    /// The editor applies a hand-written ffmetadata document without a tagger or
+    /// TagPayload JSON, proving the ffmetadata contract is decoupled (D2, D3).
+    #[tokio::test]
+    async fn apply_action_consumes_hand_written_ffmetadata() {
+        struct MockCas {
+            objects: std::collections::BTreeMap<mediapm_cas::Hash, bytes::Bytes>,
+        }
+
+        #[async_trait::async_trait]
+        impl HostBuiltinCas for MockCas {
+            async fn get(
+                &self,
+                hash: mediapm_cas::Hash,
+            ) -> Result<bytes::Bytes, mediapm_cas::CasError> {
+                self.objects.get(&hash).cloned().ok_or(mediapm_cas::CasError::NotFound(hash))
+            }
+        }
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let source = dir.path().join("source.flac");
+        crate::builtins::media_tag_edit::testutil::write_silent_flac(&source);
+        let source_bytes = std::fs::read(&source).expect("read source");
+        let source_hash = mediapm_cas::Hash::from_content(&source_bytes);
+
+        let ffmetadata = concat!(
+            ";FFMETADATA1\n",
+            "TITLE=Hand Written\n",
+            "ARTIST=First Artist\n",
+            "ARTIST=Second Artist\n",
+            "GENRE=Rock\n",
+            "GENRE=Pop\n",
+        );
+        let ffmetadata_hash = mediapm_cas::Hash::from_content(ffmetadata.as_bytes());
+
+        let mut cas = MockCas { objects: std::collections::BTreeMap::new() };
+        cas.objects.insert(source_hash, bytes::Bytes::from(source_bytes));
+        cas.objects.insert(ffmetadata_hash, bytes::Bytes::from_static(ffmetadata.as_bytes()));
+
+        let sandbox = dir.path().join("sandbox");
+        std::fs::create_dir_all(&sandbox).expect("sandbox");
+        let args = std::collections::BTreeMap::from([
+            (INPUT_ACTION.to_string(), "apply".to_string()),
+            (INPUT_CONTENT.to_string(), source_hash.to_string()),
+            (INPUT_FFMETADATA_CONTENT.to_string(), ffmetadata_hash.to_string()),
+        ]);
+
+        MediaTagEditBuiltin
+            .run(HostBuiltinRequest {
+                args: &args,
+                cas: &cas,
+                outermost_config_dir: dir.path(),
+                sandbox_dir: &sandbox,
+            })
+            .await
+            .expect("apply hand-written ffmetadata");
+
+        let output = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+        let written = crate::builtins::media_tag_edit::vorbis::read(&output).expect("read output");
+        assert_eq!(written.get("title"), Some(&["Hand Written".to_string()][..]));
+        assert_eq!(
+            written.get("artist"),
+            Some(&["First Artist".to_string(), "Second Artist".to_string()][..])
+        );
+        assert_eq!(written.get("genre"), Some(&["Rock".to_string(), "Pop".to_string()][..]));
     }
 }

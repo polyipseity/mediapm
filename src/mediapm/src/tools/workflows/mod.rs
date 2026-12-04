@@ -1751,7 +1751,7 @@ mod tests {
 
         let metadata_output = metadata.outputs.get("content").expect("metadata content output");
         assert_eq!(metadata_output.save, SaveMode::Full);
-        assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.tags.json");
+        assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
         assert_eq!(metadata.inputs.get("ffmpeg_bin").map(String::as_str), Some("ffmpeg"));
         assert!(!metadata.inputs.contains_key("ffmpeg_version"));
         assert!(!metadata.inputs.contains_key("output_container"));
@@ -1763,9 +1763,10 @@ mod tests {
         assert_eq!(apply_output.save, SaveMode::True);
 
         assert_eq!(writer.depends_on, vec![metadata.id.clone(), apply.id.clone()]);
-        let expected_tag_payload = format!("${{step_output.{}.content}}", metadata.id);
+        let expected_ffmetadata = format!("${{step_output.{}.content}}", metadata.id);
         let expected_content = format!("${{step_output.{}.primary}}", apply.id);
-        assert_eq!(writer.inputs.get("tag_payload_content"), Some(&expected_tag_payload));
+        assert_eq!(writer.inputs.get("ffmetadata_content"), Some(&expected_ffmetadata));
+        assert!(!writer.inputs.contains_key("tag_payload_content"));
         assert_eq!(writer.inputs.get("input_content"), Some(&expected_content));
         let writer_output = writer.outputs.get("content").expect("writer content output");
         assert_eq!(writer_output.save, SaveMode::True);
