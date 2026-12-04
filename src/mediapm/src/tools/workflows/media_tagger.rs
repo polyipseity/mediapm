@@ -104,7 +104,7 @@ pub(crate) fn synthesize_media_tagger_step(
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     media_tagger_cache_dir: &Path,
     context: &AutoSaveContext,
-    musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     source_identifiers: &crate::config::MediaIdentifiers,
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
@@ -301,7 +301,7 @@ fn build_media_tagger_metadata_inputs(
     input_binding: &str,
     ffmpeg_bin_for_metadata: &str,
     cache_dir: &str,
-    musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     source_identifiers: &crate::config::MediaIdentifiers,
 ) -> BTreeMap<String, String> {
     let mut inputs = BTreeMap::from([(INPUT_CONTENT.to_string(), input_binding.to_string())]);
@@ -677,7 +677,7 @@ mod tests {
     use super::*;
 
     use crate::config::source_types::TransformInputValue;
-    use crate::config::{MediaIdentifiers, MediaStepTool, MusicbrainzIdentity};
+    use crate::config::{MediaIdentifiers, MediaStepTool, MusicBrainzIdentityMode};
 
     #[test]
     fn media_tagger_caps_concurrency_and_inherits_the_retry_default() {
@@ -816,7 +816,7 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media_tagger",
-            MusicbrainzIdentity::Acoustid,
+            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(
@@ -845,7 +845,7 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media_tagger",
-            MusicbrainzIdentity::Acoustid,
+            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(

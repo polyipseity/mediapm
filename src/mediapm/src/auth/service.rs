@@ -21,9 +21,9 @@ use super::prompt::SecretPrompt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthServiceId {
     /// `MusicBrainz` OAuth credentials.
-    Musicbrainz,
+    MusicBrainz,
     /// `AcoustID` API key.
-    Acoustid,
+    AcoustId,
 }
 
 impl AuthServiceId {
@@ -31,8 +31,8 @@ impl AuthServiceId {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Musicbrainz => "musicbrainz",
-            Self::Acoustid => "acoustid",
+            Self::MusicBrainz => "musicbrainz",
+            Self::AcoustId => "acoustid",
         }
     }
 
@@ -40,8 +40,8 @@ impl AuthServiceId {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::Musicbrainz => "MusicBrainz",
-            Self::Acoustid => "AcoustID",
+            Self::MusicBrainz => "MusicBrainz",
+            Self::AcoustId => "AcoustID",
         }
     }
 }
@@ -184,7 +184,7 @@ impl AuthEndpointOverrides {
         F: FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
     {
         let outcome = match (service, action) {
-            (AuthServiceId::Musicbrainz, AuthAction::Login) => {
+            (AuthServiceId::MusicBrainz, AuthAction::Login) => {
                 // Precedence: CLI flag over endpoint override over env/default.
                 let callback_port = options.callback_port.or(self.endpoints.callback_port);
                 let endpoints = AuthEndpoints { callback_port, ..self.endpoints.clone() };
@@ -198,7 +198,7 @@ impl AuthEndpointOverrides {
                 )
                 .await?
             }
-            (AuthServiceId::Musicbrainz, AuthAction::Status) => {
+            (AuthServiceId::MusicBrainz, AuthAction::Status) => {
                 super::musicbrainz::status_with_endpoints(
                     runtime.auth_file,
                     options.offline,
@@ -208,7 +208,7 @@ impl AuthEndpointOverrides {
                 )
                 .await?
             }
-            (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
+            (AuthServiceId::MusicBrainz, AuthAction::Logout) => {
                 super::musicbrainz::logout_with_endpoints(
                     runtime.auth_file,
                     runtime.prompt,
@@ -217,7 +217,7 @@ impl AuthEndpointOverrides {
                 )
                 .await?
             }
-            (AuthServiceId::Acoustid, AuthAction::Login) => {
+            (AuthServiceId::AcoustId, AuthAction::Login) => {
                 if options.callback_port.is_some() {
                     return Err(AuthError::Service(
                         "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
@@ -232,10 +232,10 @@ impl AuthEndpointOverrides {
                 )
                 .await?
             }
-            (AuthServiceId::Acoustid, AuthAction::Status) => {
+            (AuthServiceId::AcoustId, AuthAction::Status) => {
                 super::acoustid::status(runtime.auth_file)?
             }
-            (AuthServiceId::Acoustid, AuthAction::Logout) => {
+            (AuthServiceId::AcoustId, AuthAction::Logout) => {
                 super::acoustid::logout(runtime.auth_file, runtime.prompt)?
             }
         };
@@ -445,7 +445,7 @@ pub async fn run_auth_action(
     runtime: &AuthRuntime<'_>,
 ) -> Result<AuthOutcome, AuthError> {
     let outcome = match (service, action) {
-        (AuthServiceId::Musicbrainz, AuthAction::Login) => {
+        (AuthServiceId::MusicBrainz, AuthAction::Login) => {
             super::musicbrainz::login(
                 runtime.auth_file,
                 runtime.prompt,
@@ -455,7 +455,7 @@ pub async fn run_auth_action(
             )
             .await?
         }
-        (AuthServiceId::Musicbrainz, AuthAction::Status) => {
+        (AuthServiceId::MusicBrainz, AuthAction::Status) => {
             super::musicbrainz::status(
                 runtime.auth_file,
                 options.offline,
@@ -464,10 +464,10 @@ pub async fn run_auth_action(
             )
             .await?
         }
-        (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
+        (AuthServiceId::MusicBrainz, AuthAction::Logout) => {
             super::musicbrainz::logout(runtime.auth_file, runtime.prompt, options.offline).await?
         }
-        (AuthServiceId::Acoustid, AuthAction::Login) => {
+        (AuthServiceId::AcoustId, AuthAction::Login) => {
             if options.callback_port.is_some() {
                 return Err(AuthError::Service(
                     "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
@@ -476,10 +476,10 @@ pub async fn run_auth_action(
             }
             super::acoustid::login(runtime.auth_file, runtime.prompt, options.offline).await?
         }
-        (AuthServiceId::Acoustid, AuthAction::Status) => {
+        (AuthServiceId::AcoustId, AuthAction::Status) => {
             super::acoustid::status(runtime.auth_file)?
         }
-        (AuthServiceId::Acoustid, AuthAction::Logout) => {
+        (AuthServiceId::AcoustId, AuthAction::Logout) => {
             super::acoustid::logout(runtime.auth_file, runtime.prompt)?
         }
     };
@@ -500,8 +500,8 @@ mod tests {
 
     #[test]
     fn auth_service_ids_use_the_wire_keys() {
-        assert_eq!(AuthServiceId::Musicbrainz.as_str(), "musicbrainz");
-        assert_eq!(AuthServiceId::Acoustid.as_str(), "acoustid");
+        assert_eq!(AuthServiceId::MusicBrainz.as_str(), "musicbrainz");
+        assert_eq!(AuthServiceId::AcoustId.as_str(), "acoustid");
     }
 
     /// `--offline` keeps a stored `MusicBrainz` identity, while an online status
@@ -558,7 +558,7 @@ mod tests {
             async move {
                 endpoint_runtime
                     .run(
-                        AuthServiceId::Musicbrainz,
+                        AuthServiceId::MusicBrainz,
                         AuthAction::Status,
                         AuthOptions {
                             offline,
@@ -616,7 +616,7 @@ mod tests {
             callback_port: None,
         };
         let acoustid_online = run_auth_action(
-            AuthServiceId::Acoustid,
+            AuthServiceId::AcoustId,
             AuthAction::Status,
             acoustid_opts(false),
             &acoustid_runtime,
@@ -624,7 +624,7 @@ mod tests {
         .await
         .expect("online");
         let acoustid_offline = run_auth_action(
-            AuthServiceId::Acoustid,
+            AuthServiceId::AcoustId,
             AuthAction::Status,
             acoustid_opts(true),
             &acoustid_runtime,
@@ -689,7 +689,7 @@ mod tests {
         let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
         let error = AuthRuntime::with_endpoints(endpoints)
             .run(
-                AuthServiceId::Acoustid,
+                AuthServiceId::AcoustId,
                 AuthAction::Login,
                 AuthOptions {
                     offline: true,
@@ -752,7 +752,7 @@ mod tests {
         let login_file = dir.path().join("login-auth.json");
         let login_runtime = AuthRuntime { auth_file: &login_file, prompt: &prompt };
         let login = run_auth_action(
-            AuthServiceId::Acoustid,
+            AuthServiceId::AcoustId,
             AuthAction::Login,
             AuthOptions {
                 offline: true,
@@ -776,7 +776,7 @@ mod tests {
         let status_prompt = FixedPrompt::new(Vec::new());
         let status_runtime = AuthRuntime { auth_file: &status_file, prompt: &status_prompt };
         let status = run_auth_action(
-            AuthServiceId::Acoustid,
+            AuthServiceId::AcoustId,
             AuthAction::Status,
             AuthOptions {
                 offline: false,
@@ -801,7 +801,7 @@ mod tests {
         let logout_prompt = FixedPrompt::new(Vec::new());
         let logout_runtime = AuthRuntime { auth_file: &logout_file, prompt: &logout_prompt };
         let logout_error = run_auth_action(
-            AuthServiceId::Acoustid,
+            AuthServiceId::AcoustId,
             AuthAction::Logout,
             AuthOptions {
                 offline: false,
@@ -827,7 +827,7 @@ mod tests {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![
                 AuthReportEntry {
-                    service: AuthServiceId::Musicbrainz,
+                    service: AuthServiceId::MusicBrainz,
                     state: AuthSessionState::LoggedIn,
                     details: vec![
                         ("account", "alice".to_owned()),
@@ -835,7 +835,7 @@ mod tests {
                     ],
                 },
                 AuthReportEntry {
-                    service: AuthServiceId::Acoustid,
+                    service: AuthServiceId::AcoustId,
                     state: AuthSessionState::LoggedOut,
                     details: Vec::new(),
                 },
@@ -857,7 +857,7 @@ mod tests {
     fn render_plain_matches_a_logged_in_service_without_details() {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
-                service: AuthServiceId::Acoustid,
+                service: AuthServiceId::AcoustId,
                 state: AuthSessionState::LoggedIn,
                 details: Vec::new(),
             }],
@@ -892,7 +892,7 @@ mod tests {
 
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
-                service: AuthServiceId::Musicbrainz,
+                service: AuthServiceId::MusicBrainz,
                 state: AuthSessionState::LoggedIn,
                 details: vec![("account", "alice".to_owned())],
             }],
@@ -921,7 +921,7 @@ mod tests {
 
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
-                service: AuthServiceId::Musicbrainz,
+                service: AuthServiceId::MusicBrainz,
                 state: AuthSessionState::LoggedIn,
                 details: vec![("account", "alice".to_owned())],
             }],

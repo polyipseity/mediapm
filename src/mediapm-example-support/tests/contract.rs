@@ -416,32 +416,32 @@ fn assert_auth_command(label: &str, command: &AuthCommand) {
         "musicbrainz-login" => {
             assert!(matches!(
                 command,
-                AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None }
+                AuthCommand::Login { service: AuthService::MusicBrainz, callback_port: None }
             ));
         }
         "musicbrainz-status" => {
             assert!(matches!(
                 command,
-                AuthCommand::Status { service: Some(AuthService::Musicbrainz) }
+                AuthCommand::Status { service: Some(AuthService::MusicBrainz) }
             ));
         }
         "musicbrainz-logout" => {
-            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Musicbrainz }));
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::MusicBrainz }));
         }
         "acoustid-login" => {
             assert!(matches!(
                 command,
-                AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+                AuthCommand::Login { service: AuthService::AcoustId, callback_port: None }
             ));
         }
         "acoustid-status" => {
             assert!(matches!(
                 command,
-                AuthCommand::Status { service: Some(AuthService::Acoustid) }
+                AuthCommand::Status { service: Some(AuthService::AcoustId) }
             ));
         }
         "acoustid-logout" => {
-            assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
+            assert!(matches!(command, AuthCommand::Logout { service: AuthService::AcoustId }));
         }
         other => panic!("unknown auth fixture label: {other}"),
     }
@@ -472,7 +472,7 @@ fn auth_offline_flag_is_returned_by_into_parts() {
         .into_parts();
 
     assert!(offline);
-    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn auth_offline_flag_trailing_form_is_accepted() {
         .expect("offline auth argv")
         .into_parts();
     assert!(offline);
-    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+    assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
 
     let (offline, command) = AuthArgs::try_parse_from(["auth", "login", "acoustid", "--offline"])
         .expect("offline auth argv")
@@ -489,14 +489,14 @@ fn auth_offline_flag_trailing_form_is_accepted() {
     assert!(offline);
     assert!(matches!(
         command,
-        AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+        AuthCommand::Login { service: AuthService::AcoustId, callback_port: None }
     ));
 
     let (offline, command) = AuthArgs::try_parse_from(["auth", "logout", "acoustid", "--offline"])
         .expect("offline auth argv")
         .into_parts();
     assert!(offline);
-    assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
+    assert!(matches!(command, AuthCommand::Logout { service: AuthService::AcoustId }));
 }
 
 #[test]

@@ -105,7 +105,7 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -178,7 +178,7 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -260,7 +260,7 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -325,7 +325,7 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::None,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::None,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -398,7 +398,7 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::Acoustid,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -1135,7 +1135,7 @@ pub struct InternalMediaTaggerOptions {
     /// Separator used to join genre values; empty means multi-value.
     pub join_genres: String,
     /// Source-level MusicBrainz identity mode.
-    pub musicbrainz_identity: crate::config::MusicbrainzIdentity,
+    pub musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     /// Explicit identifiers for MusicBrainz resolution.
     pub identifiers: crate::config::MediaIdentifiers,
     /// Whether the run may depend on a MusicBrainz login for user-data fields.
@@ -1238,7 +1238,7 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    if options.musicbrainz_identity == crate::config::MusicbrainzIdentity::None {
+    if options.musicbrainz_identity == crate::config::MusicBrainzIdentityMode::None {
         let fallback_map = if options.preserve_existing_tags {
             fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
         } else {
@@ -1568,7 +1568,7 @@ async fn resolve_acoustid_hint(
     cache: &MediaTaggerHttpCache,
 ) -> anyhow::Result<Option<resolve::AcoustIdHint>> {
     let acoustid_autodetect_allowed = options.musicbrainz_identity
-        == crate::config::MusicbrainzIdentity::Acoustid
+        == crate::config::MusicBrainzIdentityMode::AcoustId
         && options.identifiers.musicbrainz_recording_id.is_none();
     if !acoustid_autodetect_allowed {
         return Ok(None);

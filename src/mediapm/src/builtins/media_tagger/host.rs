@@ -225,13 +225,14 @@ fn options_from_args(
     let musicbrainz_identity = parse_musicbrainz_identity(args)?;
     let identifiers = parse_media_identifiers(args)?;
     match musicbrainz_identity {
-        crate::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+        crate::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
             return Err(ConductorError::Workflow(
                 "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
                     .to_string(),
             ));
         }
-        crate::config::MusicbrainzIdentity::None | crate::config::MusicbrainzIdentity::Acoustid
+        crate::config::MusicBrainzIdentityMode::None
+        | crate::config::MusicBrainzIdentityMode::AcoustId
             if !identifiers.is_empty() =>
         {
             let names = identifiers.set_field_names().join(", ");
@@ -357,14 +358,14 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
 /// `none`, `acoustid`, or `explicit`.
 fn parse_musicbrainz_identity(
     args: &BTreeMap<String, String>,
-) -> Result<crate::config::MusicbrainzIdentity, ConductorError> {
+) -> Result<crate::config::MusicBrainzIdentityMode, ConductorError> {
     let Some(value) = optional_text(args, "musicbrainz_identity") else {
-        return Ok(crate::config::MusicbrainzIdentity::Acoustid);
+        return Ok(crate::config::MusicBrainzIdentityMode::AcoustId);
     };
     match value.to_ascii_lowercase().as_str() {
-        "none" => Ok(crate::config::MusicbrainzIdentity::None),
-        "acoustid" => Ok(crate::config::MusicbrainzIdentity::Acoustid),
-        "explicit" => Ok(crate::config::MusicbrainzIdentity::Explicit),
+        "none" => Ok(crate::config::MusicBrainzIdentityMode::None),
+        "acoustid" => Ok(crate::config::MusicBrainzIdentityMode::AcoustId),
+        "explicit" => Ok(crate::config::MusicBrainzIdentityMode::Explicit),
         _ => Err(ConductorError::Workflow(format!(
             "media-tagger option 'musicbrainz_identity' is '{value}', expected 'none', 'acoustid', or 'explicit'"
         ))),
@@ -582,7 +583,7 @@ mod tests {
         assert!(!options.preserve_existing_stream_tags);
         assert!(!options.preserve_existing_images);
         assert_eq!(options.musicbrainz_endpoint, "http://127.0.0.1:1/ws/2");
-        assert_eq!(options.musicbrainz_identity, crate::config::MusicbrainzIdentity::Explicit);
+        assert_eq!(options.musicbrainz_identity, crate::config::MusicBrainzIdentityMode::Explicit);
         assert_eq!(
             options
                 .identifiers
@@ -625,7 +626,7 @@ mod tests {
         assert_eq!(options.acoustid_endpoint, super::DEFAULT_ACOUSTID_ENDPOINT);
         assert_eq!(options.cache_expiry_seconds, super::DEFAULT_CACHE_EXPIRY_SECONDS);
         assert_eq!(options.cover_art_slot_count, super::DEFAULT_COVER_ART_SLOT_COUNT);
-        assert_eq!(options.musicbrainz_identity, crate::config::MusicbrainzIdentity::Acoustid);
+        assert_eq!(options.musicbrainz_identity, crate::config::MusicBrainzIdentityMode::AcoustId);
         assert!(options.identifiers.is_empty());
         assert!(options.enable_logged_in_features_musicbrainz);
         assert!(options.enable_logged_in_features_acoustid);

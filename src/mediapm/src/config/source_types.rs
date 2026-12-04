@@ -293,24 +293,26 @@ impl<'de> serde::Deserialize<'de> for Iswc {
 /// `acoustid` require that no identifier is set. The custom Deserialize on
 /// [`MediaSourceSpec`] enforces those combinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MusicbrainzIdentity {
+pub enum MusicBrainzIdentityMode {
     /// No `MusicBrainz` identification.
+    #[serde(rename = "none")]
     None,
     /// Identify through `AcoustID` (default).
     #[default]
-    Acoustid,
+    #[serde(rename = "acoustid")]
+    AcoustId,
     /// Identify through explicit identifiers.
+    #[serde(rename = "explicit")]
     Explicit,
 }
 
-impl MusicbrainzIdentity {
+impl MusicBrainzIdentityMode {
     /// Returns the canonical config spelling.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::Acoustid => "acoustid",
+            Self::AcoustId => "acoustid",
             Self::Explicit => "explicit",
         }
     }
@@ -506,7 +508,7 @@ pub struct MediaSourceSpec {
     pub artist: String,
     /// `MusicBrainz` identity mode for this media source.
     #[serde(default)]
-    pub musicbrainz_identity: MusicbrainzIdentity,
+    pub musicbrainz_identity: MusicBrainzIdentityMode,
     /// Explicit identifiers for this media source.
     #[serde(default, skip_serializing_if = "MediaIdentifiers::is_empty")]
     pub identifiers: MediaIdentifiers,
@@ -535,7 +537,7 @@ struct MediaSourceSpecWire {
     #[serde(default)]
     artist: String,
     #[serde(default)]
-    musicbrainz_identity: MusicbrainzIdentity,
+    musicbrainz_identity: MusicBrainzIdentityMode,
     #[serde(default)]
     identifiers: MediaIdentifiers,
     #[serde(default)]
@@ -576,7 +578,7 @@ impl MediaSourceSpec {
     pub fn validate_identity_combinations(&self) -> Result<(), String> {
         let has_identifiers = !self.identifiers.is_empty();
         match self.musicbrainz_identity {
-            MusicbrainzIdentity::Explicit => {
+            MusicBrainzIdentityMode::Explicit => {
                 if !has_identifiers {
                     return Err(
                         "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
@@ -584,7 +586,7 @@ impl MediaSourceSpec {
                     );
                 }
             }
-            MusicbrainzIdentity::None | MusicbrainzIdentity::Acoustid => {
+            MusicBrainzIdentityMode::None | MusicBrainzIdentityMode::AcoustId => {
                 if has_identifiers {
                     let names = self.identifiers.set_field_names().join(", ");
                     return Err(format!(
@@ -722,7 +724,7 @@ mod tests {
     #[test]
     fn d5_invalid_struct_literal_is_rejected_by_validate_identity_combinations() {
         let invalid_none_with_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicbrainzIdentity::None,
+            musicbrainz_identity: MusicBrainzIdentityMode::None,
             identifiers: MediaIdentifiers {
                 isrc: Some(Isrc::parse("USRC17607839").expect("valid ISRC")),
                 ..MediaIdentifiers::default()
@@ -736,7 +738,7 @@ mod tests {
         assert!(err.contains("isrc"), "error must name the set field: {err}");
 
         let invalid_acoustid_with_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicbrainzIdentity::Acoustid,
+            musicbrainz_identity: MusicBrainzIdentityMode::AcoustId,
             identifiers: MediaIdentifiers {
                 musicbrainz_recording_id: Some(
                     Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("valid MBID"),
@@ -751,12 +753,40 @@ mod tests {
         assert!(err.contains("must not have identifiers"), "unexpected error: {err}");
 
         let invalid_explicit_without_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicbrainzIdentity::Explicit,
+            musicbrainz_identity: MusicBrainzIdentityMode::Explicit,
             ..MediaSourceSpec::default()
         };
         let err = invalid_explicit_without_identifier
             .validate_identity_combinations()
             .expect_err("D5: identity=explicit requires at least one identifier");
         assert!(err.contains("requires at least one identifier"), "unexpected error: {err}");
+    }
+
+    /// D17: config wire values are pinned; wrong brand forms are rejected.
+    #[test]
+    fn musicbrainz_identity_mode_wire_values_are_pinned() {
+        let cases = [
+            ("\"none\"", MusicBrainzIdentityMode::None),
+            ("\"acoustid\"", MusicBrainzIdentityMode::AcoustId),
+            ("\"explicit\"", MusicBrainzIdentityMode::Explicit),
+        ];
+        for (json, expected) in cases {
+            let parsed: MusicBrainzIdentityMode = serde_json::from_str(json)
+                .unwrap_or_else(|err| panic!("{json} should parse: {err}"));
+            assert_eq!(parsed, expected);
+            let serialized = serde_json::to_string(&parsed).expect("serialize");
+            assert_eq!(serialized, json);
+        }
+
+        for bad in [
+            "\"music-brainz\"",
+            "\"acoust_id\"",
+            "\"acoust-id\"",
+            "\"AcoustId\"",
+            "\"MusicBrainz\"",
+        ] {
+            let result = serde_json::from_str::<MusicBrainzIdentityMode>(bad);
+            assert!(result.is_err(), "{bad} must be rejected by MusicBrainzIdentityMode");
+        }
     }
 }

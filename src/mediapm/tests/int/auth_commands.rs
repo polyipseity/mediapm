@@ -55,7 +55,7 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
             mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
         callback_port: None,
     };
-    let service = AuthServiceId::Acoustid;
+    let service = AuthServiceId::AcoustId;
 
     let login =
         run_auth_action(service, AuthAction::Login, options, &runtime).await.expect("login");
@@ -154,7 +154,7 @@ async fn acoustid_status_offline_keeps_the_report_unwrapped() {
     let prompt = IntegrationPrompt::new(Vec::new());
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
     let outcome = run_auth_action(
-        AuthServiceId::Acoustid,
+        AuthServiceId::AcoustId,
         AuthAction::Status,
         AuthOptions {
             offline: true,

@@ -294,7 +294,7 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     };
     Ok(AuthOutcome::Report(AuthReport {
         entries: vec![AuthReportEntry {
-            service: AuthServiceId::Acoustid,
+            service: AuthServiceId::AcoustId,
             state,
             details: Vec::new(),
         }],
@@ -316,7 +316,7 @@ pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome
         ));
     }
     prompt.write_notice(ACOUSTID_LOGOUT_HELP)?;
-    remove_service(auth_file, AuthServiceId::Acoustid.as_str())?;
+    remove_service(auth_file, AuthServiceId::AcoustId.as_str())?;
     Ok(AuthOutcome::Message(format!(
         "AcoustID: logged out locally; the keys stay valid until they are replaced at \
          {ACOUSTID_USER_KEY_URL}"

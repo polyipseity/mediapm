@@ -76,7 +76,7 @@ fn assert_secret_stays_private(
 /// hash (`kind=cas_hash`, mirroring `local_source_default_steps`).
 fn import_source_spec(hash: &str) -> MediaSourceSpec {
     MediaSourceSpec {
-        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
         identifiers: mediapm::config::MediaIdentifiers::default(),
         steps: vec![MediaStep {
             tool: MediaStepTool::Import,

@@ -88,7 +88,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
     let uri = Url::parse("local:metadata-probe-service-hop").expect("source URI must parse");
     let media_id = media_id_from_uri(&uri);
     let mut spec = MediaSourceSpec {
-        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
         identifiers: mediapm::config::MediaIdentifiers::default(),
         steps: vec![MediaStep {
             tool: MediaStepTool::Import,

@@ -49,8 +49,8 @@ pub const ACOUSTID_LOGOUT_HELP: &str = concat!(
 #[must_use]
 pub fn login_help(service: AuthServiceId, musicbrainz_callback_uri: &str) -> String {
     match service {
-        AuthServiceId::Musicbrainz => musicbrainz_login_help(musicbrainz_callback_uri),
-        AuthServiceId::Acoustid => ACOUSTID_LOGIN_HELP.to_owned(),
+        AuthServiceId::MusicBrainz => musicbrainz_login_help(musicbrainz_callback_uri),
+        AuthServiceId::AcoustId => ACOUSTID_LOGIN_HELP.to_owned(),
     }
 }
 
@@ -58,8 +58,8 @@ pub fn login_help(service: AuthServiceId, musicbrainz_callback_uri: &str) -> Str
 #[must_use]
 pub fn logout_help(service: AuthServiceId) -> &'static str {
     match service {
-        AuthServiceId::Musicbrainz => MUSICBRAINZ_LOGOUT_HELP,
-        AuthServiceId::Acoustid => ACOUSTID_LOGOUT_HELP,
+        AuthServiceId::MusicBrainz => MUSICBRAINZ_LOGOUT_HELP,
+        AuthServiceId::AcoustId => ACOUSTID_LOGOUT_HELP,
     }
 }
 
@@ -102,14 +102,14 @@ mod tests {
 
     #[test]
     fn logout_help_names_the_revocation_page_and_local_effect() {
-        let musicbrainz = logout_help(AuthServiceId::Musicbrainz);
+        let musicbrainz = logout_help(AuthServiceId::MusicBrainz);
         let musicbrainz_expected = concat!(
             "Logging out of MusicBrainz removes the local session.\n",
             "To revoke the grant, remove the application at https://musicbrainz.org/account/applications.",
         );
         assert_eq!(musicbrainz, musicbrainz_expected);
 
-        let acoustid = logout_help(AuthServiceId::Acoustid);
+        let acoustid = logout_help(AuthServiceId::AcoustId);
         let acoustid_expected = concat!(
             "Logging out of AcoustID removes the local keys.\n",
             "The keys stay valid until you replace them at https://acoustid.org/api-key.",
@@ -138,9 +138,9 @@ mod tests {
     fn login_help_dispatches_by_service() {
         let callback_uri = "http://127.0.0.1:49311/callback";
         assert_eq!(
-            login_help(AuthServiceId::Musicbrainz, callback_uri),
+            login_help(AuthServiceId::MusicBrainz, callback_uri),
             musicbrainz_login_help(callback_uri)
         );
-        assert_eq!(login_help(AuthServiceId::Acoustid, callback_uri), ACOUSTID_LOGIN_HELP);
+        assert_eq!(login_help(AuthServiceId::AcoustId, callback_uri), ACOUSTID_LOGIN_HELP);
     }
 }

@@ -45,7 +45,7 @@ fn document_with_nfc_metadata(variant_hash: &str) -> MediaPmDocument {
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+                musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: mediapm::config::MediaIdentifiers::default(),
                 metadata: BTreeMap::from([(
                     "artist".to_string(),

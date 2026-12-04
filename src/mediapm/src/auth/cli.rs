@@ -44,8 +44,8 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
 #[must_use]
 pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)> {
     let to_id = |service: AuthService| match service {
-        AuthService::Musicbrainz => AuthServiceId::Musicbrainz,
-        AuthService::Acoustid => AuthServiceId::Acoustid,
+        AuthService::MusicBrainz => AuthServiceId::MusicBrainz,
+        AuthService::AcoustId => AuthServiceId::AcoustId,
     };
     match command {
         AuthCommand::Login { service, .. } => vec![(to_id(*service), AuthAction::Login)],
@@ -54,8 +54,8 @@ pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)
             vec![(to_id(*service), AuthAction::Status)]
         }
         AuthCommand::Status { service: None } => vec![
-            (AuthServiceId::Musicbrainz, AuthAction::Status),
-            (AuthServiceId::Acoustid, AuthAction::Status),
+            (AuthServiceId::MusicBrainz, AuthAction::Status),
+            (AuthServiceId::AcoustId, AuthAction::Status),
         ],
     }
 }
@@ -138,28 +138,28 @@ mod tests {
 
         let cases = vec![
             (
-                AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None },
-                vec![(AuthServiceId::Musicbrainz, Login)],
+                AuthCommand::Login { service: AuthService::MusicBrainz, callback_port: None },
+                vec![(AuthServiceId::MusicBrainz, Login)],
             ),
             (
-                AuthCommand::Logout { service: AuthService::Musicbrainz },
-                vec![(AuthServiceId::Musicbrainz, Logout)],
+                AuthCommand::Logout { service: AuthService::MusicBrainz },
+                vec![(AuthServiceId::MusicBrainz, Logout)],
             ),
             (
-                AuthCommand::Login { service: AuthService::Acoustid, callback_port: None },
-                vec![(AuthServiceId::Acoustid, Login)],
+                AuthCommand::Login { service: AuthService::AcoustId, callback_port: None },
+                vec![(AuthServiceId::AcoustId, Login)],
             ),
             (
-                AuthCommand::Logout { service: AuthService::Acoustid },
-                vec![(AuthServiceId::Acoustid, Logout)],
+                AuthCommand::Logout { service: AuthService::AcoustId },
+                vec![(AuthServiceId::AcoustId, Logout)],
             ),
             (
-                AuthCommand::Status { service: Some(AuthService::Acoustid) },
-                vec![(AuthServiceId::Acoustid, Status)],
+                AuthCommand::Status { service: Some(AuthService::AcoustId) },
+                vec![(AuthServiceId::AcoustId, Status)],
             ),
             (
                 AuthCommand::Status { service: None },
-                vec![(AuthServiceId::Musicbrainz, Status), (AuthServiceId::Acoustid, Status)],
+                vec![(AuthServiceId::MusicBrainz, Status), (AuthServiceId::AcoustId, Status)],
             ),
         ];
         for (command, expected) in cases {
@@ -175,8 +175,8 @@ mod tests {
         let auth_file = dir.path().join("auth.json");
         let prompt = FixedPrompt::new(Vec::new());
         for command in [
-            AuthCommand::Status { service: Some(AuthService::Musicbrainz) },
-            AuthCommand::Status { service: Some(AuthService::Acoustid) },
+            AuthCommand::Status { service: Some(AuthService::MusicBrainz) },
+            AuthCommand::Status { service: Some(AuthService::AcoustId) },
             AuthCommand::Status { service: None },
         ] {
             let outcome = run(
@@ -241,7 +241,7 @@ mod tests {
         match outcome {
             AuthOutcome::Report(report) => {
                 let services = report.entries.iter().map(|entry| entry.service).collect::<Vec<_>>();
-                assert_eq!(services, vec![AuthServiceId::Musicbrainz, AuthServiceId::Acoustid]);
+                assert_eq!(services, vec![AuthServiceId::MusicBrainz, AuthServiceId::AcoustId]);
             }
             AuthOutcome::Message(message) => {
                 panic!("bare status should return a merged report, got message: {message}")
@@ -257,7 +257,7 @@ mod tests {
             FixedPrompt::new(vec!["offline-cli-key".to_owned(), "offline-cli-user-key".to_owned()]);
         let invocation = AuthInvocation::new(
             true,
-            AuthCommand::Login { service: AuthService::Acoustid, callback_port: None },
+            AuthCommand::Login { service: AuthService::AcoustId, callback_port: None },
         );
 
         let outcome = run(
@@ -290,7 +290,7 @@ mod tests {
         let prompt = FixedPrompt::new(Vec::new());
         let invocation = AuthInvocation::from((
             true,
-            AuthCommand::Status { service: Some(AuthService::Musicbrainz) },
+            AuthCommand::Status { service: Some(AuthService::MusicBrainz) },
         ));
 
         let outcome = run(
@@ -313,7 +313,7 @@ mod tests {
         let prompt = FixedPrompt::new(Vec::new());
         let invocation = AuthInvocation::new(
             false,
-            AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) },
+            AuthCommand::Login { service: AuthService::AcoustId, callback_port: Some(49312) },
         );
 
         let error = run(

@@ -261,7 +261,7 @@ let IswcV7 = std.contract.from_predicate (
 in
 
 # ||| Source-level MusicBrainz identity mode.
-let MusicbrainzIdentityV7 = EnumV7 ["none", "acoustid", "explicit"]
+let MusicBrainzIdentityModeV7 = EnumV7 ["none", "acoustid", "explicit"]
 in
 
 # ||| Flat source-level identifier record. Closed: unknown keys rejected.
@@ -282,7 +282,7 @@ let MediaSourceSpecV7 = {
   description | NonEmptyStringV7 | optional,
   title | NonEmptyStringV7 | optional,
   artist | String | optional,
-  musicbrainz_identity | MusicbrainzIdentityV7 | default = "acoustid",
+  musicbrainz_identity | MusicBrainzIdentityModeV7 | default = "acoustid",
   identifiers | MediaIdentifiersV7 | default = {},
   metadata | { _ : MediaMetadataValueV7 } | default = {},
   variant_hashes | { _ : String } | default = {},
@@ -655,7 +655,7 @@ in
   IsrcV7 = IsrcV7,
   DiscIdV7 = DiscIdV7,
   IswcV7 = IswcV7,
-  MusicbrainzIdentityV7 = MusicbrainzIdentityV7,
+  MusicBrainzIdentityModeV7 = MusicBrainzIdentityModeV7,
   MediaIdentifiersV7 = MediaIdentifiersV7,
   PayloadStagingV7 = _payload_staging_v7,
   ConfigPayloadStagingV7 = _config_payload_staging_v7,

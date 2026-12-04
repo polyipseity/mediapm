@@ -61,7 +61,7 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
             Some(LOCAL_MEDIA_ID.to_string()),
             AddInsertPosition::End,
             false,
-            mediapm::config::MusicbrainzIdentity::Acoustid,
+            mediapm::config::MusicBrainzIdentityMode::AcoustId,
             mediapm::config::MediaIdentifiers::default(),
         )
         .await
@@ -72,7 +72,7 @@ async fn a_local_source_is_staged_before_its_hash_is_written() {
     let source = document.media.get(LOCAL_MEDIA_ID).expect("source is in the document");
     assert_eq!(
         source.musicbrainz_identity,
-        mediapm::config::MusicbrainzIdentity::Acoustid,
+        mediapm::config::MusicBrainzIdentityMode::AcoustId,
         "local add writes the source-level identity form"
     );
     assert!(source.identifiers.is_empty(), "default local add has no identifiers");
@@ -176,7 +176,7 @@ async fn a_reopened_workspace_resolves_the_staged_hash() {
             Some(LOCAL_MEDIA_ID.to_string()),
             AddInsertPosition::End,
             false,
-            mediapm::config::MusicbrainzIdentity::Acoustid,
+            mediapm::config::MusicBrainzIdentityMode::AcoustId,
             mediapm::config::MediaIdentifiers::default(),
         )
         .await

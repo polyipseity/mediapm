@@ -558,7 +558,7 @@ async fn ensure_access_token_with_base(
     let (client_id, client_secret) = credentials(auth_file)?;
     let config = MusicBrainzOAuthConfig { base_url: base_url.to_owned(), client_id, client_secret };
     let Some(refresh_token) = token.refresh_token else {
-        remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+        remove_service(auth_file, AuthServiceId::MusicBrainz.as_str())?;
         return Err(service_error(&MusicBrainzAuthError::LoginExpired));
     };
     match refresh_access_token(&config, &refresh_token).await {
@@ -570,7 +570,7 @@ async fn ensure_access_token_with_base(
             Ok(access_token)
         }
         Err(MusicBrainzAuthError::LoginExpired) => {
-            remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+            remove_service(auth_file, AuthServiceId::MusicBrainz.as_str())?;
             Err(service_error(&MusicBrainzAuthError::LoginExpired))
         }
         Err(err) => Err(service_error(&err)),
@@ -792,7 +792,7 @@ fn musicbrainz_status_report(
     details: Vec<(&'static str, String)>,
 ) -> AuthOutcome {
     AuthOutcome::Report(AuthReport {
-        entries: vec![AuthReportEntry { service: AuthServiceId::Musicbrainz, state, details }],
+        entries: vec![AuthReportEntry { service: AuthServiceId::MusicBrainz, state, details }],
     })
 }
 
@@ -1018,13 +1018,13 @@ async fn logout_with_base(
     };
     prompt.write_notice(MUSICBRAINZ_LOGOUT_HELP)?;
     if credential.session.is_none() {
-        remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+        remove_service(auth_file, AuthServiceId::MusicBrainz.as_str())?;
         return Ok(AuthOutcome::Message(
             "MusicBrainz: removed local record; no token to revoke".to_owned(),
         ));
     }
     if offline {
-        remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+        remove_service(auth_file, AuthServiceId::MusicBrainz.as_str())?;
         return Ok(AuthOutcome::Message(
             "MusicBrainz: removed local record without revocation".to_owned(),
         ));
@@ -1048,7 +1048,7 @@ async fn logout_with_base(
                 .to_owned(),
         )
     })?;
-    remove_service(auth_file, AuthServiceId::Musicbrainz.as_str())?;
+    remove_service(auth_file, AuthServiceId::MusicBrainz.as_str())?;
     Ok(AuthOutcome::Message("MusicBrainz: revoked token and removed local record".to_owned()))
 }
 
@@ -2336,7 +2336,7 @@ mod tests {
 
         endpoint_runtime
             .run(
-                AuthServiceId::Musicbrainz,
+                AuthServiceId::MusicBrainz,
                 AuthAction::Login,
                 AuthOptions {
                     offline: true,

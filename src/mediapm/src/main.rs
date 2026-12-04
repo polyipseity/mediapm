@@ -813,11 +813,11 @@ fn sync_library_options(args: SyncArgs) -> mediapm::SyncLibraryOptions {
 /// Parses media-add identity/identifier CLI args into the source-level form.
 fn parse_media_add_identity(
     args: &MediaAddArgs,
-) -> anyhow::Result<(mediapm::config::MusicbrainzIdentity, mediapm::config::MediaIdentifiers)> {
+) -> anyhow::Result<(mediapm::config::MusicBrainzIdentityMode, mediapm::config::MediaIdentifiers)> {
     let mut musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
-        "none" => mediapm::config::MusicbrainzIdentity::None,
-        "acoustid" => mediapm::config::MusicbrainzIdentity::Acoustid,
-        "explicit" => mediapm::config::MusicbrainzIdentity::Explicit,
+        "none" => mediapm::config::MusicBrainzIdentityMode::None,
+        "acoustid" => mediapm::config::MusicBrainzIdentityMode::AcoustId,
+        "explicit" => mediapm::config::MusicBrainzIdentityMode::Explicit,
         other => anyhow::bail!(
             "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
         ),
@@ -868,16 +868,16 @@ fn parse_media_add_identity(
             .transpose()?,
     };
     if !identifiers.is_empty()
-        && musicbrainz_identity == mediapm::config::MusicbrainzIdentity::Acoustid
+        && musicbrainz_identity == mediapm::config::MusicBrainzIdentityMode::AcoustId
     {
-        musicbrainz_identity = mediapm::config::MusicbrainzIdentity::Explicit;
+        musicbrainz_identity = mediapm::config::MusicBrainzIdentityMode::Explicit;
     }
     match musicbrainz_identity {
-        mediapm::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+        mediapm::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
             anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier");
         }
-        mediapm::config::MusicbrainzIdentity::None
-        | mediapm::config::MusicbrainzIdentity::Acoustid
+        mediapm::config::MusicBrainzIdentityMode::None
+        | mediapm::config::MusicBrainzIdentityMode::AcoustId
             if !identifiers.is_empty() =>
         {
             let names = identifiers.set_field_names().join(", ");
@@ -965,9 +965,9 @@ fn builtin_media_tagger_options(
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<mediapm::builtins::media_tagger::InternalMediaTaggerOptions> {
     let musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
-        "none" => mediapm::config::MusicbrainzIdentity::None,
-        "acoustid" => mediapm::config::MusicbrainzIdentity::Acoustid,
-        "explicit" => mediapm::config::MusicbrainzIdentity::Explicit,
+        "none" => mediapm::config::MusicBrainzIdentityMode::None,
+        "acoustid" => mediapm::config::MusicBrainzIdentityMode::AcoustId,
+        "explicit" => mediapm::config::MusicBrainzIdentityMode::Explicit,
         other => anyhow::bail!(
             "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
         ),
@@ -1014,11 +1014,11 @@ fn builtin_media_tagger_options(
             .transpose()?,
     };
     match musicbrainz_identity {
-        mediapm::config::MusicbrainzIdentity::Explicit if identifiers.is_empty() => {
+        mediapm::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
             anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier")
         }
-        mediapm::config::MusicbrainzIdentity::None
-        | mediapm::config::MusicbrainzIdentity::Acoustid
+        mediapm::config::MusicBrainzIdentityMode::None
+        | mediapm::config::MusicBrainzIdentityMode::AcoustId
             if !identifiers.is_empty() =>
         {
             let names = identifiers.set_field_names().join(", ");
@@ -1383,37 +1383,37 @@ mod tests {
             (
                 vec!["mediapm", "auth", "--offline", "login", "acoustid"],
                 true,
-                mediapm::auth::service::AuthServiceId::Acoustid,
+                mediapm::auth::service::AuthServiceId::AcoustId,
                 mediapm::auth::service::AuthAction::Login,
             ),
             (
                 vec!["mediapm", "auth", "status", "acoustid"],
                 false,
-                mediapm::auth::service::AuthServiceId::Acoustid,
+                mediapm::auth::service::AuthServiceId::AcoustId,
                 mediapm::auth::service::AuthAction::Status,
             ),
             (
                 vec!["mediapm", "auth", "logout", "acoustid"],
                 false,
-                mediapm::auth::service::AuthServiceId::Acoustid,
+                mediapm::auth::service::AuthServiceId::AcoustId,
                 mediapm::auth::service::AuthAction::Logout,
             ),
             (
                 vec!["mediapm", "auth", "--offline", "login", "musicbrainz"],
                 true,
-                mediapm::auth::service::AuthServiceId::Musicbrainz,
+                mediapm::auth::service::AuthServiceId::MusicBrainz,
                 mediapm::auth::service::AuthAction::Login,
             ),
             (
                 vec!["mediapm", "auth", "status", "musicbrainz"],
                 false,
-                mediapm::auth::service::AuthServiceId::Musicbrainz,
+                mediapm::auth::service::AuthServiceId::MusicBrainz,
                 mediapm::auth::service::AuthAction::Status,
             ),
             (
                 vec!["mediapm", "auth", "--offline", "logout", "musicbrainz"],
                 true,
-                mediapm::auth::service::AuthServiceId::Musicbrainz,
+                mediapm::auth::service::AuthServiceId::MusicBrainz,
                 mediapm::auth::service::AuthAction::Logout,
             ),
         ];
@@ -1440,7 +1440,7 @@ mod tests {
                 assert!(offline);
                 assert!(matches!(
                     command,
-                    AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+                    AuthCommand::Login { service: AuthService::AcoustId, callback_port: None }
                 ));
             }
             _ => panic!("expected auth command"),
@@ -1457,19 +1457,19 @@ mod tests {
             (
                 vec!["mediapm", "auth", "status", "acoustid", "--offline"],
                 mediapm_cli::AuthCommand::Status {
-                    service: Some(mediapm_cli::AuthService::Acoustid),
+                    service: Some(mediapm_cli::AuthService::AcoustId),
                 },
             ),
             (
                 vec!["mediapm", "auth", "login", "acoustid", "--offline"],
                 mediapm_cli::AuthCommand::Login {
-                    service: mediapm_cli::AuthService::Acoustid,
+                    service: mediapm_cli::AuthService::AcoustId,
                     callback_port: None,
                 },
             ),
             (
                 vec!["mediapm", "auth", "logout", "acoustid", "--offline"],
-                mediapm_cli::AuthCommand::Logout { service: mediapm_cli::AuthService::Acoustid },
+                mediapm_cli::AuthCommand::Logout { service: mediapm_cli::AuthService::AcoustId },
             ),
         ];
         for (argv, expected_command) in cases {

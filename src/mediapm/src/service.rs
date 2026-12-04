@@ -681,7 +681,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             media_id,
             position,
             false,
-            crate::config::MusicbrainzIdentity::Acoustid,
+            crate::config::MusicBrainzIdentityMode::AcoustId,
             crate::config::MediaIdentifiers::default(),
         )
         .await
@@ -712,7 +712,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         media_id: Option<String>,
         _position: AddInsertPosition,
         overwrite: bool,
-        musicbrainz_identity: crate::config::MusicbrainzIdentity,
+        musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
         identifiers: crate::config::MediaIdentifiers,
     ) -> Result<String, MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;

@@ -524,9 +524,11 @@ pub enum AuthCommand {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum AuthService {
     /// `MusicBrainz` OAuth.
-    Musicbrainz,
+    #[value(name = "musicbrainz")]
+    MusicBrainz,
     /// `AcoustID` API keys.
-    Acoustid,
+    #[value(name = "acoustid")]
+    AcoustId,
 }
 
 /// Builtin command implementations exposed by the `mediapm` executable.
@@ -812,7 +814,7 @@ mod auth_shape_tests {
         assert!(!offline);
         assert!(matches!(
             command,
-            AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: None }
+            AuthCommand::Login { service: AuthService::MusicBrainz, callback_port: None }
         ));
     }
 
@@ -834,7 +836,7 @@ mod auth_shape_tests {
         let Command::Auth { command, .. } = cli.command else {
             panic!("auth subcommand expected");
         };
-        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
     }
 
     #[test]
@@ -843,6 +845,28 @@ mod auth_shape_tests {
             let error = Cli::try_parse_from(["mediapm", "auth", action])
                 .expect_err("login and logout name one service");
             assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument, "{action}");
+        }
+    }
+
+    /// D17: brand service names are pinned as wire/CLI values.
+    #[test]
+    fn auth_service_wire_names_are_pinned() {
+        let musicbrainz = Cli::parse_from(["mediapm", "auth", "status", "musicbrainz"]);
+        let Command::Auth { command, .. } = musicbrainz.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::MusicBrainz) }));
+
+        let acoustid = Cli::parse_from(["mediapm", "auth", "status", "acoustid"]);
+        let Command::Auth { command, .. } = acoustid.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
+
+        for bad in ["music-brainz", "acoust_id", "acoust-id"] {
+            let err = Cli::try_parse_from(["mediapm", "auth", "status", bad])
+                .expect_err("wrong brand form must be rejected");
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{bad}");
         }
     }
 
@@ -860,7 +884,7 @@ mod auth_shape_tests {
             panic!("auth subcommand expected");
         };
         assert!(offline);
-        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::Acoustid) }));
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
 
         let cli = Cli::parse_from(["mediapm", "auth", "login", "acoustid", "--offline"]);
         let Command::Auth { offline, command } = cli.command else {
@@ -869,7 +893,7 @@ mod auth_shape_tests {
         assert!(offline);
         assert!(matches!(
             command,
-            AuthCommand::Login { service: AuthService::Acoustid, callback_port: None }
+            AuthCommand::Login { service: AuthService::AcoustId, callback_port: None }
         ));
 
         let cli = Cli::parse_from(["mediapm", "auth", "logout", "acoustid", "--offline"]);
@@ -877,7 +901,7 @@ mod auth_shape_tests {
             panic!("auth subcommand expected");
         };
         assert!(offline);
-        assert!(matches!(command, AuthCommand::Logout { service: AuthService::Acoustid }));
+        assert!(matches!(command, AuthCommand::Logout { service: AuthService::AcoustId }));
     }
 
     #[test]
@@ -902,7 +926,7 @@ mod auth_shape_tests {
         };
         assert!(matches!(
             command,
-            AuthCommand::Login { service: AuthService::Musicbrainz, callback_port: Some(49312) }
+            AuthCommand::Login { service: AuthService::MusicBrainz, callback_port: Some(49312) }
         ));
     }
 
@@ -939,7 +963,7 @@ mod auth_shape_tests {
         // Parse pin: the CLI carries the port through to dispatch.
         assert!(matches!(
             command,
-            AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) }
+            AuthCommand::Login { service: AuthService::AcoustId, callback_port: Some(49312) }
         ));
         // By-design pin: mediapm-cli exposes no dispatch API; dispatch is owned
         // by `mediapm::auth::cli::run` / `mediapm::auth::service`, which reject

@@ -273,10 +273,10 @@ fn mediapm_v6_to_v7_migration_absent_or_empty_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let a = doc.media.get("a").expect("media a");
-    assert_eq!(a.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::Acoustid);
+    assert_eq!(a.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
     assert!(a.identifiers.is_empty());
     let b = doc.media.get("b").expect("media b");
-    assert_eq!(b.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::Acoustid);
+    assert_eq!(b.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
     assert!(b.identifiers.is_empty());
 }
 
@@ -293,7 +293,7 @@ fn mediapm_v6_to_v7_migration_auto_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::Acoustid);
+    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
     assert!(demo.identifiers.is_empty());
 }
 
@@ -310,7 +310,7 @@ fn mediapm_v6_to_v7_migration_none_becomes_none() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::None);
+    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::None);
     assert!(demo.identifiers.is_empty());
 }
 
@@ -327,7 +327,7 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicbrainzIdentity::Explicit);
+    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::Explicit);
     assert_eq!(
         demo.identifiers.musicbrainz_recording_id.as_ref().map(mediapm::Mbid::as_str),
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")

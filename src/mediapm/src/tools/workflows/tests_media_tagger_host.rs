@@ -135,7 +135,7 @@ fn tagging_document(musicbrainz_endpoint: &str, source_hash: mediapm_cas::Hash) 
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                musicbrainz_identity: crate::config::MusicbrainzIdentity::Explicit,
+                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::Explicit,
                 identifiers: crate::config::MediaIdentifiers {
                     musicbrainz_recording_id: Some(
                         crate::config::Mbid::parse(RECORDING_MBID).expect("valid recording MBID"),

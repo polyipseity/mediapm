@@ -260,7 +260,7 @@ let IswcV8 = std.contract.from_predicate (
 in
 
 # ||| Source-level MusicBrainz identity mode.
-let MusicbrainzIdentityV8 = EnumV8 ["none", "acoustid", "explicit"]
+let MusicBrainzIdentityModeV8 = EnumV8 ["none", "acoustid", "explicit"]
 in
 
 # ||| MusicBrainz release selection: `auto`, `none`, or a canonical MBID.
@@ -294,7 +294,7 @@ let MediaSourceSpecV8 = {
   description | NonEmptyStringV8 | optional,
   title | NonEmptyStringV8 | optional,
   artist | String | optional,
-  musicbrainz_identity | MusicbrainzIdentityV8 | default = "acoustid",
+  musicbrainz_identity | MusicBrainzIdentityModeV8 | default = "acoustid",
   identifiers | MediaIdentifiersV8 | default = {},
   metadata | { _ : MediaMetadataValueV8 } | default = {},
   variant_hashes | { _ : String } | default = {},
@@ -682,7 +682,7 @@ in
   IsrcV8 = IsrcV8,
   DiscIdV8 = DiscIdV8,
   IswcV8 = IswcV8,
-  MusicbrainzIdentityV8 = MusicbrainzIdentityV8,
+  MusicBrainzIdentityModeV8 = MusicBrainzIdentityModeV8,
   ReleaseIdV8 = ReleaseIdV8,
   MediaIdentifiersV8 = MediaIdentifiersV8,
   PayloadStagingV8 = _payload_staging_v8,

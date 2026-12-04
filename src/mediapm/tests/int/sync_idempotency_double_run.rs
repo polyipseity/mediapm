@@ -58,7 +58,7 @@ const PAYLOAD: &[u8] = b"double-sync idempotency probe payload";
 /// reason instead of a synthetic one.
 pub(crate) fn import_source_spec(hash: &str) -> MediaSourceSpec {
     MediaSourceSpec {
-        musicbrainz_identity: mediapm::config::MusicbrainzIdentity::Acoustid,
+        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
         identifiers: mediapm::config::MediaIdentifiers::default(),
         steps: vec![MediaStep {
             tool: MediaStepTool::Import,

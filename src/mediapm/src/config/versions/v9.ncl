@@ -260,7 +260,7 @@ let IswcV9 = std.contract.from_predicate (
 in
 
 # ||| Source-level MusicBrainz identity mode.
-let MusicbrainzIdentityV9 = EnumV9 ["none", "acoustid", "explicit"]
+let MusicBrainzIdentityModeV9 = EnumV9 ["none", "acoustid", "explicit"]
 in
 
 # ||| MusicBrainz release selection: `auto`, `none`, or a canonical MBID.
@@ -294,7 +294,7 @@ let MediaSourceSpecV9 = {
   description | NonEmptyStringV9 | optional,
   title | NonEmptyStringV9 | optional,
   artist | String | optional,
-  musicbrainz_identity | MusicbrainzIdentityV9 | default = "acoustid",
+  musicbrainz_identity | MusicBrainzIdentityModeV9 | default = "acoustid",
   identifiers | MediaIdentifiersV9 | default = {},
   metadata | { _ : MediaMetadataValueV9 } | default = {},
   variant_hashes | { _ : String } | default = {},
@@ -605,7 +605,7 @@ in
   IsrcV9 = IsrcV9,
   DiscIdV9 = DiscIdV9,
   IswcV9 = IswcV9,
-  MusicbrainzIdentityV9 = MusicbrainzIdentityV9,
+  MusicBrainzIdentityModeV9 = MusicBrainzIdentityModeV9,
   ReleaseIdV9 = ReleaseIdV9,
   MediaIdentifiersV9 = MediaIdentifiersV9,
   PayloadStagingV9 = _payload_staging_v9,

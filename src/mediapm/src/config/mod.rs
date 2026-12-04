@@ -49,7 +49,7 @@ pub use output_types::{
 pub use source_types::{
     DiscId, Isrc, Iswc, Mbid, MediaIdentifiers, MediaMetadataRegexTransform, MediaMetadataValue,
     MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaSourceSpec, MediaStep,
-    MediaStepTool, MusicbrainzIdentity, ReleaseChoice, TransformInputValue,
+    MediaStepTool, MusicBrainzIdentityMode, ReleaseChoice, TransformInputValue,
 };
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
 ///
