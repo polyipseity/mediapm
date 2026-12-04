@@ -805,8 +805,8 @@ use self::musicbrainz::{
     fetch_musicbrainz_payloads,
 };
 use self::util::{
-    merge_ffmetadata_maps, resolve_ffmpeg_executable, write_ffmetadata_document,
-    write_tag_payload_document,
+    ensure_ffmetadata_entry_count_within_limit, merge_ffmetadata_maps, resolve_ffmpeg_executable,
+    write_ffmetadata_document, write_tag_payload_document,
 };
 
 /// Canonical `AcoustID` lookup endpoint owned by the always-compiled auth module.
@@ -1437,6 +1437,8 @@ async fn run_internal_media_tagger_impl(
         }
     }
 
+    ensure_ffmetadata_entry_count_within_limit(&ffmetadata_map)?;
+
     if ffmetadata_map.is_empty() {
         bail!("resolved metadata payload did not produce any FFmetadata entries");
     }
@@ -1930,8 +1932,25 @@ mod divergences {
         );
     }
 
-    #[test]
-    fn all_default_consts_are_classified() {
+    fn scan_default_const_names(source: &str) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for line in source.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("pub const DEFAULT_") else {
+                continue;
+            };
+            let name_end = rest
+                .find(|ch: char| !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'))
+                .unwrap_or(rest.len());
+            let suffix = &rest[..name_end];
+            if suffix.is_empty() {
+                continue;
+            }
+            names.insert(format!("DEFAULT_{suffix}"));
+        }
+        names
+    }
+
+    fn collect_classified_default_names() -> std::collections::BTreeSet<&'static str> {
         let mut classified: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for (name, _, _, _) in DIVERGENCES {
             assert!(classified.insert(name), "duplicate divergence {name}");
@@ -1940,43 +1959,47 @@ mod divergences {
             assert!(!reason.trim().is_empty(), "{name} missing reason");
             assert!(classified.insert(name), "duplicate classification {name}");
         }
-        let all_defaults = [
-            "DEFAULT_MUSICBRAINZ_ENDPOINT",
-            "DEFAULT_CAA_ENDPOINT",
-            "DEFAULT_COVER_ART_SLOT_COUNT",
-            "DEFAULT_SAVE_IMAGES_TO_TAGS",
-            "DEFAULT_WRITE_ALL_TAGS",
-            "DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE",
-            "DEFAULT_CA_PROVIDERS",
-            "DEFAULT_CAA_IMAGE_TYPES",
-            "DEFAULT_CAA_IMAGE_SIZE",
-            "DEFAULT_CAA_APPROVED_ONLY",
-            "DEFAULT_PRESERVE_EXISTING_IMAGES",
-            "DEFAULT_PRESERVE_EXISTING_TAGS",
-            "DEFAULT_PRESERVE_EXISTING_STREAM_TAGS",
-            "DEFAULT_ENABLE_TAG_SAVING",
-            "DEFAULT_ENABLE_RATINGS",
-            "DEFAULT_RELEASE_ARS",
-            "DEFAULT_TRACK_ARS",
-            "DEFAULT_CACHE_EXPIRY_SECONDS",
-            "DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ",
-            "DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID",
-            "DEFAULT_USE_GENRES",
-            "DEFAULT_ONLY_MY_GENRES",
-            "DEFAULT_ARTISTS_GENRES",
-            "DEFAULT_FOLKSONOMY_TAGS",
-            "DEFAULT_MAX_GENRES",
-            "DEFAULT_MIN_GENRE_USAGE",
-            "DEFAULT_GENRES_FILTER",
-            "DEFAULT_JOIN_GENRES",
-        ];
-        for name in all_defaults {
-            assert!(classified.contains(name), "DEFAULT_* const {name} is not classified in D20");
+        classified
+    }
+
+    #[test]
+    fn all_default_consts_are_classified() {
+        let classified = collect_classified_default_names();
+        let all_defaults = scan_default_const_names(include_str!("mod.rs"));
+        for name in &all_defaults {
+            assert!(
+                classified.contains(name.as_str()),
+                "DEFAULT_* const {name} is not classified in D20"
+            );
+        }
+        for name in &classified {
+            assert!(
+                all_defaults.contains(*name),
+                "classified DEFAULT_* const {name} is not declared in mod.rs"
+            );
         }
         assert_eq!(
             classified.len(),
             all_defaults.len(),
             "D20 classification has extra/missing entries"
+        );
+    }
+
+    #[test]
+    fn default_const_classification_guard_rejects_unclassified_fixture() {
+        let classified = collect_classified_default_names();
+        let source =
+            concat!(include_str!("mod.rs"), "\npub const DEFAULT_UNCLASSIFIED_X: bool = true;\n");
+        let all_defaults = scan_default_const_names(source);
+        let unclassified: Vec<_> = all_defaults
+            .iter()
+            .filter(|name| !classified.contains(name.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            unclassified,
+            vec!["DEFAULT_UNCLASSIFIED_X".to_string()],
+            "guard must reject an unclassified DEFAULT_* const from a scanned fixture"
         );
     }
 

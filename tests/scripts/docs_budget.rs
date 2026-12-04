@@ -92,3 +92,20 @@ fn agent_docs_stay_within_combined_budget() {
         display_path(&largest.1, &root),
     );
 }
+
+#[test]
+fn d8_wording_names_migration_into_itself() {
+    let root = repo_root();
+    let doc = fs::read_to_string(
+        root.join(".agents").join("instructions").join("state-and-versioning.instructions.md"),
+    )
+    .expect("read state-and-versioning instructions");
+    assert!(
+        doc.contains("each version file owns the migration")
+            && doc.contains("into")
+            && doc.contains("itself")
+            && doc.contains("v6.ncl")
+            && doc.contains("migrate_v7_to_v6"),
+        "D8 wording must say each version file owns the migration into itself, naming v6.ncl's migrate_v7_to_v6"
+    );
+}

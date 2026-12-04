@@ -297,6 +297,22 @@ pub(super) fn merge_ffmetadata_maps(
     merged
 }
 
+/// Rejects a merged ffmetadata map that exceeds the configured entry cap.
+///
+/// The cap is enforced after merge so preserved existing tags plus generated
+/// tags cannot produce an unbounded final document.
+pub(super) fn ensure_ffmetadata_entry_count_within_limit(
+    entries: &[(String, String)],
+) -> anyhow::Result<()> {
+    if entries.len() > MAX_FLATTENED_METADATA_ENTRIES {
+        anyhow::bail!(
+            "merged ffmetadata map contains {} entries, exceeding the {MAX_FLATTENED_METADATA_ENTRIES}-entry limit",
+            entries.len()
+        );
+    }
+    Ok(())
+}
+
 /// Returns normalized, non-empty optional string value.
 pub(super) fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(ToString::to_string)
@@ -451,5 +467,33 @@ mod tests {
             crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
             "flatten_entity_json must cap flattened entity metadata at the defined ceiling",
         );
+    }
+
+    #[test]
+    fn merged_ffmetadata_map_is_bounded_after_merge() {
+        let existing = (0..1_020)
+            .map(|index| (format!("existing_{index}"), "value".to_string()))
+            .collect::<Vec<_>>();
+        let generated = (0..10)
+            .map(|index| (format!("generated_{index}"), "value".to_string()))
+            .collect::<Vec<_>>();
+        let merged = merge_ffmetadata_maps(existing.clone(), generated.clone());
+        let error = super::ensure_ffmetadata_entry_count_within_limit(&merged)
+            .expect_err("1020 preserved + 10 generated must exceed the ffmetadata entry limit");
+        assert!(
+            error.to_string().contains("1024"),
+            "entry-limit error must name the limit, got: {error:#}"
+        );
+
+        let at_limit_existing = (0..1_014)
+            .map(|index| (format!("existing_{index}"), "value".to_string()))
+            .collect::<Vec<_>>();
+        let at_limit_generated = (0..10)
+            .map(|index| (format!("generated_{index}"), "value".to_string()))
+            .collect::<Vec<_>>();
+        let at_limit = merge_ffmetadata_maps(at_limit_existing, at_limit_generated);
+        assert_eq!(at_limit.len(), 1_024);
+        super::ensure_ffmetadata_entry_count_within_limit(&at_limit)
+            .expect("1024 merged entries should pass the ffmetadata entry limit");
     }
 }

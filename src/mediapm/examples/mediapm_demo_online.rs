@@ -3263,8 +3263,12 @@ fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
 /// Asserts the tags the post-tagging artifact must carry.
 ///
 /// Upstream-derived `MusicBrainz` metadata values warn with a verification URL and do not fail the
-/// demo (D18). Structural pipeline checks still abort.
-fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<()> {
+/// demo (D18). Structural pipeline checks still abort. Drift warnings are appended to `warning_sink`
+/// so callers can observe the exact emitted warning text.
+fn assert_format_tags_structural(
+    payload: &serde_json::Value,
+    warning_sink: &mut Vec<String>,
+) -> ExampleResult<()> {
     let format_tags = payload
         .get("format")
         .and_then(|format| format.get("tags"))
@@ -3272,7 +3276,8 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
 
     for warning in format_tag_drift_warnings(payload) {
-        mediapm::output::print_warning(warning);
+        mediapm::output::print_warning(&warning);
+        warning_sink.push(warning);
     }
 
     for key in [
@@ -3343,7 +3348,10 @@ fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
     assert_video_stream_properties(&payload)?;
     assert_audio_stream_properties(&payload)?;
     let full_payload = ffprobe_json_payload(path, "format_tags:stream_tags", &env_pairs)?;
-    assert_format_tags_structural(&full_payload)?;
+    let mut drift_warnings = Vec::new();
+    assert_format_tags_structural(&full_payload, &mut drift_warnings)?;
+    // Warnings are already printed inside assert_format_tags_structural; sink kept for testability.
+    let _ = drift_warnings;
     Ok(())
 }
 
@@ -4984,7 +4992,7 @@ mod tests {
 
         super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE)
             .expect("the upstream tags are the untagged artifact's expectation");
-        let error = super::assert_format_tags_structural(&payload)
+        let error = super::assert_format_tags_structural(&payload, &mut Vec::new())
             .expect_err("the tagged assertion must reject an untagged artifact");
         let message = error.to_string();
         assert!(
@@ -5038,7 +5046,7 @@ mod tests {
             }
         });
 
-        super::assert_format_tags_structural(&payload)
+        super::assert_format_tags_structural(&payload, &mut Vec::new())
             .expect("the names the tagging steps write must satisfy the tagged assertion");
     }
 
@@ -5067,13 +5075,28 @@ mod tests {
                 }
             }
         });
-        super::assert_format_tags_structural(&payload)
+
+        let mut warnings = Vec::new();
+        super::assert_format_tags_structural(&payload, &mut warnings)
             .expect("upstream-derived genre drift should warn, not fail");
-        let warnings = super::format_tag_drift_warnings(&payload);
+
         let recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
+        let recording_url = format!("https://musicbrainz.org/recording/{recording_id}");
+        let expected_warning = format!(
+            "upstream-derived drift (verification: {recording_url}): tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got 'synthpop'"
+        );
+        assert_eq!(
+            warnings,
+            vec![expected_warning.clone()],
+            "drift warning sink must record the exact warning text plus the URL"
+        );
         assert!(
             warnings.iter().any(|warning| warning.contains(recording_id)),
             "drift warning must name the recording id the run resolved: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains(&recording_url)),
+            "drift warning must include the recording verification URL: {warnings:?}"
         );
         assert!(
             warnings
@@ -5081,12 +5104,13 @@ mod tests {
                 .all(|warning| !warning.contains("11111111-1111-1111-1111-111111111111")),
             "the mock fixture id must never reach a user-facing URL: {warnings:?}"
         );
+
         // structural mismatch still errors
         payload["format"]["tags"]
             .as_object_mut()
             .expect("tags object")
             .remove("MUSICBRAINZ_RECORDINGID");
-        let err = super::assert_format_tags_structural(&payload)
+        let err = super::assert_format_tags_structural(&payload, &mut Vec::new())
             .expect_err("missing structural MB tag must still fail");
         assert!(err.to_string().contains("MUSICBRAINZ_RECORDINGID"), "{err}");
     }

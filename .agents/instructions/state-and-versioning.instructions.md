@@ -64,7 +64,7 @@ Numbers are floats: guard integers. `std.string.is_string` absent in Nickel 0.18
 
 ## Migration and identifier policy
 
-- D8: migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never in-place alias.
+- D8: each version file owns the migration into itself (e.g. `v6.ncl` owns `migrate_v7_to_v6`); migrations transform shape, not semantic validation; target types enforce semantics. Changed tool option name => new version + migration, never in-place alias.
 - Step option overrides reuse flat source key names (no dot parsing); identifier namespacing deferred until collisions, document when added.
 
 ## Hash, checksum, and normalization
