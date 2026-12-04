@@ -78,8 +78,8 @@ pub(super) fn artist_credit_text(
     if combined.trim().is_empty() { None } else { Some(combined) }
 }
 
-/// Joins string values while preserving first-seen order and uniqueness.
-pub(super) fn join_unique<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+/// Collects string values while preserving first-seen order and uniqueness.
+pub(super) fn unique_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut ordered = Vec::new();
 
@@ -93,7 +93,12 @@ pub(super) fn join_unique<'a>(values: impl IntoIterator<Item = &'a str>) -> Stri
         }
     }
 
-    ordered.join("; ")
+    ordered
+}
+
+/// Joins string values while preserving first-seen order and uniqueness.
+pub(super) fn join_unique<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    unique_values(values).join("; ")
 }
 
 /// Flattens one arbitrary JSON tree into FFmetadata-safe key/value pairs.

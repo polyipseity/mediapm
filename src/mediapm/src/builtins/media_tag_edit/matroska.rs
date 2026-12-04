@@ -296,7 +296,7 @@ pub fn read_front_attachment(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
         };
         if header.id == ATTACHED_FILE_ID {
             let attached = &file_bytes[header.data_start..header.data_end];
-            let mut file_name = String::new();
+            let mut file_name: Option<String> = None;
             let mut file_data: Option<Vec<u8>> = None;
             let mut inner = 0usize;
             while inner < attached.len() {
@@ -306,8 +306,8 @@ pub fn read_front_attachment(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
                 let payload = &attached[child.data_start..child.data_end];
                 match child.id {
                     FILE_NAME_ID => {
-                        file_name = read_utf8(payload)
-                            .with_context(|| "reading Matroska AttachedFile FileName")?;
+                        // A non-UTF-8 name cannot match the managed cover naming scheme.
+                        file_name = std::str::from_utf8(payload).ok().map(str::to_owned);
                     }
                     FILE_DATA_ID => {
                         file_data = Some(payload.to_vec());
@@ -316,9 +316,8 @@ pub fn read_front_attachment(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
                 }
                 inner = child.data_end;
             }
-            if is_front_cover_file_name(&file_name)
-                && let Some(data) = file_data
-            {
+            let is_front = file_name.as_deref().is_some_and(is_front_cover_file_name);
+            if is_front && let Some(data) = file_data {
                 return Ok(Some(data));
             }
         }
@@ -329,10 +328,29 @@ pub fn read_front_attachment(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 fn is_front_cover_file_name(file_name: &str) -> bool {
-    let Some(rest) = file_name.strip_prefix("cover.") else {
+    // Matroska attachments have no picture-type field; the managed cover name is the only
+    // stable signal available.
+    let lower = file_name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("cover.") else {
         return false;
     };
     !rest.is_empty()
+}
+
+fn raw_simple_tag_name(data: &[u8]) -> Option<String> {
+    let mut cursor = 0usize;
+    while cursor < data.len() {
+        let Some(header) = read_element_header(data, cursor, data.len()) else {
+            break;
+        };
+        if header.id == TAG_NAME_ID {
+            return std::str::from_utf8(&data[header.data_start..header.data_end])
+                .ok()
+                .map(str::to_owned);
+        }
+        cursor = header.data_end;
+    }
+    None
 }
 
 fn apply_payload(
@@ -359,6 +377,15 @@ fn apply_payload(
     let payload_names: std::collections::BTreeSet<&str> =
         payload.entries.iter().map(|entry| entry.name.as_str()).collect();
     tags[target_index].simple_tags.retain(|simple| !payload_names.contains(simple.name.as_str()));
+    tags[target_index].other_children.retain(|child| {
+        if child.id != SIMPLE_TAG_ID {
+            return true;
+        }
+        let Some(name) = raw_simple_tag_name(&child.data) else {
+            return true;
+        };
+        !payload_names.contains(name.as_str())
+    });
 
     for entry in &payload.entries {
         if entry.values.len() > 1 {
@@ -422,8 +449,9 @@ fn collect_preserved_attached_files(data: &[u8]) -> anyhow::Result<Vec<Element>>
         };
         if header.id == ATTACHED_FILE_ID {
             let attached = &data[header.data_start..header.data_end];
-            let file_name = attached_file_name(attached)?;
-            if !is_managed_cover_file_name(&file_name) {
+            let file_name = attached_file_name(attached);
+            let is_managed = file_name.as_deref().is_some_and(is_managed_cover_file_name);
+            if !is_managed {
                 preserved.push(Element { id: ATTACHED_FILE_ID, data: attached.to_vec() });
             }
         }
@@ -432,23 +460,28 @@ fn collect_preserved_attached_files(data: &[u8]) -> anyhow::Result<Vec<Element>>
     Ok(preserved)
 }
 
-fn attached_file_name(data: &[u8]) -> anyhow::Result<String> {
+fn attached_file_name(data: &[u8]) -> Option<String> {
     let mut cursor = 0usize;
     while cursor < data.len() {
         let Some(header) = read_element_header(data, cursor, data.len()) else {
             break;
         };
         if header.id == FILE_NAME_ID {
-            return read_utf8(&data[header.data_start..header.data_end])
-                .with_context(|| "reading Matroska AttachedFile FileName");
+            let bytes = &data[header.data_start..header.data_end];
+            // A non-UTF-8 name cannot match the managed cover naming scheme; treat it as
+            // not-managed so preservation keeps the attachment instead of failing the write.
+            return std::str::from_utf8(bytes).ok().map(str::to_owned);
         }
         cursor = header.data_end;
     }
-    Ok(String::new())
+    None
 }
 
 fn is_managed_cover_file_name(file_name: &str) -> bool {
-    let Some(rest) = file_name.strip_prefix("cover") else {
+    // Matroska attachments have no picture-type field; the managed cover name is the only
+    // stable signal available. Match case-insensitively to catch common `Cover.jpg` names.
+    let lower = file_name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("cover") else {
         return false;
     };
     if let Some(ext) = rest.strip_prefix('.') {
@@ -1530,5 +1563,268 @@ mod tests {
             !attached_files.iter().any(|(name, _)| name == "cover.jpg"),
             "old managed cover must be replaced"
         );
+    }
+
+    #[test]
+    fn read_front_attachment_accepts_case_insensitive_cover_name() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.mkv");
+        write_silent_mkv(&path);
+
+        let old_cover = matroska::Element::master(
+            matroska::ATTACHED_FILE_ID,
+            &[
+                matroska::Element::string(matroska::FILE_NAME_ID, "Cover.PNG"),
+                matroska::Element::string(matroska::FILE_MEDIA_TYPE_ID, "image/png"),
+                matroska::Element::binary(matroska::FILE_DATA_ID, vec![0x89, 0x50]),
+                matroska::Element::uint(matroska::FILE_UID_ID, 7),
+            ],
+        );
+
+        let mut file_bytes = std::fs::read(&path).expect("read");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let attachments = matroska::Element::master(matroska::ATTACHMENTS_ID, &[old_cover]);
+        let mut attachments_bytes = Vec::new();
+        attachments.write_to(&mut attachments_bytes);
+        let existing_attachments =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::ATTACHMENTS_ID);
+        matroska::replace_or_append_segment_element(
+            &mut file_bytes,
+            &segment,
+            matroska::ATTACHMENTS_ID,
+            existing_attachments.as_ref(),
+            &attachments_bytes,
+        )
+        .expect("seed attachments");
+        matroska::write_file_bytes(&path, &file_bytes).expect("write seeded");
+
+        assert_eq!(matroska::read_front_attachment(&path).expect("read"), Some(vec![0x89, 0x50]));
+    }
+
+    #[test]
+    fn write_attachments_replaces_case_insensitive_managed_cover_name() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.mkv");
+        write_silent_mkv(&path);
+
+        let old_cover = matroska::Element::master(
+            matroska::ATTACHED_FILE_ID,
+            &[
+                matroska::Element::string(matroska::FILE_NAME_ID, "Cover.JPG"),
+                matroska::Element::string(matroska::FILE_MEDIA_TYPE_ID, "image/jpeg"),
+                matroska::Element::binary(matroska::FILE_DATA_ID, vec![0xFF, 0xD8, 0x00]),
+                matroska::Element::uint(matroska::FILE_UID_ID, 7),
+            ],
+        );
+
+        let mut file_bytes = std::fs::read(&path).expect("read");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let attachments = matroska::Element::master(matroska::ATTACHMENTS_ID, &[old_cover]);
+        let mut attachments_bytes = Vec::new();
+        attachments.write_to(&mut attachments_bytes);
+        let existing_attachments =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::ATTACHMENTS_ID);
+        matroska::replace_or_append_segment_element(
+            &mut file_bytes,
+            &segment,
+            matroska::ATTACHMENTS_ID,
+            existing_attachments.as_ref(),
+            &attachments_bytes,
+        )
+        .expect("seed attachments");
+        matroska::write_file_bytes(&path, &file_bytes).expect("write seeded");
+
+        let new_cover =
+            crate::builtins::media_tag_edit::cover_art::CoverImage::front_png(vec![0x89, 0x50]);
+        matroska::write_attachments(&path, &[new_cover]).expect("write attachments");
+
+        let file_bytes = std::fs::read(&path).expect("read back");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let attachments_el =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::ATTACHMENTS_ID)
+                .expect("attachments");
+        let mut names = Vec::new();
+        let mut cursor = attachments_el.data_start;
+        while cursor < attachments_el.data_end {
+            let Some(header) =
+                matroska::read_element_header(&file_bytes, cursor, attachments_el.data_end)
+            else {
+                break;
+            };
+            if header.id == matroska::ATTACHED_FILE_ID {
+                let mut inner = header.data_start;
+                while inner < header.data_end {
+                    let Some(child) =
+                        matroska::read_element_header(&file_bytes, inner, header.data_end)
+                    else {
+                        break;
+                    };
+                    let payload = &file_bytes[child.data_start..child.data_end];
+                    if child.id == matroska::FILE_NAME_ID {
+                        names.push(std::str::from_utf8(payload).expect("utf8 name").to_string());
+                    }
+                    inner = child.data_end;
+                }
+            }
+            cursor = header.data_end;
+        }
+        assert!(
+            !names.iter().any(|name| name == "Cover.JPG"),
+            "case-insensitive managed cover name must be replaced"
+        );
+        assert!(names.iter().any(|name| name == "cover.png"), "new cover must be present");
+    }
+
+    #[test]
+    fn writing_text_tag_replaces_raw_non_text_simple_tag_with_same_name() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.mkv");
+        write_silent_mkv(&path);
+
+        let binary_artist = matroska::Element::master(
+            matroska::SIMPLE_TAG_ID,
+            &[
+                matroska::Element::string(matroska::TAG_NAME_ID, "ARTIST"),
+                matroska::Element::binary(0x4485, vec![0x00, 0x01]), // TagBinary, no TagString
+            ],
+        );
+
+        let mut file_bytes = std::fs::read(&path).expect("read");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let tags = vec![matroska::TagElement {
+            targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 30)],
+            simple_tags: Vec::new(),
+            other_children: vec![binary_artist],
+        }];
+        let tags_bytes = matroska::build_tags_element(&tags);
+        let existing_tags =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID);
+        matroska::replace_or_append_segment_element(
+            &mut file_bytes,
+            &segment,
+            matroska::TAGS_ID,
+            existing_tags.as_ref(),
+            &tags_bytes,
+        )
+        .expect("seed tags");
+        matroska::write_file_bytes(&path, &file_bytes).expect("write seeded");
+
+        let payload = TagPayload::from_pairs(vec![("ARTIST".into(), "Track Artist".into())]);
+        matroska::write(&path, &payload).expect("write payload");
+
+        let file_bytes = std::fs::read(&path).expect("read back");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let tags_el = matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID)
+            .expect("tags");
+        let parsed =
+            matroska::parse_tags_element(&file_bytes[tags_el.data_start..tags_el.data_end])
+                .expect("parse");
+        let track = parsed
+            .iter()
+            .find(|tag| tag.target_type_value().expect("ttv") == 30)
+            .expect("track tag");
+
+        let artist_values: Vec<&str> = track
+            .simple_tags
+            .iter()
+            .filter(|simple| simple.name == "ARTIST")
+            .map(|simple| simple.value.as_str())
+            .collect();
+        assert_eq!(artist_values, vec!["Track Artist"]);
+
+        let raw_artist_count = track
+            .other_children
+            .iter()
+            .filter(|child| {
+                child.id == matroska::SIMPLE_TAG_ID
+                    && matroska::raw_simple_tag_name(&child.data).as_deref() == Some("ARTIST")
+            })
+            .count();
+        assert_eq!(
+            raw_artist_count, 0,
+            "stale raw non-text ARTIST tag must be removed when writing text values"
+        );
+    }
+
+    #[test]
+    fn write_attachments_preserves_attachment_with_non_utf8_file_name() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.mkv");
+        write_silent_mkv(&path);
+
+        let non_utf8_name = vec![0x66, 0x6F, 0xFF, 0x6F]; // "fo\xFFo"
+        let weird = matroska::Element::master(
+            matroska::ATTACHED_FILE_ID,
+            &[
+                matroska::Element::binary(matroska::FILE_NAME_ID, non_utf8_name.clone()),
+                matroska::Element::string(matroska::FILE_MEDIA_TYPE_ID, "application/octet-stream"),
+                matroska::Element::binary(matroska::FILE_DATA_ID, vec![0xDE, 0xAD]),
+                matroska::Element::uint(matroska::FILE_UID_ID, 99),
+            ],
+        );
+
+        let mut file_bytes = std::fs::read(&path).expect("read");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let attachments = matroska::Element::master(matroska::ATTACHMENTS_ID, &[weird]);
+        let mut attachments_bytes = Vec::new();
+        attachments.write_to(&mut attachments_bytes);
+        let existing_attachments =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::ATTACHMENTS_ID);
+        matroska::replace_or_append_segment_element(
+            &mut file_bytes,
+            &segment,
+            matroska::ATTACHMENTS_ID,
+            existing_attachments.as_ref(),
+            &attachments_bytes,
+        )
+        .expect("seed attachments");
+        matroska::write_file_bytes(&path, &file_bytes).expect("write seeded");
+
+        let new_cover =
+            crate::builtins::media_tag_edit::cover_art::CoverImage::front_png(vec![0x89, 0x50]);
+        matroska::write_attachments(&path, &[new_cover]).expect("write attachments");
+
+        let file_bytes = std::fs::read(&path).expect("read back");
+        let segment = matroska::find_segment(&file_bytes).expect("segment");
+        let attachments_el =
+            matroska::find_top_level_element(&file_bytes, &segment, matroska::ATTACHMENTS_ID)
+                .expect("attachments");
+
+        let mut saw_non_utf8 = false;
+        let mut cursor = attachments_el.data_start;
+        while cursor < attachments_el.data_end {
+            let Some(header) =
+                matroska::read_element_header(&file_bytes, cursor, attachments_el.data_end)
+            else {
+                break;
+            };
+            if header.id == matroska::ATTACHED_FILE_ID {
+                let mut name_bytes: Option<Vec<u8>> = None;
+                let mut data = Vec::new();
+                let mut inner = header.data_start;
+                while inner < header.data_end {
+                    let Some(child) =
+                        matroska::read_element_header(&file_bytes, inner, header.data_end)
+                    else {
+                        break;
+                    };
+                    let payload = &file_bytes[child.data_start..child.data_end];
+                    if child.id == matroska::FILE_NAME_ID {
+                        name_bytes = Some(payload.to_vec());
+                    }
+                    if child.id == matroska::FILE_DATA_ID {
+                        data = payload.to_vec();
+                    }
+                    inner = child.data_end;
+                }
+                if name_bytes.as_deref() == Some(non_utf8_name.as_slice())
+                    && data == vec![0xDE, 0xAD]
+                {
+                    saw_non_utf8 = true;
+                }
+            }
+            cursor = header.data_end;
+        }
+        assert!(saw_non_utf8, "non-UTF-8 attachment filename must be preserved");
     }
 }

@@ -87,6 +87,11 @@ fn apply_payload(
 ) -> anyhow::Result<()> {
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
+        if entry.values.is_empty() {
+            // Match vorbis/id3: an empty value list removes the tag instead of erroring.
+            ilst.remove(&ident).for_each(drop);
+            continue;
+        }
         if entry.values.len() > 1 {
             report.repeated.push(entry.name.clone());
         }
@@ -183,9 +188,37 @@ mod tests {
             "MP4 writes multi-value entries as repeated ilst data atoms"
         );
         assert!(report.dropped.is_empty(), "lossless MP4 write drops nothing");
+        let read_back = mp4::read(&path).expect("read");
         assert_eq!(
-            mp4::read(&path).expect("read").get("\u{a9}ART"),
+            read_back.get("\u{a9}ART"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
         );
+        assert_eq!(
+            read_back.get("\u{a9}gen"),
+            Some(&["Jazz".to_string(), "Bebop".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn m4a_empty_value_list_removes_the_atom_like_other_backends() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.m4a");
+        write_silent_m4a(&path);
+        let payload = TagPayload::from_pairs(vec![("\u{a9}nam".into(), "Title".into())]);
+        mp4::write(&path, &payload).expect("write title");
+        assert_eq!(
+            mp4::read(&path).expect("read").get("\u{a9}nam"),
+            Some(&["Title".to_string()][..])
+        );
+
+        let remove = TagPayload {
+            entries: vec![crate::builtins::media_tag_edit::payload::TagEntry {
+                name: "\u{a9}nam".into(),
+                values: vec![],
+            }],
+        };
+        let report = mp4::write(&path, &remove).expect("empty list removes");
+        assert!(report.dropped.is_empty(), "removal is intentional, not a lossy drop");
+        assert_eq!(mp4::read(&path).expect("read after remove").get("\u{a9}nam"), None);
     }
 }

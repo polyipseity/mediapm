@@ -31,7 +31,7 @@ use url::Url;
 use super::cover_art::MediaTaggerHttpCache;
 use super::util::{
     artist_credit_text, flatten_entity_json, join_unique, resolve_track_position,
-    sanitize_metadata_key, truncate_metadata_value,
+    sanitize_metadata_key, truncate_metadata_value, unique_values,
 };
 
 /// User-specific MusicBrainz data extracted from entity responses.
@@ -1370,11 +1370,15 @@ pub(super) fn build_ffmetadata_map(
         tags.insert("originaldate".to_string(), first_release_date.0.clone());
     }
 
-    if let Some(isrcs) = payload.recording.isrcs.as_ref()
-        && !isrcs.is_empty()
-    {
-        tags.insert("isrc".to_string(), join_unique(isrcs.iter().map(String::as_str)));
-    }
+    // MusicBrainz models ISRCs as a per-recording list (`Recording.isrcs: Option<Vec<String>>`,
+    // musicbrainz_rs 0.13.0). A recording can carry more than one ISRC, so emit each as its own
+    // `isrc` value instead of joining them into one string.
+    let isrc_values = payload
+        .recording
+        .isrcs
+        .as_ref()
+        .map(|isrcs| unique_values(isrcs.iter().map(String::as_str)))
+        .unwrap_or_default();
 
     if let Some(release) = payload.release.as_ref() {
         tags.insert("album".to_string(), release.title.clone());
@@ -1488,6 +1492,13 @@ pub(super) fn build_ffmetadata_map(
     }
 
     let mut entries: Vec<(String, String)> = tags.into_iter().collect();
+    if !isrc_values.is_empty() {
+        let insert_at = entries.partition_point(|(key, _)| key.as_str() < "isrc");
+        entries.splice(
+            insert_at..insert_at,
+            isrc_values.into_iter().map(|value| ("isrc".to_string(), value)),
+        );
+    }
     insert_relation_tags(&mut entries, payload);
     if !genre_values.is_empty() {
         if genre_config.join_genres.is_empty() {
@@ -2269,6 +2280,46 @@ mod tests {
         )
         .expect("tags");
         assert_eq!(genre_values(&tags), vec!["Electronic", "Rock"]);
+    }
+
+    #[test]
+    fn build_ffmetadata_map_emits_isrcs_as_list_values() {
+        // MusicBrainz can attach multiple ISRCs to one recording
+        // (musicbrainz_rs 0.13.0: Recording.isrcs is Option<Vec<String>>).
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "isrcs": ["USRB10603629", "GB5KW2202504", "USRB10603629"]
+            }))
+            .expect("recording"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            false,
+            true,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 5,
+                min_genre_usage: 90,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let isrcs: Vec<&str> =
+            tags.iter().filter(|(key, _)| key == "isrc").map(|(_, value)| value.as_str()).collect();
+        assert_eq!(
+            isrcs,
+            vec!["USRB10603629", "GB5KW2202504"],
+            "ISRCs must be emitted as separate list values, deduped but not joined"
+        );
     }
 
     #[test]

@@ -138,6 +138,9 @@ fn apply_payload(
             if entry.values.len() > 1 {
                 report.repeated.push(entry.name.clone());
             }
+            // ID3v2.4 text frames encode multiple values as NUL-separated strings. This relies on
+            // lofty preserving embedded NUL bytes in `TextInformationFrame` value text and on the
+            // matching split in `read_tag`; the round-trip test pins that behavior.
             let value = entry.values.join("\0");
             let frame = TextInformationFrame::new(
                 FrameId::Valid(Cow::Owned(entry.name.clone())),
