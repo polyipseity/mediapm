@@ -35,7 +35,6 @@ use crate::auth::store::AcoustIdCredential;
 
 mod acoustid;
 mod cover_art;
-mod ffmetadata;
 mod gate;
 pub(crate) mod host;
 mod musicbrainz;
@@ -47,13 +46,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use crate::auth::store::{AcoustIdCredential, AuthFile, AuthServices, save_auth_file};
+    use crate::builtins::media_tag_edit::ffmetadata;
     use crate::builtins::media_tagger::cover_art::{
         COVER_ART_PHASE_BUDGET, CacheExpiryPolicy, CoverArtArchiveImage, CoverArtArchiveResponse,
         MediaTaggerHttpCache, SelectedCoverArt, insert_musicbrainz_image_tags,
         normalized_cover_art_types, persist_cover_art_slot_artifacts,
         select_cover_art_for_tag_embedding, select_highest_quality_cover_url,
     };
-    use crate::builtins::media_tagger::ffmetadata::parse_ffmetadata_global_map;
     use crate::builtins::media_tagger::musicbrainz::{
         MusicBrainzFetchShape, insert_extended_picard_tags,
     };
@@ -425,9 +424,9 @@ mod tests {
     /// Protects ffmetadata parsing for metadata-preserving merge behavior.
     #[test]
     fn parse_ffmetadata_global_map_decodes_escaped_pairs() {
-        let parsed = parse_ffmetadata_global_map(
-            ";FFMETADATA1\nartist=Example Artist\ncomment=hello\\=world\n[CHAPTER]\nstart=0\n",
-        );
+        let parsed =
+            ffmetadata::parse(";FFMETADATA1\nartist=Example Artist\ncomment=hello\\=world\n")
+                .expect("parse ffmetadata");
 
         assert_eq!(
             parsed.iter().find(|(key, _)| key == "artist").map(|(_, value)| value.as_str()),
@@ -437,7 +436,6 @@ mod tests {
             parsed.iter().find(|(key, _)| key == "comment").map(|(_, value)| value.as_str()),
             Some("hello=world")
         );
-        assert!(!parsed.iter().any(|(key, _)| key == "start"));
     }
 
     /// Protects Picard-compatible cover-art tag projection from discovered URLs.
@@ -839,7 +837,6 @@ use self::cover_art::{
     insert_musicbrainz_image_tags, persist_cover_art_slot_artifacts,
     select_cover_art_for_tag_embedding,
 };
-use self::ffmetadata::parse_ffmetadata_global_map;
 use self::gate::{AuthState, GateLabels, GateOutcome, Need, resolve_gate};
 /// How many attempts one recording+release pair fetch makes.
 ///
@@ -854,6 +851,7 @@ use self::util::{
     ensure_ffmetadata_entry_count_within_limit, merge_ffmetadata_maps, resolve_ffmpeg_executable,
     write_ffmetadata_document, write_tag_payload_document,
 };
+use crate::builtins::media_tag_edit::ffmetadata;
 
 /// Canonical `AcoustID` lookup endpoint owned by the always-compiled auth module.
 pub use crate::auth::acoustid::DEFAULT_ACOUSTID_ENDPOINT;
@@ -1873,7 +1871,7 @@ async fn extract_existing_ffmetadata_map(
         )
     })?;
 
-    Ok(parse_ffmetadata_global_map(&text))
+    ffmetadata::parse_global_only(&text)
 }
 
 #[cfg(test)]

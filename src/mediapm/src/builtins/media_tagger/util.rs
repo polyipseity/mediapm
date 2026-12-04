@@ -5,7 +5,6 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
-use ffmetadata::FFMetadata;
 use musicbrainz_rs::entity::release::Release;
 use serde_json::Value;
 
@@ -158,58 +157,6 @@ pub(super) fn json_scalar_to_string(value: &Value) -> Option<String> {
     }
 }
 
-/// Sanitizes one metadata key into this pipeline's internal tag key.
-///
-/// Keys stay lowercase here because they are lookup keys inside the pipeline —
-/// `insert_extended_picard_tags` reads one tag to derive another — so their case
-/// is a stable internal convention rather than a wire format. The wire format is
-/// settled once, in `write_ffmetadata_document`, which converts these into the
-/// capitals the `Matroska` tag specification assigns. Every character outside the
-/// alphanumeric set becomes an underscore, runs of underscores collapse, and a
-/// leading digit is prefixed so the result stays a valid name.
-pub(super) fn sanitize_metadata_key(input: &str) -> String {
-    let mut key =
-        input
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '_' }
-            })
-            .collect::<String>();
-
-    while key.contains("__") {
-        key = key.replace("__", "_");
-    }
-    key = key.trim_matches('_').to_string();
-
-    if key.is_empty() {
-        return "metadata".to_string();
-    }
-    if key.starts_with(|character: char| character.is_ascii_digit()) {
-        return format!("meta_{key}");
-    }
-
-    key
-}
-
-/// Converts one internal tag key into the name the document is written under.
-///
-/// The `Matroska` tag specification requires assigned tag names to consist of
-/// Latin capitals, digits, and underscores, and the IANA registry that lists them
-/// is what a reader looks up: a document written with `artist` applies a private
-/// tag, so a player asking for `ARTIST` finds nothing.
-///
-/// `title` is the one exception, because ffmpeg reads that key as the container's
-/// Title element rather than as a tag. Measured on a real file: `title` in the
-/// document becomes the `title` a player reads, while `TITLE` becomes a second,
-/// separate tag and leaves the element empty.
-fn matroska_tag_name(internal_key: &str) -> String {
-    if internal_key == "title" {
-        return "title".to_string();
-    }
-
-    sanitize_metadata_key(internal_key).to_ascii_uppercase()
-}
-
 /// Truncates one metadata value to bounded maximum length.
 pub(super) fn truncate_metadata_value(value: &str) -> String {
     if value.len() <= MAX_FLATTENED_VALUE_LEN {
@@ -219,42 +166,10 @@ pub(super) fn truncate_metadata_value(value: &str) -> String {
     }
 }
 
-/// Writes one `FFmetadata` document for the apply step to read.
-///
-/// Every key is converted to a `Matroska` tag name here, at the one place a
-/// document is produced, rather than at each site that inserts one: the tag
-/// specification assigns names in capitals and the registry listing them is what
-/// a reader looks up, so a document written with a literal `artist` would apply a
-/// private tag that no player asks for. Normalizing on the way out also covers
-/// keys merged in from the source file, whatever convention wrote them, while the
-/// parser stays a faithful reader of whatever document it is handed.
-///
-/// The input preserves insertion order and allows repeated keys so multi-value
-/// tags (for example Picard-style genre output) can be emitted as repeated
-/// FFmetadata entries.
-pub(super) fn write_ffmetadata_document(
-    output_path: &Path,
-    metadata_map: &[(String, String)],
-) -> anyhow::Result<()> {
-    let document = FFMetadata {
-        global: metadata_map
-            .iter()
-            .map(|(key, value)| (matroska_tag_name(key), value.clone()))
-            .collect::<Vec<_>>(),
-        ..FFMetadata::default()
-    };
-
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!("creating ffmetadata output directory '{}'", parent.display())
-        })?;
-    }
-
-    fs::write(output_path, document.to_string())
-        .with_context(|| format!("writing ffmetadata file '{}'", output_path.display()))?;
-
-    Ok(())
-}
+pub(super) use crate::builtins::media_tag_edit::ffmetadata::{
+    merge_maps as merge_ffmetadata_maps, sanitize_metadata_key,
+    write_document as write_ffmetadata_document,
+};
 
 /// Writes the typed, list-preserving tag payload consumed by media-tag-edit.
 ///
@@ -275,26 +190,6 @@ pub(super) fn write_tag_payload_document(
     fs::write(output_path, bytes)
         .with_context(|| format!("writing tag-payload file '{}'", output_path.display()))?;
     Ok(())
-}
-
-/// Merges generated global metadata into preserved existing metadata.
-///
-/// Keys are compared in the pipeline's canonical spelling, so a generated
-/// entry replaces existing entries that name the same tag regardless of case or
-/// separator spelling. Every other entry and every repeated generated value
-/// keeps its order.
-pub(super) fn merge_ffmetadata_maps(
-    existing: Vec<(String, String)>,
-    generated: Vec<(String, String)>,
-) -> Vec<(String, String)> {
-    let overwritten_keys =
-        generated.iter().map(|(key, _)| sanitize_metadata_key(key)).collect::<BTreeSet<_>>();
-    let mut merged = existing
-        .into_iter()
-        .filter(|(key, _)| !overwritten_keys.contains(&sanitize_metadata_key(key)))
-        .collect::<Vec<_>>();
-    merged.extend(generated);
-    merged
 }
 
 /// Rejects a merged ffmetadata map that exceeds the configured entry cap.
@@ -355,7 +250,7 @@ pub(super) fn resolve_ffmpeg_executable_from_configured_path(
 #[cfg(test)]
 mod tests {
     use super::{merge_ffmetadata_maps, sanitize_metadata_key, write_ffmetadata_document};
-    use crate::builtins::media_tagger::ffmetadata::parse_ffmetadata_global_map;
+    use crate::builtins::media_tag_edit::ffmetadata;
 
     /// An internal metadata key stays lowercase and becomes a valid name.
     ///
@@ -415,8 +310,8 @@ mod tests {
     fn generated_genres_replace_parsed_genres_without_losing_repeats() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let merged_path = dir.path().join("merged.ffmetadata");
-        let existing =
-            parse_ffmetadata_global_map(";FFMETADATA1\nARTIST=Example Artist\nGENRE=old\n");
+        let existing = ffmetadata::parse(";FFMETADATA1\nARTIST=Example Artist\nGENRE=old\n")
+            .expect("parse ffmetadata");
         assert!(
             existing.iter().any(|(key, value)| key == "GENRE" && value == "old"),
             "the existing genre must be parsed as an uppercase ffmetadata key",
@@ -442,7 +337,7 @@ mod tests {
             vec!["GENRE=Rock", "GENRE=Jazz"],
             "both generated genre values must survive: {written}",
         );
-        let parsed = parse_ffmetadata_global_map(&written);
+        let parsed = ffmetadata::parse(&written).expect("parse ffmetadata");
         assert_eq!(
             parsed
                 .iter()

@@ -2,6 +2,7 @@
 //! to a container-aware writer.
 
 pub mod cover_art;
+pub mod ffmetadata;
 pub mod host;
 pub mod id3;
 pub mod matroska;
