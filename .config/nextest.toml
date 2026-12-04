@@ -49,22 +49,17 @@ leak-timeout = "100ms"
 # integration tests by name contains. Non-network tests in these binaries are
 # fast and just join the group.
 #
-# The budget is `period x terminate-after` = 60s x 12 = 720s (12 minutes) per
-# test, derived from the demo's own watchdog rather than picked for feel:
-# `DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS` (600s) plus
-# `DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS` (15s) in
-# src/mediapm/examples/mediapm_demo_online.rs is when the demo exits by itself
-# with a diagnosable message, so nextest must terminate strictly later or it
-# replaces that message with its own kill. 615s / 60s = 10.25 periods, so 11
-# periods (660s) clears the deadline by 45s and 12 periods (720s) leaves a whole
-# period of margin for a host where the demo reaches its own deadline slowly.
-# The comparison that holds is therefore a duration against a duration; there is
-# no period count that "equals" the demo's seconds. `default` is the only
-# profile, so local, pre-push and CI runs all carry this same 720s budget.
+# The budget is `period x terminate-after` = 60s x 16 = 960s (16 minutes) per
+# test. It must terminate strictly later than every demo deadline in
+# `src/mediapm/examples/mediapm_demo_online.rs` so the demo can report which
+# phase timed out: tool sync 600s, workflow run 300s, overall cap 900s.
+# 900s / 60s = 15 periods, so 16 periods (960s) leaves one period of margin.
+# `default` is the only profile, so local, pre-push and CI runs all carry this
+# same 960s budget.
 [test-groups]
 network = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'binary(mediapm_demo) or binary(mediapm_demo_online) or test(all_platform)'
 test-group = 'network'
-slow-timeout = { period = "60s", terminate-after = 12 }
+slow-timeout = { period = "60s", terminate-after = 16 }

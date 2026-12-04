@@ -294,16 +294,24 @@ const DEMO_EXPECTED_YT_DLP_STEP_COUNT: usize = 1;
 /// finds a route for it and the mock's request record names it.
 const DEMO_MEDIA_TAGGER_RECORDING_MBID: &str = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
 
-/// Total hard-watchdog deadline.
+/// Tool-sync deadline in seconds.
 ///
-/// The runner's budget for a test in the `network` group must exceed this, or the
-/// runner kills the demo before its own watchdog can report what stalled. That
-/// budget is `period x terminate-after` of the group's `slow-timeout` override in
-/// `.config/nextest.toml` — a count of periods, not a duration — and it is 720 s.
-const DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS: u64 = 10 * 60;
+/// Cold provisioning downloads deno, ffmpeg, and yt-dlp. The observed cold
+/// sync took about 445 seconds, so 600 seconds leaves room for slower hosts.
+const DEMO_TOOL_SYNC_TIMEOUT_SECS: u64 = 600;
 
-const DEMO_ONLINE_TIMEOUT_SECS_DEFAULT: u64 =
-    DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS - DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS;
+/// Workflow-run deadline in seconds.
+///
+/// Covers the first workflow run, post-sync checks, and the idempotency rerun.
+/// A warm sync took about 120 seconds.
+const DEMO_WORKFLOW_TIMEOUT_SECS: u64 = 300;
+
+/// Overall deadline in seconds.
+///
+/// A backstop over both phases. The nextest `network` group budget in
+/// `.config/nextest.toml` must stay above this value so the demo can report
+/// which phase timed out.
+const DEMO_OVERALL_TIMEOUT_SECS: u64 = DEMO_TOOL_SYNC_TIMEOUT_SECS + DEMO_WORKFLOW_TIMEOUT_SECS;
 
 const DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV: &str =
     "MEDIAPM_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS";
@@ -314,24 +322,17 @@ const DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV: &str =
 /// `src/mediapm-conductor/src/orchestration/config.rs`.
 const DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV: &str = "MEDIAPM_CONDUCTOR_RPC_TIMEOUT_SECONDS";
 
-/// Reserve held back from the demo's overall sync budget for the conductor
-/// budgets it exports, so those budgets sit below the demo's own budget once
-/// the sync budget is large enough for the margin to apply, and a
-/// conductor-layer timeout fires before the hard watchdog.
+/// Seconds held back from a phase budget when exporting conductor budgets.
+///
+/// This keeps the conductor's own timeout below the demo's phase deadline, so
+/// the conductor can report what stalled before the demo exits.
 const DEMO_CONDUCTOR_BUDGET_MARGIN_SECS: u64 = 60;
 
-/// Floor the exported conductor budgets never drop below, so a short
-/// caller-set budget cannot export a zero or near-zero value the conductor
-/// reads as effectively disabled.
+/// Floor for exported conductor budgets.
 ///
-/// It binds below
-/// `DEMO_CONDUCTOR_BUDGET_MARGIN_SECS + DEMO_CONDUCTOR_BUDGET_FLOOR_SECS`. At or
-/// below `DEMO_CONDUCTOR_BUDGET_FLOOR_SECS - DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS`
-/// the demo's watchdog expires no later than the export, which is the expected
-/// order for a budget that small.
+/// A very short phase budget must not become zero or near-zero after the margin
+/// is subtracted.
 const DEMO_CONDUCTOR_BUDGET_FLOOR_SECS: u64 = 60;
-
-const DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS: u64 = 15;
 
 const DEMO_REPLAYGAIN_FFPROBE_MAX_ATTEMPTS: usize = 20;
 
@@ -398,32 +399,12 @@ fn stub_chain_refusal(route: ToolRoute, debug_build: bool) -> Option<&'static st
 
 static DEMO_FFPROBE_COMMAND: OnceLock<String> = OnceLock::new();
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DemoOnlineTimeoutError {
-    timeout_seconds: u64,
-}
-
 #[must_use]
-fn format_graceful_timeout_notice(timeout_seconds: u64) -> String {
+fn format_phase_timeout_notice(phase: &str, timeout_seconds: u64) -> String {
     format!(
-        "Online demo timed out after {timeout_seconds} seconds. This usually indicates a code, workflow, or environment issue; check logs/outputs before retrying."
+        "Online demo {phase} timed out after {timeout_seconds} seconds. Check logs before retrying."
     )
 }
-
-#[must_use]
-fn format_hard_watchdog_notice(total_timeout_seconds: u64) -> String {
-    format!(
-        "Online demo exceeded the timeout grace period ({total_timeout_seconds} seconds total). Exiting now with code 124."
-    )
-}
-
-impl std::fmt::Display for DemoOnlineTimeoutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", format_graceful_timeout_notice(self.timeout_seconds))
-    }
-}
-
-impl Error for DemoOnlineTimeoutError {}
 
 /// Tally of the second, idempotency-proving sync a full demo run performs.
 ///
@@ -545,83 +526,121 @@ fn unix_timestamp_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
 }
 
-/// The graceful sync budget: the parsed `--timeout-secs` value, or the default.
-///
-/// Infallible by construction — `parse_demo_args` already rejected anything
-/// that is not a positive integer — so the resolver has no error path to
-/// maintain.
-fn demo_timeout(specified: Option<u64>) -> Duration {
-    Duration::from_secs(specified.unwrap_or(DEMO_ONLINE_TIMEOUT_SECS_DEFAULT))
+/// Per-phase and overall deadlines for one demo run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DemoTimeouts {
+    tool_sync: Duration,
+    workflow: Duration,
+    overall: Duration,
 }
 
-/// Exports the conductor's per-executable timeout, sized as the demo's overall
-/// sync budget minus [`DEMO_CONDUCTOR_BUDGET_MARGIN_SECS`] and floored at
-/// [`DEMO_CONDUCTOR_BUDGET_FLOOR_SECS`].
+/// Resolves demo deadlines from an optional overall-cap override.
 ///
-/// A caller-set knob wins: the function returns before writing when
-/// [`DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV`] already holds a value.
-fn configure_demo_conductor_executable_timeout(sync_timeout: Duration) {
+/// `--timeout-secs` overrides the overall cap. Per-phase defaults remain in
+/// place and are capped by that overall cap.
+fn demo_timeouts(overall_override_secs: Option<u64>) -> DemoTimeouts {
+    let overall = Duration::from_secs(overall_override_secs.unwrap_or(DEMO_OVERALL_TIMEOUT_SECS));
+    let tool_sync = Duration::from_secs(DEMO_TOOL_SYNC_TIMEOUT_SECS).min(overall);
+    let workflow = Duration::from_secs(DEMO_WORKFLOW_TIMEOUT_SECS).min(overall);
+    DemoTimeouts { tool_sync, workflow, overall }
+}
+
+fn conductor_budget_secs(phase_timeout: Duration) -> u64 {
+    phase_timeout
+        .as_secs()
+        .saturating_sub(DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
+        .max(DEMO_CONDUCTOR_BUDGET_FLOOR_SECS)
+}
+
+/// Exports the conductor executable timeout for `phase_timeout` unless the
+/// caller already set it.
+#[cfg(test)]
+fn configure_demo_conductor_executable_timeout(phase_timeout: Duration) {
     if std::env::var_os(DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV).is_some() {
         return;
     }
+    set_demo_conductor_executable_timeout(phase_timeout);
+}
 
-    let computed = sync_timeout
-        .as_secs()
-        .saturating_sub(DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
-        .max(DEMO_CONDUCTOR_BUDGET_FLOOR_SECS);
-
+/// Sets the conductor executable timeout for `phase_timeout`.
+fn set_demo_conductor_executable_timeout(phase_timeout: Duration) {
+    let computed = conductor_budget_secs(phase_timeout);
     unsafe {
         std::env::set_var(DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV, computed.to_string());
     }
-    emit_watchdog_notice(&format!(
-        "exec timeout {computed}s {DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV}"
+    emit_notice(&format!(
+        "conductor exec timeout: {computed}s ({DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV})"
     ));
 }
 
-/// Exports the conductor's run-level RPC budget, sized as the demo's overall
-/// sync budget minus [`DEMO_CONDUCTOR_BUDGET_MARGIN_SECS`] and floored at
-/// [`DEMO_CONDUCTOR_BUDGET_FLOOR_SECS`].
-///
-/// A caller-set knob wins: the function returns before writing when
-/// [`DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV`] already holds a value.
-fn configure_demo_conductor_rpc_timeout(sync_timeout: Duration) {
+/// Exports the conductor RPC timeout for `phase_timeout` unless the caller
+/// already set it.
+#[cfg(test)]
+fn configure_demo_conductor_rpc_timeout(phase_timeout: Duration) {
     if std::env::var_os(DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV).is_some() {
         return;
     }
+    set_demo_conductor_rpc_timeout(phase_timeout);
+}
 
-    let computed = sync_timeout
-        .as_secs()
-        .saturating_sub(DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
-        .max(DEMO_CONDUCTOR_BUDGET_FLOOR_SECS);
-
+/// Sets the conductor RPC timeout for `phase_timeout`.
+fn set_demo_conductor_rpc_timeout(phase_timeout: Duration) {
+    let computed = conductor_budget_secs(phase_timeout);
     unsafe {
         std::env::set_var(DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV, computed.to_string());
     }
-    emit_watchdog_notice(&format!(
-        "rpc timeout {computed}s {DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV}"
+    emit_notice(&format!(
+        "conductor rpc timeout: {computed}s ({DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV})"
     ));
 }
 
-fn spawn_hard_timeout_guard(timeout: Duration) -> Arc<AtomicBool> {
-    let watchdog_timeout =
-        timeout.saturating_add(Duration::from_secs(DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS));
+/// Applies conductor budgets for a phase unless the caller owns the knob.
+fn apply_demo_conductor_budgets(
+    phase_timeout: Duration,
+    caller_owns_executable: bool,
+    caller_owns_rpc: bool,
+) {
+    if !caller_owns_executable {
+        set_demo_conductor_executable_timeout(phase_timeout);
+    }
+    if !caller_owns_rpc {
+        set_demo_conductor_rpc_timeout(phase_timeout);
+    }
+}
+
+fn spawn_timeout_watchdog(phase: &str, timeout: Duration) -> Arc<AtomicBool> {
     let completed = Arc::new(AtomicBool::new(false));
     let completed_for_thread = Arc::clone(&completed);
+    let phase = phase.to_owned();
+    let timeout_seconds = timeout.as_secs();
 
     thread::spawn(move || {
-        thread::sleep(watchdog_timeout);
+        thread::sleep(timeout);
         if completed_for_thread.load(Ordering::SeqCst) {
             return;
         }
 
-        emit_watchdog_notice(&format_hard_watchdog_notice(watchdog_timeout.as_secs()));
+        emit_notice(&format_phase_timeout_notice(&phase, timeout_seconds));
         process::exit(124);
     });
 
     completed
 }
 
-fn emit_watchdog_notice(message: &str) {
+/// Disarms a timeout watchdog when dropped.
+struct TimeoutGuard(Arc<AtomicBool>);
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn spawn_timeout_guard(phase: &str, timeout: Duration) -> TimeoutGuard {
+    TimeoutGuard(spawn_timeout_watchdog(phase, timeout))
+}
+
+fn emit_notice(message: &str) {
     eprintln!();
     eprintln!("{message}");
 }
@@ -4019,7 +4038,9 @@ async fn run_online_demo(
     route: ToolRoute,
     offline: Option<&OfflineRun<'_>>,
     roots: &ExampleRoots,
-    sync_timeout: Duration,
+    timeouts: DemoTimeouts,
+    caller_owns_executable_timeout: bool,
+    caller_owns_rpc_timeout: bool,
     skip_auth_preflight: bool,
     auth_file_flag: Option<&Path>,
     user_supplied_workspace: bool,
@@ -4077,10 +4098,40 @@ async fn run_online_demo(
         let sync_service = service.as_mut().expect("the service was just installed");
 
         eprintln!(
-            "[demo_online] starting sync (timeout={}s) in '{}'",
-            sync_timeout.as_secs(),
+            "[demo_online] tool sync (budget {}s) in '{}'",
+            timeouts.tool_sync.as_secs(),
             workspace_root.display()
         );
+        {
+            let _phase_guard = spawn_timeout_guard("tool sync", timeouts.tool_sync);
+            {
+                let _env_lock = example_isolation::lock_process_env();
+                apply_demo_conductor_budgets(
+                    timeouts.tool_sync,
+                    caller_owns_executable_timeout,
+                    caller_owns_rpc_timeout,
+                );
+            }
+            sync_service
+                .sync_tools()
+                .await
+                .map_err(|error| format!("online demo tool sync failed: {error}"))?;
+        }
+
+        eprintln!(
+            "[demo_online] workflow run (budget {}s) in '{}'",
+            timeouts.workflow.as_secs(),
+            workspace_root.display()
+        );
+        let _workflow_guard = spawn_timeout_guard("workflow run", timeouts.workflow);
+        {
+            let _env_lock = example_isolation::lock_process_env();
+            apply_demo_conductor_budgets(
+                timeouts.workflow,
+                caller_owns_executable_timeout,
+                caller_owns_rpc_timeout,
+            );
+        }
 
         let options = mediapm::SyncLibraryOptions {
             verify_materialization: true,
@@ -4305,7 +4356,7 @@ struct DemoArgs {
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
-    /// `--timeout-secs <N>`: the graceful sync budget; `None` means the default.
+    /// `--timeout-secs <N>`: overall deadline in seconds; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
@@ -4591,22 +4642,19 @@ async fn main() -> ExampleResult<()> {
         mediapm::output::print_warning(OFFLINE_START_NOTICE);
     }
 
-    // Watchdog budgets resolve before the route branch so both paths export
-    // the same knobs: a bad `--timeout-secs` fails fast everywhere, and the
-    // conductor sees the same budget whenever it is constructed.
-    let sync_timeout = demo_timeout(args.timeout_secs);
-    // The two writes happen inside the configure functions. Holding the process
-    // env lock across both keeps a lock-holding test from observing one knob
-    // written and the other not, and the guard is released before the route
-    // branch, which takes the same non-reentrant lock for the whole run.
-    // SAFETY: the process env lock is held for both env writes.
-    {
+    // Budgets resolve before the route branch so a bad `--timeout-secs` fails
+    // fast everywhere. Caller-set conductor knobs are detected once and left
+    // alone by the per-phase budget updates.
+    let timeouts = demo_timeouts(args.timeout_secs);
+    let (caller_owns_executable_timeout, caller_owns_rpc_timeout) = {
         let _env_lock = example_isolation::lock_process_env();
-        configure_demo_conductor_executable_timeout(sync_timeout);
-        configure_demo_conductor_rpc_timeout(sync_timeout);
-    }
+        (
+            std::env::var_os(DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV).is_some(),
+            std::env::var_os(DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV).is_some(),
+        )
+    };
 
-    let hard_timeout_guard = spawn_hard_timeout_guard(sync_timeout);
+    let _overall_guard = spawn_timeout_guard("run", timeouts.overall);
 
     let outcome = match route {
         ToolRoute::RealUpstream => {
@@ -4614,7 +4662,9 @@ async fn main() -> ExampleResult<()> {
                 route,
                 None,
                 &roots,
-                sync_timeout,
+                timeouts,
+                caller_owns_executable_timeout,
+                caller_owns_rpc_timeout,
                 args.skip_auth_preflight,
                 args.example.auth_file.as_deref(),
                 user_supplied_workspace,
@@ -4627,16 +4677,15 @@ async fn main() -> ExampleResult<()> {
             // would replace them mid-sync. One acquisition serves both installers,
             // because the mutex is not reentrant.
             let env_lock = example_isolation::lock_process_env();
-            // The mount's error is carried out of the arm rather than returned with
-            // `?`: returning early would leave `main` with the watchdog still armed,
-            // and that guard exits the process once its budget elapses.
             match OfflineRun::mount(&env_lock).await {
                 Ok(offline) => {
                     run_online_demo(
                         route,
                         Some(&offline),
                         &roots,
-                        sync_timeout,
+                        timeouts,
+                        caller_owns_executable_timeout,
+                        caller_owns_rpc_timeout,
                         args.skip_auth_preflight,
                         args.example.auth_file.as_deref(),
                         user_supplied_workspace,
@@ -4648,18 +4697,7 @@ async fn main() -> ExampleResult<()> {
         }
     };
 
-    hard_timeout_guard.store(true, Ordering::SeqCst);
-
-    let paths = match outcome {
-        Ok(paths) => paths,
-        Err(error) => match error.downcast::<DemoOnlineTimeoutError>() {
-            Ok(timeout_error) => {
-                emit_watchdog_notice(&timeout_error.to_string());
-                process::exit(124);
-            }
-            Err(other) => return Err(other),
-        },
-    };
+    let paths = outcome?;
 
     println!("generated outputs root: {}", paths.output_root.display());
     println!("generated workspace root: {}", paths.workspace_root.display());
@@ -4830,7 +4868,9 @@ mod tests {
                     super::ToolRoute::RealUpstream,
                     None,
                     &roots,
-                    std::time::Duration::from_secs(1),
+                    super::demo_timeouts(None),
+                    false,
+                    false,
                     false,
                     Some(&bad_auth),
                     false,
@@ -5942,19 +5982,36 @@ mod tests {
         });
     }
 
-    /// The resolver falls back to the documented default when no flag was given.
+    /// The resolver falls back to the documented defaults when no flag was given.
     #[test]
-    fn demo_timeout_falls_back_to_the_default() {
+    fn demo_timeouts_fall_back_to_the_defaults() {
+        let timeouts = super::demo_timeouts(None);
         assert_eq!(
-            super::demo_timeout(None),
-            std::time::Duration::from_secs(super::DEMO_ONLINE_TIMEOUT_SECS_DEFAULT)
+            timeouts.overall,
+            std::time::Duration::from_secs(super::DEMO_OVERALL_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            timeouts.tool_sync,
+            std::time::Duration::from_secs(super::DEMO_TOOL_SYNC_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            timeouts.workflow,
+            std::time::Duration::from_secs(super::DEMO_WORKFLOW_TIMEOUT_SECS)
         );
     }
 
-    /// The resolver honors the parsed flag verbatim.
+    /// An overall-cap override is honored and caps the per-phase budgets.
     #[test]
-    fn demo_timeout_uses_the_specified_value() {
-        assert_eq!(super::demo_timeout(Some(42)), std::time::Duration::from_secs(42));
+    fn demo_timeouts_use_the_overall_override() {
+        let timeouts = super::demo_timeouts(Some(42));
+        assert_eq!(
+            timeouts,
+            super::DemoTimeouts {
+                tool_sync: std::time::Duration::from_secs(42),
+                workflow: std::time::Duration::from_secs(42),
+                overall: std::time::Duration::from_secs(42),
+            }
+        );
     }
 
     /// The offline route's refusal is one testable decision, not a `cfg` arm.
@@ -6207,14 +6264,13 @@ mod tests {
     /// materialized. The media facts come from an in-process read of the
     /// materialized file, never from the chain's own `ffprobe`.
     ///
-    /// The conductor budgets: `main` computes and exports the RPC budget from its own
-    /// sync budget — the conductor-layer error names that knob, so it has to fire before
-    /// the demo's blind hard-timeout wrapper — and it leaves a caller-set budget alone,
-    /// because a caller who set one has already chosen the policy layer that should fire.
-    /// One `main()` call can only observe one branch of each knob, so this asserts the
-    /// caller-set executable budget and the computed RPC budget;
-    /// [`a_caller_set_rpc_budget_survives_the_demo`] asserts the RPC knob's other branch
-    /// against the same item `main` calls, which is cheaper than a second full sync.
+    /// Conductor budgets: the demo exports RPC budgets per phase and leaves a
+    /// caller-set budget alone.
+    ///
+    /// One `main()` call can only observe one branch of each knob, so this
+    /// asserts the caller-set executable budget and the computed RPC budget.
+    /// [`a_caller_set_rpc_budget_survives_the_demo`] asserts the RPC knob's
+    /// other branch against the same item `main` calls.
     #[test]
     fn main_is_exercised() {
         /// The budget the caller sets, which has to differ from the one the demo
@@ -6245,14 +6301,17 @@ mod tests {
 
         let rpc_budget = std::env::var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV)
             .expect("main must export the conductor RPC budget");
-        let expected = (super::DEMO_ONLINE_TIMEOUT_SECS_DEFAULT
+        let expected = (super::DEMO_WORKFLOW_TIMEOUT_SECS
             - super::DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
             .to_string();
-        assert_eq!(rpc_budget, expected, "RPC budget must default to sync budget minus the margin");
+        assert_eq!(
+            rpc_budget, expected,
+            "RPC budget must match the workflow phase budget minus the margin"
+        );
         assert!(
             rpc_budget.parse::<u64>().expect("budget renders as seconds")
-                < super::DEMO_ONLINE_TIMEOUT_SECS_DEFAULT,
-            "RPC budget must stay below the demo's overall sync budget"
+                < super::DEMO_OVERALL_TIMEOUT_SECS,
+            "RPC budget must stay below the demo's overall cap"
         );
 
         // The default path ran a full sync, which is what the run prints as
@@ -6390,7 +6449,7 @@ mod tests {
         }
 
         super::configure_demo_conductor_rpc_timeout(std::time::Duration::from_secs(
-            super::DEMO_ONLINE_TIMEOUT_SECS_DEFAULT,
+            super::DEMO_TOOL_SYNC_TIMEOUT_SECS,
         ));
 
         let observed = std::env::var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV).ok();
@@ -6412,7 +6471,7 @@ mod tests {
         );
         assert_ne!(
             CALLER_RPC_BUDGET,
-            (super::DEMO_ONLINE_TIMEOUT_SECS_DEFAULT - super::DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
+            (super::DEMO_TOOL_SYNC_TIMEOUT_SECS - super::DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
                 .to_string(),
             "the sentinel must differ from the computed budget, or this assertion could not \
              see an overwrite"
@@ -6481,9 +6540,9 @@ mod tests {
     }
 
     /// Both conductor budgets derive from one formula, so neither can sit above
-    /// the other for the same sync budget, and neither can fall below the floor.
+    /// the other for the same phase budget, and neither can fall below the floor.
     ///
-    /// The two configure functions answer the same question about the same sync
+    /// The two configure functions answer the same question about the same phase
     /// budget, so this pins the derivation at a budget above the floor and at one
     /// below it. A short budget is the case the floor exists for: the subtraction
     /// saturates to zero, and the exported value must still leave the conductor
@@ -6642,64 +6701,64 @@ mod tests {
         assert!(!tree_root.exists());
     }
 
-    /// Ensures graceful timeout errors keep stable wording for exit-code and
-    /// docs-level timeout handling contracts.
+    /// Pins the timeout message. It names the phase and the budget.
     #[test]
-    fn demo_online_timeout_error_message_is_stable() {
-        let message = super::DemoOnlineTimeoutError { timeout_seconds: 120 }.to_string();
+    fn phase_timeout_notice_names_phase_and_budget() {
         assert_eq!(
-            message,
-            "Online demo timed out after 120 seconds. This usually indicates a code, workflow, or environment issue; check logs/outputs before retrying."
+            super::format_phase_timeout_notice("tool sync", 600),
+            "Online demo tool sync timed out after 600 seconds. Check logs before retrying."
+        );
+        assert_eq!(
+            super::format_phase_timeout_notice("workflow run", 300),
+            "Online demo workflow run timed out after 300 seconds. Check logs before retrying."
         );
     }
 
-    /// Ensures emergency hard-timeout notice keeps one friendly sentence with
-    /// no ANSI terminal control codes.
+    /// Pins the demo deadlines. Tool sync and workflow run are independent;
+    /// the overall cap covers both.
     #[test]
-    fn hard_watchdog_notice_is_human_facing_and_plain_text() {
-        let message = super::format_hard_watchdog_notice(915);
+    fn demo_deadlines_are_round_and_independent() {
+        assert_eq!(super::DEMO_TOOL_SYNC_TIMEOUT_SECS, 600);
+        assert_eq!(super::DEMO_WORKFLOW_TIMEOUT_SECS, 300);
+        assert_eq!(super::DEMO_OVERALL_TIMEOUT_SECS, 900);
         assert_eq!(
-            message,
-            "Online demo exceeded the timeout grace period (915 seconds total). Exiting now with code 124."
+            super::DEMO_OVERALL_TIMEOUT_SECS,
+            super::DEMO_TOOL_SYNC_TIMEOUT_SECS + super::DEMO_WORKFLOW_TIMEOUT_SECS
         );
-        assert!(!message.contains("\u{1b}"));
+
+        let defaults = super::demo_timeouts(None);
+        assert_eq!(
+            defaults,
+            super::DemoTimeouts {
+                tool_sync: std::time::Duration::from_secs(600),
+                workflow: std::time::Duration::from_secs(300),
+                overall: std::time::Duration::from_secs(900),
+            }
+        );
+
+        let capped = super::demo_timeouts(Some(120));
+        assert_eq!(
+            capped,
+            super::DemoTimeouts {
+                tool_sync: std::time::Duration::from_secs(120),
+                workflow: std::time::Duration::from_secs(120),
+                overall: std::time::Duration::from_secs(120),
+            }
+        );
     }
 
-    /// Ensures hard-watchdog grace remains enabled so graceful timeout paths
-    /// can usually flush progress bars before forced process exit.
-    #[test]
-    fn hard_watchdog_timeout_grace_is_enabled() {
-        assert!(super::DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS > 0);
-    }
-
-    /// Pins the watchdog's hard limit at ten minutes.
+    /// Pins every nextest override that can kill this example above the demo's
+    /// own deadlines.
     ///
-    /// The limit is only meaningful while the runner gives a test in its `network`
-    /// group more room than this, so that the demo's own watchdog is what fires
-    /// first and says what stalled. The runner's budget is the group's `slow-timeout`
-    /// override in `.config/nextest.toml`, whose `terminate-after` counts periods:
-    /// `60s x 12` is the 720 s that holds the ordering.
-    #[test]
-    fn hard_watchdog_total_is_ten_minutes() {
-        assert_eq!(super::DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS, 600);
-    }
-
-    /// Pins every nextest override that can kill this example above the demo's own watchdog.
-    ///
-    /// The demo exits by itself with a diagnosable message at
-    /// `DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS + DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS`
-    /// (615 s), so an override whose filter matches `binary(mediapm_demo_online)`
-    /// must budget strictly more than that: `period x terminate-after` is a
-    /// duration in seconds because `terminate-after` counts periods, not seconds.
-    /// The test reads `.config/nextest.toml` instead of restating the numbers,
-    /// and requires at least one matching override so deleting or renaming the
-    /// filter fails loudly rather than passing over an empty set.
+    /// The ordering is documented in `.config/nextest.toml`. This test enforces
+    /// it so the runner cannot kill the demo before the demo reports which phase
+    /// timed out.
     /// `.gitattributes` does not pin `eol` for TOML, so a Windows checkout
     /// gives this file CRLF and the header regex below would never match; the
     /// config is normalized first so the test reads the same document on every
     /// checkout.
     #[test]
-    fn nextest_budget_outlasts_the_hard_watchdog() {
+    fn nextest_budget_outlasts_every_demo_deadline() {
         let config = mediapm_test_support::normalize::normalize_line_endings(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -6753,23 +6812,20 @@ mod tests {
             budgets.push((profile, period_secs * periods));
         }
 
-        let deadline =
-            super::DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS + super::DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS;
+        let deadline = super::DEMO_OVERALL_TIMEOUT_SECS;
         assert!(
             !budgets.is_empty(),
             "no [[profile.*.overrides]] block in .config/nextest.toml filters \
              binary(mediapm_demo_online); the demo would inherit its profile's own \
-             slow-timeout and the runner could kill it before its watchdog reports \
-             what stalled"
+             slow-timeout and the runner could kill it before the demo reports \
+             which phase timed out"
         );
         for (profile, budget) in budgets {
             assert!(
                 budget > deadline,
                 "the [{profile}] override budgets {budget}s for binary(mediapm_demo_online) \
-                 (period x terminate-after), which does not outlast the demo's watchdog \
-                 deadline of {deadline}s ({total}s hard timeout + {grace}s grace)",
-                total = super::DEMO_ONLINE_HARD_TIMEOUT_TOTAL_SECS,
-                grace = super::DEMO_ONLINE_HARD_TIMEOUT_GRACE_SECS,
+                 (period x terminate-after), which does not outlast the demo overall \
+                 cap of {deadline}s",
             );
         }
     }
