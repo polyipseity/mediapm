@@ -137,29 +137,58 @@ pub(super) async fn run_executable_process(
     // sites, so every step child starts from a cleared environment.
     set_child_environment(&mut cmd, execution_env_vars);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|source| ConductorError::io("spawn executable process", command, source))?;
 
     // Buffers live outside the timed future: a timeout drops the future (and
-    // with it the child, killed via `kill_on_drop`), but bytes the child
-    // wrote before the kill stay readable for the timeout error below.
+    // with it the pipe handles), but bytes the child wrote before the kill
+    // stay readable for the timeout error below.
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
 
-    let result = timeout(timeout_duration, collect_child_output(child, &mut stdout, &mut stderr))
-        .await
-        .map_err(|_| {
-            ConductorError::Workflow(format!(
+    let exit_code = match timeout(timeout_duration, async {
+        drain_child_output(&mut child, &mut stdout, &mut stderr).await?;
+        child
+            .wait()
+            .await
+            .map_err(|source| ConductorError::io("wait for child process", command, source))
+    })
+    .await
+    {
+        Ok(Ok(status)) => {
+            let exit_code = status.code().unwrap_or(-1);
+            if !status.success() {
+                let stderr_str = String::from_utf8_lossy(&stderr);
+                tracing::warn!("process exited with code {exit_code}: {stderr_str}");
+            }
+            exit_code
+        }
+        Ok(Err(error)) => {
+            // Drain or wait failed while the child may still be running. Kill and reap
+            // before returning so the sandbox CWD handle is released on Windows.
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(error);
+        }
+        Err(_elapsed) => {
+            // The timed future was dropped, which dropped the pipe handles.
+            // Kill and reap the child so its sandbox CWD handle is released
+            // before the caller removes the sandbox directory. On Windows a
+            // terminated process can still hold its CWD briefly after
+            // TerminateProcess returns, which would make sandbox cleanup fail.
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(ConductorError::Workflow(format!(
                 "executable process '{command}' timed out after {timeout_duration:?} \
              ({EXECUTABLE_TIMEOUT_ENV_VAR}); stdout tail (last 2048 bytes): {}; \
              stderr tail (last 2048 bytes): {}",
                 output_tail(&stdout),
                 output_tail(&stderr),
-            ))
-        })??;
+            )));
+        }
+    };
 
-    let exit_code = result;
     if !success_codes.is_empty() && !success_codes.contains(&exit_code) {
         let stderr_str = String::from_utf8_lossy(&stderr);
         return Err(ConductorError::Workflow(format!(
@@ -180,17 +209,18 @@ fn output_tail(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[bytes.len() - TAIL_BYTES.min(bytes.len())..]).into_owned()
 }
 
-/// Collects stdout, stderr, and exit code from a spawned child process into
-/// caller-owned buffers, which outlive this future on a watchdog timeout.
+/// Drains the child's stdout and stderr into caller-owned buffers.
 ///
-/// Both streams are drained concurrently: a child blocked writing one stream
-/// while the parent reads the other must not wedge the run, and a watchdog
-/// timeout must leave both buffers populated for the timeout diagnostic.
-async fn collect_child_output(
-    mut child: Child,
+/// The buffers live outside the timed future in [`run_executable_process`], so
+/// bytes written before a timeout or drain error remain available to the
+/// caller's diagnostic. [`run_executable_process`] awaits drain and exit inside
+/// that timed future and owns kill-and-reap on timeout or error so the child's
+/// CWD handle is released before sandbox cleanup on Windows.
+async fn drain_child_output(
+    child: &mut Child,
     stdout: &mut Vec<u8>,
     stderr: &mut Vec<u8>,
-) -> Result<i32, ConductorError> {
+) -> Result<(), ConductorError> {
     use tokio::io::AsyncReadExt;
 
     let mut out = child.stdout.take();
@@ -217,20 +247,7 @@ async fn collect_child_output(
         }
     };
     tokio::try_join!(drain_stdout, drain_stderr)?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|source| ConductorError::io("wait for child process", "child", source))?;
-
-    let exit_code = status.code().unwrap_or(-1);
-
-    if !status.success() {
-        let stderr_str = String::from_utf8_lossy(stderr);
-        tracing::warn!("process exited with code {exit_code}: {stderr_str}",);
-    }
-
-    Ok(exit_code)
+    Ok(())
 }
 
 /// Runs a builtin tool.
@@ -632,5 +649,65 @@ mod tests {
             !tail.contains("stderr-line-0\n"),
             "stderr tail must be truncated, not the whole flood: {message}"
         );
+    }
+
+    /// A timed-out child must be reaped before the timeout error is returned.
+    ///
+    /// The step worker sets the child's CWD to the sandbox directory. On
+    /// Windows a killed process can keep that directory busy until it has fully
+    /// exited, so sandbox cleanup fails and the runtime tmp root leaks. On
+    /// Windows the removable-sandbox assertion below is the CWD-handle proof; on
+    /// Unix removal succeeds even while a CWD is held, so the test also confirms
+    /// the child process is gone.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn executable_timeout_reaps_child_before_removing_sandbox_cwd() {
+        let _lock = super::super::EXECUTABLE_TIMEOUT_ENV_LOCK.lock().await;
+        let _timeout_override = ExecutableTimeoutOverride::set(1);
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let sandbox = dir.path().join("sandbox");
+        std::fs::create_dir_all(&sandbox).expect("create sandbox");
+        #[cfg(unix)]
+        let pid_file = dir.path().join("child.pid");
+
+        #[cfg(unix)]
+        let command: Vec<String> = vec![
+            "sh".into(),
+            "-c".into(),
+            // Write the shell PID, then exec sleep so the timed-out process keeps
+            // that PID (and the sandbox as its CWD) until it is reaped.
+            "echo $$ > \"$1\"; exec sleep 30".into(),
+            "_".into(),
+            pid_file.display().to_string(),
+        ];
+        #[cfg(windows)]
+        let command: Vec<String> =
+            vec!["cmd".into(), "/C".into(), "ping -n 30 127.0.0.1 > nul".into()];
+
+        let error =
+            run_executable_process(&command, &[], &sandbox, &BTreeMap::<String, String>::new())
+                .await
+                .expect_err("watchdog timeout must fail the step");
+        assert!(error.to_string().contains("timed out"), "timeout wording missing: {error}");
+
+        // The sandbox was the child's CWD. On Windows, removal fails while a
+        // terminated process still holds its CWD handle, so this proves reap.
+        std::fs::remove_dir_all(&sandbox).expect("sandbox removable after timeout");
+
+        // On Unix, directory removal succeeds even while a process still holds
+        // the directory as CWD, so also confirm the child process is gone.
+        #[cfg(unix)]
+        {
+            let pid =
+                std::fs::read_to_string(&pid_file).expect("child wrote pid").trim().to_owned();
+            let status = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .status()
+                .expect("probe child process");
+            assert!(
+                !status.success(),
+                "timed-out child process {pid} must be reaped before return"
+            );
+        }
     }
 }

@@ -287,3 +287,79 @@ async fn drop_removes_the_runtime_tmp_dir_after_closing_the_gate() {
         conductor_dir.join("tmp").display()
     );
 }
+
+/// A timed-out executable step must not leak the runtime tmp root.
+///
+/// The child runs with its CWD inside the sandbox. On Windows a killed process
+/// can keep that directory busy until it is fully reaped, which blocks sandbox
+/// cleanup; removal of the runtime tmp root is therefore the CWD-handle proof
+/// on Windows. On Unix, directory removal succeeds even while a CWD is held, so
+/// this test also confirms the child process is gone.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn runtime_tmp_removed_when_an_executable_step_times_out() {
+    let _env_lock = crate::rpc_env_lock().await;
+    let _timeout = crate::EnvVarGuard::set("MEDIAPM_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS", "1");
+
+    let (test, runtime_tmp) = TestConductor::with_runtime_tmp();
+    #[cfg(unix)]
+    let pid_file = test.path().join("child.pid");
+    #[cfg(unix)]
+    let command = vec![
+        "sh".into(),
+        "-c".into(),
+        // Write the shell PID, then exec sleep so the timed-out process keeps
+        // that PID (and the sandbox as its CWD) until it is reaped.
+        "echo $$ > \"$1\"; exec sleep 30".into(),
+        "_".into(),
+        pid_file.display().to_string(),
+    ];
+    #[cfg(windows)]
+    let command = vec!["cmd".into(), "/C".into(), "ping -n 30 127.0.0.1 > nul".into()];
+    let sleeper = mediapm_conductor::ToolSpec {
+        version: None,
+        kind: mediapm_conductor::ToolKindSpec::Executable {
+            command,
+            env_vars: BTreeMap::new(),
+            success_codes: vec![0],
+        },
+        name: "sleeper@v1".into(),
+        inputs: BTreeMap::new(),
+        default_inputs: BTreeMap::new(),
+        outputs: BTreeMap::new(),
+        runtime: mediapm_conductor::ToolRuntime::default(),
+    };
+    test.write_config(doc_with_workflows(
+        BTreeMap::from([("sleeper@v1".into(), sleeper)]),
+        vec![workflow_with_steps("default", vec![bare_step("s1", "sleeper@v1", &[])])],
+    ));
+
+    let outcome = test.conductor().run_workflow("default", RunWorkflowOptions::default()).await;
+    let timeout_seen = match &outcome {
+        Ok(summary) => {
+            summary.failed_step_details.iter().any(|detail| detail.error.contains("timed out"))
+        }
+        Err(error) => error.to_string().contains("timed out"),
+    };
+    assert!(timeout_seen, "the sleeping step must hit the watchdog timeout: {outcome:?}");
+
+    assert!(
+        !runtime_tmp.exists(),
+        "runtime tmp root removed after a timed-out executable step: {}",
+        runtime_tmp.display()
+    );
+
+    // On Unix, directory removal succeeds even while a process still holds the
+    // directory as CWD, so also confirm the child process is gone.
+    #[cfg(unix)]
+    {
+        let pid = std::fs::read_to_string(&pid_file).expect("child wrote pid").trim().to_owned();
+        let status = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .expect("probe child process");
+        assert!(!status.success(), "timed-out child process {pid} must be reaped before return");
+    }
+
+    test.shutdown().await;
+}
