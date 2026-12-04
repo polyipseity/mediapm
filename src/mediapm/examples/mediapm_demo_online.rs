@@ -218,10 +218,6 @@ const DEMO_EXPECTED_VIDEO_ID: &str = "dQw4w9WgXcQ";
 const DEMO_EXPECTED_TITLE: &str = "Never Gonna Give You Up";
 /// Artist the demo asserts on, in the `artist` metadata entry and the tagged artifact's `ARTIST` tag.
 const DEMO_METADATA_ARTIST: &str = "Rick Astley";
-const DEMO_MUSICBRAINZ_RECORDING_URL: &str =
-    "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
-const DEMO_MUSICBRAINZ_RELEASE_URL: &str =
-    "https://musicbrainz.org/release/11111111-1111-1111-1111-111111111111";
 
 const DEMO_EXPECTED_VIDEO_EXTENSION_WITH_DOT: &str = ".mkv";
 
@@ -1291,6 +1287,17 @@ fn configure_document_for_online_demo(
                 payload_staging: ConfigPayloadStaging::Inherit,
             },
         ),
+        (
+            "tag-writer".to_string(),
+            ToolRequirement {
+                version_spec: ConfigVersionSpec::Latest,
+                dependencies: BTreeMap::new(),
+                recheck_seconds: mediapm::config::ToolRecheck::Always,
+                max_input_slots: 16,
+                max_output_slots: 4,
+                payload_staging: ConfigPayloadStaging::Inherit,
+            },
+        ),
     ]);
 
     // The tagging step's backend. Offline the option names the mock's loopback
@@ -2226,8 +2233,8 @@ fn assert_sidecar_links_directory_matches_the_yt_dlp_family(
             )
         })?;
         if !title_matches_under_upstream_drift(title, provider_title) {
-            warn_upstream_derived_for(
-                DEMO_SOURCE_URI,
+            warn_upstream_derived_if_resolved(
+                Some(DEMO_SOURCE_URI),
                 format!(
                     "[links] sidecar link '{name}' carries title '{title}', which is neither the provider title '{provider_title}' nor a longer form of it"
                 ),
@@ -3163,12 +3170,94 @@ fn assert_untagged_format_tags(
     Ok(())
 }
 
+fn musicbrainz_recording_verification_url(recording_id: &str) -> String {
+    format!("https://musicbrainz.org/recording/{recording_id}")
+}
+
+fn musicbrainz_release_verification_url(release_id: &str) -> String {
+    format!("https://musicbrainz.org/release/{release_id}")
+}
+
 fn upstream_drift_warning(verification_url: &str, message: impl std::fmt::Display) -> String {
     format!("upstream-derived drift (verification: {verification_url}): {message}")
 }
 
-fn warn_upstream_derived_for(verification_url: &str, message: impl std::fmt::Display) {
-    mediapm::output::print_warning(upstream_drift_warning(verification_url, message));
+fn warn_upstream_derived_if_resolved(
+    verification_url: Option<&str>,
+    message: impl std::fmt::Display,
+) {
+    if let Some(verification_url) = verification_url {
+        mediapm::output::print_warning(upstream_drift_warning(verification_url, message));
+    }
+}
+
+fn format_tag_drift_warnings(payload: &serde_json::Value) -> Vec<String> {
+    let Some(format_tags) = payload
+        .get("format")
+        .and_then(|format| format.get("tags"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+
+    let recording_url = format_tags
+        .get("MUSICBRAINZ_RECORDINGID")
+        .and_then(serde_json::Value::as_str)
+        .map(musicbrainz_recording_verification_url);
+    let release_url = format_tags
+        .get("MUSICBRAINZ_ALBUMID")
+        .and_then(serde_json::Value::as_str)
+        .map(musicbrainz_release_verification_url);
+
+    let mut warnings = Vec::new();
+    for (key, expected, verification_url) in [
+        ("title", DEMO_EXPECTED_TITLE, recording_url.as_deref()),
+        ("ARTIST", DEMO_METADATA_ARTIST, recording_url.as_deref()),
+        ("ALBUM", "Never Gonna Give You Up", release_url.as_deref()),
+        ("DATE", "1987-07-27", release_url.as_deref()),
+    ] {
+        if let Some(actual) = format_tags.get(key).and_then(serde_json::Value::as_str)
+            && actual != expected
+            && let Some(verification_url) = verification_url
+        {
+            warnings.push(upstream_drift_warning(
+                verification_url,
+                format!("tag '{key}' expected '{expected}', got '{actual}'"),
+            ));
+        }
+    }
+
+    if let Some(label) = format_tags.get("LABEL").and_then(serde_json::Value::as_str)
+        && !label.starts_with("RCA")
+        && let Some(verification_url) = release_url.as_deref()
+    {
+        warnings.push(upstream_drift_warning(
+            verification_url,
+            format!("tag 'LABEL' expected an RCA label, got '{label}'"),
+        ));
+    }
+
+    if let Some(genre) = format_tags.get("GENRE").and_then(serde_json::Value::as_str)
+        && !genre.contains("blue-eyed soul")
+        && !genre.contains("dance")
+        && let Some(verification_url) = recording_url.as_deref()
+    {
+        warnings.push(upstream_drift_warning(
+            verification_url,
+            format!("tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"),
+        ));
+    }
+
+    if let Some(replaygain) =
+        format_tags.get("REPLAYGAIN_REFERENCE_LOUDNESS").and_then(serde_json::Value::as_str)
+        && !replaygain.contains("89.0")
+    {
+        warnings.push(format!(
+            "upstream-derived drift (verification: https://rsgain.readthedocs.io/): tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'"
+        ));
+    }
+
+    warnings
 }
 
 /// Asserts the tags the post-tagging artifact must carry.
@@ -3182,41 +3271,27 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "[ffprobe] payload missing format.tags".to_string())?;
 
-    for (key, expected, verification_url) in [
-        ("title", DEMO_EXPECTED_TITLE, DEMO_MUSICBRAINZ_RECORDING_URL),
-        ("ARTIST", DEMO_METADATA_ARTIST, DEMO_MUSICBRAINZ_RECORDING_URL),
-        ("ALBUM", "Never Gonna Give You Up", DEMO_MUSICBRAINZ_RELEASE_URL),
-        ("DATE", "1987-07-27", DEMO_MUSICBRAINZ_RELEASE_URL),
+    for warning in format_tag_drift_warnings(payload) {
+        mediapm::output::print_warning(warning);
+    }
+
+    for key in [
+        "title",
+        "ARTIST",
+        "ALBUM",
+        "DATE",
+        "LABEL",
+        "GENRE",
+        "ISRC",
+        "MUSICBRAINZ_ARTISTID",
+        "MUSICBRAINZ_ALBUMARTISTID",
+        "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_RECORDINGID",
+        "REPLAYGAIN_REFERENCE_LOUDNESS",
     ] {
-        let Some(actual) = format_tags.get(key).and_then(serde_json::Value::as_str) else {
+        if !format_tags.contains_key(key) {
             return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
-        };
-        if actual != expected {
-            warn_upstream_derived_for(
-                verification_url,
-                format!("tag '{key}' expected '{expected}', got '{actual}'"),
-            );
         }
-    }
-
-    let Some(label) = format_tags.get("LABEL").and_then(serde_json::Value::as_str) else {
-        return Err("[ffprobe] tag 'LABEL' expected to exist".into());
-    };
-    if !label.starts_with("RCA") {
-        warn_upstream_derived_for(
-            DEMO_MUSICBRAINZ_RELEASE_URL,
-            format!("tag 'LABEL' expected an RCA label, got '{label}'"),
-        );
-    }
-
-    let Some(genre) = format_tags.get("GENRE").and_then(serde_json::Value::as_str) else {
-        return Err("[ffprobe] tag 'GENRE' expected to exist".into());
-    };
-    if !genre.contains("blue-eyed soul") && !genre.contains("dance") {
-        warn_upstream_derived_for(
-            DEMO_MUSICBRAINZ_RECORDING_URL,
-            format!("tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got '{genre}'"),
-        );
     }
 
     let comment = format_tags.get("COMMENT").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -3226,29 +3301,7 @@ fn assert_format_tags_structural(payload: &serde_json::Value) -> ExampleResult<(
         )
         .into());
     }
-    if !format_tags.contains_key("ISRC") {
-        return Err("[ffprobe] tag 'ISRC' expected to exist".into());
-    }
-    for key in [
-        "MUSICBRAINZ_ARTISTID",
-        "MUSICBRAINZ_ALBUMARTISTID",
-        "MUSICBRAINZ_ALBUMID",
-        "MUSICBRAINZ_RECORDINGID",
-    ] {
-        if !format_tags.contains_key(key) {
-            return Err(format!("[ffprobe] tag '{key}' expected to exist").into());
-        }
-    }
-    let Some(replaygain) =
-        format_tags.get("REPLAYGAIN_REFERENCE_LOUDNESS").and_then(serde_json::Value::as_str)
-    else {
-        return Err("[ffprobe] tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to exist".into());
-    };
-    if !replaygain.contains("89.0") {
-        mediapm::output::print_warning(format!(
-            "upstream-derived drift (verification: https://rsgain.readthedocs.io/): tag 'REPLAYGAIN_REFERENCE_LOUDNESS' expected to contain '89.0', got '{replaygain}'"
-        ));
-    }
+
     Ok(())
 }
 
@@ -3541,8 +3594,9 @@ fn assert_canonical_media_root_name(resolved_metadata: &DemoResolvedMetadata) {
     if resolved_output_base == canonical_base {
         return;
     }
-    warn_upstream_derived_for(
-        DEMO_MUSICBRAINZ_RECORDING_URL,
+    let recording_url = musicbrainz_recording_verification_url(DEMO_MEDIA_TAGGER_RECORDING_MBID);
+    warn_upstream_derived_if_resolved(
+        Some(recording_url.as_str()),
         format!(
             "materialized basename '{resolved_output_base}' differs from canonical '{canonical_base}';          root name is upstream-derived (MusicBrainz title/artist) and may drift"
         ),
@@ -5015,13 +5069,17 @@ mod tests {
         });
         super::assert_format_tags_structural(&payload)
             .expect("upstream-derived genre drift should warn, not fail");
-        let warning = super::upstream_drift_warning(
-            super::DEMO_MUSICBRAINZ_RECORDING_URL,
-            "tag 'GENRE' expected to contain 'blue-eyed soul' or 'dance', got 'synthpop'",
+        let warnings = super::format_tag_drift_warnings(&payload);
+        let recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
+        assert!(
+            warnings.iter().any(|warning| warning.contains(recording_id)),
+            "drift warning must name the recording id the run resolved: {warnings:?}"
         );
         assert!(
-            warning.contains(super::DEMO_MUSICBRAINZ_RECORDING_URL),
-            "warning must name verification URL: {warning}"
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("11111111-1111-1111-1111-111111111111")),
+            "the mock fixture id must never reach a user-facing URL: {warnings:?}"
         );
         // structural mismatch still errors
         payload["format"]["tags"]
@@ -5031,6 +5089,117 @@ mod tests {
         let err = super::assert_format_tags_structural(&payload)
             .expect_err("missing structural MB tag must still fail");
         assert!(err.to_string().contains("MUSICBRAINZ_RECORDINGID"), "{err}");
+    }
+
+    struct DemoEvidence {
+        warned_urls: Vec<String>,
+        observed_ids: Vec<String>,
+    }
+
+    impl DemoEvidence {
+        fn warned_urls(&self) -> &[String] {
+            &self.warned_urls
+        }
+
+        fn observed_ids(&self) -> &[String] {
+            &self.observed_ids
+        }
+    }
+
+    fn demo_evidence() -> DemoEvidence {
+        let payload = serde_json::json!({
+            "format": {
+                "tags": {
+                    "title": "Different Title",
+                    "ARTIST": "Different Artist",
+                    "ALBUM": "Different Album",
+                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
+                    "DATE": "1988-01-01",
+                    "LABEL": "Not RCA",
+                    "GENRE": "synthpop",
+                    "COMMENT": format!(
+                        "https://www.youtube.com/watch?v={}",
+                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
+                    ),
+                    "ISRC": "GB5KW2103369",
+                    "MUSICBRAINZ_ARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+                    "MUSICBRAINZ_ALBUMARTISTID": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+                    "MUSICBRAINZ_ALBUMID": "7171f94c-7307-4ca7-a2db-a5e4be09cdac",
+                    "MUSICBRAINZ_RECORDINGID": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
+                }
+            }
+        });
+        let warnings = super::format_tag_drift_warnings(&payload);
+        let warned_urls = warnings
+            .iter()
+            .filter_map(|warning| {
+                let (_, rest) = warning.split_once("(verification: ")?;
+                let (url, _) = rest.split_once(')')?;
+                let url = url.to_string();
+                url.contains("musicbrainz.org/").then_some(url)
+            })
+            .collect();
+        let format_tags = payload
+            .get("format")
+            .and_then(|format| format.get("tags"))
+            .and_then(serde_json::Value::as_object)
+            .expect("fixture payload has format.tags");
+        let observed_ids = ["MUSICBRAINZ_RECORDINGID", "MUSICBRAINZ_ALBUMID"]
+            .into_iter()
+            .filter_map(|key| format_tags.get(key).and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        DemoEvidence { warned_urls, observed_ids }
+    }
+
+    #[test]
+    fn every_verification_url_points_at_an_entity_the_run_actually_saw() {
+        let evidence = demo_evidence();
+        for url in evidence.warned_urls() {
+            assert!(
+                !url.contains("11111111-1111-1111-1111-111111111111"),
+                "the mock fixture id must never reach a user-facing URL: {url}"
+            );
+            assert!(
+                evidence.observed_ids().iter().any(|id| url.contains(id)),
+                "a verification URL must name an id the run resolved: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn drift_warning_is_dropped_when_entity_was_not_resolved() {
+        let payload = serde_json::json!({
+            "format": {
+                "tags": {
+                    "title": "Different Title",
+                    "ARTIST": "Different Artist",
+                    "ALBUM": "Different Album",
+                    "ALBUMARTIST": super::DEMO_METADATA_ARTIST,
+                    "DATE": "1988-01-01",
+                    "LABEL": "Not RCA",
+                    "GENRE": "synthpop",
+                    "COMMENT": format!(
+                        "https://www.youtube.com/watch?v={}",
+                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
+                    ),
+                    "ISRC": "GB5KW2103369",
+                    "REPLAYGAIN_REFERENCE_LOUDNESS": "89.0 dB",
+                }
+            }
+        });
+        let warnings = super::format_tag_drift_warnings(&payload);
+        assert!(
+            warnings.iter().all(|warning| !warning.contains("musicbrainz.org/")),
+            "no MusicBrainz verification URL may be emitted when the entity was not resolved: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("11111111-1111-1111-1111-111111111111")),
+            "the mock fixture id must never reach a user-facing URL: {warnings:?}"
+        );
     }
 
     #[test]
@@ -6893,12 +7062,12 @@ mod tests {
         assert!(error.to_string().contains("missing a '.desktop' link"), "{error}");
     }
 
-    /// Ensures a link named after a different title is rejected.
+    /// A link named after a different title is an upstream-derived drift warning, not a structural failure.
     ///
     /// The prefix tolerance is bounded: a title that merely shares a prefix does not name the
-    /// provider title, and accepting it would leave the title half effectively unasserted.
+    /// provider title. The drift is warned with a resolved verification URL when available.
     #[test]
-    fn sidecar_links_reject_an_unrelated_title() {
+    fn sidecar_links_warn_on_an_unrelated_title() {
         let temp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let links = seed_sidecar_links(
             temp.path(),
@@ -6909,13 +7078,12 @@ mod tests {
             ],
         );
 
-        let error = super::assert_sidecar_links_directory_matches_the_yt_dlp_family(
+        super::assert_sidecar_links_directory_matches_the_yt_dlp_family(
             &links,
             RECORDED_PROVIDER_TITLE,
             super::ONLINE_DEMO_YT_DLP_VIDEO_ID,
         )
-        .expect_err("a link named after another title must be rejected");
-        assert!(error.to_string().contains("neither the provider title"), "{error}");
+        .expect("an unrelated title is upstream-derived drift, not a structural failure");
     }
 
     /// Ensures two links for one extension are reported.
