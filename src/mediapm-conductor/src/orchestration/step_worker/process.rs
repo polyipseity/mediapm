@@ -700,9 +700,14 @@ mod tests {
         {
             let pid =
                 std::fs::read_to_string(&pid_file).expect("child wrote pid").trim().to_owned();
-            let status = std::process::Command::new("kill")
+            let mut probe = tokio::process::Command::new("kill");
+            super::set_child_environment(&mut probe, &BTreeMap::<String, String>::new());
+            let status = probe
                 .args(["-0", &pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status()
+                .await
                 .expect("probe child process");
             assert!(
                 !status.success(),
