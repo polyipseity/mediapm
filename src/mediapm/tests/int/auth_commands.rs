@@ -48,7 +48,7 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     let auth_file = dir.path().join("auth.json");
     let prompt = IntegrationPrompt::new(vec![SECRET.to_owned(), USER_SECRET.to_owned()]);
     let runtime = AuthRuntime { auth_file: &auth_file, prompt: &prompt };
-    let options = AuthOptions { offline: true, callback_port: None };
+    let options = AuthOptions { offline: true, auto_refresh: true, callback_port: None };
     let service = AuthServiceId::Acoustid;
 
     let login =
@@ -139,7 +139,7 @@ async fn acoustid_status_offline_keeps_the_report_unwrapped() {
     let outcome = run_auth_action(
         AuthServiceId::Acoustid,
         AuthAction::Status,
-        AuthOptions { offline: true, callback_port: None },
+        AuthOptions { offline: true, auto_refresh: true, callback_port: None },
         &runtime,
     )
     .await

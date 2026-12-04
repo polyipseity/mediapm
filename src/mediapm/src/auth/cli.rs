@@ -75,7 +75,7 @@ pub async fn run(
         AuthCommand::Login { callback_port, .. } => *callback_port,
         AuthCommand::Logout { .. } | AuthCommand::Status { .. } => None,
     };
-    let options = AuthOptions { offline: invocation.offline, callback_port };
+    let options = AuthOptions { offline: invocation.offline, auto_refresh: true, callback_port };
     let runtime = AuthRuntime { auth_file, prompt };
     let mut outcomes = Vec::new();
     for (service, action) in command_targets(&invocation.command) {

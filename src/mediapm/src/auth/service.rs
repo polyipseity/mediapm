@@ -62,10 +62,18 @@ pub enum AuthAction {
 pub struct AuthOptions {
     /// Skip remote validation or revocation for this action.
     pub offline: bool,
+    /// Refresh an expired access token before a credential-using action.
+    pub auto_refresh: bool,
     /// Loopback callback port for the `MusicBrainz` browser flow.
     ///
     /// `None` means use the env/default resolution. Rejected for `AcoustID`.
     pub callback_port: Option<u16>,
+}
+
+impl Default for AuthOptions {
+    fn default() -> Self {
+        Self { offline: false, auto_refresh: true, callback_port: None }
+    }
 }
 
 /// Paths and injected seams an auth action needs.
@@ -183,6 +191,7 @@ impl AuthEndpointOverrides {
                 super::musicbrainz::status_with_endpoints(
                     runtime.auth_file,
                     options.offline,
+                    options.auto_refresh,
                     &self.endpoints,
                 )
                 .await?
@@ -290,24 +299,46 @@ impl AuthReport {
     }
 }
 
+/// Session state shown in an auth status report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthSessionState {
+    /// The stored session is usable now.
+    LoggedIn,
+    /// No stored session or credentials.
+    LoggedOut,
+    /// A stored session exists, but the access token is not confirmed usable.
+    SessionStored,
+    /// The refresh token is gone or was rejected; the human must log in again.
+    LoginExpired,
+}
+
 /// One service's status inside an [`AuthReport`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthReportEntry {
     /// Service whose status is reported.
     pub service: AuthServiceId,
-    /// Whether the service currently has stored credentials/session state.
-    pub logged_in: bool,
+    /// Session state for the service.
+    pub state: AuthSessionState,
     /// Ordered key/value details rendered on the second line.
     pub details: Vec<(&'static str, String)>,
 }
 
 impl AuthReportEntry {
     fn status_icon(&self) -> StatusIcon {
-        if self.logged_in { StatusIcon::Success } else { StatusIcon::NoChange }
+        match self.state {
+            AuthSessionState::LoggedIn => StatusIcon::Success,
+            AuthSessionState::LoggedOut | AuthSessionState::SessionStored => StatusIcon::NoChange,
+            AuthSessionState::LoginExpired => StatusIcon::Warning,
+        }
     }
 
     fn status_text(&self) -> &'static str {
-        if self.logged_in { "logged in" } else { "not logged in" }
+        match self.state {
+            AuthSessionState::LoggedIn => "logged in",
+            AuthSessionState::LoggedOut => "not logged in",
+            AuthSessionState::SessionStored => "session stored",
+            AuthSessionState::LoginExpired => "login expired",
+        }
     }
 
     fn detail_plain(&self) -> Option<String> {
@@ -412,7 +443,8 @@ pub async fn run_auth_action(
             .await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Status) => {
-            super::musicbrainz::status(runtime.auth_file, options.offline).await?
+            super::musicbrainz::status(runtime.auth_file, options.offline, options.auto_refresh)
+                .await?
         }
         (AuthServiceId::Musicbrainz, AuthAction::Logout) => {
             super::musicbrainz::logout(runtime.auth_file, runtime.prompt, options.offline).await?
@@ -440,7 +472,7 @@ pub async fn run_auth_action(
 mod tests {
     use super::{
         AuthAction, AuthEndpoints, AuthOptions, AuthOutcome, AuthReport, AuthReportEntry,
-        AuthRuntime, AuthServiceId, run_auth_action,
+        AuthRuntime, AuthServiceId, AuthSessionState, run_auth_action,
     };
     use crate::auth::prompt::FixedPrompt;
     use crate::auth::store::{
@@ -510,7 +542,7 @@ mod tests {
                     .run(
                         AuthServiceId::Musicbrainz,
                         AuthAction::Status,
-                        AuthOptions { offline, callback_port: None },
+                        AuthOptions { offline, auto_refresh: true, callback_port: None },
                         &runtime,
                         |_url| panic!("status must not open a browser"),
                     )
@@ -552,7 +584,8 @@ mod tests {
         )
         .expect("seed");
         let acoustid_runtime = AuthRuntime { auth_file: &acoustid_file, prompt: &prompt };
-        let acoustid_opts = |offline| AuthOptions { offline, callback_port: None };
+        let acoustid_opts =
+            |offline| AuthOptions { offline, auto_refresh: true, callback_port: None };
         let acoustid_online = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
@@ -573,14 +606,25 @@ mod tests {
         let offline_plain = acoustid_offline.render_plain();
         match &acoustid_offline {
             AuthOutcome::Report(report) => {
+                let previous_stdout = console::colors_enabled();
+                let previous_stderr = console::colors_enabled_stderr();
+                console::set_colors_enabled(true);
+                console::set_colors_enabled_stderr(true);
                 let styled = report.render_styled();
+                console::set_colors_enabled(previous_stdout);
+                console::set_colors_enabled_stderr(previous_stderr);
                 assert!(
                     !styled.contains("--offline has no separate"),
                     "offline status must not append an explanatory clause, got: {styled}"
                 );
                 assert!(
-                    styled.contains('\u{1b}') || !styled.is_empty(),
-                    "offline status must keep report styling rather than flatten to a message"
+                    styled.contains("\x1b["),
+                    "offline status must keep report styling rather than flatten to a message: {styled}"
+                );
+                assert_ne!(
+                    styled,
+                    report.render_plain(),
+                    "offline status must preserve styling: {styled}"
                 );
             }
             other @ AuthOutcome::Message(_) => {
@@ -618,7 +662,7 @@ mod tests {
             .run(
                 AuthServiceId::Acoustid,
                 AuthAction::Login,
-                AuthOptions { offline: true, callback_port: Some(49312) },
+                AuthOptions { offline: true, auto_refresh: true, callback_port: Some(49312) },
                 &runtime,
                 |_url| panic!("browser must not open for AcoustID login"),
             )
@@ -675,7 +719,7 @@ mod tests {
         let login = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Login,
-            AuthOptions { offline: true, callback_port: None },
+            AuthOptions { offline: true, auto_refresh: true, callback_port: None },
             &login_runtime,
         )
         .await
@@ -693,7 +737,7 @@ mod tests {
         let status = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Status,
-            AuthOptions { offline: false, callback_port: None },
+            AuthOptions { offline: false, auto_refresh: true, callback_port: None },
             &status_runtime,
         )
         .await
@@ -712,7 +756,7 @@ mod tests {
         let logout_error = run_auth_action(
             AuthServiceId::Acoustid,
             AuthAction::Logout,
-            AuthOptions { offline: false, callback_port: None },
+            AuthOptions { offline: false, auto_refresh: true, callback_port: None },
             &logout_runtime,
         )
         .await
@@ -731,7 +775,7 @@ mod tests {
             entries: vec![
                 AuthReportEntry {
                     service: AuthServiceId::Musicbrainz,
-                    logged_in: true,
+                    state: AuthSessionState::LoggedIn,
                     details: vec![
                         ("account", "alice".to_owned()),
                         ("scopes", "profile tag rating collection".to_owned()),
@@ -739,7 +783,7 @@ mod tests {
                 },
                 AuthReportEntry {
                     service: AuthServiceId::Acoustid,
-                    logged_in: false,
+                    state: AuthSessionState::LoggedOut,
                     details: Vec::new(),
                 },
             ],
@@ -761,7 +805,7 @@ mod tests {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::Acoustid,
-                logged_in: true,
+                state: AuthSessionState::LoggedIn,
                 details: Vec::new(),
             }],
         });
@@ -796,7 +840,7 @@ mod tests {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::Musicbrainz,
-                logged_in: true,
+                state: AuthSessionState::LoggedIn,
                 details: vec![("account", "alice".to_owned())],
             }],
         });
@@ -825,7 +869,7 @@ mod tests {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::Musicbrainz,
-                logged_in: true,
+                state: AuthSessionState::LoggedIn,
                 details: vec![("account", "alice".to_owned())],
             }],
         });

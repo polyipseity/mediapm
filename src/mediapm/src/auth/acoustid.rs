@@ -287,10 +287,15 @@ async fn login_with_endpoint(
 /// Returns [`AuthError`] when the auth file cannot be read or decoded.
 pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     let logged_in = load_auth_file(auth_file)?.is_some_and(|auth| auth.services.acoustid.is_some());
+    let state = if logged_in {
+        super::service::AuthSessionState::LoggedIn
+    } else {
+        super::service::AuthSessionState::LoggedOut
+    };
     Ok(AuthOutcome::Report(AuthReport {
         entries: vec![AuthReportEntry {
             service: AuthServiceId::Acoustid,
-            logged_in,
+            state,
             details: Vec::new(),
         }],
     }))
