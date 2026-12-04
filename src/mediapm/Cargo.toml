@@ -113,3 +113,4 @@ tokio = { workspace = true, features = ["test-util"] }
 # demos in examples/ use tracing_subscriber without requiring the cli feature
 tracing-subscriber.workspace = true
 wiremock = "0.6"
+console.workspace = true

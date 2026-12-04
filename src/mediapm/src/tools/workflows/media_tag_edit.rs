@@ -31,6 +31,12 @@ pub(crate) const INPUT_METADATA: &str = "metadata";
 /// Fixed sandbox output file name for the tagged media file or exported ffmetadata.
 pub(crate) const MEDIA_TAG_EDIT_OUTPUT_FILE: &str = "output/tagged";
 
+/// Fixed sandbox output file name for the tag-edit report.
+pub(crate) const MEDIA_TAG_EDIT_REPORT_FILE: &str = "output/report.json";
+
+/// Step output name carrying the tag-edit report JSON.
+pub(crate) const OUTPUT_REPORT: &str = "report";
+
 /// Builds the tool definition for the host-supplied `media-tag-edit` builtin.
 ///
 /// The tool is a payload-free host builtin: no command, no content map. It
@@ -76,16 +82,28 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
         ),
     ]);
 
-    let outputs = BTreeMap::from([(
-        OUTPUT_CONTENT.to_string(),
-        OutputCaptureSpec {
-            name: OUTPUT_CONTENT.to_string(),
-            capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"))
-                .expect("valid media-tag-edit output capture token"),
-            save: SaveMode::True,
-            allow_empty: false,
-        },
-    )]);
+    let outputs = BTreeMap::from([
+        (
+            OUTPUT_CONTENT.to_string(),
+            OutputCaptureSpec {
+                name: OUTPUT_CONTENT.to_string(),
+                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"))
+                    .expect("valid media-tag-edit output capture token"),
+                save: SaveMode::True,
+                allow_empty: false,
+            },
+        ),
+        (
+            OUTPUT_REPORT.to_string(),
+            OutputCaptureSpec {
+                name: OUTPUT_REPORT.to_string(),
+                capture: CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_REPORT_FILE}"))
+                    .expect("valid media-tag-edit report capture token"),
+                save: SaveMode::True,
+                allow_empty: false,
+            },
+        ),
+    ]);
 
     let default_inputs = BTreeMap::from([(
         "action".to_string(),
@@ -128,6 +146,12 @@ mod tests {
             Some(&mediapm_conductor::InputBinding::String("apply".to_string()))
         );
         assert!(spec.outputs.contains_key(OUTPUT_CONTENT));
+        assert!(spec.outputs.contains_key(OUTPUT_REPORT));
+        assert_eq!(
+            spec.outputs[OUTPUT_REPORT].capture,
+            CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_REPORT_FILE}"))
+                .expect("valid report capture token")
+        );
     }
 
     /// The tool id, the host builtin registry, and the published spec agree.

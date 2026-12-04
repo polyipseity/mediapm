@@ -83,14 +83,25 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
     );
     match &status {
         AuthOutcome::Report(report) => {
+            let previous_stdout = console::colors_enabled();
+            let previous_stderr = console::colors_enabled_stderr();
+            console::set_colors_enabled(true);
+            console::set_colors_enabled_stderr(true);
             let styled = report.render_styled();
+            console::set_colors_enabled(previous_stdout);
+            console::set_colors_enabled_stderr(previous_stderr);
             assert!(
                 !styled.contains("--offline has no separate"),
                 "offline status must not append an explanatory clause, got: {styled}"
             );
             assert!(
-                styled.contains('\u{1b}') || !styled.is_empty(),
-                "offline status must keep report styling rather than flatten to a message"
+                styled.contains('\u{1b}'),
+                "offline status must keep report styling rather than flatten to a message: {styled}"
+            );
+            assert_ne!(
+                styled,
+                report.render_plain(),
+                "offline status must preserve styling: {styled}"
             );
         }
         other @ AuthOutcome::Message(_) => {
@@ -159,14 +170,25 @@ async fn acoustid_status_offline_keeps_the_report_unwrapped() {
 
     match &outcome {
         AuthOutcome::Report(report) => {
+            let previous_stdout = console::colors_enabled();
+            let previous_stderr = console::colors_enabled_stderr();
+            console::set_colors_enabled(true);
+            console::set_colors_enabled_stderr(true);
             let styled = report.render_styled();
+            console::set_colors_enabled(previous_stdout);
+            console::set_colors_enabled_stderr(previous_stderr);
             assert!(
                 !styled.contains("--offline has no separate"),
                 "offline status must not append an explanatory clause, got: {styled}"
             );
             assert!(
-                styled.contains('\u{1b}') || !styled.is_empty(),
-                "offline status must keep report styling rather than flatten to a message"
+                styled.contains('\u{1b}'),
+                "offline status must keep report styling rather than flatten to a message: {styled}"
+            );
+            assert_ne!(
+                styled,
+                report.render_plain(),
+                "offline status must preserve styling: {styled}"
             );
         }
         other @ AuthOutcome::Message(_) => {

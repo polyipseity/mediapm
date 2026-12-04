@@ -93,6 +93,14 @@ mod tests {
     }
 
     #[test]
+    fn payload_rejects_an_empty_name() {
+        let payload = TagPayload {
+            entries: vec![TagEntry { name: String::new(), values: vec!["x".into()] }],
+        };
+        assert_eq!(payload.validate(), Err("tag '' has an empty name".to_string()));
+    }
+
+    #[test]
     fn payload_round_trips_through_json_without_reordering() {
         let payload = TagPayload::from_pairs(vec![
             ("ARTIST".into(), "B".into()),

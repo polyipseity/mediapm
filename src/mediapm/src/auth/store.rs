@@ -376,6 +376,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saving_musicbrainz_state_preserves_a_foreign_acoustid_entry() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        let acoustid = AcoustIdCredential {
+            api_key: "acoustid-application-key".to_owned(),
+            user_api_key: "acoustid-user-key".to_owned(),
+        };
+        save_auth_file(
+            &path,
+            &AuthFile {
+                services: AuthServices {
+                    acoustid: Some(acoustid.clone()),
+                    ..AuthServices::default()
+                },
+                ..AuthFile::default()
+            },
+        )
+        .expect("seed acoustid");
+
+        let mut auth = load_auth_file(&path).expect("load").expect("present");
+        auth.services.musicbrainz = Some(MusicBrainzCredential {
+            client_id: "musicbrainz-client".to_owned(),
+            client_secret: "musicbrainz-secret".to_owned(),
+            session: Some(MusicBrainzSession {
+                token: MusicBrainzToken {
+                    access_token: "access".to_owned(),
+                    refresh_token: Some("refresh".to_owned()),
+                    expires_at_unix: u64::MAX,
+                    scopes: vec!["profile".to_owned()],
+                    token_type: "Bearer".to_owned(),
+                },
+            }),
+        });
+        auth.cache.musicbrainz_identity = Some(CacheEntry {
+            value: MusicBrainzIdentity { username: "musicbrainz-user".to_owned() },
+            expires_at_unix: u64::MAX,
+        });
+        save_auth_file(&path, &auth).expect("save musicbrainz state");
+
+        let stored = load_auth_file(&path).expect("reload").expect("present");
+        assert_eq!(stored.services.acoustid, Some(acoustid));
+        assert_eq!(
+            stored.services.musicbrainz.as_ref().map(|credential| credential.client_id.as_str()),
+            Some("musicbrainz-client")
+        );
+        assert_eq!(
+            stored.cache.musicbrainz_identity.as_ref().map(|entry| entry.value.username.as_str()),
+            Some("musicbrainz-user")
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn failed_auth_write_removes_the_temporary_sibling() {

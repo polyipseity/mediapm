@@ -1,7 +1,11 @@
 //! Report of container-aware tag writes.
 
 /// Describes how a tag write was adapted to the target container.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The host builtin writes this report as a step output so a workflow can see
+/// what was joined, repeated, or dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TagEditReport {
     /// Tag names that were written as repeated container fields.
     pub repeated: Vec<String>,
@@ -13,4 +17,28 @@ pub struct TagEditReport {
     /// rejected before writing. This remains empty unless a backend reports a
     /// lossy skip.
     pub dropped: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TagEditReport;
+
+    /// The report is a step output, so its JSON shape is pinned.
+    #[test]
+    fn report_json_shape_is_stable() {
+        let report = TagEditReport {
+            repeated: vec!["ARTIST".to_owned()],
+            joined: vec!["GENRE".to_owned()],
+            dropped: vec![("COVER".to_owned(), "unsupported".to_owned())],
+        };
+        let json = serde_json::to_value(&report).expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "repeated": ["ARTIST"],
+                "joined": ["GENRE"],
+                "dropped": [["COVER", "unsupported"]]
+            })
+        );
+    }
 }

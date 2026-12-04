@@ -35,7 +35,7 @@ use super::ffmpeg::{
 };
 use super::media_tag_edit::{
     INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
-    MEDIA_TAG_EDIT_OUTPUT_FILE,
+    MEDIA_TAG_EDIT_OUTPUT_FILE, MEDIA_TAG_EDIT_REPORT_FILE, OUTPUT_REPORT,
 };
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
@@ -233,26 +233,40 @@ pub(crate) fn synthesize_media_tagger_step(
                 ),
             ]),
             depends_on: vec![metadata_step_id.clone(), remux_step_id.clone()],
-            outputs: BTreeMap::from([(
-                writer_output_name.clone(),
-                OutputCaptureSpec {
-                    name: writer_output_name.clone(),
-                    capture: CaptureKind::parse_token(&format!(
-                        "file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"
-                    ))
-                    .expect("valid media-tag-edit output capture token"),
-                    save: variant_to_output_capture_spec(
-                        &writer_output_name,
-                        &mapping.output,
-                        output_variant_value,
-                        step_index,
-                        context,
-                        step.tool.is_impure(),
-                    )?
-                    .save,
-                    allow_empty: false,
-                },
-            )]),
+            outputs: BTreeMap::from([
+                (
+                    writer_output_name.clone(),
+                    OutputCaptureSpec {
+                        name: writer_output_name.clone(),
+                        capture: CaptureKind::parse_token(&format!(
+                            "file:{MEDIA_TAG_EDIT_OUTPUT_FILE}"
+                        ))
+                        .expect("valid media-tag-edit output capture token"),
+                        save: variant_to_output_capture_spec(
+                            &writer_output_name,
+                            &mapping.output,
+                            output_variant_value,
+                            step_index,
+                            context,
+                            step.tool.is_impure(),
+                        )?
+                        .save,
+                        allow_empty: false,
+                    },
+                ),
+                (
+                    OUTPUT_REPORT.to_string(),
+                    OutputCaptureSpec {
+                        name: OUTPUT_REPORT.to_string(),
+                        capture: CaptureKind::parse_token(&format!(
+                            "file:{MEDIA_TAG_EDIT_REPORT_FILE}"
+                        ))
+                        .expect("valid media-tag-edit report capture token"),
+                        save: SaveMode::True,
+                        allow_empty: false,
+                    },
+                ),
+            ]),
             runtime: None,
         });
 

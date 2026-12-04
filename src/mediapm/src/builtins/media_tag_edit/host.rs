@@ -18,12 +18,13 @@ use mediapm_conductor::tools::{
 use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::tools::workflows::media_tag_edit::{
     INPUT_ACTION, INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_METADATA,
-    MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE,
+    MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE, MEDIA_TAG_EDIT_REPORT_FILE,
 };
 
 use super::cover_art::{CoverImage, CoverKind};
 use super::ffmetadata;
 use super::payload::TagPayload;
+use super::report::TagEditReport;
 use super::{MediaTagEditOptions, export_ffmetadata, read_tag_payload, run_media_tag_edit};
 
 /// The `media-tag-edit` builtin runner mediapm registers on every run.
@@ -68,9 +69,13 @@ async fn run_apply(request: &HostBuiltinRequest<'_>) -> Result<HostBuiltinOutput
     let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
     prepare_output(&input_path, &output_path).await?;
 
-    run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
-        .await
-        .map_err(|error| ConductorError::Workflow(format!("media-tag-edit failed: {error:#}")))?;
+    let report =
+        run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
+            .await
+            .map_err(|error| {
+                ConductorError::Workflow(format!("media-tag-edit failed: {error:#}"))
+            })?;
+    write_report(request.sandbox_dir, &report).await?;
 
     Ok(HostBuiltinOutput::default())
 }
@@ -105,6 +110,7 @@ async fn run_export_ffmetadata(
             output_path.display()
         ))
     })?;
+    write_report(request.sandbox_dir, &TagEditReport::default()).await?;
 
     Ok(HostBuiltinOutput::default())
 }
@@ -162,12 +168,13 @@ async fn run_apply_ffmetadata(
     let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
     prepare_output(&input_path, &output_path).await?;
 
-    run_media_tag_edit(
+    let report = run_media_tag_edit(
         MediaTagEditOptions { input: output_path, payload: merged_payload, cover_images },
         &[],
     )
     .await
     .map_err(|error| ConductorError::Workflow(format!("media-tag-edit failed: {error:#}")))?;
+    write_report(request.sandbox_dir, &report).await?;
 
     Ok(HostBuiltinOutput::default())
 }
@@ -186,6 +193,28 @@ async fn prepare_output(input_path: &Path, output_path: &Path) -> Result<(), Con
             "media-tag-edit could not stage output '{}' from '{}': {error}",
             output_path.display(),
             input_path.display()
+        ))
+    })?;
+    Ok(())
+}
+
+async fn write_report(sandbox_dir: &Path, report: &TagEditReport) -> Result<(), ConductorError> {
+    let output_path = sandbox_dir.join(MEDIA_TAG_EDIT_REPORT_FILE);
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|error| {
+            ConductorError::Workflow(format!(
+                "media-tag-edit could not create report directory '{}': {error}",
+                parent.display()
+            ))
+        })?;
+    }
+    let bytes = serde_json::to_vec_pretty(report).map_err(|error| {
+        ConductorError::Workflow(format!("media-tag-edit could not serialize report: {error}"))
+    })?;
+    tokio::fs::write(&output_path, bytes).await.map_err(|error| {
+        ConductorError::Workflow(format!(
+            "media-tag-edit could not write report '{}': {error}",
+            output_path.display()
         ))
     })?;
     Ok(())
