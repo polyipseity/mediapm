@@ -798,9 +798,14 @@ fn reset_output_root(
 }
 
 /// Artifact-path lines printed when a run fails and the durable root is kept.
-fn retained_failure_root_messages(output_root: &Path) -> Vec<String> {
+/// The first line names the failing stage so the operator can see where the run
+/// stopped without guessing from the retained paths alone.
+fn retained_failure_root_messages(output_root: &Path, failing_stage: &str) -> Vec<String> {
     vec![
-        format!("[demo_online] retained artifact root on failure: {}", output_root.display()),
+        format!(
+            "[demo_online] retained artifact root after {failing_stage} failure: {}",
+            output_root.display()
+        ),
         format!(
             "[demo_online] manifest (if written): {}",
             output_root.join("manifest.json").display()
@@ -822,11 +827,12 @@ thread_local! {
 fn report_retained_failure_root(
     output_root: &Path,
     fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>,
+    failing_stage: &str,
 ) {
     if let Some(guard) = fallback_output.take() {
         std::mem::forget(guard);
     }
-    let lines = retained_failure_root_messages(output_root);
+    let lines = retained_failure_root_messages(output_root, failing_stage);
     #[cfg(test)]
     RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
     for line in lines {
@@ -4034,9 +4040,10 @@ async fn run_online_demo(
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
         let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
-            eprintln!(
-                "[demo_online] retained artifact root on failure: {}",
-                roots.workspace_root.display()
+            report_retained_failure_root(
+                &roots.workspace_root,
+                &mut fallback_output,
+                "output root reset",
             );
         })?;
         output_root = reset_root;
@@ -4214,7 +4221,7 @@ async fn run_online_demo(
     let (paths, probe_cache_file) = match outcome {
         Ok(values) => values,
         Err(error) => {
-            report_retained_failure_root(&output_root, &mut fallback_output);
+            report_retained_failure_root(&output_root, &mut fallback_output, "online demo run");
             return Err(error);
         }
     };
@@ -4229,7 +4236,11 @@ async fn run_online_demo(
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
     if !probe_cache_file.is_file() {
-        report_retained_failure_root(&output_root, &mut fallback_output);
+        report_retained_failure_root(
+            &output_root,
+            &mut fallback_output,
+            "metadata cache persistence",
+        );
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -4819,7 +4830,15 @@ mod tests {
         assert!(!stale.exists(), "default durable root is wiped at the start of a failing run");
         assert!(durable_root.exists(), "failing run must leave the durable default root on disk");
 
-        let expected = super::retained_failure_root_messages(&durable_root);
+        let expected = super::retained_failure_root_messages(&durable_root, "online demo run");
+        assert_eq!(
+            expected[0],
+            format!(
+                "[demo_online] retained artifact root after online demo run failure: {}",
+                durable_root.display()
+            ),
+            "I18: retained-failure message must name the failing stage exactly"
+        );
         super::RETAINED_FAILURE_LINES.with(|buf| {
             let emitted = buf.borrow();
             for line in &expected {
@@ -6368,6 +6387,67 @@ mod tests {
                 .to_string(),
             "the sentinel must differ from the computed budget, or this assertion could not \
              see an overwrite"
+        );
+    }
+
+    /// Restores captured env vars on drop, holding the process env lock so the
+    /// restore cannot race another test's env reads. Each var is restored
+    /// independently, so restoration is order-independent.
+    struct EnvRestoreGuard {
+        previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _env_lock: parking_lot::ReentrantMutexGuard<'static, ()>,
+    }
+
+    impl EnvRestoreGuard {
+        fn capture(names: &[&'static str]) -> Self {
+            let env_lock = example_isolation::lock_process_env();
+            let previous = names.iter().map(|name| (*name, std::env::var_os(name))).collect();
+            Self { previous, _env_lock: env_lock }
+        }
+    }
+
+    impl Drop for EnvRestoreGuard {
+        fn drop(&mut self) {
+            for (name, value) in &self.previous {
+                // SAFETY: the process env lock is held for the guard's lifetime.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+    }
+
+    /// I17: env restoration is order-independent and happens on Drop, so a
+    /// failed run leaves the process environment byte-identical to before it.
+    #[test]
+    fn env_restore_is_order_independent_and_byte_identical_after_a_failed_run() {
+        let names = [
+            super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV,
+            super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV,
+        ];
+        let _env_lock = example_isolation::lock_process_env();
+        let before: Vec<(&str, Option<std::ffi::OsString>)> =
+            names.iter().map(|name| (*name, std::env::var_os(name))).collect();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = EnvRestoreGuard::capture(&names);
+            // SAFETY: the guard holds the process env lock (reentrant).
+            unsafe {
+                std::env::set_var(super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV, "111");
+                std::env::set_var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV, "222");
+            }
+            panic!("intentional failure to exercise env restore on drop");
+        }));
+
+        assert!(result.is_err(), "the inner closure must fail to exercise restore");
+        let after: Vec<(&str, Option<std::ffi::OsString>)> =
+            names.iter().map(|name| (*name, std::env::var_os(name))).collect();
+        assert_eq!(
+            after, before,
+            "a failed run must leave the captured env vars byte-identical to before it"
         );
     }
 

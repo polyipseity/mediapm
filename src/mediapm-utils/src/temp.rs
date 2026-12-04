@@ -174,14 +174,28 @@ impl std::error::Error for RemovalFailed {
     }
 }
 
+/// Maximum removal attempts before giving up on a transient handle hold.
+const REMOVE_DIR_ALL_ATTEMPTS: usize = 30;
+/// Backoff between removal attempts.
+const REMOVE_DIR_ALL_BACKOFF_MS: u64 = 100;
+
+/// Worst-case retry budget in milliseconds: `(ATTEMPTS - 1) * BACKOFF_MS`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by tests and docs to pin the configured budget")
+)]
+const REMOVE_DIR_ALL_BUDGET_MS: u64 =
+    (REMOVE_DIR_ALL_ATTEMPTS as u64 - 1) * REMOVE_DIR_ALL_BACKOFF_MS;
+
 /// Removes a directory tree with readonly-bit clearing and bounded retries.
 ///
 /// A tree a Windows process still holds (a step child whose working directory is
 /// the sandbox, or a handle the kernel has not released yet after the child
 /// exits) fails removal with a sharing violation. The previous 240 ms budget was
 /// too short for that on loaded CI, so the tree survived and the janitor gate
-/// reported it as a leftover. The budget stays bounded: the retry is there to
-/// wait for a handle to drain, not to wait for an unrelated live process.
+/// reported it as a leftover. The budget stays bounded at
+/// [`REMOVE_DIR_ALL_BUDGET_MS`] (under 3 s): the retry is there to wait for a
+/// handle to drain, not to wait for an unrelated live process.
 ///
 /// # Errors
 ///
@@ -189,8 +203,8 @@ impl std::error::Error for RemovalFailed {
 /// error message names the attempt count and the budget so a survivor can be
 /// diagnosed from the log alone.
 pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
-    const ATTEMPTS: usize = 50;
-    const BACKOFF_MS: u64 = 100;
+    const ATTEMPTS: usize = REMOVE_DIR_ALL_ATTEMPTS;
+    const BACKOFF_MS: u64 = REMOVE_DIR_ALL_BACKOFF_MS;
 
     if !path.exists() {
         return Ok(());
@@ -429,6 +443,53 @@ mod tests {
         assert!(!victim.exists(), "the victim tree must be gone after the retry succeeds");
     }
 
+    /// I14: the configured retry budget stays under 3 s. This pins the
+    /// configured total, not wall-clock, so the worst case is bounded without
+    /// a timing-flaky measurement.
+    #[test]
+    fn remove_retry_budget_stays_under_three_seconds() {
+        assert!(
+            REMOVE_DIR_ALL_BUDGET_MS < 3_000,
+            "worst-case retry budget must stay under 3 s: {REMOVE_DIR_ALL_BUDGET_MS}ms"
+        );
+        assert_eq!(REMOVE_DIR_ALL_BUDGET_MS, 2_900);
+    }
+
+    /// I13: the removal-failure wrapper preserves an injected platform-independent
+    /// `io::Error` through the source chain. The error is injected, not derived
+    /// from a unix errno, so this pins the error path on Windows CI too.
+    #[test]
+    fn removal_failure_preserves_injected_error_through_source_chain() {
+        let injected = io::Error::new(io::ErrorKind::PermissionDenied, "injected removal error");
+        let wrapped = io::Error::other(RemovalFailed {
+            attempts: REMOVE_DIR_ALL_ATTEMPTS,
+            budget_ms: REMOVE_DIR_ALL_BUDGET_MS,
+            source: injected,
+        });
+
+        let expected = format!(
+            "after {} attempts over {}ms",
+            REMOVE_DIR_ALL_ATTEMPTS, REMOVE_DIR_ALL_BUDGET_MS
+        );
+        let message = wrapped.to_string();
+        assert!(
+            message.contains(&expected),
+            "message must name the attempt count and budget: {message}"
+        );
+        assert!(
+            message.contains("injected removal error"),
+            "message must include the injected source: {message}"
+        );
+
+        let source = std::error::Error::source(&wrapped)
+            .expect("the removal failure must preserve the injected error as its source");
+        let inner = source
+            .downcast_ref::<io::Error>()
+            .expect("the preserved source must be the underlying io::Error");
+        assert_eq!(inner.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(inner.to_string(), "injected removal error");
+    }
+
     /// A removal that exhausts its retry budget keeps the underlying OS error.
     ///
     /// The formatted message names the attempt count and budget, but callers
@@ -455,8 +516,12 @@ mod tests {
         fs::set_permissions(&parent, permissions).expect("unlock the parent for cleanup");
 
         let message = error.to_string();
+        let expected = format!(
+            "after {} attempts over {}ms",
+            REMOVE_DIR_ALL_ATTEMPTS, REMOVE_DIR_ALL_BUDGET_MS
+        );
         assert!(
-            message.contains("after 50 attempts over 4900ms"),
+            message.contains(&expected),
             "message must name the attempt count and budget: {message}"
         );
         let source = std::error::Error::source(&error)

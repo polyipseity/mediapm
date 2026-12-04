@@ -666,12 +666,15 @@ pub async fn login(
     offline: bool,
     callback_port: Option<u16>,
 ) -> Result<AuthOutcome, AuthError> {
+    let resolved_callback_port = resolve_musicbrainz_callback_port(callback_port)?;
+    let listener =
+        bind_loopback_listener_on(resolved_callback_port).map_err(|error| service_error(&error))?;
     login_with_base(
         auth_file,
         prompt,
         offline,
         DEFAULT_MUSICBRAINZ_OAUTH_BASE_URL,
-        callback_port,
+        listener,
         open_browser,
     )
     .await
@@ -689,12 +692,15 @@ pub async fn login_with_endpoints(
     endpoints: &AuthEndpoints,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
+    let resolved_callback_port = resolve_musicbrainz_callback_port(endpoints.callback_port)?;
+    let listener =
+        bind_loopback_listener_on(resolved_callback_port).map_err(|error| service_error(&error))?;
     login_with_base(
         auth_file,
         prompt,
         offline,
         endpoints.musicbrainz_base.as_str(),
-        endpoints.callback_port,
+        listener,
         open_browser_fn,
     )
     .await
@@ -705,7 +711,7 @@ async fn login_with_base(
     prompt: &dyn SecretPrompt,
     offline: bool,
     base_url: &str,
-    callback_port: Option<u16>,
+    listener: TcpListener,
     open_browser_fn: impl FnOnce(&str) -> Result<(), MusicBrainzAuthError>,
 ) -> Result<AuthOutcome, AuthError> {
     let mut auth = load_auth_file(auth_file)?.unwrap_or_default();
@@ -722,17 +728,9 @@ async fn login_with_base(
             "mediapm auth logout musicbrainz",
         ));
     }
-    let resolved_callback_port = resolve_musicbrainz_callback_port(callback_port)?;
-    let listener =
-        bind_loopback_listener_on(resolved_callback_port).map_err(|error| service_error(&error))?;
     let bound_port = listener
         .local_addr()
-        .map_err(|source| {
-            service_error(&MusicBrainzAuthError::BindLoopback {
-                port: resolved_callback_port,
-                source,
-            })
-        })?
+        .map_err(|source| service_error(&MusicBrainzAuthError::BindLoopback { port: 0, source }))?
         .port();
     prompt.write_notice(&musicbrainz_login_help(&callback_uri(bound_port)))?;
     if offline {
@@ -1276,6 +1274,30 @@ mod tests {
         assert_eq!(callback_uri(port), "http://127.0.0.1:49311/callback");
     }
 
+    /// I15 (by-design pin): the login binds the selected loopback port and holds
+    /// that listener through the callback; it does not probe-then-rebind. A port
+    /// collision therefore fails immediately with `BindLoopback` and there is no
+    /// retry-on-collision behavior to assert beyond that immediate failure. The
+    /// held-listener contract is enforced structurally by `login_with_base`
+    /// taking a `TcpListener`.
+    #[test]
+    fn callback_port_collision_fails_immediately_with_bind_loopback() {
+        let held = bind_loopback_listener_on(0).expect("bind held listener");
+        let port = held.local_addr().expect("held addr").port();
+        let error = bind_loopback_listener_on(port).expect_err("collision must fail");
+        match error {
+            MusicBrainzAuthError::BindLoopback { port: error_port, source } => {
+                assert_eq!(error_port, port);
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::AddrInUse,
+                    "a held loopback port must collide as AddrInUse, not be retried: {source:?}"
+                );
+            }
+            other => panic!("expected BindLoopback, got {other:?}"),
+        }
+    }
+
     #[test]
     fn callback_port_resolution_prefers_flag_then_env_then_default() {
         assert_eq!(
@@ -1452,22 +1474,29 @@ mod tests {
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
         let browser_path = path.clone();
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            assert!(
-                !browser_path.exists(),
-                "login must not write the auth file before a completed session exists"
-            );
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                assert!(
+                    !browser_path.exists(),
+                    "login must not write the auth file before a completed session exists"
+                );
 
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1505,17 +1534,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1540,17 +1576,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1580,17 +1623,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1616,17 +1666,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1654,17 +1711,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1694,17 +1758,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1732,17 +1803,24 @@ mod tests {
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
 
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1777,17 +1855,24 @@ mod tests {
         save_auth_file(&path, &seeded_auth(None)).expect("seed");
         let prompt = RecordingPrompt::new(vec![]);
 
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -1811,16 +1896,15 @@ mod tests {
         mock.mount_oauth_authorize_redirect("test-code").await;
         mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
 
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
-        let port = probe.local_addr().expect("probe addr").port();
-        drop(probe);
+        let listener = bind_loopback_listener_on(0).expect("bind test listener");
+        let port = listener.local_addr().expect("listener addr").port();
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         save_auth_file(&path, &seeded_auth(None)).expect("seed");
         let prompt = RecordingPrompt::new(vec![]);
 
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(port), |url| {
+        login_with_base(&path, &prompt, true, &mock.server().uri(), listener, |url| {
             let url = url.to_owned();
             std::thread::spawn(move || {
                 let client = reqwest::blocking::Client::builder()
@@ -1849,12 +1933,15 @@ mod tests {
         mock.mount_oauth_authorize_redirect("test-code").await;
         mock.mount_oauth_token("access-1", Some("refresh-1"), 3600, "profile").await;
 
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
-        let port = probe.local_addr().expect("probe addr").port();
-        drop(probe);
+        // Hold a real listener on a fixed port so that if the endpoint default
+        // wins over the CLI option, login fails with a bind error instead of
+        // silently using the wrong port. The option is port 0 (ephemeral), so
+        // a successful login proves the option won. No probe-drop-rebind TOCTOU.
+        let blocked_listener = bind_loopback_listener_on(0).expect("bind blocker listener");
+        let blocked_port = blocked_listener.local_addr().expect("blocker addr").port();
 
         let mut endpoints = test_endpoints(&mock);
-        endpoints.callback_port = Some(0);
+        endpoints.callback_port = Some(blocked_port);
         let endpoint_runtime = AuthRuntime::with_endpoints(endpoints);
 
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -1868,7 +1955,7 @@ mod tests {
             .run(
                 AuthServiceId::Musicbrainz,
                 AuthAction::Login,
-                AuthOptions { offline: true, callback_port: Some(port) },
+                AuthOptions { offline: true, callback_port: Some(0) },
                 &runtime,
                 fake_browser(Arc::clone(&handles), |redirect, state| {
                     callback_url(redirect, state, Some("test-code"), None)
@@ -1886,10 +1973,23 @@ mod tests {
             .expect("fake browser thread");
 
         let events = prompt.events.into_inner();
-        let expected = crate::auth::notices::musicbrainz_login_help(&format!(
-            "http://127.0.0.1:{port}/callback"
-        ));
-        assert_eq!(events[0], PromptEvent::Notice(expected));
+        let PromptEvent::Notice(help) = &events[0] else {
+            panic!("expected login help notice: {events:?}");
+        };
+        let expected = musicbrainz_login_help_for_notice(help);
+        assert_eq!(help, &expected, "login help must name the actual bound callback port");
+        let actual_port = help
+            .split("http://127.0.0.1:")
+            .nth(1)
+            .and_then(|rest| rest.split("/callback").next())
+            .expect("callback port in notice")
+            .parse::<u16>()
+            .expect("numeric callback port");
+        assert_ne!(
+            actual_port, blocked_port,
+            "the CLI option (ephemeral port 0) must win over the endpoint default"
+        );
+        drop(blocked_listener);
     }
 
     /// Pins that a rejected token exchange names the service without echoing
@@ -1947,17 +2047,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt =
             RecordingPrompt::new(vec!["prompted-id".to_owned(), "prompted-secret".to_owned()]);
-        let error = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let error = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect_err("a failed token exchange must fail login");
         let message = error.to_string();
@@ -2094,9 +2201,16 @@ mod tests {
         save_auth_file(&path, &auth).expect("seed logged-in state");
 
         let prompt = RecordingPrompt::new(Vec::new());
-        let error = login_with_base(&path, &prompt, true, unused_base(), Some(0), |_| Ok(()))
-            .await
-            .expect_err("a live token must refuse a second login");
+        let error = login_with_base(
+            &path,
+            &prompt,
+            true,
+            unused_base(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |_| Ok(()),
+        )
+        .await
+        .expect_err("a live token must refuse a second login");
 
         let message = error.to_string();
         assert!(message.contains("already logged in"), "{message}");
@@ -2135,17 +2249,24 @@ mod tests {
             .expect("seed expired token");
 
         let prompt = RecordingPrompt::new(Vec::new());
-        login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("an expired token permits a re-login");
 
@@ -2791,17 +2912,24 @@ mod tests {
         let path = dir.path().join("auth.json");
         let prompt = RecordingPrompt::new(vec!["id".to_owned(), "secret".to_owned()]);
 
-        let outcome = login_with_base(&path, &prompt, true, &mock.server().uri(), Some(0), |url| {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("client");
-                let _ = client.get(url).send();
-            });
-            Ok(())
-        })
+        let outcome = login_with_base(
+            &path,
+            &prompt,
+            true,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("client");
+                    let _ = client.get(url).send();
+                });
+                Ok(())
+            },
+        )
         .await
         .expect("login");
 
@@ -2852,8 +2980,13 @@ mod tests {
             auth.services.musicbrainz.as_ref().expect("seeded").client_id.clone(),
             auth.services.musicbrainz.as_ref().expect("seeded").client_secret.clone(),
         ]);
-        let outcome =
-            login_with_base(&path, &login_prompt, false, &mock.server().uri(), Some(0), |url| {
+        let outcome = login_with_base(
+            &path,
+            &login_prompt,
+            false,
+            &mock.server().uri(),
+            bind_loopback_listener_on(0).expect("bind test listener"),
+            |url| {
                 let url = url.to_owned();
                 std::thread::spawn(move || {
                     let client = reqwest::blocking::Client::builder()
@@ -2863,9 +2996,10 @@ mod tests {
                     let _ = client.get(url).send();
                 });
                 Ok(())
-            })
-            .await
-            .expect("login as different user");
+            },
+        )
+        .await
+        .expect("login as different user");
 
         assert!(
             outcome.render_plain().contains("bob"),

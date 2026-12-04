@@ -911,6 +911,23 @@ mod auth_shape_tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
+    /// I16: clap parses `--callback-port` on the login subcommand for any
+    /// service; dispatch rejects it for AcoustID. This pins the parse side in
+    /// the CLI crate; the dispatch rejection is pinned in
+    /// `mediapm::auth::cli::tests::run_rejects_callback_port_for_acoustid_login`.
+    #[test]
+    fn auth_login_parses_callback_port_for_acoustid_and_dispatch_rejects_it() {
+        let cli =
+            Cli::parse_from(["mediapm", "auth", "login", "acoustid", "--callback-port", "49312"]);
+        let Command::Auth { command, .. } = cli.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(
+            command,
+            AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) }
+        ));
+    }
+
     #[test]
     fn media_add_parses_identity_and_identifier_flags() {
         let cli = Cli::parse_from([
