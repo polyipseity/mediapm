@@ -1027,6 +1027,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
     .expect("the document must decode");
     let resolved = mediapm::config::versions::resolve_runtime_storage(
         &doc.runtime,
+        &doc.auth,
         &mediapm::config::RuntimeBasePaths {
             workspace_root: "/w".into(),
             mediapm_dir: "/m".into(),

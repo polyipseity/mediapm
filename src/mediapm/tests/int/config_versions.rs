@@ -71,6 +71,7 @@ fn mediapm_v5_document_migrates_to_active_with_secret_defaults() {
     assert!(doc.runtime.instance_key_secret.require_generated_format);
     let resolved = resolve_runtime_storage(
         &doc.runtime,
+        &doc.auth,
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
     assert_eq!(resolved.lifecycle.instance_ttl_seconds, 17);
@@ -115,6 +116,7 @@ fn mediapm_v6_secret_policy_resolves_into_runtime_storage() {
     let doc = parse_document("{}").expect("parse document");
     let resolved = resolve_runtime_storage(
         &doc.runtime,
+        &doc.auth,
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
     assert!(resolved.instance_key_secret.use_secret);

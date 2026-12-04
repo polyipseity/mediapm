@@ -529,7 +529,7 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
 fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> MediaRuntimeStorage {
     let mut storage = example_runtime_storage(roots);
     if let Some(path) = auth_file {
-        storage.paths.auth_file = path.to_path_buf();
+        storage.auth.file = path.to_path_buf();
     }
     storage
 }
@@ -4437,7 +4437,14 @@ async fn run_auth_command(
 ) -> ExampleResult<()> {
     let (offline, command) = args.into_parts();
     let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
-    let outcome = mediapm::auth::cli::run(invocation, auth_file, prompt).await?;
+    let outcome = mediapm::auth::cli::run(
+        invocation,
+        auth_file,
+        prompt,
+        true,
+        mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+    )
+    .await?;
     println!("{}", outcome.render_styled());
     Ok(())
 }

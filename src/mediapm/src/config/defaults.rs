@@ -227,3 +227,27 @@ pub fn is_inherit_config_payload_staging(value: &ConfigPayloadStaging) -> bool {
 pub fn default_tool_version_spec() -> mediapm_conductor::tools::provider::ConfigVersionSpec {
     mediapm_conductor::tools::provider::ConfigVersionSpec::Latest
 }
+
+/// Default auto-refresh setting for auth credentials.
+///
+/// When `true`, an expired access token is refreshed before any action that
+/// needs a credential.
+pub const DEFAULT_AUTH_AUTO_REFRESH: bool = true;
+
+/// Serde default function for `auth.auto_refresh`.
+#[must_use]
+pub fn default_auth_auto_refresh() -> bool {
+    DEFAULT_AUTH_AUTO_REFRESH
+}
+
+/// Default identity-cache TTL in seconds for any service that caches identity.
+///
+/// One day keeps a display name warm across routine runs without pinning a
+/// stale name forever. Services that do not cache identity ignore this value.
+pub const DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS: u64 = 86_400;
+
+/// Serde default function for `auth.identity_cache_ttl_seconds`.
+#[must_use]
+pub fn default_auth_identity_cache_ttl_seconds() -> u64 {
+    DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS
+}

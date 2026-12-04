@@ -246,10 +246,36 @@ pub struct RuntimePathsConfig {
     pub env_file: PathBuf,
     #[serde(default)]
     pub env_generated_file: PathBuf,
-    /// Full path to the versioned credential store; empty means
-    /// `<runtime_root>/auth.json`.
+}
+
+/// Resolved auth configuration.
+///
+/// `file` is an empty path when unset, which the path-override machinery
+/// treats as "use the runtime default" (the same rule as other path fields).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthConfig {
+    /// Full path to the versioned credential store.
+    ///
+    /// An empty path means the default (`<runtime_root>/auth.json`).
     #[serde(default)]
-    pub auth_file: PathBuf,
+    pub file: PathBuf,
+    /// Refresh an expired access token before a credential-using action.
+    #[serde(default = "defaults::default_auth_auto_refresh")]
+    pub auto_refresh: bool,
+    /// Identity-cache TTL in seconds for services that cache identity.
+    #[serde(default = "defaults::default_auth_identity_cache_ttl_seconds")]
+    pub identity_cache_ttl_seconds: u64,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            file: PathBuf::new(),
+            auto_refresh: defaults::default_auth_auto_refresh(),
+            identity_cache_ttl_seconds: defaults::default_auth_identity_cache_ttl_seconds(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -428,6 +454,9 @@ pub struct MediaRuntimeStorage {
     pub caching: RuntimeCachingConfig,
     pub lifecycle: RuntimeLifecycleConfig,
     pub environment: RuntimeEnvironmentConfig,
+    /// Auth settings (credential store path, refresh policy, identity cache).
+    #[serde(default)]
+    pub auth: AuthConfig,
     /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
@@ -499,6 +528,7 @@ impl Default for MediaRuntimeStorage {
             caching: RuntimeCachingConfig::default(),
             lifecycle: RuntimeLifecycleConfig::default(),
             environment: RuntimeEnvironmentConfig::default(),
+            auth: AuthConfig::default(),
             instance_key_secret: InstanceKeySecretConfig::default(),
             path_sanitization: defaults::default_path_sanitization(),
 

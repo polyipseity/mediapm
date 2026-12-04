@@ -336,7 +336,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             media_state_config: pathbuf_to_opt(merged.paths.mediapm_state_config.clone()),
             env_file: pathbuf_to_opt(merged.paths.env_file.clone()),
             env_generated_file: pathbuf_to_opt(merged.paths.env_generated_file.clone()),
-            auth_file: pathbuf_to_opt(merged.paths.auth_file.clone()),
+            auth_file: pathbuf_to_opt(merged.auth.file.clone()),
             mediapm_schema_dir: pathbuf_to_opt(merged.paths.mediapm_schema_dir.clone()).map(Some),
         };
         Ok(self.paths.with_overrides(&overrides))
@@ -361,7 +361,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             workspace_root: self.paths.root_dir.clone(),
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
-        let resolved_doc_runtime = versions::resolve_runtime_storage(&doc.runtime, &base_paths);
+        let resolved_doc_runtime =
+            versions::resolve_runtime_storage(&doc.runtime, &doc.auth, &base_paths);
         Ok(merge_runtime_storage(&resolved_doc_runtime, &self.runtime_storage_overrides))
     }
 
@@ -1444,7 +1445,7 @@ impl MediaPmService<FileSystemCas> {
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
         let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&document.runtime, &base_paths);
+            versions::resolve_runtime_storage(&document.runtime, &document.auth, &base_paths);
         let merged_runtime =
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 

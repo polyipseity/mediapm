@@ -355,6 +355,14 @@ let RuntimePathsConfigV8 = {
 }
 in
 
+# ||| Auth configuration (mirrors `AuthConfigLatest`).  Closed: no open `..` tail.
+let AuthConfigV8 = {
+  file | String | optional,
+  auto_refresh | Bool | optional,
+  identity_cache_ttl_seconds | IntegerNumberV8 | optional,
+}
+in
+
 # ||| Runtime materialization configuration (mirrors
 # ||| `MediaRuntimeStorageLatest::materialization`).  Closed: no open `..` tail.
 let RuntimeMaterializationConfigV8 = {
@@ -443,6 +451,7 @@ let MediaPmDocumentV8 = {
   hierarchy | Array HierarchyNodeV8 | default = [],
   tools | { _ : ToolRequirementV8 } | default = {},
   runtime | MediaRuntimeStorageV8 | default = {},
+  auth | AuthConfigV8 | default = {},
 }
 in
 
@@ -463,6 +472,7 @@ let _sanitize_names_config_v8 = SanitizeNamesConfigV8 in
 let _payload_staging_v8 = PayloadStagingV8 in
 let _config_payload_staging_v8 = ConfigPayloadStagingV8 in
 let _instance_key_secret_config_v8 = InstanceKeySecretConfigV8 in
+let _auth_config_v8 = AuthConfigV8 in
 
 # ||| Removes `name` when it is there.
 # |||
@@ -588,6 +598,7 @@ in
   PayloadStagingV8 = _payload_staging_v8,
   ConfigPayloadStagingV8 = _config_payload_staging_v8,
   InstanceKeySecretConfigV8 = _instance_key_secret_config_v8,
+  AuthConfigV8 = _auth_config_v8,
   MediaPmDocumentV8 = _media_pm_document_v8,
   ConfigVersionSpecV8 = _config_version_spec_v8,
   VersionSpecV8 = _version_spec_v8,

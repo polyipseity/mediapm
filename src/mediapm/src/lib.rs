@@ -475,7 +475,6 @@ pub fn merge_runtime_storage(
                 &override_value.paths.env_generated_file,
                 &config_value.paths.env_generated_file,
             ),
-            auth_file: pick_path(&override_value.paths.auth_file, &config_value.paths.auth_file),
             mediapm_schema_dir: pick_path(
                 &override_value.paths.mediapm_schema_dir,
                 &config_value.paths.mediapm_schema_dir,
@@ -516,6 +515,15 @@ pub fn merge_runtime_storage(
         environment: config::RuntimeEnvironmentConfig {
             inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
             profiler_enabled: override_value.environment.profiler_enabled,
+        },
+        auth: config::AuthConfig {
+            file: pick_path(&override_value.auth.file, &config_value.auth.file),
+            auto_refresh: override_value.auth.auto_refresh,
+            identity_cache_ttl_seconds: pick_lifecycle(
+                override_value.auth.identity_cache_ttl_seconds,
+                config_value.auth.identity_cache_ttl_seconds,
+                config::defaults::default_auth_identity_cache_ttl_seconds(),
+            ),
         },
         instance_key_secret: config::InstanceKeySecretConfig {
             use_secret: config_value.instance_key_secret.use_secret

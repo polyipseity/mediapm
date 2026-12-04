@@ -56,18 +56,24 @@ async fn mocked_online_musicbrainz_login_uses_loopback_and_rotates_tokens() {
         Arc::new(Mutex::new(None));
     let thread_slot = Arc::clone(&browser_thread);
     let outcome = runtime
-        .login_musicbrainz_with_fake_browser(&auth_file, &FailOnPrompt, false, move |url| {
-            let url = url.to_owned();
-            let handle = std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(5))
-                    .build()
-                    .expect("local redirect client");
-                let _ = client.get(url).send();
-            });
-            *thread_slot.lock().expect("browser handle slot") = Some(handle);
-            Ok(())
-        })
+        .login_musicbrainz_with_fake_browser(
+            &auth_file,
+            &FailOnPrompt,
+            false,
+            mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            move |url| {
+                let url = url.to_owned();
+                let handle = std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::builder()
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                        .expect("local redirect client");
+                    let _ = client.get(url).send();
+                });
+                *thread_slot.lock().expect("browser handle slot") = Some(handle);
+                Ok(())
+            },
+        )
         .await
         .expect("mocked login");
     let handle = browser_thread.lock().expect("browser handle slot").take().expect("opener ran");
@@ -234,7 +240,13 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             browser.opener(),
         )
@@ -256,7 +268,13 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -279,7 +297,13 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -297,7 +321,13 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -327,7 +357,13 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -346,7 +382,13 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -360,7 +402,13 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         .run(
             service,
             action,
-            AuthOptions { offline, auto_refresh: true, callback_port: None },
+            AuthOptions {
+                offline,
+                auto_refresh: true,
+                identity_cache_ttl_seconds:
+                    mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                callback_port: None,
+            },
             &runtime,
             no_browser,
         )
@@ -430,7 +478,13 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
             .run(
                 service,
                 action,
-                AuthOptions { offline, auto_refresh: true, callback_port },
+                AuthOptions {
+                    offline,
+                    auto_refresh: true,
+                    identity_cache_ttl_seconds:
+                        mediapm::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+                    callback_port,
+                },
                 &runtime,
                 browser.opener(),
             )

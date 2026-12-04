@@ -60,12 +60,40 @@ pub struct RuntimePathsConfigLatest {
     pub env_file: Option<String>,
     #[serde(default)]
     pub env_generated_file: Option<String>,
-    /// Full path to the versioned credential store; `None` leaves the
-    /// `MediaPmPaths` default (`<runtime_root>/auth.json`) in charge. An absent
-    /// key is the only wire form of `None`: v5 declares `auth_file` optional,
-    /// which rejects a rendered JSON `null`.
+    /// Legacy location for the auth file path.
+    ///
+    /// Prefer `auth.file` at the document top level. This field remains so
+    /// existing v8 documents that still name `runtime.paths.auth_file` keep
+    /// loading until T10 migrates them. When both are set, `auth.file` wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_file: Option<String>,
+}
+
+/// Wire shape of the `auth` config block.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AuthConfigLatest {
+    /// Full path to the versioned credential store.
+    ///
+    /// `None` means use the default (`<runtime_root>/auth.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Refresh an expired access token before a credential-using action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_refresh: Option<bool>,
+    /// Identity-cache TTL in seconds for services that cache identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_cache_ttl_seconds: Option<u64>,
+}
+
+impl AuthConfigLatest {
+    /// Returns `true` when no auth knob is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.file.is_none()
+            && self.auto_refresh.is_none()
+            && self.identity_cache_ttl_seconds.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -231,6 +259,31 @@ pub struct MediaRuntimeStorageLatest {
     pub tools: BTreeMap<String, ToolRequirement>,
 }
 
+/// Resolves the `auth` block into the option-free model.
+///
+/// `legacy_runtime_paths_auth_file` is the old `runtime.paths.auth_file`
+/// value. It is used only when `auth.file` is absent, so existing v8
+/// documents keep working until T10 removes the legacy location.
+#[must_use]
+pub fn resolve_auth_config(
+    auth: &AuthConfigLatest,
+    legacy_runtime_paths_auth_file: Option<&str>,
+) -> super::super::AuthConfig {
+    let file = auth
+        .file
+        .clone()
+        .or_else(|| legacy_runtime_paths_auth_file.map(str::to_owned))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    super::super::AuthConfig {
+        file,
+        auto_refresh: auth.auto_refresh.unwrap_or_else(defaults::default_auth_auto_refresh),
+        identity_cache_ttl_seconds: auth
+            .identity_cache_ttl_seconds
+            .unwrap_or_else(defaults::default_auth_identity_cache_ttl_seconds),
+    }
+}
+
 /// Resolves a boundary [`MediaRuntimeStorageLatest`] into the resolved
 /// [`MediaRuntimeStorage`] model.
 ///
@@ -246,6 +299,7 @@ pub struct MediaRuntimeStorageLatest {
 )]
 pub fn resolve_runtime_storage(
     latest: &MediaRuntimeStorageLatest,
+    auth: &AuthConfigLatest,
     _base: &RuntimeBasePaths,
 ) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
@@ -310,12 +364,6 @@ pub fn resolve_runtime_storage(
                 .clone()
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default(),
-            auth_file: latest
-                .paths
-                .auth_file
-                .clone()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
         },
         materialization: super::super::RuntimeMaterializationConfig {
             materialization_preference_order: resolved_materialization_preference_order(
@@ -365,6 +413,7 @@ pub fn resolve_runtime_storage(
                 .profiler_enabled
                 .unwrap_or_else(defaults::default_profiler_enabled),
         },
+        auth: resolve_auth_config(auth, latest.paths.auth_file.as_deref()),
         path_sanitization: latest.path_sanitization.clone().unwrap_or(SanitizeNamesConfig::Inherit),
         instance_key_secret: super::super::InstanceKeySecretConfig {
             use_secret: latest.instance_key_secret.use_secret,

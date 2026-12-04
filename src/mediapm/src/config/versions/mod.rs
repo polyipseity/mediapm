@@ -66,7 +66,7 @@ use serde_json::Value;
 use crate::error::MediaPmError;
 
 pub use document::MediaPmDocument;
-pub use v_latest::MediaRuntimeStorageLatest;
+pub use v_latest::{AuthConfigLatest, MediaRuntimeStorageLatest};
 
 use super::{MediaRuntimeStorage, RuntimeBasePaths, defaults};
 use v_latest::{
@@ -142,7 +142,8 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
 ///     workspace_root: "/w".into(),
 ///     mediapm_dir: "/w/.mediapm".into(),
 /// };
-/// let resolved = versions::resolve_runtime_storage(&document.runtime, &base);
+/// let resolved =
+///     versions::resolve_runtime_storage(&document.runtime, &document.auth, &base);
 /// assert!(resolved.paths.mediapm_dir.as_os_str().is_empty());
 /// # Ok(())
 /// # }
@@ -150,9 +151,21 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
 #[must_use]
 pub fn resolve_runtime_storage(
     latest: &MediaRuntimeStorageLatest,
+    auth: &AuthConfigLatest,
     base: &RuntimeBasePaths,
 ) -> MediaRuntimeStorage {
-    v_latest::resolve_runtime_storage(latest, base)
+    v_latest::resolve_runtime_storage(latest, auth, base)
+}
+
+/// Resolves the `auth` block into the option-free model.
+///
+/// This is the read-direction boundary entry point for auth settings.
+#[must_use]
+pub fn resolve_auth_config(
+    auth: &AuthConfigLatest,
+    legacy_runtime_paths_auth_file: Option<&str>,
+) -> super::AuthConfig {
+    v_latest::resolve_auth_config(auth, legacy_runtime_paths_auth_file)
 }
 
 /// Resolves the materialization preference order a document asks for.
@@ -746,12 +759,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::v_latest::{
-        MediaRuntimeStorageLatest, RuntimeLifecycleConfigLatest, RuntimePathsConfigLatest,
+        AuthConfigLatest, MediaRuntimeStorageLatest, RuntimeLifecycleConfigLatest,
+        RuntimePathsConfigLatest,
     };
     use super::{
         RuntimeBoundaryDeviations, resolve_materialization_preference_order,
         resolve_runtime_storage, runtime_boundary, spelled_path, validate_v5_document,
-        validate_v6_document,
+        validate_v6_document, validate_v8_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -768,6 +782,7 @@ mod tests {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let resolved = resolve_runtime_storage(
             &MediaRuntimeStorageLatest { paths: RuntimePathsConfigLatest::default(), ..boundary },
+            &AuthConfigLatest::default(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -782,10 +797,10 @@ mod tests {
             &resolved.paths.mediapm_schema_dir,
             &resolved.paths.env_file,
             &resolved.paths.env_generated_file,
-            &resolved.paths.auth_file,
         ] {
             assert!(path.as_os_str().is_empty(), "unset boundary path must resolve to empty");
         }
+        assert!(resolved.auth.file.as_os_str().is_empty(), "unset auth file must resolve to empty");
     }
 
     /// Verifies every scalar the boundary spells out resolves to the same
@@ -798,6 +813,7 @@ mod tests {
     fn resolve_runtime_storage_agrees_with_defaults() {
         let resolved = resolve_runtime_storage(
             &runtime_boundary(RuntimeBoundaryDeviations::default()),
+            &AuthConfigLatest::default(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -826,6 +842,18 @@ mod tests {
             resolved.environment.profiler_enabled,
             crate::config::defaults::default_profiler_enabled()
         );
+        assert_eq!(
+            resolved.auth.auto_refresh,
+            crate::config::defaults::default_auth_auto_refresh()
+        );
+        assert_eq!(
+            resolved.auth.identity_cache_ttl_seconds,
+            crate::config::defaults::default_auth_identity_cache_ttl_seconds()
+        );
+        assert!(
+            resolved.auth.file.as_os_str().is_empty(),
+            "unset auth file must resolve to the empty override path"
+        );
         assert_ne!(
             resolved.paths.mediapm_dir,
             MediaRuntimeStorage::default().paths.mediapm_dir,
@@ -834,14 +862,14 @@ mod tests {
     }
 
     /// Verifies a v5 document can state `runtime.paths.auth_file` and the
-    /// stated path reaches the resolved model.
+    /// stated path reaches the resolved auth config.
     ///
     /// The Nickel contract closes `runtime.paths` and the Rust boundary uses
     /// `deny_unknown_fields`, so a key missing from either side would make a
     /// legal document fail to load or silently fall back to the default auth
-    /// file.
+    /// file. The legacy location is kept readable until T10 migrates it.
     #[test]
-    fn parity_v5_runtime_paths_auth_file_reaches_resolved_paths() {
+    fn parity_v5_runtime_paths_auth_file_reaches_resolved_auth_config() {
         let source = r#"{
           version = 5,
           runtime = { paths = { auth_file = "/state/custom-auth.json" } },
@@ -854,10 +882,60 @@ mod tests {
             .expect("the strict Rust boundary must accept the contract's auth_file key");
         let resolved = resolve_runtime_storage(
             &document.runtime,
+            &document.auth,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        assert_eq!(resolved.paths.auth_file, PathBuf::from("/state/custom-auth.json"));
+        assert_eq!(resolved.auth.file, PathBuf::from("/state/custom-auth.json"));
+    }
+
+    /// Verifies the v8 auth block reaches the resolved config.
+    #[test]
+    fn parity_v8_auth_block_reaches_resolved_auth_config() {
+        let source = r#"{
+          version = 8,
+          auth = {
+            file = "/state/custom-auth.json",
+            auto_refresh = false,
+            identity_cache_ttl_seconds = 3600,
+          },
+        }"#;
+        let value = validate_v8_document(source)
+            .expect("the active Nickel contract must accept the auth block");
+        assert_eq!(value["auth"]["file"], "/state/custom-auth.json");
+        assert_eq!(value["auth"]["auto_refresh"], false);
+        assert_eq!(value["auth"]["identity_cache_ttl_seconds"], 3600);
+
+        let document: MediaPmDocument = serde_json::from_value(value)
+            .expect("the strict Rust boundary must accept the auth block");
+        let resolved = resolve_runtime_storage(
+            &document.runtime,
+            &document.auth,
+            &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
+        );
+
+        assert_eq!(resolved.auth.file, PathBuf::from("/state/custom-auth.json"));
+        assert!(!resolved.auth.auto_refresh);
+        assert_eq!(resolved.auth.identity_cache_ttl_seconds, 3600);
+    }
+
+    /// Verifies `auth.file` takes precedence over the legacy `runtime.paths.auth_file`.
+    #[test]
+    fn auth_file_prefers_top_level_auth_over_legacy_runtime_path() {
+        let source = r#"{
+          version = 8,
+          runtime = { paths = { auth_file = "/legacy/auth.json" } },
+          auth = { file = "/preferred/auth.json" },
+        }"#;
+        let value = validate_v8_document(source).expect("v8 must accept both auth locations");
+        let document: MediaPmDocument = serde_json::from_value(value).expect("boundary accepts");
+        let resolved = resolve_runtime_storage(
+            &document.runtime,
+            &document.auth,
+            &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
+        );
+
+        assert_eq!(resolved.auth.file, PathBuf::from("/preferred/auth.json"));
     }
 
     /// Verifies a document that states a background GC interval keeps it.
@@ -878,6 +956,7 @@ mod tests {
 
         let resolved = resolve_runtime_storage(
             &stated,
+            &AuthConfigLatest::default(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
@@ -951,6 +1030,7 @@ mod tests {
                 },
                 ..MediaRuntimeStorageLatest::default()
             },
+            &AuthConfigLatest::default(),
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
         assert_eq!(

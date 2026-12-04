@@ -33,7 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use mediapm_conductor::PayloadStaging;
 
-use super::v_latest::{MediaRuntimeStorageLatest, resolved_library_payload_staging};
+use super::v_latest::{
+    AuthConfigLatest, MediaRuntimeStorageLatest, resolved_library_payload_staging,
+};
 use crate::config::{MediaPmState, ToolRequirement, defaults, hierarchy_types, source_types};
 
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
@@ -55,6 +57,9 @@ pub struct MediaPmDocument {
     /// Runtime configuration overrides.
     #[serde(default)]
     pub runtime: MediaRuntimeStorageLatest,
+    /// Auth configuration (credential store path, refresh policy, identity cache).
+    #[serde(default, skip_serializing_if = "AuthConfigLatest::is_empty")]
+    pub auth: AuthConfigLatest,
     /// Legacy `state` payload accepted for V1 documents.
     ///
     /// State is managed separately via `state.json`; the V2 schema drops this
@@ -72,6 +77,7 @@ impl Default for MediaPmDocument {
             hierarchy: Vec::new(),
             tools: BTreeMap::new(),
             runtime: MediaRuntimeStorageLatest::default(),
+            auth: AuthConfigLatest::default(),
             state: None,
         }
     }

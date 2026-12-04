@@ -330,7 +330,10 @@ async fn main_cli() -> anyhow::Result<()> {
             mediapm_schema_dir: cli.mediapm_schema_dir.clone().unwrap_or_default(),
             env_file: cli.env_file.clone().unwrap_or_default(),
             env_generated_file: cli.env_generated_file.clone().unwrap_or_default(),
-            auth_file: cli.auth_file.clone().unwrap_or_default(),
+        },
+        auth: mediapm::config::AuthConfig {
+            file: cli.auth_file.clone().unwrap_or_default(),
+            ..Default::default()
         },
         materialization: RuntimeMaterializationConfig::default(),
         cache_root_override: cli_tool_cache_dir.clone(),
@@ -720,9 +723,37 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
+            let (auth_auto_refresh, auth_identity_cache_ttl_seconds) =
+                mediapm::config::load_mediapm_document(&paths.mediapm_ncl)
+                    .ok()
+                    .map(|doc| (doc.auth.auto_refresh, doc.auth.identity_cache_ttl_seconds))
+                    .map(|(auto_refresh, ttl)| {
+                        (
+                            auto_refresh.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_auto_refresh,
+                            ),
+                            ttl.unwrap_or_else(
+                                mediapm::config::defaults::default_auth_identity_cache_ttl_seconds,
+                            ),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            mediapm::config::defaults::default_auth_auto_refresh(),
+                            mediapm::config::defaults::default_auth_identity_cache_ttl_seconds(),
+                        )
+                    });
             let invocation = mediapm::auth::cli::AuthInvocation::new(offline, command);
             let prompt = mediapm::auth::prompt::ConsoleSecretPrompt::new();
-            match mediapm::auth::cli::run(invocation, &paths.auth_file, &prompt).await {
+            match mediapm::auth::cli::run(
+                invocation,
+                &paths.auth_file,
+                &prompt,
+                auth_auto_refresh,
+                auth_identity_cache_ttl_seconds,
+            )
+            .await
+            {
                 Ok(outcome) => {
                     println!("{}", outcome.render_styled());
                     Ok(())
@@ -1827,8 +1858,8 @@ mod tests {
         assert_eq!(options.auth_file.as_deref(), Some(paths.auth_file.as_path()));
 
         let explicit_rt = super::MediaRuntimeStorage {
-            paths: super::RuntimePathsConfig {
-                auth_file: PathBuf::from("credentials/custom.auth.json"),
+            auth: mediapm::config::AuthConfig {
+                file: PathBuf::from("credentials/custom.auth.json"),
                 ..Default::default()
             },
             ..Default::default()

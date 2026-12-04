@@ -70,12 +70,19 @@ pub async fn run(
     invocation: AuthInvocation,
     auth_file: &Path,
     prompt: &dyn SecretPrompt,
+    auto_refresh: bool,
+    identity_cache_ttl_seconds: u64,
 ) -> Result<AuthOutcome, AuthError> {
     let callback_port = match &invocation.command {
         AuthCommand::Login { callback_port, .. } => *callback_port,
         AuthCommand::Logout { .. } | AuthCommand::Status { .. } => None,
     };
-    let options = AuthOptions { offline: invocation.offline, auto_refresh: true, callback_port };
+    let options = AuthOptions {
+        offline: invocation.offline,
+        auto_refresh,
+        identity_cache_ttl_seconds,
+        callback_port,
+    };
     let runtime = AuthRuntime { auth_file, prompt };
     let mut outcomes = Vec::new();
     for (service, action) in command_targets(&invocation.command) {
@@ -172,9 +179,15 @@ mod tests {
             AuthCommand::Status { service: Some(AuthService::Acoustid) },
             AuthCommand::Status { service: None },
         ] {
-            let outcome = run(AuthInvocation::new(false, command), &auth_file, &prompt)
-                .await
-                .expect("status");
+            let outcome = run(
+                AuthInvocation::new(false, command),
+                &auth_file,
+                &prompt,
+                true,
+                crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+            )
+            .await
+            .expect("status");
             assert!(
                 matches!(outcome, AuthOutcome::Report(_)),
                 "status must yield a report: {outcome:?}"
@@ -190,7 +203,15 @@ mod tests {
         let prompt = FixedPrompt::new(Vec::new());
         let invocation = AuthInvocation::new(false, AuthCommand::Status { service: None });
 
-        let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
+        let outcome = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect("status");
 
         assert_eq!(
             outcome.render_plain(),
@@ -207,7 +228,15 @@ mod tests {
         let prompt = FixedPrompt::new(Vec::new());
         let invocation = AuthInvocation::new(false, AuthCommand::Status { service: None });
 
-        let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
+        let outcome = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect("status");
 
         match outcome {
             AuthOutcome::Report(report) => {
@@ -231,7 +260,15 @@ mod tests {
             AuthCommand::Login { service: AuthService::Acoustid, callback_port: None },
         );
 
-        let outcome = run(invocation, &auth_file, &prompt).await.expect("offline login");
+        let outcome = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect("offline login");
 
         let plain = outcome.render_plain();
         assert!(
@@ -256,7 +293,15 @@ mod tests {
             AuthCommand::Status { service: Some(AuthService::Musicbrainz) },
         ));
 
-        let outcome = run(invocation, &auth_file, &prompt).await.expect("status");
+        let outcome = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect("status");
 
         assert_eq!(outcome.render_plain(), "\u{2013} MusicBrainz: not logged in");
     }
@@ -271,9 +316,15 @@ mod tests {
             AuthCommand::Login { service: AuthService::Acoustid, callback_port: Some(49312) },
         );
 
-        let error = run(invocation, &auth_file, &prompt)
-            .await
-            .expect_err("callback port must be rejected for AcoustID");
+        let error = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect_err("callback port must be rejected for AcoustID");
         assert_eq!(
             error.to_string(),
             "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
