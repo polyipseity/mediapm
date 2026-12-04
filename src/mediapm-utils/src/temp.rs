@@ -182,7 +182,7 @@ const REMOVE_DIR_ALL_BACKOFF_MS: u64 = 100;
 /// Worst-case retry budget in milliseconds: `(ATTEMPTS - 1) * BACKOFF_MS`.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "used by tests and docs to pin the configured budget")
+    expect(dead_code, reason = "used by tests to pin the configured retry budget")
 )]
 const REMOVE_DIR_ALL_BUDGET_MS: u64 =
     (REMOVE_DIR_ALL_ATTEMPTS as u64 - 1) * REMOVE_DIR_ALL_BACKOFF_MS;
@@ -193,9 +193,9 @@ const REMOVE_DIR_ALL_BUDGET_MS: u64 =
 /// the sandbox, or a handle the kernel has not released yet after the child
 /// exits) fails removal with a sharing violation. The previous 240 ms budget was
 /// too short for that on loaded CI, so the tree survived and the janitor gate
-/// reported it as a leftover. The budget stays bounded at
-/// [`REMOVE_DIR_ALL_BUDGET_MS`] (under 3 s): the retry is there to wait for a
-/// handle to drain, not to wait for an unrelated live process.
+/// reported it as a leftover. The budget stays bounded under 3 s: the retry is
+/// there to wait for a handle to drain, not to wait for an unrelated live
+/// process.
 ///
 /// # Errors
 ///
