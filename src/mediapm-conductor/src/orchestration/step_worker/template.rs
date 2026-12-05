@@ -1488,8 +1488,7 @@ async fn extract_archive_to_folder(
 
             let raw_name = file
                 .name()
-                .map(|name| name.into_owned())
-                .unwrap_or_else(|_| "<invalid name>".to_owned());
+                .map_or_else(|_| "<invalid name>".to_owned(), std::borrow::Cow::into_owned);
             let enclosed = file.enclosed_name().ok_or_else(|| {
                 ConductorError::Workflow(format!(
                     "template: ZIP entry name error: unsafe entry name '{raw_name}'"
