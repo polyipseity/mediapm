@@ -262,6 +262,14 @@ pub fn write_with_policy(
 
     let mut report = TagEditReport::default();
     apply_payload(&mut tags, payload, policy, &mut report)?;
+
+    let title = first_title_value(payload);
+    if title.is_some() {
+        if let Some(info) = find_top_level_element(&file_bytes, &segment, INFO_ID) {
+            ensure_info_writable(&file_bytes, &info)?;
+        }
+    }
+
     let new_tags_bytes = build_tags_element(&tags);
     replace_or_append_segment_element(
         &mut file_bytes,
@@ -271,7 +279,7 @@ pub fn write_with_policy(
         &new_tags_bytes,
     )?;
 
-    if let Some(title) = first_title_value(payload) {
+    if let Some(title) = title {
         // `apply_payload` derived the `TITLE` SimpleTag from this same payload
         // entry, so the two copies cannot diverge. The `Tags` write above may
         // have resized the segment, so the header is located again.
@@ -351,6 +359,24 @@ fn read_info_title(file_bytes: &[u8], segment: &ElementHeader) -> anyhow::Result
 ///
 /// Returns an error when `Info` carries a stale CRC-32, when it has an unknown
 /// size that cannot be rewritten in place, or when a child header is malformed.
+fn ensure_info_writable(
+    file_bytes: &[u8],
+    info: &ElementHeader,
+) -> anyhow::Result<ebml_crc32::Crc32Status> {
+    if info.unknown_size {
+        bail!("Matroska Info element has an unknown size and cannot be rewritten in place");
+    }
+    let crc_status = ebml_crc32::crc32_status(file_bytes, info)?;
+    if crc_status.present && !crc_status.valid {
+        bail!(
+            "refusing to edit matroska Info: its stored CRC-32 does not match its contents \
+             (Info element 0x{INFO_ID:X} at offset {})",
+            info.id_len_offset()
+        );
+    }
+    Ok(crc_status)
+}
+
 fn write_info_title(
     file_bytes: &mut Vec<u8>,
     segment: &ElementHeader,
@@ -361,17 +387,7 @@ fn write_info_title(
         // `TITLE` SimpleTag still carries the value.
         return Ok(false);
     };
-    if info.unknown_size {
-        bail!("Matroska Info element has an unknown size and cannot be rewritten in place");
-    }
-    let crc_status = ebml_crc32::crc32_status(file_bytes, &info)?;
-    if crc_status.present && !crc_status.valid {
-        bail!(
-            "refusing to edit matroska Info: its stored CRC-32 does not match its contents \
-             (Info element 0x{INFO_ID:X} at offset {})",
-            info.id_len_offset()
-        );
-    }
+    let crc_status = ensure_info_writable(file_bytes, &info)?;
 
     let old_total = info.data_end.saturating_sub(info.id_len_offset());
     let mut new_title_bytes = Vec::new();
