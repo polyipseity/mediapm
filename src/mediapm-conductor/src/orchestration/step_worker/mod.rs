@@ -61,13 +61,10 @@ fn executable_timeout() -> Duration {
 
 /// Serializes tests that read or mutate [`EXECUTABLE_TIMEOUT_ENV_VAR`].
 ///
-/// The variable is process-global and both env-mutating tests live in this
-/// lib test binary: `executable_timeout_default_when_unset` here and the
-/// output-tail tests in `process.rs`. Each holds this lock across its whole
-/// mutate-or-read window (including the awaited `run_executable_process`
-/// call), so a threads-mode `cargo test` run cannot interleave them. A
-/// `tokio::sync::Mutex` (not std) because the `process.rs` tests hold the
-/// guard across `.await` (`clippy::await_holding_lock`, not `Send`).
+/// The variable is process-global. Every test that reads or mutates it holds
+/// this lock for the whole window, including any awaited
+/// `run_executable_process` call, so a threads-mode run cannot interleave
+/// them. A `tokio::sync::Mutex` (not std) because holders await while locked.
 #[cfg(test)]
 static EXECUTABLE_TIMEOUT_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -644,12 +644,9 @@ mod tests {
     /// Every guard user holds `EXECUTABLE_TIMEOUT_ENV_LOCK` for the whole
     /// override window — see that lock's docs for the race this closes.
     ///
-    /// Compiled only where a user exists. The two output-tail tests are
-    /// unix-only, but `executable_timeout_reaps_child_before_removing_sandbox_cwd`
-    /// also runs on Windows: its `ping` fixture exits on its own well before the
-    /// 15-minute default, so the override is what makes the timeout branch (and
-    /// with it the reap-before-removal proof) run there. Any other target has no
-    /// user, so the guard is compiled out rather than kept as dead code.
+    /// Compiled only where a user exists. `executable_timeout_reaps_child_before_removing_sandbox_cwd`
+    /// runs on Unix and Windows; the output-tail timeout tests are unix-only.
+    /// Any other target has no user, so the guard is compiled out.
     #[cfg(any(unix, windows))]
     struct ExecutableTimeoutOverride(Option<String>);
 
