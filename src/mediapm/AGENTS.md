@@ -6,7 +6,7 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 
 | Module | Role |
 | --- | --- |
-| `config/` | `mediapm.ncl`, defaults, Nickel I/O, versions, validation |
+| `config/` | `mediapm.ncl`, defaults, Nickel I/O, versions |
 | `state/` | `state.json` version dispatch |
 | `auth/` | `auth.json`, `mediapm auth` (`state-and-versioning.instructions.md`, `tool-provisioning.instructions.md`) |
 | `service.rs` | `MediaPmService` orchestration |

@@ -30,7 +30,6 @@ pub mod hierarchy_types;
 pub mod nickel_io;
 pub mod output_types;
 pub mod source_types;
-pub mod validation;
 pub mod versions;
 
 pub use hierarchy_types::{
