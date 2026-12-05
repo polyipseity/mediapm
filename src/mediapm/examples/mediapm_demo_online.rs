@@ -3096,21 +3096,21 @@ fn tag_values<'a>(
     payload: &'a mediapm::builtins::media_tag_edit::payload::TagPayload,
     name: &str,
 ) -> &'a [String] {
-    payload.get(name).unwrap_or(&[])
+    payload.get_canonical(name).unwrap_or(&[])
 }
 
 fn tag_first_value<'a>(
     payload: &'a mediapm::builtins::media_tag_edit::payload::TagPayload,
     name: &str,
 ) -> &'a str {
-    payload.get(name).and_then(|values| values.first()).map_or("", String::as_str)
+    payload.get_canonical(name).and_then(|values| values.first()).map_or("", String::as_str)
 }
 
 fn tag_has_name(
     payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
     name: &str,
 ) -> bool {
-    payload.get(name).is_some()
+    payload.get_canonical(name).is_some()
 }
 
 fn tag_list_contains_case_insensitive(values: &[String], expected: &str) -> bool {
@@ -3137,6 +3137,8 @@ fn read_tag_payload_from_media(
 /// absent: this artifact is produced before media-tagger runs, so any of them appearing here means
 /// a tagging step wrote into the wrong variant. Upstream's `DATE` and `GENRE` are deliberately not
 /// pinned — they are upstream's to change, and pinning them recreates the drift this split removes.
+/// `DESCRIPTION`/`SYNOPSIS` come from upstream sidecars when present; MusicBrainz supplies
+/// `COMMENT` and has no description/synopsis field, so they are never invented.
 ///
 /// The `ARTIST` literal and the absence list describe what yt-dlp's own metadata mapping writes,
 /// which only the Level-3 online run exercises; the hermetic tests cover the assertion's logic
@@ -5174,6 +5176,59 @@ mod tests {
         let mut warnings = Vec::new();
         super::assert_format_tags_structural(&tags, &mut warnings).expect("tag structure");
         super::assert_tagged_media_payload(&payload, &tags).expect("tagged payload");
+    }
+
+    #[test]
+    fn tag_assertions_accept_canonical_case_spellings() {
+        let untagged = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".into(), UPSTREAM_TITLE.into()),
+            ("artist".into(), "Rick Astley".into()),
+            (
+                "comment".into(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+        ]);
+        super::assert_untagged_format_tags(&untagged, UPSTREAM_TITLE)
+            .expect("untagged lowercase tags accepted");
+
+        let untagged_leak =
+            mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+                ("title".into(), UPSTREAM_TITLE.into()),
+                ("ARTIST".into(), "Rick Astley".into()),
+                (
+                    "COMMENT".into(),
+                    format!(
+                        "https://www.youtube.com/watch?v={}",
+                        super::ONLINE_DEMO_YT_DLP_VIDEO_ID
+                    ),
+                ),
+                ("album".into(), "leaked".into()),
+            ]);
+        let err = super::assert_untagged_format_tags(&untagged_leak, UPSTREAM_TITLE)
+            .expect_err("lowercase album leak must fail");
+        assert!(err.to_string().contains("ALBUM"), "{err}");
+
+        let tagged = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".into(), "Never Gonna Give You Up".into()),
+            ("artist".into(), "Rick Astley".into()),
+            ("album".into(), "Whenever You Need Somebody".into()),
+            ("date".into(), "1987-11-12".into()),
+            ("label".into(), "RCA".into()),
+            ("genre".into(), "Dance-pop; Blue-eyed soul".into()),
+            (
+                "comment".into(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("isrc".into(), "GBARL9300135".into()),
+            ("musicbrainz_artistid".into(), "db92a151-1ac2-438b-bc43-b82e149ddd50".into()),
+            ("musicbrainz_albumartistid".into(), "db92a151-1ac2-438b-bc43-b82e149ddd50".into()),
+            ("musicbrainz_albumid".into(), "dummy-album".into()),
+            ("musicbrainz_recordingid".into(), "dummy-recording".into()),
+            ("replaygain_reference_loudness".into(), "89.0 LUFS".into()),
+        ]);
+        let mut warnings = Vec::new();
+        super::assert_format_tags_structural(&tagged, &mut warnings)
+            .expect("lowercase tagged payload accepted");
     }
 
     /// Stands in for the live yt-dlp provider title, which the run reads from `sidecars/info.json`.
