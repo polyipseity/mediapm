@@ -1481,6 +1481,31 @@ mod tests {
         assert_eq!(result[0].path_components, template_components("Cafe\u{301}"));
     }
 
+    #[test]
+    fn flatten_rejects_duplicate_hierarchy_ids() {
+        let nodes = vec![
+            HierarchyNode {
+                kind: HierarchyNodeKind::MediaFolder,
+                path: HierarchyPath::simple("a"),
+                id: Some("dup".into()),
+                media_id: Some("m1".into()),
+                ..base_node()
+            },
+            HierarchyNode {
+                kind: HierarchyNodeKind::MediaFolder,
+                path: HierarchyPath::simple("b"),
+                id: Some("dup".into()),
+                media_id: Some("m2".into()),
+                ..base_node()
+            },
+        ];
+        let err = flatten_hierarchy_nodes_for_runtime(&nodes).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("hierarchy id 'dup' is duplicated"), "{msg}");
+        assert!(msg.contains("'a'"), "{msg}");
+        assert!(msg.contains("'b'"), "{msg}");
+    }
+
     /// The two config-level rejection causes stay distinguishable: a reserved
     /// character and a non-NFD spelling of the same component must not report
     /// the same message, so a user can tell which rule their config broke.
