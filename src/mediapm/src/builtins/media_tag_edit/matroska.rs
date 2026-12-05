@@ -2832,7 +2832,7 @@ mod tests {
         assert!(!preserve.entries.iter().any(|e| e.name == "date"));
     }
 
-    /// A ffmetadata ALBUM key must land as a Matroska SimpleTag named ALBUM.
+    /// A ffmetadata ALBUM key must land as a Matroska `SimpleTag` named ALBUM.
     #[test]
     fn ffmetadata_album_name_becomes_uppercase_matroska_simple_tag() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
