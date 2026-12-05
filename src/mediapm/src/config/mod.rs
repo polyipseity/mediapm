@@ -15,7 +15,6 @@
 //! | [`hierarchy_types`] | Hierarchy node, path, and flattening utilities |
 //! | [`nickel_io`] | Evaluate `.ncl` files to JSON, render terms, state I/O |
 //! | [`versions`] | The `mediapm.ncl` document model, schema version dispatch, and the `*Latest` boundary types |
-//! | [`validation`] | Cross-field document validation |
 //!
 //! This module holds the resolved (option-free) types only. The wire-shaped
 //! document ([`MediaPmDocument`], re-exported from [`versions`]) and the active
