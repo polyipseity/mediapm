@@ -37,7 +37,3 @@ One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, rend
 - Extraction helpers take only `local_cb: Option<&dyn Fn(u64)>` (local compressed/read position); outer loop owns budget, maps via `set_pos`/`advance`.
 - Fetch fires after every `reqwest::Response::bytes_stream()` chunk, daemon ticker consolidates. Resolve/Fetch/Process use `ProviderPhase`, `ProviderProgressSnapshot { phase, items: (completed,total), bytes: (completed,total) }` (`src/mediapm-conductor/src/tools/provider/mod.rs`).
 - Process: 2 items for archives (decompress + compress), 1 binary/CAS import; `CountingReader` Cell-based, single-threaded, `SUB_ENTRY_CHUNK=65536`; 64 KB sub-entry chunk for ZIP/tar.gz/tar.xz/pack. Monotone, `pos <= total`, eventual completion; ZIP proportional, tar.gz/xz compressed bytes; `ByteBudget` legacy outside provider pipeline.
-
-## Pointers
-
-`src/mediapm-utils/src/progress/inner/{plan,frame,writer,gate,renderer,layout,components}.rs`, `src/mediapm-utils/src/progress/{mod,truncation,multi_item_budget,byte_budget,download}.rs`, `src/mediapm-conductor/src/orchestration/{coordinator,progress_labels}.rs`, `src/mediapm/src/materializer/{mod,progress_labels}.rs`, `src/mediapm/src/output/progress.rs`, `src/mediapm/src/conductor_bridge/sync/**/*.rs`, `src/mediapm-utils/tests/progress_output/*.rs`, `src/mediapm/examples/mediapm_progress_{tool_sync,workflow,materialize}.rs`.

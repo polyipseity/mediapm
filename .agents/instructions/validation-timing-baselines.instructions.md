@@ -41,7 +41,7 @@ Every field: `unknown`/`not captured` if missing, never guess.
 | Steps | cheap 329.5 s, ffprobe 14.0 s, tests 353.4 s, doctests+rustdoc 34.9 s, build 47.6 s |
 | Evidence | <https://github.com/polyipseity/mediapm/actions/runs/44900229817>, `/tmp/ci-evidence/44900229817/` |
 
-Older runs 44865482029, 44880796368 (attempt-1 flake), 43609375823, 43379058938, 44753912879, commitlint, D0-D7: git history before `91776606`.
+Older runs (44865482029, 44880796368 flake, 43609375823, 43379058938, 44753912879, commitlint, D0-D7): git history before `91776606`.
 
 ## Warmed exact-key CI cache pair
 
@@ -65,7 +65,7 @@ Before 44865482029 (`6847623b`, 2026-11-21T04:18:50Z, green 1) restored partial,
 | Anomalies | No release; disk 97%->93%; compare per command, not 1229.18s (included release). |
 | Evidence | `/tmp/mediapm-diag/r4-bundle-9a25da7a/`; full table in git history |
 
-2026-11-14 partial/warm time-to-fail, 2026-11-15 clean sequential (1229.18s), 2026-11-17 Task 8 rerun: history before `91776606`.
+2026-11-14/15/17 local records: git history before `91776606`.
 
 ## Residual dispositions
 

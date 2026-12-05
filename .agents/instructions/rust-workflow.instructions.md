@@ -55,7 +55,3 @@ Module `//!`/item `///` docs on touched Rust code, including private items: purp
 - Repository text reads compare line-ending-insensitively: `.gitattributes` pins `eol` for markdown/shell only, so JSON/TOML/Nickel carry host endings; use `mediapm_test_support::normalize::normalize_line_endings` both sides, CRLF via `crlf_checkout_of`, never replacing `\n` in possibly-CRLF files. Behavior changes update tests and demos atomically; every example has embedded `main()` test.
 - Terminal-rendered tests: exact `assert_eq!(term.contents(), concat!(...))`; substring/count only for nondeterministic timing, resize-dependent dimension, or preliminary check followed by exact assertion.
 - Async: `tokio::test`, `start_paused = true` for timeouts/intervals, await spawned handles; control ambient credentials/env explicitly.
-
-## Pointers
-
-`.config/nextest.toml`, `prek.toml`, `.github/workflows/ci.yml`, `.cargo/config.toml`, `AGENTS.md`, `temp-and-paths.instructions.md`, `examples-and-demos.instructions.md`, `sdd-tdd.instructions.md`, `scripts/test-runner/src/gates/`, `src/mediapm/src/example_isolation.rs`, `src/mediapm-utils/src/temp.rs`.

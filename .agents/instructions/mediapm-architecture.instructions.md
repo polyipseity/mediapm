@@ -25,8 +25,6 @@ applyTo: "src/**/*.rs"
 | `mediapm-utils/` | Shared utilities for builtins |
 | `mediapm-example-support/` | Shared example flags, roots, auth parsing |
 
-Per-crate `AGENTS.md` holds detail.
-
 ## Identity and storage
 
 - Identity = URI (`canonical_uri`), not path display; BLAKE3 content under `.mediapm/store/blobs/v1/blake3/<0..2>/<2..4>/<4..>`.
@@ -34,10 +32,6 @@ Per-crate `AGENTS.md` holds detail.
 - No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor instance outputs; library sidecars only tool-written (yt-dlp link/info/subtitle/thumbnail).
 - `media` keys validated by `config::hierarchy_types::validate_media_id`/`validate_media_ids` from `build_media_workflow_plan_with_limits`: reject empty/control/whitespace/separator/reserved and `.`/`..`; reject, don't sanitize; platform-independent `path_component::is_rejected_char`. Load (`MediaPmDocument::normalize()` trims user text) and the Nickel schema judge no `media` key.
 - Explicit integer versions, sequential migrations; `MEDIAPM_DOCUMENT_VERSION`/`MEDIAPM_STATE_VERSION` in `config/defaults.rs` (`state-and-versioning.instructions.md`).
-
-## Determinism and safety
-
-Deterministic JSON for stable diffs; atomic temp-write/sync/rename; stable `plan`; idempotent `sync`.
 
 ## Link materialization
 
@@ -54,7 +48,3 @@ Deterministic JSON for stable diffs; atomic temp-write/sync/rename; stable `plan
 ## Cache policy and downloads
 
 No entry-count cap. Tool caches clock-expire; materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, with current-run confirmations only. User cache `<os-cache-dir>/mediapm/cache/` evicts after 7 days, workspace `<mediapm_dir>/tools/` after 24h. Download and CAS-import on all OSes; never host-filter.
-
-## Pointers
-
-`src/mediapm/AGENTS.md` (CLI/service), `tool-provisioning.instructions.md`, `state-and-versioning.instructions.md`, `temp-and-paths.instructions.md`, `sdd-tdd.instructions.md`.
