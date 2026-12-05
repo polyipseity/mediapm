@@ -3336,13 +3336,10 @@ fn assert_format_tags_structural(
     Ok(())
 }
 
-fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
-    let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-    let payload = ffprobe_json_payload(
-        path,
-        "format=format_name,duration,nb_streams:stream=codec_type,codec_name,width,height,pix_fmt,field_order,r_frame_rate,display_aspect_ratio,sample_aspect_ratio,color_space,color_transfer,color_primaries,sample_rate,channel_layout,channels",
-        &env_pairs,
-    )?;
+fn assert_tagged_media_payload(
+    payload: &serde_json::Value,
+    tag_payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
+) -> ExampleResult<()> {
     let format_name = payload
         .get("format")
         .and_then(|format| format.get("format_name"))
@@ -3371,14 +3368,24 @@ fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
     if duration <= 0.0 {
         return Err(format!("[ffprobe] duration expected positive, got '{duration}'").into());
     }
-    assert_video_stream_properties(&payload)?;
-    assert_audio_stream_properties(&payload)?;
-    let tag_payload = read_tag_payload_from_media(path)?;
+    assert_video_stream_properties(payload)?;
+    assert_audio_stream_properties(payload)?;
     let mut drift_warnings = Vec::new();
-    assert_format_tags_structural(&tag_payload, &mut drift_warnings)?;
+    assert_format_tags_structural(tag_payload, &mut drift_warnings)?;
     // Warnings are already printed inside assert_format_tags_structural; sink kept for testability.
     let _ = drift_warnings;
     Ok(())
+}
+
+fn assert_tagged_media_metadata(path: &Path) -> ExampleResult<()> {
+    let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
+    let payload = ffprobe_json_payload(
+        path,
+        "format=format_name,duration,nb_streams:stream=codec_type,codec_name,width,height,pix_fmt,field_order,r_frame_rate,display_aspect_ratio,sample_aspect_ratio,color_space,color_transfer,color_primaries,sample_rate,channel_layout,channels",
+        &env_pairs,
+    )?;
+    let tag_payload = read_tag_payload_from_media(path)?;
+    assert_tagged_media_payload(&payload, &tag_payload)
 }
 
 /// Asserts the pre-tagging artifact's container, streams, and duration.
@@ -5071,6 +5078,102 @@ mod tests {
             missing_messages.is_empty(),
             "no line should be printed when no subject exists: {missing_messages:?}"
         );
+    }
+
+    #[test]
+    fn online_manifest_keeps_only_allowed_keys() {
+        let manifest = super::DemoManifest {
+            generated_unix_epoch_seconds: 0,
+            workflow_step_count: 0,
+            executed_steps: 0,
+            cached_steps: 0,
+            materialized_paths: 0,
+            removed_paths: 0,
+            added_tools: 0,
+            updated_tools: 0,
+            warning_count: 0,
+            second_run: None,
+            store_size_bytes: 0,
+            offline: None,
+            media_folder: "media".to_owned(),
+        };
+        let value = serde_json::to_value(&manifest).expect("manifest serializes");
+        let object = value.as_object().expect("manifest is an object");
+        let mut keys = object.keys().cloned().collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "added_tools",
+                "cached_steps",
+                "executed_steps",
+                "generated_unix_epoch_seconds",
+                "materialized_paths",
+                "media_folder",
+                "offline",
+                "removed_paths",
+                "second_run",
+                "store_size_bytes",
+                "updated_tools",
+                "warning_count",
+                "workflow_step_count",
+            ],
+            "the online manifest must not grow path-derivable or redundant keys"
+        );
+    }
+
+    #[test]
+    fn tagged_media_assertion_bodies_accept_the_expected_shapes() {
+        let payload = serde_json::json!({
+            "format": {"format_name": "matroska,webm", "nb_streams": 2, "duration": "212.0"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "pix_fmt": "yuv420p",
+                    "field_order": "progressive",
+                    "r_frame_rate": "25/1",
+                    "display_aspect_ratio": "16:9",
+                    "sample_aspect_ratio": "1:1",
+                    "color_space": "bt709",
+                    "color_transfer": "bt709",
+                    "color_primaries": "bt709",
+                    "width": "640",
+                    "height": "360"
+                },
+                {
+                    "codec_type": "audio",
+                    "codec_name": "aac",
+                    "sample_rate": "44100",
+                    "channel_layout": "stereo",
+                    "channels": "2"
+                }
+            ]
+        });
+        super::assert_video_stream_properties(&payload).expect("video properties");
+        super::assert_audio_stream_properties(&payload).expect("audio properties");
+
+        let tags = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".into(), "Never Gonna Give You Up".into()),
+            ("ARTIST".into(), "Rick Astley".into()),
+            ("ALBUM".into(), "Whenever You Need Somebody".into()),
+            ("DATE".into(), "1987-11-12".into()),
+            ("LABEL".into(), "RCA".into()),
+            ("GENRE".into(), "Dance-pop; Blue-eyed soul".into()),
+            (
+                "COMMENT".into(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".into(), "GBARL9300135".into()),
+            ("MUSICBRAINZ_ARTISTID".into(), "db92a151-1ac2-438b-bc43-b82e149ddd50".into()),
+            ("MUSICBRAINZ_ALBUMARTISTID".into(), "db92a151-1ac2-438b-bc43-b82e149ddd50".into()),
+            ("MUSICBRAINZ_ALBUMID".into(), "dummy-album".into()),
+            ("MUSICBRAINZ_RECORDINGID".into(), "dummy-recording".into()),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".into(), "89.0 LUFS".into()),
+        ]);
+        let mut warnings = Vec::new();
+        super::assert_format_tags_structural(&tags, &mut warnings).expect("tag structure");
+        super::assert_tagged_media_payload(&payload, &tags).expect("tagged payload");
     }
 
     /// Stands in for the live yt-dlp provider title, which the run reads from `sidecars/info.json`.
