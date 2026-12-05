@@ -524,26 +524,18 @@ mod tests {
     /// Every guard user holds `EXECUTABLE_TIMEOUT_ENV_LOCK` for the whole
     /// override window — see that lock's docs for the race this closes.
     ///
-    /// Both users drive a `#!/bin/sh` fixture, so the guard compiles out on
-    /// Windows with them.
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "both users drive a shell fixture, so the guard is unreferenced on Windows"
-        )
-    )]
+    /// Compiled only where a user exists. The two output-tail tests are
+    /// unix-only, but `executable_timeout_reaps_child_before_removing_sandbox_cwd`
+    /// also runs on Windows: its `ping` fixture exits on its own well before the
+    /// 15-minute default, so the override is what makes the timeout branch (and
+    /// with it the reap-before-removal proof) run there. Any other target has no
+    /// user, so the guard is compiled out rather than kept as dead code.
+    #[cfg(any(unix, windows))]
     struct ExecutableTimeoutOverride(Option<String>);
 
+    #[cfg(any(unix, windows))]
     impl ExecutableTimeoutOverride {
         /// Sets the executable-timeout env override to `secs` for this guard's lifetime.
-        #[cfg_attr(
-            not(unix),
-            expect(
-                dead_code,
-                reason = "both users drive a shell fixture, so the guard is unreferenced on Windows"
-            )
-        )]
         fn set(secs: u64) -> Self {
             let prior = std::env::var(EXECUTABLE_TIMEOUT_ENV_VAR).ok();
             // Safety: env mutation is process-global; EXECUTABLE_TIMEOUT_ENV_LOCK
@@ -554,6 +546,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
     impl Drop for ExecutableTimeoutOverride {
         fn drop(&mut self) {
             // Safety: mirrors `set`; restores the pre-test env state.
