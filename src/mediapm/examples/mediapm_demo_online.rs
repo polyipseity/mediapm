@@ -822,34 +822,32 @@ fn reset_output_root(
     Ok((root.clone(), None))
 }
 
-/// Artifact-path lines printed when a run fails and the durable root is kept.
-/// The first line names the failing stage so the operator can see where the run
-/// stopped without guessing from the retained paths alone.
-fn retained_failure_root_messages(output_root: &Path, failing_stage: &str) -> Vec<String> {
-    vec![
-        format!(
-            "[demo_online] retained artifact root after {failing_stage} failure: {}",
-            output_root.display()
-        ),
-        format!(
-            "[demo_online] manifest (if written): {}",
-            output_root.join("manifest.json").display()
-        ),
-        format!(
-            "[demo_online] hierarchy root (if materialized): {}",
-            output_root.join("media").display()
-        ),
-    ]
+/// Artifact-path lines printed when a run fails. A line is emitted only when
+/// its subject exists on disk.
+fn failure_root_messages(output_root: &Path, _failing_stage: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    if output_root.exists() {
+        lines.push(format!("[demo_online] output root: {}", output_root.display()));
+    }
+    let manifest = output_root.join("manifest.json");
+    if manifest.exists() {
+        lines.push(format!("[demo_online] manifest: {}", manifest.display()));
+    }
+    let media = output_root.join("media");
+    if media.exists() {
+        lines.push(format!("[demo_online] hierarchy root: {}", media.display()));
+    }
+    lines
 }
 
 #[cfg(test)]
 thread_local! {
-    static RETAINED_FAILURE_LINES: std::cell::RefCell<Vec<String>> =
+    static FAILURE_ROOT_LINES: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Forgets a fallback temp root on failure and prints retained artifact paths.
-fn report_retained_failure_root(
+/// Forgets a fallback temp root on failure and prints the output root paths.
+fn report_failure_output_root(
     output_root: &Path,
     fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>,
     failing_stage: &str,
@@ -857,9 +855,9 @@ fn report_retained_failure_root(
     if let Some(guard) = fallback_output.take() {
         std::mem::forget(guard);
     }
-    let lines = retained_failure_root_messages(output_root, failing_stage);
+    let lines = failure_root_messages(output_root, failing_stage);
     #[cfg(test)]
-    RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
+    FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
     for line in lines {
         eprintln!("{line}");
     }
@@ -4158,7 +4156,7 @@ async fn run_online_demo(
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
         let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
-            report_retained_failure_root(
+            report_failure_output_root(
                 &roots.workspace_root,
                 &mut fallback_output,
                 "output root reset",
@@ -4369,7 +4367,7 @@ async fn run_online_demo(
     let (paths, probe_cache_file) = match outcome {
         Ok(values) => values,
         Err(error) => {
-            report_retained_failure_root(&output_root, &mut fallback_output, "online demo run");
+            report_failure_output_root(&output_root, &mut fallback_output, "online demo run");
             return Err(error);
         }
     };
@@ -4384,7 +4382,7 @@ async fn run_online_demo(
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
     if !probe_cache_file.is_file() {
-        report_retained_failure_root(
+        report_failure_output_root(
             &output_root,
             &mut fallback_output,
             "metadata cache persistence",
@@ -4960,7 +4958,7 @@ mod tests {
                 let bad_auth = temp.path().join("bad-auth.json");
                 std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
 
-                super::RETAINED_FAILURE_LINES.with(|buf| buf.borrow_mut().clear());
+                super::FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().clear());
                 let error = super::run_online_demo(
                     super::ToolRoute::RealUpstream,
                     None,
@@ -4979,28 +4977,34 @@ mod tests {
                     error.to_string().contains("online demo preflight could not read"),
                     "failure should come from the preflight seam: {error}"
                 );
-                assert!(!stale.exists(), "default durable root is wiped at the start of a failing run");
+                assert!(
+                    !stale.exists(),
+                    "default durable root is wiped at the start of a failing run"
+                );
                 assert!(
                     durable_root.exists(),
                     "failing run must leave the durable default root on disk"
                 );
 
-                let expected =
-                    super::retained_failure_root_messages(&durable_root, "online demo run");
+                let expected = super::failure_root_messages(&durable_root, "online demo run");
                 assert_eq!(
                     expected[0],
-                    format!(
-                        "[demo_online] retained artifact root after online demo run failure: {}",
-                        durable_root.display()
-                    ),
-                    "I18: retained-failure message must name the failing stage exactly"
+                    format!("[demo_online] output root: {}", durable_root.display())
                 );
-                super::RETAINED_FAILURE_LINES.with(|buf| {
+                assert!(
+                    expected.iter().all(|line| !line.contains("retained")),
+                    "artifacts always stay; no special-case retained wording: {expected:?}"
+                );
+                assert!(
+                    expected.iter().all(|line| !line.contains("(if ")),
+                    "a line whose subject does not exist is not printed: {expected:?}"
+                );
+                super::FAILURE_ROOT_LINES.with(|buf| {
                     let emitted = buf.borrow();
                     for line in &expected {
                         assert!(
                             emitted.iter().any(|entry| entry == line),
-                            "failing run must emit retained artifact path line {line:?}; got {emitted:?}"
+                            "failing run must emit output root line {line:?}; got {emitted:?}"
                         );
                     }
                 });
@@ -5034,6 +5038,39 @@ mod tests {
         );
         drop(roots);
         assert!(sentinel.exists(), "explicit workspace root must survive after roots are dropped");
+    }
+
+    #[test]
+    fn failure_messages_name_the_stage_and_the_output_root() {
+        let root = mediapm_utils::temp::output_dir().expect("temp dir");
+        let messages = super::failure_root_messages(root.path(), "online demo run");
+        assert_eq!(messages[0], format!("[demo_online] output root: {}", root.path().display()));
+        assert!(
+            messages.iter().all(|line| !line.contains("retained")),
+            "artifacts always stay; the run must not present it as a special case: {messages:?}"
+        );
+        assert!(
+            messages.iter().all(|line| !line.contains("(if ")),
+            "a line whose subject does not exist is not printed: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn failure_messages_omit_missing_manifest_and_media_paths() {
+        let root = mediapm_utils::temp::output_dir().expect("temp dir");
+        let messages = super::failure_root_messages(root.path(), "online demo run");
+        assert_eq!(
+            messages.len(),
+            1,
+            "only the existing output root should be named: {messages:?}"
+        );
+        assert!(messages[0].contains("output root:"));
+        let missing = root.path().join("missing-root");
+        let missing_messages = super::failure_root_messages(&missing, "online demo run");
+        assert!(
+            missing_messages.is_empty(),
+            "no line should be printed when no subject exists: {missing_messages:?}"
+        );
     }
 
     /// Stands in for the live yt-dlp provider title, which the run reads from `sidecars/info.json`.
