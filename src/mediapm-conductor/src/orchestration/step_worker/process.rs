@@ -794,8 +794,13 @@ mod tests {
             pid_file.display().to_string(),
         ];
         #[cfg(windows)]
-        let command: Vec<String> =
-            vec!["cmd".into(), "/C".into(), "ping -n 30 127.0.0.1 > nul".into()];
+        let command: Vec<String> = {
+            let Ok(system_root) = std::env::var("SystemRoot") else {
+                panic!("SystemRoot env var must be set on Windows");
+            };
+            let ping = std::path::PathBuf::from(system_root).join("System32").join("ping.exe");
+            vec![ping.to_string_lossy().into_owned(), "-n".into(), "30".into(), "127.0.0.1".into()]
+        };
 
         let error =
             run_executable_process(&command, &[], &sandbox, &BTreeMap::<String, String>::new())

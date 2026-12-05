@@ -305,7 +305,13 @@ async fn runtime_tmp_removed_when_an_executable_step_times_out() {
     #[cfg(unix)]
     let command = vec!["sh".into(), "-c".into(), "sleep 30".into()];
     #[cfg(windows)]
-    let command = vec!["cmd".into(), "/C".into(), "ping -n 30 127.0.0.1 > nul".into()];
+    let command = {
+        let Ok(system_root) = std::env::var("SystemRoot") else {
+            panic!("SystemRoot env var must be set on Windows");
+        };
+        let ping = std::path::PathBuf::from(system_root).join("System32").join("ping.exe");
+        vec![ping.to_string_lossy().into_owned(), "-n".into(), "30".into(), "127.0.0.1".into()]
+    };
     let sleeper = mediapm_conductor::ToolSpec {
         version: None,
         kind: mediapm_conductor::ToolKindSpec::Executable {
