@@ -2138,6 +2138,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "console",
+ "crc32fast",
  "dotenvy",
  "futures-util",
  "indicatif",

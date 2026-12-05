@@ -45,7 +45,8 @@ const TAG_STRING_ID: u32 = 0x4487;
 const TAG_LANGUAGE_ID: u32 = 0x447A;
 const TAG_DEFAULT_ID: u32 = 0x4484;
 const VOID_ID: u32 = 0xEC;
-const CRC32_ID: u32 = 0xBF;
+/// EBML CRC-32 element ID; `super::ebml_crc32` maintains the value it holds.
+pub(super) const CRC32_ID: u32 = 0xBF;
 
 /// Default tag target type for per-track metadata (Matroska `TargetTypeValue` 30).
 ///
@@ -54,16 +55,21 @@ const CRC32_ID: u32 = 0xBF;
 /// tagging use.
 const DEFAULT_TARGET_TYPE_VALUE: u64 = 30;
 
+/// One parsed EBML element header, shared with the CRC-32 maintenance module.
+///
+/// `pub(crate)` rather than `pub(super)` because `super::ebml_crc32`'s
+/// signatures take `&ElementHeader` and are `pub(crate)` themselves; the
+/// `private_interfaces` lint rejects the narrower type there.
 #[derive(Debug, Clone, Copy)]
-struct ElementHeader {
+pub(crate) struct ElementHeader {
     offset: usize,
-    id: u32,
+    pub(super) id: u32,
     id_len: usize,
     size: u64,
     size_len: usize,
-    data_start: usize,
-    data_end: usize,
-    unknown_size: bool,
+    pub(super) data_start: usize,
+    pub(super) data_end: usize,
+    pub(super) unknown_size: bool,
 }
 
 impl ElementHeader {
@@ -1032,7 +1038,11 @@ fn write_uint_at(file_bytes: &mut [u8], offset: usize, width: usize, value: u64)
     }
 }
 
-fn read_element_header(data: &[u8], offset: usize, limit: usize) -> Option<ElementHeader> {
+pub(super) fn read_element_header(
+    data: &[u8],
+    offset: usize,
+    limit: usize,
+) -> Option<ElementHeader> {
     if offset >= limit || offset >= data.len() {
         return None;
     }
