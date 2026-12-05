@@ -82,11 +82,115 @@ pub(crate) fn set_child_environment(
     }
 }
 
+#[cfg(windows)]
+mod windows_job {
+    use std::io;
+    use std::mem::zeroed;
+    use std::os::windows::io::RawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+
+    /// Job object that kills the whole process tree when terminated or closed.
+    pub(super) struct ChildJob(HANDLE);
+
+    // The opaque kernel handle is only used through Win32 calls.
+    unsafe impl Send for ChildJob {}
+    // The handle is owned by this guard and not aliased mutably.
+    unsafe impl Sync for ChildJob {}
+
+    impl ChildJob {
+        /// Creates a job and assigns `process` to it.
+        pub(super) fn attach(process: RawHandle) -> io::Result<Self> {
+            // SAFETY: called with null name/attributes to create an anonymous job.
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+
+            // SAFETY: zeroed is valid for this C struct; we set the limit we need.
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+            // SAFETY: `info` points to a valid initialized struct of the passed size.
+            let info_size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+            // SAFETY: `info` points to a valid initialized struct of the passed size.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    info_size as u32,
+                )
+            };
+            if set == 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: `job` is a live handle we just created.
+                unsafe { CloseHandle(job) };
+                return Err(err);
+            }
+
+            // SAFETY: both handles are live for the duration of the call.
+            let assigned = unsafe { AssignProcessToJobObject(job, process as HANDLE) };
+            if assigned == 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: `job` is a live handle we just created.
+                unsafe { CloseHandle(job) };
+                return Err(err);
+            }
+
+            Ok(Self(job))
+        }
+
+        /// Terminates every process in the job.
+        pub(super) fn terminate(&self) -> io::Result<()> {
+            // SAFETY: `self.0` is a live job handle; exit code 1 is diagnostic only.
+            let ok = unsafe { TerminateJobObject(self.0, 1) };
+            if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        }
+    }
+
+    impl Drop for ChildJob {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a live handle owned by this guard.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Kills a timed-out child and reaps it.
+///
+/// On Windows the job terminates the whole process tree; on other platforms the
+/// child is killed directly. The child is always waited so its CWD handle is
+/// released before sandbox cleanup.
+async fn kill_and_reap_child(
+    child: &mut Child,
+    #[cfg(windows)] job: Option<&windows_job::ChildJob>,
+) {
+    #[cfg(windows)]
+    if let Some(job) = job {
+        let _ = job.terminate();
+    } else {
+        let _ = child.kill().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child.kill().await;
+    }
+    let _ = child.wait().await;
+}
+
 /// Runs an executable process with the given inputs and env vars.
 ///
 /// The child is spawned with piped stdout/stderr and `kill_on_drop`: on a
 /// watchdog timeout the surrounding future is dropped, which terminates the
 /// process, while the caller-owned capture buffers survive for diagnostics.
+/// On Windows the child is placed in a job object so a timeout kills the whole
+/// process tree, not only the direct child.
 ///
 /// # Errors
 ///
@@ -141,6 +245,15 @@ pub(super) async fn run_executable_process(
         .spawn()
         .map_err(|source| ConductorError::io("spawn executable process", command, source))?;
 
+    #[cfg(windows)]
+    let child_job = {
+        use std::os::windows::io::AsRawHandle as _;
+        let handle = child.as_raw_handle();
+        Some(windows_job::ChildJob::attach(handle).map_err(|source| {
+            ConductorError::io("assign executable process to job object", command, source)
+        })?)
+    };
+
     // Buffers live outside the timed future: a timeout drops the future (and
     // with it the pipe handles), but bytes the child wrote before the kill
     // stay readable for the timeout error below.
@@ -167,18 +280,25 @@ pub(super) async fn run_executable_process(
         Ok(Err(error)) => {
             // Drain or wait failed while the child may still be running. Kill and reap
             // before returning so the sandbox CWD handle is released on Windows.
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_and_reap_child(
+                &mut child,
+                #[cfg(windows)]
+                child_job.as_ref(),
+            )
+            .await;
             return Err(error);
         }
         Err(_elapsed) => {
             // The timed future was dropped, which dropped the pipe handles.
-            // Kill and reap the child so its sandbox CWD handle is released
-            // before the caller removes the sandbox directory. On Windows a
-            // terminated process can still hold its CWD briefly after
-            // TerminateProcess returns, which would make sandbox cleanup fail.
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            // Kill and reap the child (and its tree on Windows) so its sandbox
+            // CWD handle is released before the caller removes the sandbox
+            // directory.
+            kill_and_reap_child(
+                &mut child,
+                #[cfg(windows)]
+                child_job.as_ref(),
+            )
+            .await;
             return Err(ConductorError::Workflow(format!(
                 "executable process '{command}' timed out after {timeout_duration:?} \
              ({EXECUTABLE_TIMEOUT_ENV_VAR}); stdout tail (last 2048 bytes): {}; \

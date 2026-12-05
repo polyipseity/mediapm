@@ -70,6 +70,9 @@ xz2 = { workspace = true, optional = true }
 # managed-tool provisioning, so the codec is required in every configuration.
 zip = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 mediapm-example-support = { path = "../mediapm-example-support" }
 mediapm-test-support = { path = "../mediapm-test-support" }
