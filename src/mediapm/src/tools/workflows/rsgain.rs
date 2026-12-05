@@ -49,7 +49,7 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 /// Expands one `rsgain` config step into ffmpeg extract → rsgain → metadata export →
 /// sd rewrite → tag apply.
 ///
-/// ffmpeg extracts analysis audio (metadata stripped). `sd` normalizes ReplayGain
+/// ffmpeg extracts analysis audio (metadata stripped). `sd` normalizes `ReplayGain`
 /// tag names in the exported ffmetadata. `media-tag-edit` exports tags and applies
 /// the merged ffmetadata back onto the source container.
 ///

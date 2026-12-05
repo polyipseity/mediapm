@@ -3105,7 +3105,7 @@ fn tag_first_value<'a>(
     payload: &'a mediapm::builtins::media_tag_edit::payload::TagPayload,
     name: &str,
 ) -> &'a str {
-    payload.get(name).and_then(|values| values.first()).map(String::as_str).unwrap_or("")
+    payload.get(name).and_then(|values| values.first()).map_or("", String::as_str)
 }
 
 fn tag_has_name(
@@ -4122,6 +4122,14 @@ where
 #[expect(
     clippy::too_many_lines,
     reason = "this example keeps end-to-end demo orchestration and artifact assertions in one function for traceability"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "demo orchestrator takes explicit phase/route knobs; grouping would hide call-site meaning"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "demo orchestrator uses explicit independent booleans for caller-owned timeout/auth/workspace choices"
 )]
 async fn run_online_demo(
     route: ToolRoute,

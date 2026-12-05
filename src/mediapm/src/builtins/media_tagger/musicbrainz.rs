@@ -109,10 +109,12 @@ fn next_pacing_slot(
 
 /// Waits until this process may send another `MusicBrainz` request.
 ///
-/// The slot is reserved before the wait, so concurrent callers queue instead of
-/// racing: each takes the next slot and sleeps until it. The wait runs inside the
-/// fetch deadline, because one second of interval is small against the whole
-/// pair's budget; the retry loop's own backoff is bounded the same way.
+/// Design invariant: this is a process-wide singleton. One shared slot
+/// serializes all `MusicBrainz` requests in the process, matching the service's
+/// one-request-per-second policy. It is not injected state because the limit is
+/// a process-global service contract, not caller configuration. The slot is
+/// reserved before the wait, so concurrent callers queue instead of racing. The
+/// wait runs inside the fetch deadline.
 async fn pace_musicbrainz_request() {
     static LAST_SLOT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
     let wait = {

@@ -254,7 +254,7 @@ pub fn write_attachments(path: &Path, images: &[CoverImage]) -> anyhow::Result<(
         .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
     let existing = find_top_level_element(&file_bytes, &segment, ATTACHMENTS_ID);
     let preserved = if let Some(existing) = existing.as_ref() {
-        collect_preserved_attached_files(&file_bytes[existing.data_start..existing.data_end])?
+        collect_preserved_attached_files(&file_bytes[existing.data_start..existing.data_end])
     } else {
         Vec::new()
     };
@@ -440,7 +440,7 @@ fn build_attachments_element(preserved: &[Element], images: &[CoverImage]) -> Ve
     bytes
 }
 
-fn collect_preserved_attached_files(data: &[u8]) -> anyhow::Result<Vec<Element>> {
+fn collect_preserved_attached_files(data: &[u8]) -> Vec<Element> {
     let mut preserved = Vec::new();
     let mut cursor = 0usize;
     while cursor < data.len() {
@@ -457,7 +457,7 @@ fn collect_preserved_attached_files(data: &[u8]) -> anyhow::Result<Vec<Element>>
         }
         cursor = header.data_end;
     }
-    Ok(preserved)
+    preserved
 }
 
 fn attached_file_name(data: &[u8]) -> Option<String> {

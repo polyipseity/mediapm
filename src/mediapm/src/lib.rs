@@ -626,7 +626,7 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 /// `runtime_storage` supplies the resolved platform-inherited environment
 /// variable map the run's host-side runtime children use. `auth_file` is the
 /// effective credential path: it is handed to the host builtins as-is, so a
-/// `runtime.paths.auth_file` override reaches a workflow run rather than a
+/// `auth.file` override reaches a workflow run rather than a
 /// path recomputed from the runtime root.
 ///
 /// # Errors

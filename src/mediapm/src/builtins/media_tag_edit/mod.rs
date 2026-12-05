@@ -384,9 +384,9 @@ mod tests {
         // Export (media-tag-edit export_ffmetadata).
         let exported = super::export_ffmetadata(&rsgain_output).expect("export ffmetadata");
 
-        // sd rewrites (same patterns as the rsgain workflow).
+        // sd rewrites (same patterns as the rsgain workflow): REPLAYGAIN_ lowercased;
+        // R128_ stays canonical.
         let rewritten = exported.replace("REPLAYGAIN_", "replaygain_");
-        let rewritten = rewritten.replace("R128_", "R128_");
 
         // Apply merged ffmetadata to the source (media-tag-edit apply_ffmetadata logic).
         let existing = super::read_tag_payload(&source).expect("read source");

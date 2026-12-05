@@ -235,6 +235,12 @@ fn select_acoustid_match(response: AcoustIdLookupResponse) -> anyhow::Result<Aco
 /// [`shared_http_client`].
 /// Connection pooling, TLS reuse, and DNS caching are managed centrally.
 /// Do NOT create a [`reqwest::Client`] locally — always use the shared instance.
+///
+/// # Rate-limit policy
+///
+/// `AcoustID` lookups have no process-wide pacing singleton. Each call is
+/// stateless; budget is owned by the caller's phase deadline and the shared
+/// HTTP client handles transport reuse.
 pub(super) async fn lookup_acoustid_match(
     endpoint: &str,
     application_key: &str,

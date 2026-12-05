@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(images[0].mime, "image/png");
     }
 
-    /// Host action dispatch (export_ffmetadata -> apply_ffmetadata) preserves
+    /// Host action dispatch (`export_ffmetadata` -> `apply_ffmetadata`) preserves
     /// multi-value tags and exercises the workflow arg keys.
     #[tokio::test]
     async fn host_dispatch_export_and_apply_ffmetadata_preserves_multi_value_tags() {
@@ -572,7 +572,7 @@ mod tests {
     }
 
     /// The editor applies a hand-written ffmetadata document without a tagger or
-    /// TagPayload JSON, proving the ffmetadata contract is decoupled (D2, D3).
+    /// `TagPayload` JSON, proving the ffmetadata contract is decoupled (D2, D3).
     #[tokio::test]
     async fn apply_action_consumes_hand_written_ffmetadata() {
         struct MockCas {

@@ -1085,8 +1085,24 @@ mod tests {
         let temp_dir = mediapm_utils::temp::cache_dir().unwrap();
         let cache =
             ToolDownloadCache::open(temp_dir.path(), "test_metadata.json", 3600).await.unwrap();
-
         seed_all_tools_metadata(&cache, "default").await;
+
+        let assert_hash_tool =
+            |meta: &ResolvedToolMetadata, canonical: &str, tag: &str, hash: &str| {
+                assert_eq!(meta.canonical_version, canonical);
+                assert_eq!(meta.resolved_tag.as_deref(), Some(tag));
+                assert_eq!(meta.resolved_version.as_deref(), Some(tag));
+                assert_eq!(meta.resolved_vcs_hash.as_deref(), Some(hash));
+            };
+        let assert_builtin = |name: &str, meta: &ResolvedToolMetadata| {
+            assert!(
+                !meta.canonical_version.is_empty(),
+                "{name} canonical_version should not be empty"
+            );
+            assert_eq!(meta.resolved_tag, None);
+            assert_eq!(meta.resolved_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+            assert_eq!(meta.resolved_vcs_hash.as_deref(), Some(crate::global::MEDIAPM_GIT_HASH));
+        };
 
         for name in &[
             "ffmpeg",
@@ -1107,21 +1123,17 @@ mod tests {
             .await;
             assert!(result.is_ok(), "tool {name}: resolve should succeed");
             let (fetch, metadata) = result.unwrap();
-            let canonical = metadata.canonical_version;
             assert_eq!(fetch.tool_id, *name, "tool_id should match input name");
             match *name {
-                "yt-dlp" => {
-                    assert_eq!(canonical, "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0");
-                    assert_eq!(metadata.resolved_tag.as_deref(), Some("2025.07.15"));
-                    assert_eq!(metadata.resolved_version.as_deref(), Some("2025.07.15"));
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0")
-                    );
-                }
+                "yt-dlp" => assert_hash_tool(
+                    &metadata,
+                    "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+                    "2025.07.15",
+                    "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+                ),
                 "ffmpeg" => {
                     assert_eq!(
-                        canonical,
+                        metadata.canonical_version,
                         "autobuild-2025-07-15-12-00+1759500000_N-127260-g7bc3576910"
                     );
                     assert_eq!(
@@ -1134,58 +1146,29 @@ mod tests {
                     assert_eq!(metadata.resolved_version, None);
                     assert_eq!(metadata.resolved_vcs_hash, None);
                 }
-                "deno" => {
-                    assert_eq!(canonical, "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1");
-                    assert_eq!(metadata.resolved_tag.as_deref(), Some("v2.2.12"));
-                    assert_eq!(metadata.resolved_version.as_deref(), Some("v2.2.12"));
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some("b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1")
-                    );
-                }
-                "rsgain" => {
-                    assert_eq!(canonical, "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2");
-                    assert_eq!(metadata.resolved_tag.as_deref(), Some("v3.7"));
-                    assert_eq!(metadata.resolved_version.as_deref(), Some("v3.7"));
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some("c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2")
-                    );
-                }
-                "sd" => {
-                    assert_eq!(canonical, "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3");
-                    assert_eq!(metadata.resolved_tag.as_deref(), Some("v1.1.0"));
-                    assert_eq!(metadata.resolved_version.as_deref(), Some("v1.1.0"));
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some("d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3")
-                    );
-                }
-                "media-tagger" | "import" => {
-                    assert!(!canonical.is_empty(), "{name} canonical_version should not be empty");
-                    assert_eq!(metadata.resolved_tag, None);
-                    assert_eq!(
-                        metadata.resolved_version.as_deref(),
-                        Some(env!("CARGO_PKG_VERSION"))
-                    );
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some(crate::global::MEDIAPM_GIT_HASH)
-                    );
-                }
+                "deno" => assert_hash_tool(
+                    &metadata,
+                    "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1",
+                    "v2.2.12",
+                    "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1",
+                ),
+                "rsgain" => assert_hash_tool(
+                    &metadata,
+                    "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2",
+                    "v3.7",
+                    "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2",
+                ),
+                "sd" => assert_hash_tool(
+                    &metadata,
+                    "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3",
+                    "v1.1.0",
+                    "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3",
+                ),
+                "media-tagger" | "import" => assert_builtin(name, &metadata),
                 name if name
                     == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID =>
                 {
-                    assert!(!canonical.is_empty(), "{name} canonical_version should not be empty");
-                    assert_eq!(metadata.resolved_tag, None);
-                    assert_eq!(
-                        metadata.resolved_version.as_deref(),
-                        Some(env!("CARGO_PKG_VERSION"))
-                    );
-                    assert_eq!(
-                        metadata.resolved_vcs_hash.as_deref(),
-                        Some(crate::global::MEDIAPM_GIT_HASH)
-                    );
+                    assert_builtin(name, &metadata);
                 }
                 _ => unreachable!(),
             }

@@ -350,7 +350,7 @@ async fn the_tagging_step_tags_in_process() {
 
 /// The workflow-options path must carry the effective auth file into the
 /// media-tagger host builtin. A path recomputed from the runtime root cannot
-/// express `runtime.paths.auth_file`, so this assertion fails when the
+/// express `auth.file`, so this assertion fails when the
 /// override is dropped.
 ///
 /// The builtin is inspected through its `Debug` implementation, which is part

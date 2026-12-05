@@ -38,6 +38,11 @@ pub fn parse(document: &str) -> anyhow::Result<Vec<(String, String)>> {
 /// Those sections are outside the tag payload's dimension. This helper reads
 /// the global prefix so callers that only need global metadata can ignore the
 /// section tail explicitly.
+///
+/// # Errors
+///
+/// Returns an error when the document is missing the ffmetadata header or when
+/// a global entry cannot be parsed.
 pub fn parse_global_only(document: &str) -> anyhow::Result<Vec<(String, String)>> {
     parse_inner(document, false)
 }
@@ -54,10 +59,10 @@ fn parse_inner(document: &str, reject_sections: bool) -> anyhow::Result<Vec<(Str
     loop {
         match chars.peek().copied() {
             None => break,
-            Some('\n') | Some('\r') => {
+            Some('\n' | '\r') => {
                 consume_line_ending(&mut chars);
             }
-            Some(';') | Some('#') => {
+            Some(';' | '#') => {
                 skip_comment_line(&mut chars);
             }
             Some('[') => {
@@ -263,9 +268,8 @@ fn read_section_name(
         bail!("unterminated ffmetadata section header");
     }
     // consume rest of line
-    match chars.peek().copied() {
-        Some('\n') | Some('\r') => consume_line_ending(chars),
-        Some(_) | None => {}
+    if let Some('\n' | '\r') = chars.peek().copied() {
+        consume_line_ending(chars);
     }
     if name.is_empty() {
         bail!("ffmetadata section header name is empty");
@@ -336,14 +340,8 @@ fn parse_component(
 }
 
 fn consume_line_ending(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
-        Some('\n') => {}
-        Some('\r') => {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-        }
-        _ => {}
+    if chars.next() == Some('\r') && chars.peek() == Some(&'\n') {
+        chars.next();
     }
 }
 

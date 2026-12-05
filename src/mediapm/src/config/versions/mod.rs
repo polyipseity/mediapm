@@ -896,7 +896,7 @@ mod tests {
         );
     }
 
-    /// Verifies a v5 document that states `runtime.paths.auth_file` still
+    /// Verifies a v5 document that states `auth.file` still
     /// reaches the resolved auth config after migration to the active version.
     ///
     /// v9 moved the setting to `auth.file`; the v8->v9 migration carries the

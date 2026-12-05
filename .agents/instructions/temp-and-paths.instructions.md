@@ -73,9 +73,9 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 
 Cache dirs are method outputs, not fields: `workspace_cache_dir()`, `workspace_cache_store_dir()`, `workspace_yt_dlp_cache_dir()`, `workspace_media_tagger_cache_dir()`, `workspace_mediapm_cache_dir()`; derive from `runtime_root`, no overrides.
 
-`MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` = computed default, `Some(None)` disables export, `Some(Some(path))` uses override. `auth_file` names the whole file, not a directory: `runtime.paths.auth_file`, `--auth-file`, or `MEDIAPM_AUTH_FILE`; relative value resolves against that parent. Repo-root logins write `<repo>/.mediapm/auth.json`; `.gitignore` ignores it.
+`MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` default, `Some(None)` disables, `Some(Some(path))` override. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), resolved against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 
-- `conductor_tmp_dir` under OS temp as `mediapm-runtime-{16hex}`, not `runtime_root`; per-step sandboxes under `{conductor_tmp_dir}/sandbox/`, removed after each `run_workflow`.
+- `conductor_tmp_dir` under OS temp as `mediapm-runtime-{16hex}` (not `runtime_root`); per-step sandboxes `{conductor_tmp_dir}/sandbox/`, removed after each `run_workflow`.
 - `tools_dir` always under `runtime_root`.
 - Export dirs hold Nickel sources evaluated byte for byte, not JSON schema; `schema_export_dir: None` skips only mediapm half.
 - `.env.example` machine-managed beside `env_file`, regenerated on construction/refresh; not a `MediaPmPaths` field.

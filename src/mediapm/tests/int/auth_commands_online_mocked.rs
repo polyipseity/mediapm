@@ -215,6 +215,10 @@ impl SecretPrompt for QueuePrompt {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "integration flow test covers login/status/logout against mock in one sequence"
+)]
 async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
     let mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
     let endpoints = AuthRuntime::with_endpoints(AuthEndpoints {

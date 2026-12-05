@@ -306,12 +306,11 @@ pub async fn exchange_authorization_code(
     Ok(token_response_to_token(token, current_unix_time()))
 }
 
-/// How long a cached account identity is trusted for display is configured by
-/// `auth.identity_cache_ttl_seconds` (default: one day).
-///
-/// This is a display cache. A stale name is cosmetic: the next refresh
-/// replaces it, and a failed refresh keeps the stored name.
-
+// How long a cached account identity is trusted for display is configured by
+// `auth.identity_cache_ttl_seconds` (default: one day).
+//
+// This is a display cache. A stale name is cosmetic: the next refresh
+// replaces it, and a failed refresh keeps the stored name.
 enum ResolvedIdentity {
     Cached(MusicBrainzIdentity),
     Fetched(MusicBrainzIdentity),
@@ -628,6 +627,57 @@ pub async fn status_with_endpoints(
     .await
 }
 
+fn logged_out_report() -> AuthOutcome {
+    musicbrainz_status_report(super::service::AuthSessionState::LoggedOut, Vec::new())
+}
+
+fn offline_musicbrainz_status(
+    auth: &AuthFile,
+    token: &MusicBrainzToken,
+    now_unix: u64,
+) -> AuthOutcome {
+    let mut details = Vec::new();
+    if let Some(name) = cached_identity_name(auth) {
+        details.push(("account", name));
+    }
+    details.push(("scopes", scopes_detail(&token.scopes)));
+    if token.refresh_token.is_none() {
+        details.push(("session", "refresh token missing".to_owned()));
+        return musicbrainz_status_report(super::service::AuthSessionState::LoginExpired, details);
+    }
+    if token.is_expired(now_unix) {
+        details.push(("token", "expired".to_owned()));
+    }
+    musicbrainz_status_report(super::service::AuthSessionState::SessionStored, details)
+}
+
+fn no_refresh_status(
+    auth: &AuthFile,
+    token: &MusicBrainzToken,
+    now_unix: u64,
+) -> Option<AuthOutcome> {
+    let mut details = Vec::new();
+    if let Some(name) = cached_identity_name(auth) {
+        details.push(("account", name));
+    }
+    details.push(("scopes", scopes_detail(&token.scopes)));
+    if token.refresh_token.is_none() {
+        details.push(("session", "refresh token missing".to_owned()));
+        return Some(musicbrainz_status_report(
+            super::service::AuthSessionState::LoginExpired,
+            details,
+        ));
+    }
+    if token.is_expired(now_unix) {
+        details.push(("token", "expired".to_owned()));
+        return Some(musicbrainz_status_report(
+            super::service::AuthSessionState::SessionStored,
+            details,
+        ));
+    }
+    None
+}
+
 async fn status_with_base(
     auth_file: &Path,
     offline: bool,
@@ -636,47 +686,20 @@ async fn status_with_base(
     base_url: &str,
 ) -> Result<AuthOutcome, AuthError> {
     let Some(auth) = load_auth_file(auth_file)? else {
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::LoggedOut,
-            Vec::new(),
-        ));
+        return Ok(logged_out_report());
     };
     let Some(credential) = auth.services.musicbrainz.as_ref() else {
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::LoggedOut,
-            Vec::new(),
-        ));
+        return Ok(logged_out_report());
     };
     let Some(session) = credential.session.as_ref() else {
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::LoggedOut,
-            Vec::new(),
-        ));
+        return Ok(logged_out_report());
     };
 
     let now_unix = current_unix_time();
     let token = session.token.clone();
 
     if offline {
-        let mut details = Vec::new();
-        if let Some(name) = cached_identity_name(&auth) {
-            details.push(("account", name));
-        }
-        details.push(("scopes", scopes_detail(&token.scopes)));
-        if token.refresh_token.is_none() {
-            details.push(("session", "refresh token missing".to_owned()));
-            return Ok(musicbrainz_status_report(
-                super::service::AuthSessionState::LoginExpired,
-                details,
-            ));
-        }
-        if token.is_expired(now_unix) {
-            details.push(("token", "expired".to_owned()));
-        }
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::SessionStored,
-            details,
-        ));
+        return Ok(offline_musicbrainz_status(&auth, &token, now_unix));
     }
 
     let access_token = if auto_refresh {
@@ -698,39 +721,14 @@ async fn status_with_base(
             }
             Err(err) => return Err(err),
         }
+    } else if let Some(outcome) = no_refresh_status(&auth, &token, now_unix) {
+        return Ok(outcome);
     } else {
-        if token.refresh_token.is_none() {
-            let mut details = Vec::new();
-            if let Some(name) = cached_identity_name(&auth) {
-                details.push(("account", name));
-            }
-            details.push(("scopes", scopes_detail(&token.scopes)));
-            details.push(("session", "refresh token missing".to_owned()));
-            return Ok(musicbrainz_status_report(
-                super::service::AuthSessionState::LoginExpired,
-                details,
-            ));
-        }
-        if token.is_expired(now_unix) {
-            let mut details = Vec::new();
-            if let Some(name) = cached_identity_name(&auth) {
-                details.push(("account", name));
-            }
-            details.push(("scopes", scopes_detail(&token.scopes)));
-            details.push(("token", "expired".to_owned()));
-            return Ok(musicbrainz_status_report(
-                super::service::AuthSessionState::SessionStored,
-                details,
-            ));
-        }
         token.access_token.clone()
     };
 
     let Some(mut auth) = load_auth_file(auth_file)? else {
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::LoggedOut,
-            Vec::new(),
-        ));
+        return Ok(logged_out_report());
     };
     let Some(credential) = auth.services.musicbrainz.as_ref() else {
         return Ok(musicbrainz_status_report(
@@ -739,10 +737,7 @@ async fn status_with_base(
         ));
     };
     let Some(session) = credential.session.as_ref() else {
-        return Ok(musicbrainz_status_report(
-            super::service::AuthSessionState::LoggedOut,
-            Vec::new(),
-        ));
+        return Ok(logged_out_report());
     };
     let token = session.token.clone();
 

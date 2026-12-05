@@ -1219,7 +1219,7 @@ mod tests {
             media: BTreeMap::from([("m".to_string(), source)]),
             hierarchy,
             tools: BTreeMap::new(),
-            auth: Default::default(),
+            auth: crate::config::versions::AuthConfigLatest::default(),
             runtime: MediaRuntimeStorageLatest::default(),
             state: None,
         }

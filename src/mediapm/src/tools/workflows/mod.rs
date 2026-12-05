@@ -1693,12 +1693,12 @@ mod tests {
                     step.id
                 );
             }
-            let trailing = step.inputs.get("trailing_args").map(String::as_str).unwrap_or("[]");
+            let trailing = step.inputs.get("trailing_args").map_or("[]", String::as_str);
             let trailing: Vec<String> = serde_json::from_str(trailing).unwrap_or_default();
             let mut iter = trailing.iter();
             while let Some(token) = iter.next() {
                 if token == "-map_metadata" {
-                    let value = iter.next().map(String::as_str).unwrap_or("");
+                    let value = iter.next().map_or("", String::as_str);
                     assert_eq!(
                         value, "-1",
                         "step '{}' passes -map_metadata {value:?}; tag-carrying metadata mapping is forbidden in the rsgain chain",
