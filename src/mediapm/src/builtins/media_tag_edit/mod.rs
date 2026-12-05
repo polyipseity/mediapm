@@ -22,7 +22,7 @@ use self::cover_art::CoverImage;
 use self::payload::TagPayload;
 use self::report::TagEditReport;
 
-/// How SimpleTag names are normalized when writing Matroska tags.
+/// How `SimpleTag` names are normalized when writing Matroska tags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TagNamePolicy {
@@ -82,7 +82,7 @@ pub struct MediaTagEditOptions {
     pub payload: TagPayload,
     /// Cover images to embed. An empty list preserves existing cover art.
     pub cover_images: Vec<CoverImage>,
-    /// How Matroska SimpleTag names are normalized.
+    /// How Matroska `SimpleTag` names are normalized.
     pub tag_name_policy: TagNamePolicy,
 }
 

@@ -172,7 +172,7 @@ pub fn sanitize_metadata_key(input: &str) -> String {
 ///
 /// The ffmetadata document is ffmpeg's text transport; `title` stays lowercase
 /// because ffmpeg reads that key as the container Title element. Matroska
-/// on-disk SimpleTag casing is decided by `matroska::assigned_tag_name`.
+/// on-disk `SimpleTag` casing is decided by `matroska::assigned_tag_name`.
 #[must_use]
 pub fn matroska_tag_name(internal_key: &str) -> String {
     if internal_key == "title" {

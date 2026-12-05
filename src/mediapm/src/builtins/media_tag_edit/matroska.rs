@@ -264,10 +264,10 @@ pub fn write_with_policy(
     apply_payload(&mut tags, payload, policy, &mut report)?;
 
     let title = first_title_value(payload);
-    if title.is_some() {
-        if let Some(info) = find_top_level_element(&file_bytes, &segment, INFO_ID) {
-            ensure_info_writable(&file_bytes, &info)?;
-        }
+    if title.is_some()
+        && let Some(info) = find_top_level_element(&file_bytes, &segment, INFO_ID)
+    {
+        ensure_info_writable(&file_bytes, &info)?;
     }
 
     let new_tags_bytes = build_tags_element(&tags);
