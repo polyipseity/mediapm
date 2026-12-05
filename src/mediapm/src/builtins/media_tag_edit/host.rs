@@ -357,6 +357,9 @@ async fn read_ffmetadata_payload(
             ))
         })?
         .into_iter()
+        // Lowercase is the pipeline's canonical spelling; see
+        // `ffmetadata::sanitize_metadata_key` for the Vorbis/FFmpeg/Matroska
+        // casing rationale (R11).
         .map(|(key, value)| (ffmetadata::sanitize_metadata_key(&key), value))
         .collect::<Vec<_>>();
     Ok(TagPayload::from_pairs(pairs))

@@ -140,6 +140,11 @@ pub fn write_document(output_path: &Path, metadata_map: &[(String, String)]) -> 
 ///
 /// Keys stay lowercase because they are lookup keys inside the pipeline, so
 /// their case is a stable internal convention rather than a wire format.
+/// Vorbis comment field names are case-insensitive (Xiph `v-comment.html`,
+/// `A=a..Z=z`); ffmpeg's vorbis/ogg parser kept key case for that reason
+/// (ffmpeg-devel thread 242729, issue #7784). Matroska on-disk `SimpleTag`
+/// `TagName` casing is owned by `matroska::assigned_tag_name` per the
+/// Matroska tagging rules (`tagging.html` / `draft-ietf-cellar-tags`).
 /// Every character outside the alphanumeric set becomes an underscore, runs
 /// of underscores collapse, and a leading digit gets a prefix so the result
 /// stays a valid name.
