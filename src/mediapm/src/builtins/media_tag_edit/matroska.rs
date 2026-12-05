@@ -960,11 +960,9 @@ fn rebuild_seek_head_with_wider_position(
                     is_target = true;
                 }
                 if grandchild.id == SEEK_POSITION_ID && is_target {
-                    // Widen to 8 bytes to be safe.
-                    seek_children.push(Element::binary(
-                        SEEK_POSITION_ID,
-                        new_position.to_be_bytes().to_vec(),
-                    ));
+                    let full = new_position.to_be_bytes();
+                    let first = full.iter().position(|&b| b != 0).unwrap_or(full.len() - 1);
+                    seek_children.push(Element::binary(SEEK_POSITION_ID, full[first..].to_vec()));
                 } else {
                     seek_children.push(Element { id: grandchild.id, data });
                 }
@@ -989,34 +987,41 @@ fn rebuild_seek_head_with_wider_position(
     let mut new_bytes = Vec::new();
     new_seek_head.write_to(&mut new_bytes);
 
-    let old_total = seek_head.data_end.saturating_sub(seek_head.id_len_offset());
-    if new_bytes.len() <= old_total {
-        let start = seek_head.id_len_offset();
-        let remainder = old_total.saturating_sub(new_bytes.len());
-        if remainder == 1 {
-            if let Some(expanded) = expand_element_size_vint_by_one(&new_bytes)
-                && expanded.len() == old_total
-            {
-                file_bytes[start..start + old_total].copy_from_slice(&expanded);
-                return Ok(());
-            }
-            file_bytes[start..start + new_bytes.len()].copy_from_slice(&new_bytes);
-            file_bytes[start + old_total - 1] = 0;
-            return Ok(());
-        }
-        file_bytes[start..start + new_bytes.len()].copy_from_slice(&new_bytes);
-        if remainder > 0 {
-            write_void_padding(&mut file_bytes[start + new_bytes.len()..start + old_total]);
-        }
-        Ok(())
-    } else {
+    let start = seek_head.id_len_offset();
+    let old_total = seek_head.data_end.saturating_sub(start);
+    let mut available = old_total;
+    // A Void immediately after the SeekHead can be absorbed into its slot.
+    if new_bytes.len() > available
+        && let Some(next) = read_element_header(file_bytes, seek_head.data_end, file_bytes.len())
+        && next.id == VOID_ID
+    {
+        available = available.saturating_add(next.data_end.saturating_sub(next.id_len_offset()));
+    }
+    if new_bytes.len() > available {
         bail!(
             "cannot update SeekHead: rebuilt SeekHead needs {} bytes but only {} available; \
              refusing to corrupt the file",
             new_bytes.len(),
-            old_total
-        )
+            available
+        );
     }
+    let remainder = available.saturating_sub(new_bytes.len());
+    if remainder == 1 {
+        if let Some(expanded) = expand_element_size_vint_by_one(&new_bytes)
+            && expanded.len() == available
+        {
+            file_bytes[start..start + available].copy_from_slice(&expanded);
+            return Ok(());
+        }
+        file_bytes[start..start + new_bytes.len()].copy_from_slice(&new_bytes);
+        file_bytes[start + available - 1] = 0;
+        return Ok(());
+    }
+    file_bytes[start..start + new_bytes.len()].copy_from_slice(&new_bytes);
+    if remainder > 0 {
+        write_void_padding(&mut file_bytes[start + new_bytes.len()..start + available]);
+    }
+    Ok(())
 }
 
 fn write_file_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
