@@ -2815,4 +2815,35 @@ mod tests {
         assert!(!preserve.entries.iter().any(|e| e.name == "ALBUM"));
         assert!(!preserve.entries.iter().any(|e| e.name == "date"));
     }
+
+    /// A ffmetadata ALBUM key must land as a Matroska SimpleTag named ALBUM.
+    #[test]
+    fn ffmetadata_album_name_becomes_uppercase_matroska_simple_tag() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("album.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(Some(&info_body(Some("Old"), true)), Some(&tags_with(&[]))),
+        );
+
+        let pairs = crate::builtins::media_tag_edit::ffmetadata::parse(
+            ";FFMETADATA1\nALBUM=Never Gonna Give You Up\n",
+        )
+        .expect("parse");
+        let payload = TagPayload::from_pairs(pairs);
+        matroska::write_with_policy(
+            &path,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+        )
+        .expect("write");
+
+        let read_back = matroska::read(&path).expect("read");
+        assert_eq!(
+            read_back.get_canonical("ALBUM").expect("one match"),
+            ["Never Gonna Give You Up".to_string()].as_slice()
+        );
+        assert!(read_back.entries.iter().any(|entry| entry.name == "ALBUM"));
+        assert!(!read_back.entries.iter().any(|entry| entry.name == "album"));
+    }
 }
