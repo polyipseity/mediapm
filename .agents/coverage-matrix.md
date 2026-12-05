@@ -289,6 +289,7 @@ Integration tests in `tests/progress_output/` converted from substring/contains/
 | `write_bytes_if_changed` creates parent directories (unit)                                       | `write_bytes_if_changed_creates_parent_directories` (unit)                              | [covered] |
 | Dual-write strategy documented in tool provisioning spec                                         | `tool-provisioning.instructions.md` — "Identity and composite version" section           | [by-design]: the document is the artifact, and no test asserts prose |
 | State write policy documented in state and versioning spec                                       | `state-and-versioning.instructions.md` — "mediapm state shape" section                  | [by-design]: the document is the artifact, and no test asserts prose |
+| Step option overrides use flat source key names (no dot parsing); no namespace prefix, cross-tool key collisions unsupported | `state-and-versioning.instructions.md` (Migration and identifier policy) | [by-design] |
 | `write_bytes_if_changed` as artifact gate documented in document I/O spec                        | `document-io-lifecycle.instructions.md` — `write_bytes_if_changed` bullet               | [covered] |
 
 ## State.json format reality (JSON always-write, never Nickel)
