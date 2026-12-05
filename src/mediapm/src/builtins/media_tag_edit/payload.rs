@@ -47,6 +47,19 @@ impl TagPayload {
         self.entries.iter().find(|entry| entry.name == name).map(|entry| entry.values.as_slice())
     }
 
+    /// Returns values for the first entry whose name matches `name` case-insensitively.
+    ///
+    /// Comparison is ASCII case-insensitive only; separator normalization stays in
+    /// the ffmetadata/sanitize path. When several stored entries match, the first
+    /// in emission order wins so lookup stays deterministic.
+    #[must_use]
+    pub fn get_canonical(&self, name: &str) -> Option<&[String]> {
+        self.entries
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            .map(|entry| entry.values.as_slice())
+    }
+
     /// Validates that every entry has a name and at least one value.
     ///
     /// # Errors
@@ -90,6 +103,29 @@ mod tests {
         let payload =
             TagPayload { entries: vec![TagEntry { name: "ARTIST".into(), values: vec![] }] };
         assert_eq!(payload.validate(), Err("tag 'ARTIST' has no values".to_string()));
+    }
+
+    #[test]
+    fn get_canonical_finds_a_name_case_insensitively() {
+        let payload =
+            TagPayload::from_pairs(vec![("album".into(), "Never Gonna Give You Up".into())]);
+        for query in ["album", "ALBUM", "Album", "aLbUm"] {
+            let values =
+                payload.get_canonical(query).unwrap_or_else(|| panic!("{query} must match"));
+            assert_eq!(values, ["Never Gonna Give You Up"], "query={query}");
+        }
+    }
+
+    #[test]
+    fn get_canonical_uses_first_match_for_duplicate_case_entries() {
+        let payload = TagPayload {
+            entries: vec![
+                TagEntry { name: "album".into(), values: vec!["one".into()] },
+                TagEntry { name: "ALBUM".into(), values: vec!["two".into()] },
+            ],
+        };
+        let values = payload.get_canonical("Album").expect("entry must exist");
+        assert_eq!(values, ["one"]);
     }
 
     #[test]

@@ -458,6 +458,19 @@ mod tests {
             parse_global_only(";FFMETADATA1\na=b\n[CHAPTER]\nx=y\n").expect("parse global only");
         assert_eq!(parsed, vec![("a".to_owned(), "b".to_owned())]);
     }
+
+    /// A generated value displaces an existing differently cased key.
+    #[test]
+    fn merge_maps_replaces_a_differently_cased_existing_key() {
+        let existing =
+            vec![("album".to_owned(), "Old".to_owned()), ("ARTIST".to_owned(), "Keep".to_owned())];
+        let generated = vec![("ALBUM".to_owned(), "New".to_owned())];
+        let merged = merge_maps(existing, generated);
+        assert_eq!(
+            merged,
+            vec![("ARTIST".to_owned(), "Keep".to_owned()), ("ALBUM".to_owned(), "New".to_owned())]
+        );
+    }
 }
 
 #[cfg(feature = "proptest")]

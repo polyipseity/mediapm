@@ -594,9 +594,11 @@ fn apply_payload(
         tags.len() - 1
     });
 
-    let payload_names: std::collections::BTreeSet<&str> =
-        payload.entries.iter().map(|entry| entry.name.as_str()).collect();
-    tags[target_index].simple_tags.retain(|simple| !payload_names.contains(simple.name.as_str()));
+    let payload_names: std::collections::BTreeSet<String> =
+        payload.entries.iter().map(|entry| entry.name.to_ascii_lowercase()).collect();
+    tags[target_index]
+        .simple_tags
+        .retain(|simple| !payload_names.contains(simple.name.to_ascii_lowercase().as_str()));
     tags[target_index].other_children.retain(|child| {
         if child.id != SIMPLE_TAG_ID {
             return true;
@@ -604,7 +606,7 @@ fn apply_payload(
         let Some(name) = raw_simple_tag_name(&child.data) else {
             return true;
         };
-        !payload_names.contains(name.as_str())
+        !payload_names.contains(name.to_ascii_lowercase().as_str())
     });
 
     for entry in &payload.entries {
@@ -2686,5 +2688,37 @@ mod tests {
             cursor = child.data_end;
         }
         None
+    }
+
+    #[test]
+    fn apply_payload_replaces_differently_cased_names_without_duplicating() {
+        let mut tags = vec![super::TagElement {
+            targets: vec![super::Element::uint(
+                super::TARGET_TYPE_VALUE_ID,
+                super::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags: vec![super::SimpleTagElement {
+                name: "album".to_owned(),
+                value: "Old".to_owned(),
+                language: None,
+                default_flag: None,
+                other_children: Vec::new(),
+            }],
+            other_children: Vec::new(),
+        }];
+        let payload = TagPayload::from_pairs(vec![(
+            "ALBUM".to_owned(),
+            "Never Gonna Give You Up".to_owned(),
+        )]);
+        let mut report = super::super::report::TagEditReport::default();
+
+        super::apply_payload(&mut tags, &payload, &mut report).expect("apply payload");
+
+        let names: Vec<String> =
+            tags[0].simple_tags.iter().map(|simple| simple.name.clone()).collect();
+        assert_eq!(names, vec!["ALBUM".to_owned()]);
+        let values: Vec<String> =
+            tags[0].simple_tags.iter().map(|simple| simple.value.clone()).collect();
+        assert_eq!(values, vec!["Never Gonna Give You Up".to_owned()]);
     }
 }
