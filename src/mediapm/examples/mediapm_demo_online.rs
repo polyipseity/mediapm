@@ -3137,7 +3137,7 @@ fn read_tag_payload_from_media(
 /// absent: this artifact is produced before media-tagger runs, so any of them appearing here means
 /// a tagging step wrote into the wrong variant. Upstream's `DATE` and `GENRE` are deliberately not
 /// pinned — they are upstream's to change, and pinning them recreates the drift this split removes.
-/// `DESCRIPTION`/`SYNOPSIS` come from upstream sidecars when present; MusicBrainz supplies
+/// `DESCRIPTION`/`SYNOPSIS` come from upstream sidecars when present; `MusicBrainz` supplies
 /// `COMMENT` and has no description/synopsis field, so they are never invented.
 ///
 /// The `ARTIST` literal and the absence list describe what yt-dlp's own metadata mapping writes,
