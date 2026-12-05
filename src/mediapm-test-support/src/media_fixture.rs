@@ -108,7 +108,8 @@ pub fn media_fixture_path(manifest_dir: &Path) -> PathBuf {
 /// The bounded set of Matroska facts the demo assertions read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatroskaFacts {
-    /// Segment title (`Info`/`Title`), when the file carries one.
+    /// Segment title, preferring a `Tags` `TITLE` simple tag and falling back
+    /// to `Info`/`Title` when no title tag exists.
     pub title: Option<String>,
     /// `ARTIST` simple tag, when the file carries one.
     pub artist: Option<String>,
@@ -126,6 +127,10 @@ pub struct MatroskaFacts {
     timestamp_scale_ns: u64,
     /// Raw `Duration` value in `TimestampScale` units.
     duration_units: Option<f64>,
+    /// `TITLE` simple tag value seen in `Tags`, preferred over `Info`/`Title`.
+    title_from_tag: Option<String>,
+    /// `Info`/`Title` value, used when no `Tags` title exists.
+    title_from_info: Option<String>,
 }
 
 impl Default for MatroskaFacts {
@@ -142,6 +147,8 @@ impl Default for MatroskaFacts {
             duration_seconds: None,
             timestamp_scale_ns: DEFAULT_TIMESTAMP_SCALE_NS,
             duration_units: None,
+            title_from_tag: None,
+            title_from_info: None,
         }
     }
 }
@@ -173,6 +180,7 @@ pub fn read_matroska_facts(path: &Path) -> Result<MatroskaFacts, String> {
     facts.duration_seconds = facts
         .duration_units
         .map(|units| units * facts.timestamp_scale_ns as f64 / NANOS_PER_SECOND);
+    facts.title = facts.title_from_tag.clone().or_else(|| facts.title_from_info.clone());
     Ok(facts)
 }
 
@@ -265,10 +273,18 @@ fn walk(
             EBML_ID_SIMPLE_TAG => {
                 let (name, value) =
                     read_simple_tag(bytes, element.payload_start, element.payload_end)?;
-                if name.as_deref() == Some("ARTIST")
-                    && let Some(value) = value
-                {
-                    facts.artist = Some(value);
+                match name.as_deref() {
+                    Some("ARTIST") => {
+                        if let Some(value) = value {
+                            facts.artist = Some(value);
+                        }
+                    }
+                    Some("TITLE") => {
+                        if let Some(value) = value {
+                            facts.title_from_tag = Some(value);
+                        }
+                    }
+                    _ => {}
                 }
             }
             EBML_ID_TIMESTAMP_SCALE => {
@@ -280,7 +296,8 @@ fn walk(
                     Some(read_float(bytes, element.payload_start, element.payload_end)?);
             }
             EBML_ID_TITLE => {
-                facts.title = Some(read_text(bytes, element.payload_start, element.payload_end)?);
+                facts.title_from_info =
+                    Some(read_text(bytes, element.payload_start, element.payload_end)?);
             }
             _ => {}
         }
