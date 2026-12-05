@@ -203,13 +203,12 @@ mod tests {
 
     #[test]
     fn rewrite_crc32_updates_the_stored_value_and_nothing_else() {
-        // Build a master element with a CRC-32 child whose value is wrong.
         let mut bytes = parent_with_crc([0xDE, 0xAD, 0xBE, 0xEF], b"payload");
         let parent = parent_of(&bytes);
         let crc = crc_child(&bytes, &parent);
         let before = bytes.clone();
-        // After rewrite_crc32, the child holds crc32_of(children-without-crc).
-        let expected = crc32_of(&before[crc.data_end..parent.data_end]);
+        // CRC-32 of the encoded child element 0x7373 holding b"payload".
+        let expected: u32 = 0xB164_9055;
 
         rewrite_crc32(&mut bytes, &parent).expect("rewrite CRC-32");
 
@@ -251,5 +250,26 @@ mod tests {
 
         let mut copy = bytes.clone();
         assert!(rewrite_crc32(&mut copy, &parent).is_err());
+    }
+
+    #[test]
+    fn crc32_status_reports_an_empty_parent_as_absent() {
+        let bytes = element(PARENT_ID, &[]);
+        let parent = parent_of(&bytes);
+
+        let status = crc32_status(&bytes, &parent).expect("status");
+        assert!(!status.present);
+        assert!(!status.valid);
+    }
+
+    #[test]
+    fn crc32_child_with_wrong_width_is_rejected() {
+        let mut children = element(CRC32_ID, &[0x00, 0x01, 0x02]);
+        children.extend_from_slice(&element(CHILD_ID, b"payload"));
+        let bytes = element(PARENT_ID, &children);
+        let parent = parent_of(&bytes);
+
+        let err = crc32_status(&bytes, &parent).expect_err("3-byte CRC must be rejected");
+        assert!(err.to_string().contains("exactly 4 bytes"), "{err}");
     }
 }
