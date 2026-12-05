@@ -23,6 +23,7 @@ media-tag-edit = [
   "dep:anyhow",
   "dep:async-trait",
   "dep:lofty",
+  "dep:mkv-element",
   "mediapm-cli?/media-tag-edit",
 ]
 media-tagger = [
@@ -67,6 +68,7 @@ mediapm-cas = { path = "../mediapm-cas", default-features = false }
 # from the `cli`-gated binary and the two conversions the library hosts.
 mediapm-cli = { path = "../mediapm-cli", default-features = false, optional = true }
 mediapm-utils = { workspace = true, features = ["nickel", "progress", "report"] }
+mkv-element = { workspace = true, optional = true }
 # The conductor's tool-presets surface is not optional for this crate: the config
 # types, the sync bridge, and the workflow options it passes all use it directly,
 # in code that no feature of this crate gates. Declaring the requirement here is

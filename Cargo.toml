@@ -61,6 +61,7 @@ indicatif = { version = "0.17", features = ["tokio"] }
 libc = "0.2"
 lofty = { version = "0.25.5", default-features = false, features = ["id3v2_compression_support"] }
 multihash = "0.19"
+mkv-element = { version = "0.4.0", default-features = false }
 musicbrainz_rs = { version = "0.13.0", default-features = false }
 nickel-lang-core = "0.18.0"
 oxidelta = { version = "0.1.4", default-features = false }

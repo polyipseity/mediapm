@@ -5,11 +5,18 @@
 //! The writer follows the in-place rewrite strategy from the media-tag-edit plan:
 //! if an existing `Tags` element is large enough, overwrite it and Void-pad the
 //! remainder; otherwise append a new `Tags` element at the segment end.
+//!
+//! The tag vocabulary's element IDs and leaf value codecs come from
+//! `mkv-element`; see the "Tag element codec" section for what that crate owns
+//! and what this module keeps in its own walk.
 
 use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context as _, anyhow, bail};
+use mkv_element::prelude::{
+    Element as MkvElement, TagDefault, TagLanguage, TagName, TagString, TargetTypeValue,
+};
 
 use super::cover_art::CoverImage;
 use super::payload::TagPayload;
@@ -149,8 +156,7 @@ impl TagElement {
     fn target_type_value(&self) -> anyhow::Result<u64> {
         for element in &self.targets {
             if element.id == TARGET_TYPE_VALUE_ID {
-                return read_uint(&element.data)
-                    .with_context(|| "malformed TargetTypeValue in Matroska Tag Targets");
+                return Ok(decode_leaf::<TargetTypeValue>(&element.data, "TargetTypeValue")?.0);
             }
         }
         Ok(50)
@@ -850,6 +856,28 @@ fn find_top_level_element(
     None
 }
 
+// ---------------------------------------------------------------------------
+// Tag element codec
+// ---------------------------------------------------------------------------
+//
+// `mkv-element` owns the leaf codecs of the Matroska tag vocabulary this module
+// speaks: `TagName`, `TagString`, `TagLanguage`, `TagDefault`, and
+// `TargetTypeValue` decode the element bodies, including the NUL padding each
+// of them may carry and the specification defaults they fall back to.
+// `tag_element_ids_match_mkv_element` binds every tag ID constant used here to
+// the crate type that defines it.
+//
+// The master elements (`Tags`, `Tag`, `Targets`, `SimpleTag`) stay in this
+// module's walk, because the crate's generated master codec cannot hold this
+// module's contract: `mkv_element::Tag` requires a `Targets` child and so
+// rejects the untargeted `Tag` elements real files carry, which this module
+// reads as `TargetTypeValue` 50, and the generated codec drops child elements
+// it does not know, while this module keeps them so a binary `SimpleTag`
+// survives a rewrite.
+//
+// Invariant: payload names are replaced only at `TargetTypeValue` 30; every
+// other level and SimpleTag is preserved verbatim.
+
 fn parse_tags_element(data: &[u8]) -> anyhow::Result<Vec<TagElement>> {
     let mut tags = Vec::new();
     let mut cursor = 0usize;
@@ -915,19 +943,13 @@ fn parse_simple_tag(data: &[u8]) -> anyhow::Result<Option<ParsedSimpleTag>> {
         };
         let payload = &data[header.data_start..header.data_end];
         match header.id {
-            TAG_NAME_ID => {
-                name = Some(read_utf8(payload).with_context(|| "reading Matroska TagName")?);
-            }
-            TAG_STRING_ID => {
-                value = Some(read_utf8(payload).with_context(|| "reading Matroska TagString")?);
-            }
+            TAG_NAME_ID => name = Some(read_text_leaf::<TagName>(payload, "TagName")?),
+            TAG_STRING_ID => value = Some(read_text_leaf::<TagString>(payload, "TagString")?),
             TAG_LANGUAGE_ID => {
-                language =
-                    Some(read_utf8(payload).with_context(|| "reading Matroska TagLanguage")?);
+                language = Some(read_text_leaf::<TagLanguage>(payload, "TagLanguage")?);
             }
             TAG_DEFAULT_ID => {
-                default_flag =
-                    Some(read_uint(payload).with_context(|| "reading Matroska TagDefault")?);
+                default_flag = Some(decode_leaf::<TagDefault>(payload, "TagDefault")?.0);
             }
             other => {
                 other_children.push(Element { id: other, data: payload.to_vec() });
@@ -951,8 +973,32 @@ fn parse_simple_tag(data: &[u8]) -> anyhow::Result<Option<ParsedSimpleTag>> {
     })))
 }
 
-fn read_utf8(bytes: &[u8]) -> anyhow::Result<String> {
-    String::from_utf8(bytes.to_vec()).with_context(|| "Matroska string element is not valid UTF-8")
+/// Decodes one element body with the codec `mkv-element` provides for `T`.
+///
+/// The crate's leaf types own the value semantics the tag codec has to match: a
+/// text element stops at the first NUL pad byte, and an integer element that
+/// omits its value decodes as the specification's default.
+fn decode_leaf<T>(payload: &[u8], what: &str) -> anyhow::Result<T>
+where
+    T: MkvElement,
+{
+    let mut body = payload;
+    T::decode_body(&mut body).with_context(|| format!("reading Matroska {what}"))
+}
+
+/// Decodes a Matroska text element, rejecting invalid UTF-8.
+///
+/// `mkv-element` replaces invalid UTF-8 lossily. For a tag editor that would
+/// silently rewrite a malformed value on the next write, so the bytes up to the
+/// first NUL pad are validated before the crate decodes them.
+fn read_text_leaf<T>(payload: &[u8], what: &str) -> anyhow::Result<String>
+where
+    T: MkvElement + std::ops::Deref<Target = str>,
+{
+    let end = payload.iter().position(|&byte| byte == 0).unwrap_or(payload.len());
+    std::str::from_utf8(&payload[..end])
+        .with_context(|| format!("Matroska {what} is not valid UTF-8"))?;
+    Ok(decode_leaf::<T>(payload, what)?.to_string())
 }
 
 fn read_uint(bytes: &[u8]) -> anyhow::Result<u64> {
@@ -1234,6 +1280,28 @@ mod tests {
     use super as matroska;
     use crate::builtins::media_tag_edit::payload::TagPayload;
     use crate::builtins::media_tag_edit::testutil::write_silent_mkv;
+
+    /// Binds this module's tag element ID literals to the `mkv-element` types
+    /// that define them, so the codec and the walk cannot drift apart.
+    #[test]
+    fn tag_element_ids_match_mkv_element() {
+        use mkv_element::prelude::{
+            Crc32, Element as MkvElement, SimpleTag, Tag, TagDefault, TagLanguage, TagName,
+            TagString, Tags, TargetTypeValue, Targets, Void,
+        };
+
+        assert_eq!(u64::from(matroska::TAGS_ID), Tags::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TAG_ID), Tag::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TARGETS_ID), Targets::ID.as_encoded());
+        assert_eq!(u64::from(matroska::SIMPLE_TAG_ID), SimpleTag::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TARGET_TYPE_VALUE_ID), TargetTypeValue::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TAG_NAME_ID), TagName::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TAG_STRING_ID), TagString::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TAG_LANGUAGE_ID), TagLanguage::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TAG_DEFAULT_ID), TagDefault::ID.as_encoded());
+        assert_eq!(u64::from(matroska::CRC32_ID), Crc32::ID.as_encoded());
+        assert_eq!(u64::from(matroska::VOID_ID), Void::ID.as_encoded());
+    }
 
     #[test]
     fn mkv_round_trips_repeated_simple_tags() {
