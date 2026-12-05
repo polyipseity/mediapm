@@ -187,6 +187,40 @@ impl TagElement {
     }
 }
 
+fn normalize_assigned_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() { "_".to_owned() } else { out }
+}
+
+fn assigned_tag_name(name: &str, policy: super::TagNamePolicy, is_new: bool) -> String {
+    if name.eq_ignore_ascii_case("title") {
+        return "TITLE".to_owned();
+    }
+    match (policy, is_new) {
+        (super::TagNamePolicy::Strict, _) | (super::TagNamePolicy::Preserve, true) => {
+            normalize_assigned_name(name)
+        }
+        (super::TagNamePolicy::Preserve, false) => name.to_owned(),
+    }
+}
+
+/// Writes a list-preserving tag payload to a Matroska container using strict name policy.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not a Matroska EBML file,
+/// carries a stale `Info` CRC-32, or cannot be written back.
+pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
+    write_with_policy(path, payload, super::TagNamePolicy::Strict)
+}
+
 /// Writes a list-preserving tag payload to a Matroska container.
 ///
 /// Existing `SimpleTag` names present in `payload` are replaced only within the
@@ -200,11 +234,19 @@ impl TagElement {
 /// recomputed. A file without `Info` keeps its title only in the `SimpleTag`,
 /// because this writer never invents a master element the file did not have.
 ///
+/// Tag names follow `policy`: strict normalizes assigned names to Matroska form;
+/// preserve keeps retained existing names and normalizes names created by this
+/// write.
+///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, is not a Matroska EBML file,
 /// carries a stale `Info` CRC-32, or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
+pub fn write_with_policy(
+    path: &Path,
+    payload: &TagPayload,
+    policy: super::TagNamePolicy,
+) -> anyhow::Result<TagEditReport> {
     let mut file_bytes = std::fs::read(path)
         .with_context(|| format!("failed to read matroska file {}", path.display()))?;
     let segment = find_segment(&file_bytes)
@@ -219,7 +261,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
     };
 
     let mut report = TagEditReport::default();
-    apply_payload(&mut tags, payload, &mut report)?;
+    apply_payload(&mut tags, payload, policy, &mut report)?;
     let new_tags_bytes = build_tags_element(&tags);
     replace_or_append_segment_element(
         &mut file_bytes,
@@ -576,6 +618,7 @@ fn raw_simple_tag_name(data: &[u8]) -> Option<String> {
 fn apply_payload(
     tags: &mut Vec<TagElement>,
     payload: &TagPayload,
+    policy: super::TagNamePolicy,
     report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
     let mut target_index = None;
@@ -599,6 +642,9 @@ fn apply_payload(
     tags[target_index]
         .simple_tags
         .retain(|simple| !payload_names.contains(simple.name.to_ascii_lowercase().as_str()));
+    for simple in &mut tags[target_index].simple_tags {
+        simple.name = assigned_tag_name(&simple.name, policy, false);
+    }
     tags[target_index].other_children.retain(|child| {
         if child.id != SIMPLE_TAG_ID {
             return true;
@@ -613,9 +659,10 @@ fn apply_payload(
         if entry.values.len() > 1 {
             report.repeated.push(entry.name.clone());
         }
+        let name = assigned_tag_name(&entry.name, policy, true);
         for value in &entry.values {
             tags[target_index].simple_tags.push(SimpleTagElement {
-                name: entry.name.clone(),
+                name: name.clone(),
                 value: value.clone(),
                 language: None,
                 default_flag: None,
@@ -2712,7 +2759,13 @@ mod tests {
         )]);
         let mut report = super::super::report::TagEditReport::default();
 
-        super::apply_payload(&mut tags, &payload, &mut report).expect("apply payload");
+        super::apply_payload(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &mut report,
+        )
+        .expect("apply payload");
 
         let names: Vec<String> =
             tags[0].simple_tags.iter().map(|simple| simple.name.clone()).collect();
@@ -2720,5 +2773,46 @@ mod tests {
         let values: Vec<String> =
             tags[0].simple_tags.iter().map(|simple| simple.value.clone()).collect();
         assert_eq!(values, vec!["Never Gonna Give You Up".to_owned()]);
+    }
+
+    #[test]
+    fn tag_name_policy_controls_existing_and_new_names() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let strict_path = dir.path().join("strict.mkv");
+        let preserve_path = dir.path().join("preserve.mkv");
+        let fixture = mkv_stream(
+            Some(&info_body(Some("Old"), true)),
+            Some(&tags_with(&[("album", "Old Album"), ("artist", "Artist")])),
+        );
+        write_fixture(&strict_path, &fixture);
+        write_fixture(&preserve_path, &fixture);
+
+        let payload = TagPayload::from_pairs(vec![("date".into(), "2024".into())]);
+
+        matroska::write_with_policy(
+            &strict_path,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+        )
+        .expect("strict write");
+        matroska::write_with_policy(
+            &preserve_path,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Preserve,
+        )
+        .expect("preserve write");
+
+        let strict = matroska::read(&strict_path).expect("read strict");
+        let preserve = matroska::read(&preserve_path).expect("read preserve");
+
+        assert!(strict.entries.iter().any(|e| e.name == "ALBUM"));
+        assert!(strict.entries.iter().any(|e| e.name == "DATE"));
+        assert!(!strict.entries.iter().any(|e| e.name == "album"));
+        assert!(!strict.entries.iter().any(|e| e.name == "date"));
+
+        assert!(preserve.entries.iter().any(|e| e.name == "album"));
+        assert!(preserve.entries.iter().any(|e| e.name == "DATE"));
+        assert!(!preserve.entries.iter().any(|e| e.name == "ALBUM"));
+        assert!(!preserve.entries.iter().any(|e| e.name == "date"));
     }
 }

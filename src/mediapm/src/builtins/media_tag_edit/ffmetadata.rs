@@ -168,11 +168,11 @@ pub fn sanitize_metadata_key(input: &str) -> String {
     key
 }
 
-/// Converts one internal tag key into the name the ffmetadata document carries.
+/// Converts one internal tag key into the name the ffmetadata transport document carries.
 ///
-/// The Matroska tag specification assigns names in Latin capitals, digits,
-/// and underscores. `title` stays lowercase because ffmpeg reads it as the
-/// container's Title element rather than as a tag.
+/// The ffmetadata document is ffmpeg's text transport; `title` stays lowercase
+/// because ffmpeg reads that key as the container Title element. Matroska
+/// on-disk SimpleTag casing is decided by `matroska::assigned_tag_name`.
 #[must_use]
 pub fn matroska_tag_name(internal_key: &str) -> String {
     if internal_key == "title" {

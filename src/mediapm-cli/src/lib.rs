@@ -710,6 +710,9 @@ pub struct InternalMediaTagEditArgs {
     /// Export tags from the input as an ffmetadata document.
     #[arg(long)]
     pub export: bool,
+    /// Matroska SimpleTag name normalization (`strict` or `preserve`).
+    #[arg(long, default_value = "strict")]
+    pub tag_name_policy: String,
 }
 
 /// Generic passthrough argument holder.

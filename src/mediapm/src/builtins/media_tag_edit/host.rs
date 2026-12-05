@@ -18,14 +18,17 @@ use mediapm_conductor::tools::{
 use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::tools::workflows::media_tag_edit::{
     INPUT_ACTION, INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, INPUT_METADATA,
-    MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE, MEDIA_TAG_EDIT_REPORT_FILE,
+    INPUT_TAG_NAME_POLICY, MEDIA_TAG_EDIT_BUILTIN_ID, MEDIA_TAG_EDIT_OUTPUT_FILE,
+    MEDIA_TAG_EDIT_REPORT_FILE,
 };
 
 use super::cover_art::{CoverImage, CoverKind};
 use super::ffmetadata;
 use super::payload::TagPayload;
 use super::report::TagEditReport;
-use super::{MediaTagEditOptions, export_ffmetadata, read_tag_payload, run_media_tag_edit};
+use super::{
+    MediaTagEditOptions, TagNamePolicy, export_ffmetadata, read_tag_payload, run_media_tag_edit,
+};
 
 /// The `media-tag-edit` builtin runner mediapm registers on every run.
 #[derive(Debug, Clone, Default)]
@@ -59,7 +62,19 @@ impl HostBuiltin for MediaTagEditBuiltin {
     }
 }
 
+fn read_tag_name_policy(args: &BTreeMap<String, String>) -> Result<TagNamePolicy, ConductorError> {
+    let Some(value) = args.get(INPUT_TAG_NAME_POLICY).map(String::as_str).map(str::trim) else {
+        return Ok(TagNamePolicy::default());
+    };
+    if value.is_empty() {
+        return Ok(TagNamePolicy::default());
+    }
+    TagNamePolicy::parse(value)
+        .map_err(|error| ConductorError::Workflow(format!("media-tag-edit {error}")))
+}
+
 async fn run_apply(request: &HostBuiltinRequest<'_>) -> Result<HostBuiltinOutput, ConductorError> {
+    let tag_name_policy = read_tag_name_policy(request.args)?;
     let input_path =
         stage_content(request.args, request.cas, request.sandbox_dir, INPUT_CONTENT, "input")
             .await?;
@@ -69,12 +84,12 @@ async fn run_apply(request: &HostBuiltinRequest<'_>) -> Result<HostBuiltinOutput
     let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
     prepare_output(&input_path, &output_path).await?;
 
-    let report =
-        run_media_tag_edit(MediaTagEditOptions { input: output_path, payload, cover_images }, &[])
-            .await
-            .map_err(|error| {
-                ConductorError::Workflow(format!("media-tag-edit failed: {error:#}"))
-            })?;
+    let report = run_media_tag_edit(
+        MediaTagEditOptions { input: output_path, payload, cover_images, tag_name_policy },
+        &[],
+    )
+    .await
+    .map_err(|error| ConductorError::Workflow(format!("media-tag-edit failed: {error:#}")))?;
     write_report(request.sandbox_dir, &report).await?;
 
     Ok(HostBuiltinOutput::default())
@@ -168,8 +183,14 @@ async fn run_apply_ffmetadata(
     let output_path = request.sandbox_dir.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
     prepare_output(&input_path, &output_path).await?;
 
+    let tag_name_policy = read_tag_name_policy(request.args)?;
     let report = run_media_tag_edit(
-        MediaTagEditOptions { input: output_path, payload: merged_payload, cover_images },
+        MediaTagEditOptions {
+            input: output_path,
+            payload: merged_payload,
+            cover_images,
+            tag_name_policy,
+        },
         &[],
     )
     .await

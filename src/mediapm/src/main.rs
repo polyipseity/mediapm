@@ -1094,6 +1094,10 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
 
     use mediapm::builtins::media_tag_edit::{self, ffmetadata, payload::TagPayload};
 
+    let tag_name_policy = args
+        .tag_name_policy
+        .parse::<media_tag_edit::TagNamePolicy>()
+        .map_err(|error| anyhow::anyhow!("media-tag-edit {error}"))?;
     let input = PathBuf::from(&args.input);
 
     if args.export {
@@ -1153,6 +1157,7 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
                 input: output,
                 payload: merged_payload,
                 cover_images: Vec::new(),
+                tag_name_policy,
             },
             &env_pairs,
         )
@@ -1182,7 +1187,12 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
 
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     media_tag_edit::run_media_tag_edit(
-        media_tag_edit::MediaTagEditOptions { input: output, payload, cover_images: Vec::new() },
+        media_tag_edit::MediaTagEditOptions {
+            input: output,
+            payload,
+            cover_images: Vec::new(),
+            tag_name_policy,
+        },
         &env_pairs,
     )
     .await?;

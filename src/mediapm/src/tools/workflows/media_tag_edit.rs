@@ -28,6 +28,9 @@ pub(crate) const INPUT_FFMETADATA_CONTENT: &str = "ffmetadata_content";
 /// Step input carrying extra ffmetadata-style `key=value` lines merged during apply.
 pub(crate) const INPUT_METADATA: &str = "metadata";
 
+/// Step input selecting Matroska tag-name normalization (`strict` or `preserve`).
+pub(crate) const INPUT_TAG_NAME_POLICY: &str = "tag_name_policy";
+
 /// Fixed sandbox output file name for the tagged media file or exported ffmetadata.
 pub(crate) const MEDIA_TAG_EDIT_OUTPUT_FILE: &str = "output/tagged";
 
@@ -75,6 +78,13 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
         ),
         (
             INPUT_METADATA.to_string(),
+            mediapm_conductor::ToolInputSpec {
+                kind: mediapm_conductor::ToolInputKind::String,
+                required: false,
+            },
+        ),
+        (
+            INPUT_TAG_NAME_POLICY.to_string(),
             mediapm_conductor::ToolInputSpec {
                 kind: mediapm_conductor::ToolInputKind::String,
                 required: false,

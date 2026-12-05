@@ -22,6 +22,57 @@ use self::cover_art::CoverImage;
 use self::payload::TagPayload;
 use self::report::TagEditReport;
 
+/// How SimpleTag names are normalized when writing Matroska tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagNamePolicy {
+    /// Normalize assigned tag names to the Matroska-conformant form.
+    #[default]
+    Strict,
+    /// Preserve existing on-disk names and normalize only names this write creates.
+    Preserve,
+}
+
+impl TagNamePolicy {
+    /// Parses a policy name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the accepted values when `value` is unknown.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "preserve" => Ok(Self::Preserve),
+            other => {
+                Err(format!("unknown tag_name_policy '{other}' (expected strict or preserve)"))
+            }
+        }
+    }
+
+    /// Returns the stable config/CLI name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Preserve => "preserve",
+        }
+    }
+}
+
+impl std::fmt::Display for TagNamePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TagNamePolicy {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
 /// Options for one media-tag-edit invocation.
 #[derive(Debug, Clone, Default)]
 pub struct MediaTagEditOptions {
@@ -31,6 +82,8 @@ pub struct MediaTagEditOptions {
     pub payload: TagPayload,
     /// Cover images to embed. An empty list preserves existing cover art.
     pub cover_images: Vec<CoverImage>,
+    /// How Matroska SimpleTag names are normalized.
+    pub tag_name_policy: TagNamePolicy,
 }
 
 /// Writes tags and cover art to `options.input` using the appropriate
@@ -51,9 +104,10 @@ pub async fn run_media_tag_edit(
     let input = options.input.clone();
     let payload = options.payload.clone();
     let cover_images = options.cover_images.clone();
+    let tag_name_policy = options.tag_name_policy;
 
     tokio::task::spawn_blocking(move || {
-        run_media_tag_edit_blocking(&input, &payload, &cover_images)
+        run_media_tag_edit_blocking(&input, &payload, &cover_images, tag_name_policy)
     })
     .await
     .context("media-tag-edit blocking task panicked")?
@@ -64,13 +118,14 @@ fn run_media_tag_edit_blocking(
     input: &Path,
     payload: &TagPayload,
     cover_images: &[CoverImage],
+    tag_name_policy: TagNamePolicy,
 ) -> anyhow::Result<TagEditReport> {
     let kind = container_kind(input)?;
     let report = match kind {
         ContainerKind::Vorbis => vorbis::write(input, payload)?,
         ContainerKind::Id3 => id3::write(input, payload)?,
         ContainerKind::Mp4 => mp4::write(input, payload)?,
-        ContainerKind::Matroska => matroska::write(input, payload)?,
+        ContainerKind::Matroska => matroska::write_with_policy(input, payload, tag_name_policy)?,
     };
 
     if !cover_images.is_empty() {
