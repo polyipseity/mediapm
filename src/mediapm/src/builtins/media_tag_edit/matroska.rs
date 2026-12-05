@@ -2575,4 +2575,111 @@ mod tests {
         }
         assert!(saw_non_utf8, "non-UTF-8 attachment filename must be preserved");
     }
+
+    #[test]
+    fn growing_info_keeps_seekhead_pointing_at_the_right_offsets() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("seekhead-grow.mkv");
+        let info = info_body(Some("Old"), true);
+        let tags = tags_with(&[("ARTIST", "Rick Astley")]);
+
+        let make_seek = |id: u32, pos: u64| -> Vec<u8> {
+            let id_bytes = id.to_be_bytes();
+            let id_start = id_bytes.iter().position(|b| *b != 0).unwrap_or(3);
+            let pos_bytes = pos.to_be_bytes();
+            let pos_start = pos_bytes.iter().position(|b| *b != 0).unwrap_or(7);
+            let mut entry = encode_element(matroska::SEEK_ID_ID, &id_bytes[id_start..]);
+            entry.extend_from_slice(&encode_element(
+                matroska::SEEK_POSITION_ID,
+                &pos_bytes[pos_start..],
+            ));
+            encode_element(matroska::SEEK_ID, &entry)
+        };
+        let seek_head_body =
+            [make_seek(matroska::INFO_ID, 0), make_seek(matroska::TAGS_ID, 0)].concat();
+        let mut segment_body = encode_element(matroska::SEEK_HEAD_ID, &seek_head_body);
+        segment_body.extend_from_slice(&encode_element(matroska::INFO_ID, &info));
+        segment_body.extend_from_slice(&tags);
+        let mut file = encode_element(matroska::EBML_ID, b"");
+        file.extend_from_slice(&encode_segment(&segment_body));
+
+        let segment = matroska::find_segment(&file).expect("segment");
+        let seek = matroska::find_top_level_element(&file, &segment, matroska::SEEK_HEAD_ID)
+            .expect("seek");
+        let info_hdr =
+            matroska::find_top_level_element(&file, &segment, matroska::INFO_ID).expect("info");
+        let tags_hdr =
+            matroska::find_top_level_element(&file, &segment, matroska::TAGS_ID).expect("tags");
+        let info_pos = u64::try_from(info_hdr.id_len_offset().saturating_sub(segment.data_start))
+            .expect("info pos");
+        let tags_pos = u64::try_from(tags_hdr.id_len_offset().saturating_sub(segment.data_start))
+            .expect("tags pos");
+        matroska::update_seek_head_position(&mut file, &seek, matroska::INFO_ID, info_pos)
+            .expect("patch info pos");
+        let segment = matroska::find_segment(&file).expect("segment");
+        let seek = matroska::find_top_level_element(&file, &segment, matroska::SEEK_HEAD_ID)
+            .expect("seek");
+        matroska::update_seek_head_position(&mut file, &seek, matroska::TAGS_ID, tags_pos)
+            .expect("patch tags pos");
+        write_fixture(&path, &file);
+
+        matroska::write(
+            &path,
+            &TagPayload::from_pairs(vec![(
+                "TITLE".into(),
+                "A Much Longer Title Than Before".into(),
+            )]),
+        )
+        .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        let seek = matroska::find_top_level_element(&bytes, &segment, matroska::SEEK_HEAD_ID)
+            .expect("seek");
+        for (id, name) in [(matroska::INFO_ID, "Info"), (matroska::TAGS_ID, "Tags")] {
+            let pos = find_seek_position(&bytes, &seek, id).unwrap_or_else(|| panic!("{name} pos"));
+            let abs = segment.data_start + usize::try_from(pos).expect("pos fits usize");
+            let hdr = matroska::read_element_header(&bytes, abs, bytes.len())
+                .unwrap_or_else(|| panic!("{name} header"));
+            assert_eq!(hdr.id, id, "{name} SeekPosition must resolve to {name}");
+        }
+    }
+
+    fn find_seek_position(
+        file_bytes: &[u8],
+        seek_head: &matroska::ElementHeader,
+        element_id: u32,
+    ) -> Option<u64> {
+        let mut cursor = seek_head.data_start;
+        while cursor < seek_head.data_end {
+            let child = matroska::read_element_header(file_bytes, cursor, seek_head.data_end)?;
+            if child.id == matroska::SEEK_ID {
+                let mut inner = child.data_start;
+                let mut seek_id = None;
+                let mut seek_position = None;
+                while inner < child.data_end {
+                    let gc = matroska::read_element_header(file_bytes, inner, child.data_end)?;
+                    if gc.id == matroska::SEEK_ID_ID {
+                        let mut v = 0_u64;
+                        for b in &file_bytes[gc.data_start..gc.data_end] {
+                            v = (v << 8) | u64::from(*b);
+                        }
+                        seek_id = Some(u32::try_from(v).ok()?);
+                    } else if gc.id == matroska::SEEK_POSITION_ID {
+                        let mut v = 0_u64;
+                        for b in &file_bytes[gc.data_start..gc.data_end] {
+                            v = (v << 8) | u64::from(*b);
+                        }
+                        seek_position = Some(v);
+                    }
+                    inner = gc.data_end;
+                }
+                if seek_id == Some(element_id) {
+                    return seek_position;
+                }
+            }
+            cursor = child.data_end;
+        }
+        None
+    }
 }
