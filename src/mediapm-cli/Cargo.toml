@@ -9,11 +9,15 @@ description = "Clap command definition for the mediapm binary"
 
 [features]
 default = ["media-tagger"]
-# `builtin media-tagger` exists only when the tagger does, and which subcommands
-# the definition declares is part of the definition itself. `mediapm` enables
-# this through `mediapm-cli?/media-tagger` so the two cannot disagree about
-# whether the subcommand is there.
-media-tagger = []
+# `builtin media-tag-edit` exists only when that builtin does, and which
+# subcommands the definition declares is part of the definition itself.
+# `mediapm` enables this through `mediapm-cli?/media-tag-edit` so the two cannot
+# disagree about whether the subcommand is there.
+media-tag-edit = []
+# The tagger's tagging step runs through `media-tag-edit`, so declaring the
+# tagger subcommand without the edit subcommand would leave the tagger unable
+# to name the builtin its own step calls.
+media-tagger = ["media-tag-edit"]
 
 [lints]
 workspace = true

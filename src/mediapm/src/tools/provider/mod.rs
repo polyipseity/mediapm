@@ -10,6 +10,7 @@
 pub(crate) mod deno;
 pub(crate) mod ffmpeg;
 pub(crate) mod import;
+#[cfg(feature = "media-tag-edit")]
 pub(crate) mod media_tag_edit;
 pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
@@ -1005,6 +1006,7 @@ pub(crate) async fn resolve_tool_fetch(
                 },
             )
         }
+        #[cfg(feature = "media-tag-edit")]
         n if n.eq_ignore_ascii_case(
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
         ) =>
@@ -1079,6 +1081,18 @@ mod tests {
     use super::*;
     use crate::example_isolation::lock_process_env;
 
+    /// Whether `name` names a builtin this build dispatches in-process.
+    ///
+    /// The set is a compile-time fact: a build without `media-tag-edit` has no
+    /// runner for that id, so a document naming it has no implementation.
+    fn is_builtin_tool_name(name: &str) -> bool {
+        let builtin = name == "import" || name == "media-tagger";
+        #[cfg(feature = "media-tag-edit")]
+        let builtin =
+            builtin || name == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
+        builtin
+    }
+
     #[tokio::test]
     async fn resolve_tool_fetch_routes_all_tools() {
         let _env = lock_process_env();
@@ -1112,6 +1126,7 @@ mod tests {
             "media-tagger",
             "import",
             "sd",
+            #[cfg(feature = "media-tag-edit")]
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
         ] {
             let result = resolve_tool_fetch(
@@ -1165,6 +1180,7 @@ mod tests {
                     "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3",
                 ),
                 "media-tagger" | "import" => assert_builtin(name, &metadata),
+                #[cfg(feature = "media-tag-edit")]
                 name if name
                     == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID =>
                 {
@@ -1172,10 +1188,8 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            if *name == "import"
-                || *name == "media-tagger"
-                || *name == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID
-            {
+            let builtin = is_builtin_tool_name(name);
+            if builtin {
                 // A builtin: mediapm dispatches it in-process, so the provider
                 // has nothing to fetch. The identity it reports is what the sync
                 // records and what makes an unchanged library skippable on the
@@ -2285,6 +2299,7 @@ mod tests {
             "rsgain",
             "sd",
             "media-tagger",
+            #[cfg(feature = "media-tag-edit")]
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
         ] {
             let (_, metadata1) = resolve_tool_fetch(

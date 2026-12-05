@@ -68,7 +68,7 @@ Each run registers `MediaTaggerBuiltin` via `RunWorkflowOptions.host_builtins` f
 
 ## Testing and validation
 
-Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Hermetic `IsolatedExampleRoots`, `output_dir()/cache_dir()`, overrides; no real OS cache. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual, update with behavior. Features `cli,media-tagger` by default; `cli` adds clap/completions, `media-tagger` native deps, `proptest` property tests.
+Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Hermetic `IsolatedExampleRoots`, `output_dir()/cache_dir()`, overrides; no real OS cache. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual, update with behavior. Features `cli,media-tagger` by default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
 
 ## References
 

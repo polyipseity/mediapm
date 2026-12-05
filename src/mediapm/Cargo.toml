@@ -19,12 +19,16 @@ cli = [
   "mediapm-cas/cli",
   "mediapm-conductor/cli",
 ]
-media-tagger = [
+media-tag-edit = [
   "dep:anyhow",
   "dep:async-trait",
+  "dep:lofty",
+  "mediapm-cli?/media-tag-edit",
+]
+media-tagger = [
+  "media-tag-edit",
   "dep:chromaprint-next",
   "dep:musicbrainz_rs",
-  "dep:lofty",
   "mediapm-cli?/media-tagger",
 ]
 proptest = []

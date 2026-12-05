@@ -10,7 +10,7 @@
 #[cfg(feature = "cli")]
 use std::path::PathBuf;
 
-#[cfg(feature = "cli")]
+#[cfg(all(feature = "cli", feature = "media-tag-edit"))]
 use anyhow::Context as _;
 #[cfg(feature = "cli")]
 use clap::{CommandFactory, Parser};
@@ -32,15 +32,17 @@ use mediapm::{
     global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
     media_id_from_uri, resolve_effective_paths_for_root,
 };
-#[cfg(all(feature = "cli", feature = "media-tagger"))]
+#[cfg(all(feature = "cli", feature = "media-tag-edit"))]
 use mediapm_cli::BuiltinCommand;
+#[cfg(feature = "media-tag-edit")]
+use mediapm_cli::InternalMediaTagEditArgs;
+#[cfg(feature = "media-tagger")]
+use mediapm_cli::InternalMediaTaggerArgs;
 #[cfg(feature = "cli")]
 use mediapm_cli::{
     Cli, Command, GlobalCommand, GlobalToolCacheCommand, HierarchyCommand, HierarchyPresetArg,
     MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
 };
-#[cfg(feature = "media-tagger")]
-use mediapm_cli::{InternalMediaTagEditArgs, InternalMediaTaggerArgs};
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 #[cfg(feature = "cli")]
@@ -708,7 +710,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 run_builtin_media_tagger(*args, &paths).await
             }
-            #[cfg(feature = "media-tagger")]
+            #[cfg(feature = "media-tag-edit")]
             BuiltinCommand::MediaTagEdit(args) => run_builtin_media_tag_edit(args).await,
         },
         Command::Cas(args) => {
@@ -1086,7 +1088,7 @@ async fn run_builtin_media_tagger(
 }
 
 /// Executes builtin media-tag-edit command invocation via `run_media_tag_edit`.
-#[cfg(feature = "media-tagger")]
+#[cfg(feature = "media-tag-edit")]
 async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
     use std::path::PathBuf;
 
@@ -1820,7 +1822,7 @@ mod tests {
         match parsed.command {
             super::Command::Builtin { command } => match *command {
                 super::BuiltinCommand::MediaTagger(tagger_args) => Ok(*tagger_args),
-                #[cfg(feature = "media-tagger")]
+                #[cfg(feature = "media-tag-edit")]
                 super::BuiltinCommand::MediaTagEdit(_) => {
                     panic!("expected media-tagger route, got media-tag-edit")
                 }

@@ -6,38 +6,49 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "media-tag-edit")]
+use mediapm_conductor::WorkflowStepSpec;
 use mediapm_conductor::config::CaptureKind;
 use mediapm_conductor::{
     InputBinding, NickelDocument, OutputCaptureSpec, SaveMode, ToolInputKind, ToolInputSpec,
-    WorkflowSpec, WorkflowStepSpec,
+    WorkflowSpec,
 };
 
 use mediapm_conductor::tools::helpers::build_os_conditional_selector;
 
 use crate::conductor_bridge::constants::{
-    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT, INPUT_TRAILING_ARGS,
-    OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
+    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
+    OUTPUT_SANDBOX_ARTIFACTS,
 };
+#[cfg(feature = "media-tag-edit")]
+use crate::conductor_bridge::constants::{INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT};
+use crate::config::MediaStep;
 use crate::config::output_types::ResolvedStepVariantFlow;
+#[cfg(feature = "media-tag-edit")]
 use crate::config::source_types::step_option_scalar;
-use crate::config::{MediaStep, MediaStepTool, OutputVariantValue, TransformInputValue};
+#[cfg(feature = "media-tag-edit")]
+use crate::config::{MediaStepTool, OutputVariantValue, TransformInputValue};
 use crate::error::MediaPmError;
 
 use super::definition::ToolDefinition;
+#[cfg(feature = "media-tag-edit")]
 use super::ffmpeg::{
     ffmpeg_input_content_name, ffmpeg_output_capture_name, ffmpeg_output_file_regex,
     ffmpeg_output_path_input_name, ffmpeg_sandbox_output_path,
 };
+#[cfg(feature = "media-tag-edit")]
 use super::media_tag_edit::{
     INPUT_ACTION as INPUT_MEDIA_TAG_EDIT_ACTION, INPUT_FFMETADATA_CONTENT,
     INPUT_METADATA as INPUT_MEDIA_TAG_EDIT_METADATA, MEDIA_TAG_EDIT_BUILTIN_ID,
 };
 use super::spec::{TokenSpec, assemble_tool_spec, command_option_tokens_for_tool};
+#[cfg(feature = "media-tag-edit")]
 use super::yt_dlp_inputs::resolve_step_output_binding;
+use super::{AutoSaveContext, FfmpegSlotLimits, ToolDeployments, VariantProducer};
+#[cfg(feature = "media-tag-edit")]
 use super::{
-    AutoSaveContext, FfmpegSlotLimits, ToolDeployments, VariantProducer, media_step_id,
-    resolve_input_variant_producer, resolve_selected_dependency_tool_id, resolve_step_tool_id,
-    resolve_variant_save, step_option_input_bindings,
+    media_step_id, resolve_input_variant_producer, resolve_selected_dependency_tool_id,
+    resolve_step_tool_id, resolve_variant_save, step_option_input_bindings,
 };
 
 /// File extensions the provisioned `rsgain` binary accepts for in-place tagging.
@@ -57,6 +68,7 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 ///
 /// Returns [`MediaPmError::Workflow`] when dependency tools are missing, the input
 /// variant has no producer, or output variant decoding fails.
+#[cfg(feature = "media-tag-edit")]
 #[expect(
     clippy::too_many_lines,
     reason = "rsgain chain synthesis keeps the full extract/tag/apply pipeline explicit"
@@ -334,7 +346,44 @@ pub(crate) fn synthesize_rsgain_step_chain(
     Ok(())
 }
 
+/// Reports an rsgain step that a build without the `media-tag-edit` builtin
+/// cannot run.
+///
+/// The chain's tag-export and tag-apply legs are `media-tag-edit` steps, so a
+/// build without that builtin has no way to read the file's tags out or write
+/// the gain tags back in. Reported at synthesis rather than skipped: a chain
+/// missing its apply leg would hand back a file with no `ReplayGain` tags and no
+/// error.
+///
+/// # Errors
+///
+/// Always returns [`MediaPmError::Workflow`].
+#[cfg(not(feature = "media-tag-edit"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the chain signature so the step dispatcher needs no cfg of its own"
+)]
+pub(crate) fn synthesize_rsgain_step_chain(
+    _workflow: &mut WorkflowSpec,
+    media_id: &str,
+    step_index: usize,
+    _step: &MediaStep,
+    _mappings: &[ResolvedStepVariantFlow],
+    _tool_id: &str,
+    _generated_doc: &NickelDocument,
+    _deployments: &ToolDeployments,
+    _producer_snapshot: &BTreeMap<String, VariantProducer>,
+    _variant_producers: &mut BTreeMap<String, VariantProducer>,
+    _ffmpeg_slot_limits: FfmpegSlotLimits,
+    _context: &AutoSaveContext,
+) -> Result<(), MediaPmError> {
+    Err(MediaPmError::Workflow(format!(
+        "media '{media_id}' step #{step_index} uses rsgain, whose tag path runs through the media-tag-edit builtin, which this build does not include: rebuild with the `media-tag-edit` feature"
+    )))
+}
+
 /// Resolves managed rsgain extraction extension for the ffmpeg audio-extract step.
+#[cfg(feature = "media-tag-edit")]
 fn resolve_rsgain_input_extension(
     media_id: &str,
     step_index: usize,
@@ -396,6 +445,7 @@ fn normalize_output_extension(extension: Option<&str>) -> Option<String> {
 }
 
 #[must_use]
+#[cfg(feature = "media-tag-edit")]
 fn ffmpeg_slot_output_capture(index: usize) -> OutputCaptureSpec {
     OutputCaptureSpec {
         name: ffmpeg_output_capture_name(index),
@@ -410,6 +460,7 @@ fn ffmpeg_slot_output_capture(index: usize) -> OutputCaptureSpec {
 }
 
 #[must_use]
+#[cfg(any(feature = "media-tag-edit", test))]
 fn rsgain_workflow_output_capture(output_name: &str) -> OutputCaptureSpec {
     OutputCaptureSpec {
         name: output_name.to_string(),
@@ -421,6 +472,7 @@ fn rsgain_workflow_output_capture(output_name: &str) -> OutputCaptureSpec {
 }
 
 #[must_use]
+#[cfg(feature = "media-tag-edit")]
 fn sd_output_capture() -> OutputCaptureSpec {
     OutputCaptureSpec {
         name: OUTPUT_CONTENT.to_string(),
@@ -431,6 +483,7 @@ fn sd_output_capture() -> OutputCaptureSpec {
     }
 }
 
+#[cfg(feature = "media-tag-edit")]
 fn step_option_json_list(step: &MediaStep, key: &str) -> Option<String> {
     match step.options.get(key) {
         Some(TransformInputValue::String(value)) => {

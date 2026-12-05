@@ -11,7 +11,7 @@
 pub(crate) mod definition;
 pub(crate) mod deno;
 pub(crate) mod ffmpeg;
-#[cfg(feature = "media-tagger")]
+#[cfg(feature = "media-tag-edit")]
 pub(crate) mod media_tag_edit;
 #[cfg(feature = "media-tagger")]
 pub(crate) mod media_tagger;
@@ -189,6 +189,10 @@ pub(crate) fn resolve_step_tool_id(
 /// # Errors
 ///
 /// Returns `MediaPmError::Workflow` when the dependency is not active.
+///
+/// Gated with `media-tag-edit` because its two callers are the tagger's writer
+/// leg (which `media-tagger` implies) and the rsgain chain's tag legs.
+#[cfg(feature = "media-tag-edit")]
 pub(crate) fn resolve_selected_dependency_tool_id(
     tool_name: &str,
     generated_doc: &NickelDocument,
@@ -1166,7 +1170,7 @@ mod tests_definition;
 #[cfg(test)]
 mod tests_impure_parity;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "media-tagger"))]
 mod tests_media_tagger_apply;
 
 #[cfg(all(test, feature = "media-tagger"))]

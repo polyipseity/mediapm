@@ -9,7 +9,7 @@
 //! `mediapm builtin media-tagger` subcommand stays as the way to run the same
 //! pipeline by hand; it is no longer what a workflow step reaches.
 
-#[cfg(feature = "media-tagger")]
+#[cfg(feature = "media-tag-edit")]
 pub mod media_tag_edit;
 #[cfg(feature = "media-tagger")]
 pub mod media_tagger;
@@ -20,11 +20,11 @@ use std::sync::Arc;
 use mediapm_conductor::error::ConductorError;
 use mediapm_conductor::tools::{HostBuiltin, HostBuiltins};
 
-#[cfg(feature = "media-tagger")]
+#[cfg(feature = "media-tag-edit")]
 use crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
 #[cfg(feature = "media-tagger")]
 use crate::tools::workflows::media_tagger::MEDIA_TAGGER_BUILTIN_ID;
-#[cfg(feature = "media-tagger")]
+#[cfg(feature = "media-tag-edit")]
 use media_tag_edit::host::MediaTagEditBuiltin;
 #[cfg(feature = "media-tagger")]
 use media_tagger::host::MediaTaggerBuiltin;
@@ -37,15 +37,27 @@ use media_tagger::host::MediaTaggerBuiltin;
 /// it does not dispatch must not be retained. The ids are the *host* half of the
 /// builtin catalogue; the conductor's own production builtins are a separate
 /// set ([`mediapm_conductor::tools::production_builtins`]).
+///
+/// The two ids are independent features: `media-tag-edit` supplies a runner on
+/// its own, and `media-tagger` implies it because the tagging step's writer leg
+/// is a `media-tag-edit` step. Each arm states the ids its build can dispatch.
 #[cfg(feature = "media-tagger")]
 pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAGGER_BUILTIN_ID, MEDIA_TAG_EDIT_BUILTIN_ID];
 
 /// The builtin ids mediapm's host supplies to a conductor run.
 ///
-/// Empty in a build without the `media-tagger` feature: the runner does not
-/// exist there, so a document naming it has no implementation and the run start
-/// check says so.
-#[cfg(not(feature = "media-tagger"))]
+/// A build with only `media-tag-edit` dispatches the edit builtin and nothing
+/// else: the tagger runner is not compiled there, so a document naming it has
+/// no implementation and the run start check says so.
+#[cfg(all(feature = "media-tag-edit", not(feature = "media-tagger")))]
+pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[MEDIA_TAG_EDIT_BUILTIN_ID];
+
+/// The builtin ids mediapm's host supplies to a conductor run.
+///
+/// Empty in a build without the `media-tag-edit` feature: neither runner
+/// exists there, so a document naming either has no implementation and the run
+/// start check says so.
+#[cfg(not(feature = "media-tag-edit"))]
 pub(crate) const HOST_BUILTIN_IDS: &[&str] = &[];
 
 /// Returns whether `tool_id` names a builtin: a tool that runs in-process and
@@ -96,10 +108,20 @@ pub(crate) fn host_builtins(
         Arc::new(MediaTaggerBuiltin::new(env_pairs, auth_file)) as Arc<dyn HostBuiltin>,
         Arc::new(MediaTagEditBuiltin) as Arc<dyn HostBuiltin>,
     ];
-    #[cfg(not(feature = "media-tagger"))]
+    #[cfg(all(feature = "media-tag-edit", not(feature = "media-tagger")))]
     let entries: Vec<Arc<dyn HostBuiltin>> = {
-        let _ = env_pairs;
-        let _ = auth_file;
+        // The edit runner takes neither: only the tagger's step pair reads the
+        // host environment and the auth file. Dropped rather than ignored so
+        // the ownership stays explicit.
+        drop(env_pairs);
+        drop(auth_file);
+        vec![Arc::new(MediaTagEditBuiltin) as Arc<dyn HostBuiltin>]
+    };
+    #[cfg(not(feature = "media-tag-edit"))]
+    let entries: Vec<Arc<dyn HostBuiltin>> = {
+        // No runner exists in this build, so nothing reads either argument.
+        drop(env_pairs);
+        drop(auth_file);
         Vec::new()
     };
 
@@ -128,7 +150,7 @@ pub(crate) fn host_builtin_tool_spec(tool_id: &str) -> Option<mediapm_conductor:
     if tool_id.eq_ignore_ascii_case(MEDIA_TAGGER_BUILTIN_ID) {
         return Some(crate::tools::workflows::media_tagger::build_media_tagger_spec().into_spec());
     }
-    #[cfg(feature = "media-tagger")]
+    #[cfg(feature = "media-tag-edit")]
     if tool_id.eq_ignore_ascii_case(MEDIA_TAG_EDIT_BUILTIN_ID) {
         return Some(
             crate::tools::workflows::media_tag_edit::build_media_tag_edit_spec().into_spec(),

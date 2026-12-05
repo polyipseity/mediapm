@@ -415,6 +415,7 @@ pub(crate) fn ffmpeg_output_file_path(index: usize) -> String {
 
 /// Returns sandbox-relative ffmpeg output path honoring an optional extension override.
 #[must_use]
+#[cfg(feature = "media-tag-edit")]
 pub(crate) fn ffmpeg_sandbox_output_path(index: usize, extension: Option<&str>) -> String {
     match extension.map(str::trim) {
         None | Some("") => ffmpeg_output_file_path(index),
