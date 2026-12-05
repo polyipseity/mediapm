@@ -1486,13 +1486,16 @@ async fn extract_archive_to_folder(
                 ConductorError::Workflow(format!("template: failed to access ZIP entry #{i}: {e}"))
             })?;
 
-            let name = file
-                .mangled_name()
-                .map_err(|e| {
-                    ConductorError::Workflow(format!("template: ZIP entry name error: {e}"))
-                })?
-                .to_string_lossy()
-                .to_string();
+            let raw_name = file
+                .name()
+                .map(|name| name.into_owned())
+                .unwrap_or_else(|_| "<invalid name>".to_owned());
+            let enclosed = file.enclosed_name().ok_or_else(|| {
+                ConductorError::Workflow(format!(
+                    "template: ZIP entry name error: unsafe entry name '{raw_name}'"
+                ))
+            })?;
+            let name = enclosed.to_string_lossy().to_string();
 
             // Skip directory entries.
             if file.is_dir() || name.ends_with('/') {
@@ -2784,6 +2787,38 @@ mod tests {
         assert!(
             folder_msg.contains("ZIP") || folder_msg.contains("archive"),
             "expected archive extraction failure, got: {folder_msg}"
+        );
+    }
+
+    /// A ZIP entry whose name escapes the target directory must be rejected as a
+    /// typed workflow error before any file is written. This pins the
+    /// `enclosed_name()` contract (R12): zip 9.5.1 `name()` cannot fail, so the
+    /// old `mangled_name()` error arm was unreachable.
+    #[cfg(feature = "tool-presets")]
+    #[tokio::test]
+    async fn extract_archive_rejects_escaping_entry_name() {
+        // A stored ZIP containing one entry named "../escape.txt".
+        const BAD_ZIP: &[u8] = &[
+            80, 75, 3, 4, 20, 0, 0, 0, 0, 0, 251, 188, 133, 93, 131, 22, 220, 140, 1, 0, 0, 0, 1,
+            0, 0, 0, 13, 0, 0, 0, 46, 46, 47, 101, 115, 99, 97, 112, 101, 46, 116, 120, 116, 120,
+            80, 75, 1, 2, 20, 3, 20, 0, 0, 0, 0, 0, 251, 188, 133, 93, 131, 22, 220, 140, 1, 0, 0,
+            0, 1, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 1, 0, 0, 0, 0, 46, 46, 47,
+            101, 115, 99, 97, 112, 101, 46, 116, 120, 116, 80, 75, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0,
+            59, 0, 0, 0, 44, 0, 0, 0, 0, 0,
+        ];
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let target = tmp.path().join("out");
+        tokio::fs::create_dir_all(&target).await.expect("create target");
+
+        let err = super::extract_archive_to_folder(BAD_ZIP, &target, None)
+            .await
+            .expect_err("escaping entry must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("template: ZIP entry name error"), "typed workflow error: {msg}");
+        assert!(msg.contains("escape.txt"), "error names the entry: {msg}");
+        assert!(
+            !target.join("escape.txt").exists(),
+            "no file must be written outside/for an unsafe entry"
         );
     }
 }
