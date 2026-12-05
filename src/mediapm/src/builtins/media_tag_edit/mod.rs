@@ -2,13 +2,6 @@
 //! to a container-aware writer.
 
 pub mod cover_art;
-// `rewrite_crc32`/`crc32_status` are the `Info` writer's dependencies, and that
-// writer lands after this module, so every entry point here is test-only in the
-// meantime. A stale expectation fails the build as soon as the caller arrives.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Info writer is the module's first non-test caller")
-)]
 pub(crate) mod ebml_crc32;
 pub mod ffmetadata;
 pub mod host;

@@ -1,7 +1,8 @@
 //! Matroska (EBML) tag read/write backend.
 //!
 //! Matroska is not supported by lofty 0.25.5, so this module implements the
-//! small EBML subset needed for Tags/SimpleTag and Attachments/AttachedFile.
+//! small EBML subset needed for Tags/SimpleTag, `Info\Title`, and
+//! Attachments/AttachedFile.
 //! The writer follows the in-place rewrite strategy from the media-tag-edit plan:
 //! if an existing `Tags` element is large enough, overwrite it and Void-pad the
 //! remainder; otherwise append a new `Tags` element at the segment end.
@@ -15,10 +16,11 @@ use std::path::Path;
 
 use anyhow::{Context as _, anyhow, bail};
 use mkv_element::prelude::{
-    Element as MkvElement, TagDefault, TagLanguage, TagName, TagString, TargetTypeValue,
+    Element as MkvElement, TagDefault, TagLanguage, TagName, TagString, TargetTypeValue, Title,
 };
 
 use super::cover_art::CoverImage;
+use super::ebml_crc32;
 use super::payload::TagPayload;
 use super::report::TagEditReport;
 
@@ -45,6 +47,10 @@ const TAG_STRING_ID: u32 = 0x4487;
 const TAG_LANGUAGE_ID: u32 = 0x447A;
 const TAG_DEFAULT_ID: u32 = 0x4484;
 const VOID_ID: u32 = 0xEC;
+/// `Segment\Info` master element ID.
+const INFO_ID: u32 = 0x1549_A966;
+/// `Segment\Info\Title` element ID.
+const TITLE_ID: u32 = 0x7BA9;
 /// EBML CRC-32 element ID; `super::ebml_crc32` maintains the value it holds.
 pub(super) const CRC32_ID: u32 = 0xBF;
 
@@ -189,10 +195,15 @@ impl TagElement {
 /// `SimpleTag`s in the target element are left untouched. One `SimpleTag` is
 /// written per payload value.
 ///
+/// A payload `title` is also written to `Segment\Info\Title`, from the same
+/// value that becomes the `TITLE` `SimpleTag`, and the `Info` CRC-32 is
+/// recomputed. A file without `Info` keeps its title only in the `SimpleTag`,
+/// because this writer never invents a master element the file did not have.
+///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, is not a Matroska EBML file,
-/// or cannot be written back.
+/// carries a stale `Info` CRC-32, or cannot be written back.
 pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
     let mut file_bytes = std::fs::read(path)
         .with_context(|| format!("failed to read matroska file {}", path.display()))?;
@@ -218,6 +229,15 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
         &new_tags_bytes,
     )?;
 
+    if let Some(title) = first_title_value(payload) {
+        // `apply_payload` derived the `TITLE` SimpleTag from this same payload
+        // entry, so the two copies cannot diverge. The `Tags` write above may
+        // have resized the segment, so the header is located again.
+        let segment = find_segment(&file_bytes)
+            .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
+        write_info_title(&mut file_bytes, &segment, title)?;
+    }
+
     write_file_bytes(path, &file_bytes)?;
     Ok(report)
 }
@@ -225,27 +245,215 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
 /// Reads Matroska Tags as a list-preserving payload.
 ///
 /// Repeated `TagName` values are folded into one payload entry in emission order.
+/// When no `TITLE` `SimpleTag` exists, `Segment\Info\Title` supplies the
+/// `title` entry, so a file that carries only the segment title does not read
+/// back empty.
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be read or is not a Matroska EBML file.
+/// Returns an error if the file cannot be read, is not a Matroska EBML file, or
+/// its `Info\Title` is not valid UTF-8.
 pub fn read(path: &Path) -> anyhow::Result<TagPayload> {
     let file_bytes = std::fs::read(path)
         .with_context(|| format!("failed to read matroska file {}", path.display()))?;
     let segment = find_segment(&file_bytes)
         .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
-    let Some(tags_element) = find_top_level_element(&file_bytes, &segment, TAGS_ID) else {
-        return Ok(TagPayload::default());
-    };
-    let tags = parse_tags_element(&file_bytes[tags_element.data_start..tags_element.data_end])
-        .with_context(|| format!("failed to parse Tags in {}", path.display()))?;
     let mut pairs = Vec::new();
-    for tag in tags {
-        for simple in tag.simple_tags {
-            pairs.push((simple.name, simple.value));
+    if let Some(tags_element) = find_top_level_element(&file_bytes, &segment, TAGS_ID) {
+        let tags = parse_tags_element(&file_bytes[tags_element.data_start..tags_element.data_end])
+            .with_context(|| format!("failed to parse Tags in {}", path.display()))?;
+        for tag in tags {
+            for simple in tag.simple_tags {
+                pairs.push((simple.name, simple.value));
+            }
         }
     }
+    if !pairs.iter().any(|(name, _)| name.eq_ignore_ascii_case("title"))
+        && let Some(title) = read_info_title(&file_bytes, &segment)?
+    {
+        pairs.push(("title".to_string(), title));
+    }
     Ok(TagPayload::from_pairs(pairs))
+}
+
+/// Reads `Segment\Info\Title`, returning `None` when it is absent.
+///
+/// The segment title has no tag level, so this fallback is level-agnostic and
+/// only consulted when no `TITLE` `SimpleTag` exists.
+///
+/// # Errors
+///
+/// Returns an error when the `Info` children cannot be walked or the stored
+/// title is not valid UTF-8.
+fn read_info_title(file_bytes: &[u8], segment: &ElementHeader) -> anyhow::Result<Option<String>> {
+    let Some(info) = find_top_level_element(file_bytes, segment, INFO_ID) else {
+        return Ok(None);
+    };
+    let Some(title) = find_child_element(file_bytes, &info, TITLE_ID)? else {
+        return Ok(None);
+    };
+    read_text_leaf::<Title>(&file_bytes[title.data_start..title.data_end], "Info Title").map(Some)
+}
+
+/// Writes `value` to `Segment\Info\Title`, preserving every other `Info` child.
+///
+/// The `Info` CRC-32 is verified before the change and recomputed afterwards.
+/// A title that does not fit its current slot voids the old `Title` and appends
+/// a new one inside `Info`; an `Info` that no longer fits its own slot is voided
+/// and re-appended at the segment end, which the caller can detect from the
+/// returned flag and use to repair offsets recorded elsewhere.
+///
+/// Returns `true` when the segment's element layout changed.
+///
+/// # Errors
+///
+/// Returns an error when `Info` carries a stale CRC-32, when it has an unknown
+/// size that cannot be rewritten in place, or when a child header is malformed.
+fn write_info_title(
+    file_bytes: &mut Vec<u8>,
+    segment: &ElementHeader,
+    value: &str,
+) -> anyhow::Result<bool> {
+    let Some(info) = find_top_level_element(file_bytes, segment, INFO_ID) else {
+        // Without an `Info` element there is no segment title to set, and the
+        // `TITLE` SimpleTag still carries the value.
+        return Ok(false);
+    };
+    if info.unknown_size {
+        bail!("Matroska Info element has an unknown size and cannot be rewritten in place");
+    }
+    let crc_status = ebml_crc32::crc32_status(file_bytes, &info)?;
+    if crc_status.present && !crc_status.valid {
+        bail!(
+            "refusing to edit matroska Info: its stored CRC-32 does not match its contents \
+             (Info element 0x{INFO_ID:X} at offset {})",
+            info.id_len_offset()
+        );
+    }
+
+    let old_total = info.data_end.saturating_sub(info.id_len_offset());
+    let mut new_title_bytes = Vec::new();
+    Element::string(TITLE_ID, value).write_to(&mut new_title_bytes);
+
+    let existing_title = find_child_element(file_bytes, &info, TITLE_ID)?;
+    if let Some(existing_title) = existing_title {
+        let slot = existing_title.data_end.saturating_sub(existing_title.id_len_offset());
+        if new_title_bytes.len() <= slot {
+            overwrite_in_place(file_bytes, &existing_title, &new_title_bytes);
+            rewrite_info_crc(file_bytes, &info, crc_status.present)?;
+            return Ok(false);
+        }
+    }
+
+    let body = rebuild_info_body(file_bytes, &info, crc_status.present, &new_title_bytes)?;
+    let mut new_info_bytes = Vec::new();
+    Element { id: INFO_ID, data: body }.write_to(&mut new_info_bytes);
+
+    if new_info_bytes.len() <= old_total {
+        overwrite_in_place(file_bytes, &info, &new_info_bytes);
+        let rewritten = read_element_header(file_bytes, info.id_len_offset(), file_bytes.len())
+            .ok_or_else(|| anyhow!("rewritten matroska Info header cannot be read"))?;
+        rewrite_info_crc(file_bytes, &rewritten, crc_status.present)?;
+        return Ok(false);
+    }
+
+    void_element(file_bytes, &info);
+    append_element_to_segment(file_bytes, segment, INFO_ID, &new_info_bytes)?;
+    let fresh_segment = find_segment(file_bytes)?;
+    let appended = find_top_level_element(file_bytes, &fresh_segment, INFO_ID)
+        .ok_or_else(|| anyhow!("appended matroska Info element cannot be located"))?;
+    rewrite_info_crc(file_bytes, &appended, crc_status.present)?;
+    Ok(true)
+}
+
+/// Returns the first payload value named `title`, ignoring ASCII case.
+///
+/// `Info\Title` holds one value, so a repeated `title` entry mirrors its first
+/// value; every value still becomes a `TITLE` `SimpleTag`.
+fn first_title_value(payload: &TagPayload) -> Option<&str> {
+    payload
+        .entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case("title"))
+        .and_then(|entry| entry.values.first())
+        .map(String::as_str)
+}
+
+/// Returns the first direct child of `parent` carrying `element_id`.
+///
+/// # Errors
+///
+/// Returns an error when a child header cannot be read, because a truncated
+/// child means the element is corrupt.
+fn find_child_element(
+    file_bytes: &[u8],
+    parent: &ElementHeader,
+    element_id: u32,
+) -> anyhow::Result<Option<ElementHeader>> {
+    let mut cursor = parent.data_start;
+    while cursor < parent.data_end {
+        let header = read_element_header(file_bytes, cursor, parent.data_end).ok_or_else(|| {
+            anyhow!(
+                "matroska element 0x{:X} has a child header at offset {cursor} that cannot be read",
+                parent.id
+            )
+        })?;
+        if header.id == element_id {
+            return Ok(Some(header));
+        }
+        cursor = header.data_end;
+    }
+    Ok(None)
+}
+
+/// Rebuilds an `Info` body with `new_title` replacing every existing `Title`.
+///
+/// Every other child keeps its original bytes, including the leading CRC-32
+/// element that [`ebml_crc32::rewrite_crc32`] updates afterwards.
+///
+/// # Errors
+///
+/// Returns an error when a child header cannot be read, because a truncated
+/// child means the element is corrupt and silently dropping it would destroy
+/// data.
+fn rebuild_info_body(
+    file_bytes: &[u8],
+    info: &ElementHeader,
+    crc_present: bool,
+    new_title_bytes: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut cursor = info.data_start;
+    let mut first = true;
+    while cursor < info.data_end {
+        let child = read_element_header(file_bytes, cursor, info.data_end).ok_or_else(|| {
+            anyhow!("matroska Info child header at offset {cursor} cannot be read")
+        })?;
+        let raw = &file_bytes[cursor..child.data_end];
+        let is_crc = first && crc_present && child.id == CRC32_ID;
+        if is_crc || child.id != TITLE_ID {
+            body.extend_from_slice(raw);
+        }
+        first = false;
+        cursor = child.data_end;
+    }
+    body.extend_from_slice(new_title_bytes);
+    Ok(body)
+}
+
+/// Recomputes `Info`'s CRC-32 when it carries one.
+///
+/// An element without a checksum is left without one: adding a child would move
+/// every offset the element records.
+fn rewrite_info_crc(
+    file_bytes: &mut [u8],
+    info: &ElementHeader,
+    crc_present: bool,
+) -> anyhow::Result<()> {
+    if crc_present {
+        ebml_crc32::rewrite_crc32(file_bytes, info)?;
+    }
+    Ok(())
 }
 
 /// Writes cover-art attachments to a Matroska container.
@@ -1288,6 +1496,7 @@ fn write_vint_with_len(out: &mut Vec<u8>, value: u64, len: usize) {
 #[cfg(test)]
 mod tests {
     use super as matroska;
+    use crate::builtins::media_tag_edit::ebml_crc32::crc32_of;
     use crate::builtins::media_tag_edit::payload::TagPayload;
     use crate::builtins::media_tag_edit::testutil::write_silent_mkv;
 
@@ -1296,8 +1505,8 @@ mod tests {
     #[test]
     fn tag_element_ids_match_mkv_element() {
         use mkv_element::prelude::{
-            Crc32, Element as MkvElement, SimpleTag, Tag, TagDefault, TagLanguage, TagName,
-            TagString, Tags, TargetTypeValue, Targets, Void,
+            Crc32, Element as MkvElement, Info, SimpleTag, Tag, TagDefault, TagLanguage, TagName,
+            TagString, Tags, TargetTypeValue, Targets, Title, Void,
         };
 
         assert_eq!(u64::from(matroska::TAGS_ID), Tags::ID.as_encoded());
@@ -1311,6 +1520,467 @@ mod tests {
         assert_eq!(u64::from(matroska::TAG_DEFAULT_ID), TagDefault::ID.as_encoded());
         assert_eq!(u64::from(matroska::CRC32_ID), Crc32::ID.as_encoded());
         assert_eq!(u64::from(matroska::VOID_ID), Void::ID.as_encoded());
+        assert_eq!(u64::from(matroska::INFO_ID), Info::ID.as_encoded());
+        assert_eq!(u64::from(matroska::TITLE_ID), Title::ID.as_encoded());
+    }
+
+    // -----------------------------------------------------------------------
+    // Hand-built fixtures for the `Info\Title` contract
+    // -----------------------------------------------------------------------
+    //
+    // `ffmpeg` cannot produce the "`Info\Title` but no `TITLE` SimpleTag"
+    // shape deterministically, so the fixtures encode the EBML directly with
+    // this module's own writers.
+
+    /// EBML `TimestampScale` child of `Info`, so a fixture carries a realistic
+    /// non-title child that the rewrite has to preserve.
+    const TIMESTAMP_SCALE_ID: u32 = 0x002A_D7B1;
+
+    /// Encodes one complete element with the minimal size VINT.
+    fn encode_element(id: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        matroska::Element { id, data: body.to_vec() }.write_to(&mut out);
+        out
+    }
+
+    /// Encodes a `Segment` header with an eight-byte size VINT.
+    ///
+    /// The wide VINT leaves room for a fixture to grow without re-encoding the
+    /// segment header, which [`matroska::append_element_to_segment`] requires.
+    fn encode_segment(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        matroska::write_element_id(&mut out, matroska::SEGMENT_ID);
+        matroska::write_vint_with_len(
+            &mut out,
+            u64::try_from(body.len()).expect("fixture fits in u64"),
+            8,
+        );
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// Builds an `Info` element body with an optional title and CRC-32.
+    fn info_body(title: Option<&str>, with_crc: bool) -> Vec<u8> {
+        let mut body = encode_element(TIMESTAMP_SCALE_ID, &[0x0F, 0x42, 0x40]);
+        if let Some(title) = title {
+            body.extend_from_slice(&encode_element(matroska::TITLE_ID, title.as_bytes()));
+        }
+        if with_crc {
+            let mut crc = encode_element(matroska::CRC32_ID, &crc32_of(&body).to_le_bytes());
+            crc.extend_from_slice(&body);
+            body = crc;
+        }
+        body
+    }
+
+    /// Builds an `Info` element body whose CRC-32 is deliberately wrong.
+    fn info_body_with_stale_crc(title: Option<&str>) -> Vec<u8> {
+        let mut body = encode_element(matroska::CRC32_ID, &0_u32.to_le_bytes());
+        body.extend_from_slice(&info_body(title, false));
+        body
+    }
+
+    /// Builds a `Tags` element carrying one track-level `Tag`.
+    fn tags_with(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let simple_tags = pairs
+            .iter()
+            .map(|(name, value)| matroska::SimpleTagElement {
+                name: (*name).to_string(),
+                value: (*value).to_string(),
+                language: None,
+                default_flag: None,
+                other_children: Vec::new(),
+            })
+            .collect();
+        let tags = vec![matroska::TagElement {
+            targets: vec![matroska::Element::uint(
+                matroska::TARGET_TYPE_VALUE_ID,
+                matroska::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags,
+            other_children: Vec::new(),
+        }];
+        matroska::build_tags_element(&tags)
+    }
+
+    /// Builds a complete EBML stream from optional `Info` and `Tags` bodies.
+    fn mkv_stream(info: Option<&[u8]>, tags: Option<&[u8]>) -> Vec<u8> {
+        let mut segment_body = Vec::new();
+        if let Some(info) = info {
+            segment_body.extend_from_slice(&encode_element(matroska::INFO_ID, info));
+        }
+        if let Some(tags) = tags {
+            segment_body.extend_from_slice(tags);
+        }
+        let mut file = encode_element(matroska::EBML_ID, b"");
+        file.extend_from_slice(&encode_segment(&segment_body));
+        file
+    }
+
+    /// Reads the `Info` header out of complete file bytes.
+    fn info_header(bytes: &[u8]) -> matroska::ElementHeader {
+        let segment = matroska::find_segment(bytes).expect("segment");
+        matroska::find_top_level_element(bytes, &segment, matroska::INFO_ID).expect("info")
+    }
+
+    /// Writes fixture bytes to `path`.
+    fn write_fixture(path: &std::path::Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).expect("write fixture");
+    }
+
+    #[test]
+    fn read_returns_the_info_title_when_no_title_simple_tag_exists() {
+        // Owner ruling R1: read falls back to `Info\Title`.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("info-title.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(
+                Some(&info_body(Some("Provider Title"), true)),
+                Some(&tags_with(&[("ARTIST", "Rick Astley")])),
+            ),
+        );
+
+        let payload = matroska::read(&path).expect("read");
+
+        assert_eq!(payload.get("title"), Some(&["Provider Title".to_string()][..]));
+        assert_eq!(payload.get("ARTIST"), Some(&["Rick Astley".to_string()][..]));
+    }
+
+    #[test]
+    fn read_returns_the_info_title_when_no_tags_element_exists() {
+        // The production failure: a file carrying only the segment title must
+        // not read back as an empty payload.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("info-only.mkv");
+        write_fixture(&path, &mkv_stream(Some(&info_body(Some("Provider Title"), true)), None));
+
+        let payload = matroska::read(&path).expect("read");
+
+        assert_eq!(payload.get("title"), Some(&["Provider Title".to_string()][..]));
+        assert_eq!(payload.entries.len(), 1);
+    }
+
+    #[test]
+    fn read_returns_an_empty_payload_when_neither_tags_nor_info_title_exists() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("no-tags.mkv");
+        write_fixture(&path, &mkv_stream(Some(&info_body(None, false)), None));
+
+        let payload = matroska::read(&path).expect("read");
+
+        assert_eq!(
+            payload.entries,
+            Vec::new(),
+            "no Tags element and no Info title must read as an empty payload"
+        );
+    }
+
+    #[test]
+    fn read_prefers_the_title_simple_tag_over_the_info_title() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("both-titles.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(
+                Some(&info_body(Some("Segment Title"), true)),
+                Some(&tags_with(&[("TITLE", "Tag Title")])),
+            ),
+        );
+
+        let payload = matroska::read(&path).expect("read");
+
+        assert_eq!(payload.get("TITLE"), Some(&["Tag Title".to_string()][..]));
+        assert_eq!(
+            payload.get("title"),
+            None,
+            "the Info fallback must not add a second title when a TITLE SimpleTag exists"
+        );
+    }
+
+    #[test]
+    fn write_sets_the_info_title_and_a_matching_title_simple_tag() {
+        // Owner ruling R1: co-written from one value, so they cannot diverge.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("co-write.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(
+                Some(&info_body(Some("Old Segment Title"), true)),
+                Some(&tags_with(&[("ARTIST", "Rick Astley")])),
+            ),
+        );
+        let payload =
+            TagPayload::from_pairs(vec![("TITLE".into(), "Never Gonna Give You Up".into())]);
+
+        matroska::write(&path, &payload).expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some("Never Gonna Give You Up")
+        );
+        assert_eq!(
+            matroska::read(&path).expect("read").get("TITLE"),
+            Some(&["Never Gonna Give You Up".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn write_replaces_a_title_that_fits_its_slot_in_place() {
+        // The retained demo artifact's shape: a long provider title replaced by
+        // a shorter canonical one must keep the Info element at its offset.
+        let provider_title = "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)";
+        let canonical_title = "Rick Astley - Never Gonna Give You Up";
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("shrink.mkv");
+        let fixture = mkv_stream(
+            Some(&info_body(Some(provider_title), true)),
+            Some(&tags_with(&[("ARTIST", "Rick Astley")])),
+        );
+        write_fixture(&path, &fixture);
+        let before_info = info_header(&fixture);
+
+        matroska::write(
+            &path,
+            &TagPayload::from_pairs(vec![("TITLE".into(), canonical_title.into())]),
+        )
+        .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some(canonical_title)
+        );
+        let after_info = info_header(&bytes);
+        assert_eq!(
+            after_info.id_len_offset(),
+            before_info.id_len_offset(),
+            "a title that fits its slot must not move the Info element"
+        );
+        assert_eq!(
+            after_info.data_end, before_info.data_end,
+            "a title that fits its slot must not resize the Info element"
+        );
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &after_info)
+            .expect("status");
+        assert!(status.present && status.valid, "the shortened title must leave a valid CRC-32");
+    }
+
+    #[test]
+    fn write_rebuilds_info_in_place_when_the_new_title_fits_the_info_slot() {
+        // Two old Title children leave a large Info slot; the replacement is
+        // larger than either title but the rebuilt Info (one title, no dupes)
+        // still fits. The Info must stay in place and keep a valid CRC-32.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("rebuild-info.mkv");
+        let title_a = matroska::Element::string(matroska::TITLE_ID, "A");
+        let title_b = matroska::Element::string(matroska::TITLE_ID, "B");
+        let timescale = matroska::Element::uint(TIMESTAMP_SCALE_ID, 1_000_000);
+        let void_child = matroska::Element::binary(matroska::VOID_ID, vec![0_u8; 100]);
+        let mut children_without_crc = Vec::new();
+        for child in [&title_a, &title_b, &timescale, &void_child] {
+            let mut bytes = Vec::new();
+            child.write_to(&mut bytes);
+            children_without_crc.extend_from_slice(&bytes);
+        }
+        let crc = crate::builtins::media_tag_edit::ebml_crc32::crc32_of(&children_without_crc)
+            .to_le_bytes();
+        let mut body = Vec::new();
+        matroska::Element::binary(matroska::CRC32_ID, crc.to_vec()).write_to(&mut body);
+        body.extend_from_slice(&children_without_crc);
+        let fixture = mkv_stream(Some(&body), None);
+        write_fixture(&path, &fixture);
+        let before_info = info_header(&fixture);
+
+        matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "Hi".into())]))
+            .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some("Hi")
+        );
+        let after_info = info_header(&bytes);
+        assert_eq!(
+            after_info.id_len_offset(),
+            before_info.id_len_offset(),
+            "a rebuilt Info that fits its slot must not move"
+        );
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &after_info)
+            .expect("status");
+        assert!(status.present && status.valid, "rebuilt Info must keep a valid CRC-32");
+        let timecode = matroska::find_child_element(&bytes, &after_info, TIMESTAMP_SCALE_ID)
+            .expect("find timecode")
+            .expect("timecode child must survive");
+        assert_eq!(timecode.data_end - timecode.data_start, 3);
+    }
+
+    #[test]
+    fn write_co_writes_info_title_when_info_has_no_crc32() {
+        // A file with Info but no CRC-32 must still gain a matching title.
+        // The missing checksum is not invented by the write.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("no-crc.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_with(&[("ARTIST", "X")]))),
+        );
+
+        matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New Title".into())]))
+            .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some("New Title")
+        );
+        let info =
+            matroska::find_top_level_element(&bytes, &segment, matroska::INFO_ID).expect("info");
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &info)
+            .expect("status");
+        assert!(!status.present, "a missing CRC-32 must not be invented");
+        assert!(!status.valid);
+    }
+
+    #[test]
+    fn write_leaves_a_valid_crc32_behind() {
+        // Owner ruling R7 and RFC 8794 §14.2.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("crc.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(
+                Some(&info_body(Some("Old"), true)),
+                Some(&tags_with(&[("ARTIST", "Rick Astley")])),
+            ),
+        );
+
+        matroska::write(
+            &path,
+            &TagPayload::from_pairs(vec![(
+                "TITLE".into(),
+                "A Much Longer Title Than Before".into(),
+            )]),
+        )
+        .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some("A Much Longer Title Than Before"),
+            "the checksum case is only meaningful once the title really changed"
+        );
+        let status =
+            crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &info_header(&bytes))
+                .expect("status");
+        assert!(status.present, "the fixture's checksum must survive the rewrite");
+        assert!(status.valid, "the rewrite must leave a checksum matching its contents");
+    }
+
+    #[test]
+    fn write_grows_info_past_its_in_place_slot_without_corrupting_the_file() {
+        // The grow path: void the old `Info` and append a complete new one.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("grow.mkv");
+        let fixture = mkv_stream(
+            Some(&info_body(Some("Old"), true)),
+            Some(&tags_with(&[("ARTIST", "Keep Me")])),
+        );
+        write_fixture(&path, &fixture);
+        let before_info = info_header(&fixture);
+        let long_title = "x".repeat(512);
+
+        matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), long_title.clone())]))
+            .expect("write");
+
+        let payload = matroska::read(&path).expect("read");
+        let title = payload.get("TITLE").expect("title");
+        assert_eq!(title.len(), 1);
+        assert_eq!(title[0], long_title);
+        assert_eq!(
+            payload.get("ARTIST"),
+            Some(&["Keep Me".to_string()][..]),
+            "growing Info must not disturb the Tags element"
+        );
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert_eq!(
+            matroska::read_info_title(&bytes, &segment).expect("info title").as_deref(),
+            Some(long_title.as_str())
+        );
+        let after_info = info_header(&bytes);
+        assert_ne!(
+            after_info.id_len_offset(),
+            before_info.id_len_offset(),
+            "a title past its slot must void the old Info and append a new one"
+        );
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &after_info)
+            .expect("status");
+        assert!(status.valid, "the appended Info must carry a valid CRC-32");
+    }
+
+    #[test]
+    fn read_and_write_tolerate_a_file_with_no_info_element() {
+        // A stream without `Info` has nowhere to store a segment title, so the
+        // write must not invent one and the SimpleTag alone carries the value.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("no-info.mkv");
+        write_fixture(&path, &mkv_stream(None, Some(&tags_with(&[("ARTIST", "Rick Astley")]))));
+
+        let existing = matroska::read(&path).expect("read");
+        assert_eq!(existing.get("ARTIST"), Some(&["Rick Astley".to_string()][..]));
+
+        matroska::write(
+            &path,
+            &TagPayload::from_pairs(vec![("TITLE".into(), "No Info Title".into())]),
+        )
+        .expect("write");
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        assert!(
+            matroska::find_top_level_element(&bytes, &segment, matroska::INFO_ID).is_none(),
+            "write must not invent an Info element"
+        );
+        assert_eq!(
+            matroska::read(&path).expect("read").get("TITLE"),
+            Some(&["No Info Title".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn write_refuses_an_info_with_a_stale_crc32() {
+        // RFC 8794 §14.2: the checksum is verified before the change, and a
+        // refused edit leaves the file untouched.
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("stale-crc.mkv");
+        write_fixture(
+            &path,
+            &mkv_stream(
+                Some(&info_body_with_stale_crc(Some("Provider Title"))),
+                Some(&tags_with(&[("ARTIST", "Rick Astley")])),
+            ),
+        );
+        let before = std::fs::read(&path).expect("fixture bytes");
+
+        let error = matroska::write(
+            &path,
+            &TagPayload::from_pairs(vec![("TITLE".into(), "New Title".into())]),
+        )
+        .expect_err("a stale Info CRC-32 must refuse the edit");
+
+        assert!(format!("{error:#}").contains("CRC-32"), "got {error:#}");
+        assert_eq!(
+            std::fs::read(&path).expect("bytes"),
+            before,
+            "a refused edit must not touch the file"
+        );
     }
 
     #[test]
