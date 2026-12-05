@@ -2319,6 +2319,8 @@ mod tests_cache_root;
 #[cfg(test)]
 mod tests_composite_version;
 #[cfg(test)]
+mod tests_dep_change;
+#[cfg(test)]
 mod tests_dependency_specs;
 #[cfg(test)]
 mod tests_fetch_warnings;
