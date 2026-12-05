@@ -6702,17 +6702,36 @@ mod tests {
         );
 
         // The media root's name is the run's resolved metadata made visible on
-        // disk, so it is what a reader can check against the artifact. Offline that
-        // metadata comes from the chain `ffprobe`'s pinned document — the materializer
-        // asks a bare `ffprobe`, and the chain `PATH` entry answers it. The in-process
-        // read below is a fixture-drift guard: artist comes from that source metadata,
-        // while title is the canonical value the tagger wrote (and the tag writer now
-        // co-writes to both the Matroska tag and `Info\Title`).
+        // disk. Offline that metadata comes from the chain `ffprobe`'s pinned
+        // document — the materializer asks a bare `ffprobe`, and the chain `PATH`
+        // entry answers it. The root artist comes from that pre-tagging source;
+        // the tagger writes a different artist, so the comparison reads the
+        // untagged artifact, not the tagged one. The title is the canonical value
+        // the tagger wrote (co-written to the Matroska tag and `Info\Title`).
         let offline = manifest.get("offline").expect("the offline run records its evidence");
+        let untagged_video_path = std::fs::read_dir(&media_folder)
+            .expect("read media folder")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.extension().is_some_and(|ext| ext == "mkv")
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.contains(".untagged."))
+            })
+            .expect("the untagged media leaf must be materialized in the media folder");
+        let untagged_facts = mediapm_test_support::read_matroska_facts(&untagged_video_path)
+            .expect("the untagged media must be a readable Matroska file");
         assert_eq!(
             offline["root_artist"].as_str(),
-            facts.artist.as_deref(),
-            "the materialized root's artist must still be the tag the chain probe reports"
+            untagged_facts.artist.as_deref(),
+            "the materialized root's artist must match the chain probe's pre-tagging document"
+        );
+        assert_eq!(
+            untagged_facts.artist.as_deref(),
+            Some("mediapm"),
+            "the untagged fixture-drift guard reads the stub probe document's ARTIST"
         );
         assert_eq!(
             facts.title.as_deref(),
