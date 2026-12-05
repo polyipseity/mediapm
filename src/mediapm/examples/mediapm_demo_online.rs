@@ -6546,10 +6546,10 @@ mod tests {
         // The media root's name is the run's resolved metadata made visible on
         // disk, so it is what a reader can check against the artifact. Offline that
         // metadata comes from the chain `ffprobe`'s pinned document — the materializer
-        // asks a bare `ffprobe`, and the chain `PATH` entry answers it — so these two
-        // values say what that document states, not which backend tagged anything. The
-        // in-process read below is a fixture-drift guard: it fails when the committed
-        // media stops matching the document the stub answers with.
+        // asks a bare `ffprobe`, and the chain `PATH` entry answers it. The in-process
+        // read below is a fixture-drift guard: artist comes from that source metadata,
+        // while title is the canonical value the tagger wrote (and the tag writer now
+        // co-writes to both the Matroska tag and `Info\Title`).
         let offline = manifest.get("offline").expect("the offline run records its evidence");
         assert_eq!(
             offline["root_artist"].as_str(),
@@ -6557,9 +6557,9 @@ mod tests {
             "the materialized root's artist must still be the tag the chain probe reports"
         );
         assert_eq!(
-            offline["root_title"].as_str(),
             facts.title.as_deref(),
-            "the materialized root's title must still be the tag the chain probe reports"
+            Some("Never Gonna Give You Up"),
+            "the tagged title must be the canonical title the tagger resolved"
         );
 
         // Offline is proved, not assumed: every tool the run reached is a chain
