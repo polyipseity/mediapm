@@ -45,6 +45,7 @@ pub fn targets() -> &'static [LintTarget] {
     const UNIX_CHECKED: &[&str] = &[
         "build-utils",
         "cargo-bin",
+        "fixture-generator",
         "mediapm-cas",
         "mediapm-cas-cli",
         "mediapm-cli",
@@ -68,6 +69,7 @@ pub fn targets() -> &'static [LintTarget] {
     const WINDOWS_CHECKED: &[&str] = &[
         "build-utils",
         "cargo-bin",
+        "fixture-generator",
         "mediapm-cas-cli",
         "mediapm-cli",
         "mediapm-conductor-builtin-archive",
