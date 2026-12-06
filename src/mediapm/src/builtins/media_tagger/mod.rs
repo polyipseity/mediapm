@@ -702,6 +702,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let cache_key = shape.cache_key("recording-demo", Some("release-demo")).expect("shape key");
         let payload = serde_json::json!({
@@ -1310,6 +1312,8 @@ async fn run_internal_media_tagger_impl(
         include_user_tags: false,
         use_genres: options.use_genres,
         only_my_genres: options.only_my_genres,
+        include_cover_art_archive: false,
+        include_work_details: false,
     };
 
     let acoustid_hint =
@@ -1461,6 +1465,8 @@ async fn run_internal_media_tagger_impl(
                 include_user_tags,
                 use_genres: options.use_genres,
                 only_my_genres: options.only_my_genres,
+                include_cover_art_archive: options.save_images_to_tags,
+                include_work_details: options.write_tags.needs_work_fetch(),
             },
             &recording_mbid,
             resolution.release.as_ref().map(|r| r.id.as_str()),
