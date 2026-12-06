@@ -21,7 +21,7 @@ Consumers:
 
 Tiny embedded MP4 payload used by local-ingest examples.
 
-- 25 000 bytes, ~1 s
+- under 1 MiB, ~1 s
 - 160x120 H.264 (`libx264`), 24 fps, `yuv420p`
 - AAC mono 44.1 kHz
 

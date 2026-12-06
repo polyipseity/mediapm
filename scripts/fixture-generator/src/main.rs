@@ -25,7 +25,7 @@ enum CommandName {
         #[arg(default_value = "src/mediapm/tests/fixtures/media/demo.mkv")]
         path: PathBuf,
     },
-    /// Committed sample-av.mp4: 320x240 H.264 yuv420p + AAC mono 48kHz ~1s, 25000 bytes. Source: ffmpeg lavfi.
+    /// Committed sample-av.mp4: 160x120 H.264 yuv420p 24fps + AAC mono 44.1kHz ~1s. Source: ffmpeg lavfi (no network).
     SampleAvMp4 {
         #[arg(default_value = "src/mediapm/tests/fixtures/media/sample-av.mp4")]
         path: PathBuf,

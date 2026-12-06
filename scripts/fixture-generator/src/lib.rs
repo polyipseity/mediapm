@@ -166,7 +166,7 @@ pub fn write_demo_mkv(path: &Path, env_pairs: &[(String, String)]) {
 /// Writes the committed `sample-av.mp4` fixture.
 ///
 /// Source: ffmpeg lavfi synthetic sources (no network).
-/// Pinned facts: 25000 bytes, MP4, 320x240 H.264 yuv420p + AAC mono 48kHz ~1s.
+/// Pinned facts: MP4, 160x120 H.264 yuv420p 24fps + AAC mono 44.1kHz ~1s.
 pub fn write_sample_av_mp4(path: &Path, env_pairs: &[(String, String)]) {
     run_ffmpeg(
         &[
@@ -176,19 +176,20 @@ pub fn write_sample_av_mp4(path: &Path, env_pairs: &[(String, String)]) {
             "-f",
             "lavfi",
             "-i",
-            "testsrc=duration=1:size=320x240:rate=30",
+            "testsrc=duration=1:size=160x120:rate=24",
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:duration=1:sample_rate=48000",
+            "sine=frequency=440:duration=1",
             "-c:v",
             "libx264",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
-            "-b:a",
-            "64k",
+            "-metadata",
+            "comment=mediapm sample fixture",
+            "-shortest",
         ],
         path,
         env_pairs,

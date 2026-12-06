@@ -34,8 +34,8 @@ fn regenerate_local_fixtures_match_pinned_facts() {
     assert!(fmt.contains("format_name=mov,mp4,m4a,3gp,3g2,mj2"), "{fmt}");
     assert!(fmt.contains("codec_name=h264"), "{fmt}");
     assert!(fmt.contains("codec_name=aac"), "{fmt}");
-    assert!(fmt.contains("width=320"), "{fmt}");
-    assert!(fmt.contains("height=240"), "{fmt}");
+    assert!(fmt.contains("width=160"), "{fmt}");
+    assert!(fmt.contains("height=120"), "{fmt}");
 
     // crc-tags.mkv (local, no network)
     let crc = tmp.path().join("crc-tags.mkv");
