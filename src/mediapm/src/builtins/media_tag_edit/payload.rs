@@ -33,9 +33,17 @@ impl TagPayload {
     }
 
     /// Inserts one value for `name`, folding repeated names into one entry.
+    ///
+    /// Name matching is ASCII case-insensitive so case-variant spellings from
+    /// different sources do not produce duplicate entries. An identical value
+    /// already present for that name is not added again.
     pub fn insert(&mut self, name: &str, value: &str) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.name == name) {
-            entry.values.push(value.to_string());
+        if let Some(entry) =
+            self.entries.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(name))
+        {
+            if !entry.values.iter().any(|existing| existing == value) {
+                entry.values.push(value.to_string());
+            }
         } else {
             self.entries.push(TagEntry { name: name.to_string(), values: vec![value.to_string()] });
         }
@@ -96,6 +104,22 @@ mod tests {
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
         );
         assert_eq!(payload.get("ISRC"), Some(&["USX1".to_string(), "USX2".to_string()][..]));
+    }
+
+    #[test]
+    fn from_pairs_folds_case_variant_names_and_drops_duplicate_values() {
+        let payload = TagPayload::from_pairs(vec![
+            ("ARTIST".into(), "Rick Astley".into()),
+            ("artist".into(), "Rick Astley".into()),
+            ("ARTIST".into(), "Rick Astley".into()),
+            ("GENRE".into(), "Pop".into()),
+            ("genre".into(), "Rock".into()),
+        ]);
+        assert_eq!(payload.entries.len(), 2);
+        assert_eq!(payload.entries[0].name, "ARTIST");
+        assert_eq!(payload.entries[0].values, vec!["Rick Astley".to_string()]);
+        assert_eq!(payload.entries[1].name, "GENRE");
+        assert_eq!(payload.entries[1].values, vec!["Pop".to_string(), "Rock".to_string()]);
     }
 
     #[test]

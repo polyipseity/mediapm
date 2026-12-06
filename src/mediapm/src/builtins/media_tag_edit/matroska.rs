@@ -3115,6 +3115,66 @@ mod tests {
     }
 
     #[test]
+    fn apply_payload_folds_case_variant_names_into_one_entry() {
+        let mut tags = Vec::new();
+        let payload = TagPayload::from_pairs(vec![
+            ("ARTIST".to_owned(), "Rick Astley".to_owned()),
+            ("artist".to_owned(), "Rick Astley".to_owned()),
+        ]);
+        super::apply_payload(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &mut super::super::report::TagEditReport::default(),
+        )
+        .expect("apply");
+        assert_eq!(tags.len(), 1);
+        assert_eq!(
+            tags[0].simple_tags.len(),
+            1,
+            "case-variant names in the payload must not produce duplicate simple tags"
+        );
+    }
+
+    #[test]
+    fn apply_payload_replaces_repeated_simple_tags_once() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("demo.mkv");
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/media/demo.mkv");
+        std::fs::copy(&fixture, &path).expect("copy fixture");
+
+        let artist_payload =
+            TagPayload::from_pairs(vec![("ARTIST".to_owned(), "Rick Astley".to_owned())]);
+        matroska::write(&path, &artist_payload).expect("write artist");
+        matroska::write(&path, &artist_payload).expect("write artist again");
+
+        let read_back = matroska::read(&path).expect("read");
+        let artists = read_back.get("ARTIST").unwrap_or_default().to_vec();
+        assert_eq!(
+            artists,
+            vec!["Rick Astley".to_owned()],
+            "single-valued ARTIST must not duplicate"
+        );
+
+        let genre_payload = TagPayload::from_pairs(vec![
+            ("GENRE".to_owned(), "Pop".to_owned()),
+            ("GENRE".to_owned(), "Synth-pop".to_owned()),
+            ("GENRE".to_owned(), "Dance-pop".to_owned()),
+        ]);
+        matroska::write(&path, &genre_payload).expect("write genres");
+        matroska::write(&path, &genre_payload).expect("write genres again");
+
+        let read_back = matroska::read(&path).expect("read after genres");
+        let genres = read_back.get("GENRE").unwrap_or_default().to_vec();
+        assert_eq!(
+            genres,
+            vec!["Pop".to_owned(), "Synth-pop".to_owned(), "Dance-pop".to_owned(),],
+            "multi-valued GENRE must keep one tag per value and no duplicates after reapply"
+        );
+    }
+
+    #[test]
     fn apply_payload_replaces_differently_cased_names_without_duplicating() {
         let mut tags = vec![super::TagElement {
             targets: vec![super::Element::uint(
