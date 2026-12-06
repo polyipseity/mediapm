@@ -317,7 +317,26 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
-    use super::{MediaTagEditOptions, cover_art, payload, run_media_tag_edit, testutil, vorbis};
+    use super::{
+        MediaTagEditOptions, TagNamePolicy, cover_art, payload, run_media_tag_edit, testutil,
+        vorbis,
+    };
+
+    #[test]
+    fn tag_name_policy_parses_displays_and_rejects_unknown_values() {
+        assert_eq!("strict".parse::<TagNamePolicy>().unwrap(), TagNamePolicy::Strict);
+        assert_eq!("preserve".parse::<TagNamePolicy>().unwrap(), TagNamePolicy::Preserve);
+        assert_eq!(" STRICT ".parse::<TagNamePolicy>().unwrap(), TagNamePolicy::Strict);
+        assert_eq!(TagNamePolicy::Strict.to_string(), "strict");
+        assert_eq!(TagNamePolicy::Preserve.to_string(), "preserve");
+
+        let err = "AlBUm".parse::<TagNamePolicy>().unwrap_err();
+        assert!(
+            err.contains("strict") && err.contains("preserve"),
+            "rejection names the accepted values: {err}"
+        );
+        assert!(err.contains("album"), "rejection names the bad value: {err}");
+    }
 
     #[tokio::test]
     async fn existing_cover_art_is_preserved_when_no_new_cover_art_is_produced() {

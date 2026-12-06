@@ -660,4 +660,34 @@ mod tests {
         );
         assert_eq!(written.get("genre"), Some(&["Rock".to_string(), "Pop".to_string()][..]));
     }
+
+    #[test]
+    fn read_tag_name_policy_defaults_and_rejects_invalid_values() {
+        let absent = std::collections::BTreeMap::new();
+        assert_eq!(read_tag_name_policy(&absent).expect("absent defaults"), TagNamePolicy::Strict);
+
+        let explicit = |value: &str| {
+            std::collections::BTreeMap::from([(
+                INPUT_TAG_NAME_POLICY.to_string(),
+                value.to_string(),
+            )])
+        };
+        assert_eq!(
+            read_tag_name_policy(&explicit("preserve")).expect("preserve parses"),
+            TagNamePolicy::Preserve
+        );
+        assert_eq!(
+            read_tag_name_policy(&explicit("strict")).expect("strict parses"),
+            TagNamePolicy::Strict
+        );
+        assert_eq!(
+            read_tag_name_policy(&explicit("")).expect("empty defaults"),
+            TagNamePolicy::Strict
+        );
+
+        let err = read_tag_name_policy(&explicit("ALBUM")).expect_err("unknown value must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("strict") && msg.contains("preserve"), "names accepted values: {msg}");
+        assert!(msg.contains("album"), "names the bad value: {msg}");
+    }
 }

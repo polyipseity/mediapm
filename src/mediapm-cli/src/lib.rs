@@ -1013,4 +1013,44 @@ mod auth_shape_tests {
         );
         assert_eq!(args.isrc.as_deref(), Some("USRC17607839"));
     }
+
+    #[cfg(feature = "media-tag-edit")]
+    #[test]
+    fn builtin_media_tag_edit_parses_tag_name_policy() {
+        let cli = Cli::parse_from([
+            "mediapm",
+            "builtin",
+            "media-tag-edit",
+            "--input",
+            "in.mkv",
+            "--payload",
+            "p.json",
+            "--tag-name-policy",
+            "preserve",
+        ]);
+        let Command::Builtin { command } = cli.command else {
+            panic!("builtin subcommand expected");
+        };
+        let crate::BuiltinCommand::MediaTagEdit(args) = *command else {
+            panic!("media-tag-edit subcommand expected");
+        };
+        assert_eq!(args.tag_name_policy, "preserve");
+
+        let default = Cli::parse_from([
+            "mediapm",
+            "builtin",
+            "media-tag-edit",
+            "--input",
+            "in.mkv",
+            "--payload",
+            "p.json",
+        ]);
+        let Command::Builtin { command } = default.command else {
+            panic!("builtin subcommand expected");
+        };
+        let crate::BuiltinCommand::MediaTagEdit(args) = *command else {
+            panic!("media-tag-edit subcommand expected");
+        };
+        assert_eq!(args.tag_name_policy, "strict");
+    }
 }
