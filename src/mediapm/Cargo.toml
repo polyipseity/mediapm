@@ -111,6 +111,7 @@ required-features = ["media-tag-edit"]
 
 [dev-dependencies]
 build-utils = { path = "../../scripts/build-utils" }
+fixture-generator = { path = "../../scripts/fixture-generator" }
 # Examples flatten the shared `ExampleArgs` into their own parsers even when
 # the `cli` feature (and its optional normal dependency) is disabled.
 clap = { workspace = true, features = ["derive"] }

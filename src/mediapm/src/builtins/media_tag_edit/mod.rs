@@ -208,110 +208,29 @@ fn is_matroska(path: &Path) -> anyhow::Result<bool> {
 #[cfg(test)]
 pub(crate) mod testutil {
     use std::path::Path;
-    use std::process::Command;
+
+    fn env_pairs() -> Vec<(String, String)> {
+        crate::child_env::default_host_inherited_env_pairs()
+    }
 
     /// Writes a minimal valid silent FLAC file for media-tag-edit tests.
     pub(crate) fn write_silent_flac(path: &Path) {
-        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-        let mut cmd = Command::new("ffmpeg");
-        mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-        let status = cmd
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=44100:cl=mono",
-                "-t",
-                "0.1",
-                "-c:a",
-                "flac",
-            ])
-            .arg(path)
-            .status()
-            .expect("ffmpeg available for silent flac fixture");
-        assert!(status.success(), "ffmpeg failed to create silent flac fixture");
+        fixture_generator::write_silent_flac(path, &env_pairs());
     }
 
     /// Writes a minimal valid silent MP3 file for media-tag-edit tests.
     pub(crate) fn write_silent_mp3(path: &Path) {
-        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-        let mut cmd = Command::new("ffmpeg");
-        mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-        let status = cmd
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=44100:cl=mono",
-                "-t",
-                "0.1",
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                "32k",
-            ])
-            .arg(path)
-            .status()
-            .expect("ffmpeg available for silent mp3 fixture");
-        assert!(status.success(), "ffmpeg failed to create silent mp3 fixture");
+        fixture_generator::write_silent_mp3(path, &env_pairs());
     }
 
     /// Writes a minimal valid silent M4A file for media-tag-edit tests.
     pub(crate) fn write_silent_m4a(path: &Path) {
-        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-        let mut cmd = Command::new("ffmpeg");
-        mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-        let status = cmd
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=44100:cl=mono",
-                "-t",
-                "0.1",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "32k",
-            ])
-            .arg(path)
-            .status()
-            .expect("ffmpeg available for silent m4a fixture");
-        assert!(status.success(), "ffmpeg failed to create silent m4a fixture");
+        fixture_generator::write_silent_m4a(path, &env_pairs());
     }
 
     /// Writes a minimal valid silent Matroska file for media-tag-edit tests.
     pub(crate) fn write_silent_mkv(path: &Path) {
-        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-        let mut cmd = Command::new("ffmpeg");
-        mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-        let status = cmd
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=44100:cl=mono",
-                "-t",
-                "0.1",
-                "-c:a",
-                "flac",
-            ])
-            .arg(path)
-            .status()
-            .expect("ffmpeg available for silent mkv fixture");
-        assert!(status.success(), "ffmpeg failed to create silent mkv fixture");
+        fixture_generator::write_silent_mkv(path, &env_pairs());
     }
 }
 

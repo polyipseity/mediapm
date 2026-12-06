@@ -1004,9 +1004,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/demo.mkv");
         let src = tmp.path().join(if with_attached_pic { "src.mp4" } else { "src.mkv" });
         if with_attached_pic {
-            let mut cmd = Command::new("ffmpeg");
-            mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-            let status = cmd
+            let status = fixture_generator::ffmpeg_command(&env_pairs)
                 .args([
                     "-v",
                     "error",
@@ -1037,9 +1035,7 @@ mod tests {
                 .expect("ffmpeg");
             assert!(status.success(), "ffmpeg failed to create attached-pic source");
         } else {
-            let mut cmd = Command::new("ffmpeg");
-            mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
-            let status = cmd
+            let status = fixture_generator::ffmpeg_command(&env_pairs)
                 .args([
                     "-v",
                     "error",
@@ -1061,8 +1057,7 @@ mod tests {
         let meta = tmp.path().join("meta.ffmeta");
         std::fs::write(&meta, ";FFMETADATA1\nartist=NewArtist\n").expect("write ffmetadata");
         let out = tmp.path().join(if with_attached_pic { "out.mp4" } else { "out.mkv" });
-        let mut cmd = Command::new("ffmpeg");
-        mediapm_utils::child_env::apply_std(&mut cmd, &env_pairs);
+        let mut cmd = fixture_generator::ffmpeg_command(&env_pairs);
         cmd.args([
             "-v",
             "error",

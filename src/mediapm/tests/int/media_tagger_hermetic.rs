@@ -579,7 +579,8 @@ async fn a_cover_art_archive_error_fails_the_step_and_names_the_endpoint() {
 /// ffmpeg can extract the tags back out without a network dependency.
 fn create_tagged_media(path: &Path, tags: &[(&str, &str)]) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/demo.mkv");
-    let mut command = std::process::Command::new("ffmpeg");
+    let env = fixture_generator::host_env_pairs();
+    let mut command = fixture_generator::ffmpeg_command(&env);
     command
         .arg("-v")
         .arg("error")

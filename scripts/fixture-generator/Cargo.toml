@@ -1,0 +1,16 @@
+[package]
+name = "fixture-generator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+description = "Generate committed test fixtures for mediapm"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["help", "usage", "error-context", "suggestions"] }
+mediapm-utils = { path = "../../src/mediapm-utils" }

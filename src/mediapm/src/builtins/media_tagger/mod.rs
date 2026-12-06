@@ -791,12 +791,8 @@ mod tests {
     async fn probe_media_facts_reads_track_count_from_ffprobe_backed_probe() {
         let tmp = mediapm_utils::temp::output_dir().expect("tempdir");
         let media_path = tmp.path().join("track-count.mka");
-        let mut cmd = std::process::Command::new("ffmpeg");
-        crate::child_env::apply_std(
-            &mut cmd,
-            &crate::child_env::default_host_inherited_env_pairs(),
-        );
-        let status = cmd
+        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
+        let status = fixture_generator::ffmpeg_command(&env_pairs)
             .args([
                 "-v",
                 "error",
