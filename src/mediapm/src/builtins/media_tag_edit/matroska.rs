@@ -286,8 +286,7 @@ pub fn write_with_policy(
         Vec::new()
     };
 
-    let mut report = TagEditReport::default();
-    report.stale_crc_elements = stale_crc_elements;
+    let mut report = TagEditReport { stale_crc_elements, ..TagEditReport::default() };
     apply_payload(&mut tags, payload, policy, &mut report)?;
 
     let title = first_title_value(payload);
@@ -1220,8 +1219,7 @@ fn parse_tags_element(
                 let name = tag
                     .simple_tags
                     .first()
-                    .map(|simple| format!("Tag({})", simple.name))
-                    .unwrap_or_else(|| "Tag".to_owned());
+                    .map_or_else(|| "Tag".to_owned(), |simple| format!("Tag({})", simple.name));
                 tracing::warn!(element = %name, "Matroska Tag CRC-32 did not match contents; recomputed");
                 stale_crc_elements.push(name);
             }
@@ -2084,7 +2082,7 @@ mod tests {
         let report =
             matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
                 .expect("write");
-        assert!(report.stale_crc_elements.is_empty());
+        assert_eq!(report.stale_crc_elements, [] as [std::string::String; 0]);
 
         let bytes = std::fs::read(&path).expect("bytes");
         let segment = matroska::find_segment(&bytes).expect("segment");
@@ -2144,28 +2142,29 @@ mod tests {
         let report =
             matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
                 .expect("write");
-        assert!(report.stale_crc_elements.is_empty());
+        assert_eq!(report.stale_crc_elements, [] as [std::string::String; 0]);
 
         let bytes = std::fs::read(&path).expect("bytes");
         let segment = matroska::find_segment(&bytes).expect("segment");
         let tags_el =
             matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
         let mut cursor = tags_el.data_start;
-        let mut tag_header = None;
+        let mut nested_tag_header = None;
         while cursor < tags_el.data_end {
             let Some(child) = matroska::read_element_header(&bytes, cursor, tags_el.data_end)
             else {
                 break;
             };
             if child.id == matroska::TAG_ID {
-                tag_header = Some(child);
+                nested_tag_header = Some(child);
                 break;
             }
             cursor = child.data_end;
         }
-        let tag_header = tag_header.expect("tag child");
-        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tag_header)
-            .expect("status");
+        let nested_tag_header = nested_tag_header.expect("tag child");
+        let status =
+            crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &nested_tag_header)
+                .expect("status");
         assert!(status.present, "nested Tag CRC must be preserved");
         assert!(status.valid, "nested Tag CRC must be recomputed");
     }
@@ -2218,21 +2217,22 @@ mod tests {
         let tags_el =
             matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
         let mut cursor = tags_el.data_start;
-        let mut tag_header = None;
+        let mut nested_tag_header = None;
         while cursor < tags_el.data_end {
             let Some(child) = matroska::read_element_header(&bytes, cursor, tags_el.data_end)
             else {
                 break;
             };
             if child.id == matroska::TAG_ID {
-                tag_header = Some(child);
+                nested_tag_header = Some(child);
                 break;
             }
             cursor = child.data_end;
         }
-        let tag_header = tag_header.expect("tag child");
-        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tag_header)
-            .expect("status");
+        let nested_tag_header = nested_tag_header.expect("tag child");
+        let status =
+            crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &nested_tag_header)
+                .expect("status");
         assert!(status.present && status.valid, "stale nested Tag CRC must be recomputed");
     }
 
