@@ -127,6 +127,9 @@ struct TagElement {
     targets: Vec<Element>,
     simple_tags: Vec<SimpleTagElement>,
     other_children: Vec<Element>,
+    /// Whether this Tag carried a CRC-32 child. Preserved and recomputed on
+    /// rebuild (RFC 8794 §14.2).
+    crc_present: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -175,14 +178,19 @@ impl TagElement {
     }
 
     fn to_element(&self) -> Element {
-        let mut children = Vec::new();
-        children.push(Element::master(TARGETS_ID, &self.targets));
+        let mut content_children = Vec::new();
+        content_children.push(Element::master(TARGETS_ID, &self.targets));
         for simple_tag in &self.simple_tags {
-            children.push(simple_tag.to_element());
+            content_children.push(simple_tag.to_element());
         }
         for child in &self.other_children {
-            children.push(child.clone());
+            content_children.push(child.clone());
         }
+        let mut children = Vec::new();
+        if self.crc_present {
+            children.push(crc32_element_for_children(&content_children));
+        }
+        children.extend(content_children);
         Element::master(TAG_ID, &children)
     }
 }
@@ -253,14 +261,33 @@ pub fn write_with_policy(
         .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
 
     let existing_tags = find_top_level_element(&file_bytes, &segment, TAGS_ID);
+    let mut stale_crc_elements = Vec::new();
+    let tags_crc_present = if let Some(existing) = existing_tags.as_ref() {
+        let status = ebml_crc32::crc32_status(&file_bytes, existing)?;
+        if status.present && !status.valid {
+            tracing::warn!(
+                path = %path.display(),
+                element = "Tags",
+                "Matroska Tags CRC-32 did not match contents; recomputed"
+            );
+            stale_crc_elements.push("Tags".to_owned());
+        }
+        status.present
+    } else {
+        false
+    };
     let mut tags = if let Some(existing) = existing_tags.as_ref() {
-        parse_tags_element(&file_bytes[existing.data_start..existing.data_end])
-            .with_context(|| format!("failed to parse existing Tags in {}", path.display()))?
+        parse_tags_element(
+            &file_bytes[existing.data_start..existing.data_end],
+            &mut stale_crc_elements,
+        )
+        .with_context(|| format!("failed to parse existing Tags in {}", path.display()))?
     } else {
         Vec::new()
     };
 
     let mut report = TagEditReport::default();
+    report.stale_crc_elements = stale_crc_elements;
     apply_payload(&mut tags, payload, policy, &mut report)?;
 
     let title = first_title_value(payload);
@@ -270,7 +297,7 @@ pub fn write_with_policy(
         ensure_info_writable(&file_bytes, &info)?;
     }
 
-    let new_tags_bytes = build_tags_element(&tags);
+    let new_tags_bytes = build_tags_element(&tags, tags_crc_present);
     replace_or_append_segment_element(
         &mut file_bytes,
         &segment,
@@ -310,8 +337,12 @@ pub fn read(path: &Path) -> anyhow::Result<TagPayload> {
         .with_context(|| format!("failed to locate EBML segment in {}", path.display()))?;
     let mut pairs = Vec::new();
     if let Some(tags_element) = find_top_level_element(&file_bytes, &segment, TAGS_ID) {
-        let tags = parse_tags_element(&file_bytes[tags_element.data_start..tags_element.data_end])
-            .with_context(|| format!("failed to parse Tags in {}", path.display()))?;
+        let mut stale_crc_elements = Vec::new();
+        let tags = parse_tags_element(
+            &file_bytes[tags_element.data_start..tags_element.data_end],
+            &mut stale_crc_elements,
+        )
+        .with_context(|| format!("failed to parse Tags in {}", path.display()))?;
         for tag in tags {
             for simple in tag.simple_tags {
                 pairs.push((simple.name, simple.value));
@@ -649,6 +680,7 @@ fn apply_payload(
             targets: vec![Element::uint(TARGET_TYPE_VALUE_ID, DEFAULT_TARGET_TYPE_VALUE)],
             simple_tags: Vec::new(),
             other_children: Vec::new(),
+            crc_present: false,
         });
         tags.len() - 1
     });
@@ -689,11 +721,21 @@ fn apply_payload(
     Ok(())
 }
 
-fn build_tags_element(tags: &[TagElement]) -> Vec<u8> {
-    let mut children = Vec::new();
-    for tag in tags {
-        children.push(tag.to_element());
+fn crc32_element_for_children(children: &[Element]) -> Element {
+    let mut content_bytes = Vec::new();
+    for child in children {
+        child.write_to(&mut content_bytes);
     }
+    Element::binary(CRC32_ID, ebml_crc32::crc32_of(&content_bytes).to_le_bytes().to_vec())
+}
+
+fn build_tags_element(tags: &[TagElement], crc_present: bool) -> Vec<u8> {
+    let content_children: Vec<Element> = tags.iter().map(TagElement::to_element).collect();
+    let mut children = Vec::new();
+    if crc_present {
+        children.push(crc32_element_for_children(&content_children));
+    }
+    children.extend(content_children);
     let element = Element::master(TAGS_ID, &children);
     let mut bytes = Vec::new();
     element.write_to(&mut bytes);
@@ -1162,7 +1204,10 @@ fn find_top_level_element(
 // Invariant: payload names are replaced only at `TargetTypeValue` 30; every
 // other level and SimpleTag is preserved verbatim.
 
-fn parse_tags_element(data: &[u8]) -> anyhow::Result<Vec<TagElement>> {
+fn parse_tags_element(
+    data: &[u8],
+    stale_crc_elements: &mut Vec<String>,
+) -> anyhow::Result<Vec<TagElement>> {
     let mut tags = Vec::new();
     let mut cursor = 0usize;
     while cursor < data.len() {
@@ -1170,14 +1215,39 @@ fn parse_tags_element(data: &[u8]) -> anyhow::Result<Vec<TagElement>> {
             break;
         };
         if header.id == TAG_ID {
-            tags.push(parse_tag_element(&data[header.data_start..header.data_end])?);
+            let (tag, stale) = parse_tag_element(&data[header.data_start..header.data_end])?;
+            if stale {
+                let name = tag
+                    .simple_tags
+                    .first()
+                    .map(|simple| format!("Tag({})", simple.name))
+                    .unwrap_or_else(|| "Tag".to_owned());
+                tracing::warn!(element = %name, "Matroska Tag CRC-32 did not match contents; recomputed");
+                stale_crc_elements.push(name);
+            }
+            tags.push(tag);
         }
         cursor = header.data_end;
     }
     Ok(tags)
 }
 
-fn parse_tag_element(data: &[u8]) -> anyhow::Result<TagElement> {
+fn crc32_status_for_data(data: &[u8]) -> anyhow::Result<ebml_crc32::Crc32Status> {
+    let header = ElementHeader {
+        offset: 0,
+        id: 0,
+        id_len: 0,
+        size: data.len() as u64,
+        size_len: 0,
+        data_start: 0,
+        data_end: data.len(),
+        unknown_size: false,
+    };
+    ebml_crc32::crc32_status(data, &header)
+}
+
+fn parse_tag_element(data: &[u8]) -> anyhow::Result<(TagElement, bool)> {
+    let crc_status = crc32_status_for_data(data)?;
     let mut targets = Vec::new();
     let mut simple_tags = Vec::new();
     let mut other_children = Vec::new();
@@ -1211,7 +1281,10 @@ fn parse_tag_element(data: &[u8]) -> anyhow::Result<TagElement> {
         }
         cursor = header.data_end;
     }
-    Ok(TagElement { targets, simple_tags, other_children })
+    Ok((
+        TagElement { targets, simple_tags, other_children, crc_present: crc_status.present },
+        crc_status.present && !crc_status.valid,
+    ))
 }
 
 fn parse_simple_tag(data: &[u8]) -> anyhow::Result<Option<ParsedSimpleTag>> {
@@ -1669,8 +1742,9 @@ mod tests {
             )],
             simple_tags,
             other_children: Vec::new(),
+            crc_present: false,
         }];
-        matroska::build_tags_element(&tags)
+        matroska::build_tags_element(&tags, false)
     }
 
     /// Builds a complete EBML stream from optional `Info` and `Tags` bodies.
@@ -1953,6 +2027,149 @@ mod tests {
         assert!(status.valid, "the rewrite must leave a checksum matching its contents");
     }
 
+    fn tags_with_crc(pairs: &[(&str, &str)], with_crc: bool, stale_crc: bool) -> Vec<u8> {
+        let simple_tags = pairs
+            .iter()
+            .map(|(name, value)| matroska::SimpleTagElement {
+                name: (*name).to_string(),
+                value: (*value).to_string(),
+                language: None,
+                default_flag: None,
+                other_children: Vec::new(),
+            })
+            .collect();
+        let tags = vec![matroska::TagElement {
+            targets: vec![matroska::Element::uint(
+                matroska::TARGET_TYPE_VALUE_ID,
+                matroska::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags,
+            other_children: Vec::new(),
+            crc_present: with_crc,
+        }];
+        let mut bytes = matroska::build_tags_element(&tags, with_crc);
+        if stale_crc {
+            let header = matroska::read_element_header(&bytes, 0, bytes.len()).expect("header");
+            // CRC child is first inside Tags data: id(1) + size(1) + 4-byte value.
+            bytes[header.data_start + 2] ^= 0xFF;
+        }
+        bytes
+    }
+
+    #[test]
+    fn write_preserves_and_recomputes_a_valid_tags_crc() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("tags-crc.mkv");
+        let tags_bytes = tags_with_crc(&[("TITLE", "Old")], true, false);
+        write_fixture(&path, &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_bytes)));
+
+        let bytes0 = std::fs::read(&path).expect("read");
+        let seg0 = matroska::find_segment(&bytes0).expect("segment");
+        let tags0 =
+            matroska::find_top_level_element(&bytes0, &seg0, matroska::TAGS_ID).expect("tags");
+        let mut cursor = tags0.data_start;
+        while cursor < tags0.data_end {
+            let Some(child) = matroska::read_element_header(&bytes0, cursor, tags0.data_end) else {
+                break;
+            };
+            eprintln!("child id=0x{:X}", child.id);
+            if child.id == matroska::TAG_ID {
+                let st = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes0, &child)
+                    .expect("status");
+                eprintln!("tag crc: present={} valid={}", st.present, st.valid);
+            }
+            cursor = child.data_end;
+        }
+
+        let report =
+            matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
+                .expect("write");
+        assert!(report.stale_crc_elements.is_empty());
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        let tags =
+            matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tags)
+            .expect("status");
+        assert!(status.present, "Tags CRC must be preserved");
+        assert!(status.valid, "Tags CRC must be recomputed after rewrite");
+    }
+
+    #[test]
+    fn write_recomputes_a_stale_tags_crc_and_reports_it() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("tags-stale-crc.mkv");
+        let tags_bytes = tags_with_crc(&[("TITLE", "Old")], true, true);
+        write_fixture(&path, &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_bytes)));
+
+        let report =
+            matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
+                .expect("write");
+        assert_eq!(report.stale_crc_elements, vec!["Tags".to_owned()]);
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        let tags =
+            matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tags)
+            .expect("status");
+        assert!(status.present, "Tags CRC must be preserved");
+        assert!(status.valid, "stale Tags CRC must be recomputed");
+    }
+
+    #[test]
+    fn write_preserves_and_recomputes_a_nested_tag_crc() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("tag-crc.mkv");
+        let simple_tags = vec![matroska::SimpleTagElement {
+            name: "TITLE".to_string(),
+            value: "Old".to_string(),
+            language: None,
+            default_flag: None,
+            other_children: Vec::new(),
+        }];
+        let tags = vec![matroska::TagElement {
+            targets: vec![matroska::Element::uint(
+                matroska::TARGET_TYPE_VALUE_ID,
+                matroska::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags,
+            other_children: Vec::new(),
+            crc_present: true,
+        }];
+        let tags_bytes = matroska::build_tags_element(&tags, false);
+        write_fixture(&path, &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_bytes)));
+
+        let report =
+            matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
+                .expect("write");
+        assert!(report.stale_crc_elements.is_empty());
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        let tags_el =
+            matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
+        let mut cursor = tags_el.data_start;
+        let mut tag_header = None;
+        while cursor < tags_el.data_end {
+            let Some(child) = matroska::read_element_header(&bytes, cursor, tags_el.data_end)
+            else {
+                break;
+            };
+            if child.id == matroska::TAG_ID {
+                tag_header = Some(child);
+                break;
+            }
+            cursor = child.data_end;
+        }
+        let tag_header = tag_header.expect("tag child");
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tag_header)
+            .expect("status");
+        assert!(status.present, "nested Tag CRC must be preserved");
+        assert!(status.valid, "nested Tag CRC must be recomputed");
+    }
+
     #[test]
     fn write_grows_info_past_its_in_place_slot_without_corrupting_the_file() {
         // The grow path: void the old `Info` and append a complete new one.
@@ -2114,6 +2331,7 @@ mod tests {
                     other_children: Vec::new(),
                 }],
                 other_children: Vec::new(),
+                crc_present: false,
             },
             matroska::TagElement {
                 targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 30)],
@@ -2125,9 +2343,10 @@ mod tests {
                     other_children: Vec::new(),
                 }],
                 other_children: Vec::new(),
+                crc_present: false,
             },
         ];
-        let tags_bytes = matroska::build_tags_element(&tags);
+        let tags_bytes = matroska::build_tags_element(&tags, false);
         let existing_tags =
             matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID);
         matroska::replace_or_append_segment_element(
@@ -2147,9 +2366,11 @@ mod tests {
         let segment = matroska::find_segment(&file_bytes).expect("segment");
         let tags_el = matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID)
             .expect("tags");
-        let parsed =
-            matroska::parse_tags_element(&file_bytes[tags_el.data_start..tags_el.data_end])
-                .expect("parse");
+        let parsed = matroska::parse_tags_element(
+            &file_bytes[tags_el.data_start..tags_el.data_end],
+            &mut Vec::new(),
+        )
+        .expect("parse");
 
         let album = parsed
             .iter()
@@ -2210,8 +2431,9 @@ mod tests {
             targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 30)],
             simple_tags: vec![text_with_unknown_child],
             other_children: vec![binary_simple_tag],
+            crc_present: false,
         }];
-        let tags_bytes = matroska::build_tags_element(&tags);
+        let tags_bytes = matroska::build_tags_element(&tags, false);
         let existing_tags =
             matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID);
         matroska::replace_or_append_segment_element(
@@ -2231,9 +2453,11 @@ mod tests {
         let segment = matroska::find_segment(&file_bytes).expect("segment");
         let tags_el = matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID)
             .expect("tags");
-        let parsed =
-            matroska::parse_tags_element(&file_bytes[tags_el.data_start..tags_el.data_end])
-                .expect("parse");
+        let parsed = matroska::parse_tags_element(
+            &file_bytes[tags_el.data_start..tags_el.data_end],
+            &mut Vec::new(),
+        )
+        .expect("parse");
         let track = parsed
             .iter()
             .find(|tag| tag.target_type_value().expect("ttv") == 30)
@@ -2513,8 +2737,9 @@ mod tests {
             targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 30)],
             simple_tags: Vec::new(),
             other_children: vec![binary_artist],
+            crc_present: false,
         }];
-        let tags_bytes = matroska::build_tags_element(&tags);
+        let tags_bytes = matroska::build_tags_element(&tags, false);
         let existing_tags =
             matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID);
         matroska::replace_or_append_segment_element(
@@ -2534,9 +2759,11 @@ mod tests {
         let segment = matroska::find_segment(&file_bytes).expect("segment");
         let tags_el = matroska::find_top_level_element(&file_bytes, &segment, matroska::TAGS_ID)
             .expect("tags");
-        let parsed =
-            matroska::parse_tags_element(&file_bytes[tags_el.data_start..tags_el.data_end])
-                .expect("parse");
+        let parsed = matroska::parse_tags_element(
+            &file_bytes[tags_el.data_start..tags_el.data_end],
+            &mut Vec::new(),
+        )
+        .expect("parse");
         let track = parsed
             .iter()
             .find(|tag| tag.target_type_value().expect("ttv") == 30)
@@ -2768,6 +2995,7 @@ mod tests {
                 other_children: Vec::new(),
             }],
             other_children: Vec::new(),
+            crc_present: false,
         }];
         let payload = TagPayload::from_pairs(vec![(
             "ALBUM".to_owned(),

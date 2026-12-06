@@ -17,6 +17,10 @@ pub struct TagEditReport {
     /// rejected before writing. This remains empty unless a backend reports a
     /// lossy skip.
     pub dropped: Vec<(String, String)>,
+    /// Matroska elements whose stored CRC-32 did not match contents and was
+    /// recomputed during the write. Empty for non-Matroska containers.
+    #[serde(default)]
+    pub stale_crc_elements: Vec<String>,
 }
 
 #[cfg(test)]
@@ -30,6 +34,7 @@ mod tests {
             repeated: vec!["ARTIST".to_owned()],
             joined: vec!["GENRE".to_owned()],
             dropped: vec![("COVER".to_owned(), "unsupported".to_owned())],
+            stale_crc_elements: vec!["Tags".to_owned()],
         };
         let json = serde_json::to_value(&report).expect("serialize");
         assert_eq!(
@@ -37,7 +42,8 @@ mod tests {
             serde_json::json!({
                 "repeated": ["ARTIST"],
                 "joined": ["GENRE"],
-                "dropped": [["COVER", "unsupported"]]
+                "dropped": [["COVER", "unsupported"]],
+                "stale_crc_elements": ["Tags"]
             })
         );
     }
