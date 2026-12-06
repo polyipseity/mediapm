@@ -8,6 +8,7 @@
 
 pub(crate) mod deno;
 pub(crate) mod ffmpeg;
+pub(crate) mod media_tag_edit;
 pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
 pub(crate) mod sd;
@@ -38,6 +39,12 @@ pub(crate) fn apply_preset(
         n if n.eq_ignore_ascii_case("deno") => deno::apply(content_map, os_exec_paths),
         n if n.eq_ignore_ascii_case("rsgain") => rsgain::apply(content_map, os_exec_paths),
         n if n.eq_ignore_ascii_case("sd") => sd::apply(content_map, os_exec_paths),
+        n if n.eq_ignore_ascii_case("media-tag-edit") => {
+            media_tag_edit::apply(content_map, os_exec_paths)
+        }
+        n if n.eq_ignore_ascii_case("media-tagger") => {
+            media_tagger::apply(content_map, os_exec_paths)
+        }
         _ => panic!("unknown managed tool: {tool_name}"),
     }
 }

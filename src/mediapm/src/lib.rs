@@ -635,22 +635,15 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 /// (a duplicate id). The list is fixed at compile time, so this reports a wiring
 /// bug in this crate rather than a condition a run can recover from.
 pub(crate) fn conductor_run_workflow_options(
-    runtime_storage: &MediaRuntimeStorage,
-    auth_file: &Path,
+    _runtime_storage: &MediaRuntimeStorage,
+    _auth_file: &Path,
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
 ) -> Result<mediapm_conductor::RunWorkflowOptions, MediaPmError> {
-    let env_pairs =
-        crate::child_env::host_inherited_env_pairs(&runtime_storage.environment.inherited_env_vars);
     Ok(mediapm_conductor::RunWorkflowOptions {
         progress_group,
         overall_bar,
-        host_builtins: crate::builtins::host_builtins(env_pairs, Some(auth_file.to_path_buf()))
-            .map_err(|error| {
-                MediaPmError::Workflow(format!(
-                    "builtin runner registry rejected its entries: {error}"
-                ))
-            })?,
+        host_builtins: mediapm_conductor::tools::HostBuiltins::default(),
         ..mediapm_conductor::RunWorkflowOptions::default()
     })
 }

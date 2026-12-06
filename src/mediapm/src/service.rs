@@ -374,9 +374,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ///
     /// A recorded canonical version that matches is still not enough for a
     /// fetched tool: an empty content map there means the payload never landed,
-    /// so the tool is asked to sync again. A builtin has no payload by design
-    /// (`crate::builtins::is_payload_free_builtin_id`), so its empty map is the
-    /// expected shape and never triggers a sync on its own.
+    /// so the tool is asked to sync again. The conductor's `import` builtin has
+    /// no payload by design, so its empty map never triggers a sync on its own.
     ///
     /// A cache root another handle still holds open, and a provider lookup that
     /// fails, both answer `true` as well: the question is a point-in-time one,
@@ -506,7 +505,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                     // fetched its bytes yet.
                     Ok(existing.canonical_version != expected_composite
                         || (existing.content_map_hash.is_empty()
-                            && !crate::builtins::is_payload_free_builtin_id(tool_id)))
+                            && !tool_id.eq_ignore_ascii_case("import")))
                 }
                 Err(_) => {
                     // Conservatively recommend sync on provider resolution failure.

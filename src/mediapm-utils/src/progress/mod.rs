@@ -6,6 +6,8 @@
 
 mod byte_budget;
 mod download;
+/// Stdout progress-frame protocol helpers.
+mod frame;
 mod multi_item_budget;
 
 pub use byte_budget::ByteBudget;
@@ -13,6 +15,7 @@ pub use download::{
     DownloadProgressSnapshot, ProgressCallback, ProviderPhase, ProviderProgressCallback,
     ProviderProgressSnapshot,
 };
+pub use frame::{MEDIAPM_PROGRESS_PREFIX, frame_progress_json, parse_progress_frame};
 pub use multi_item_budget::MultiItemBudget;
 
 #[cfg(feature = "progress")]

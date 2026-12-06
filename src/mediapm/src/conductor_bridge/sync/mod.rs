@@ -206,6 +206,59 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
 /// This function is fully async and takes only immutable references (plus the
 /// per-edge gates/publisher), so it can run concurrently for parallel
 /// provisioning.
+fn is_mediapm_self_binary_tool(tool_id: &str) -> bool {
+    tool_id.eq_ignore_ascii_case("media-tag-edit") || tool_id.eq_ignore_ascii_case("media-tagger")
+}
+
+fn mediapm_self_binary_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macos",
+        "linux" => "linux",
+        "windows" => "windows",
+        other => other,
+    }
+}
+
+fn mediapm_self_binary_name() -> &'static str {
+    if cfg!(windows) { "mediapm.exe" } else { "mediapm" }
+}
+
+async fn provision_self_binary_payload(
+    workspace_cas: &FileSystemCas,
+) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+    let exe = std::env::current_exe().map_err(|error| ProvisionFailure {
+        phase: ProvisionPhase::Fetch,
+        source: MediaPmError::Workflow(format!("resolving mediapm binary path: {error}")),
+    })?;
+    let bytes = std::fs::read(&exe).map_err(|error| ProvisionFailure {
+        phase: ProvisionPhase::Fetch,
+        source: MediaPmError::Workflow(format!(
+            "reading mediapm binary '{}': {error}",
+            exe.display()
+        )),
+    })?;
+    let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
+        phase: ProvisionPhase::Process,
+        source: MediaPmError::Workflow(format!("storing mediapm binary in CAS: {error}")),
+    })?;
+    let os = mediapm_self_binary_os().to_string();
+    let bin_name = mediapm_self_binary_name().to_string();
+    let content_map = BTreeMap::from([(bin_name.clone(), hash.to_string())]);
+    let os_exec_paths = BTreeMap::from([(os, bin_name)]);
+    let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
+    let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
+    Ok(crate::conductor_bridge::sync::provision::FetchedToolPayload {
+        content_map,
+        os_exec_paths,
+        human_readable_version: hr,
+        canonical_version: canonical.clone(),
+        resolved_tag: None,
+        resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        resolved_vcs_hash: Some(canonical),
+        warnings: Vec::new(),
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, progress screen, recheck override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
@@ -497,7 +550,9 @@ async fn provision_entry(
     };
 
     // Fetch and import tool payload.
-    let payload_result = if is_builtin_code {
+    let payload_result = if is_mediapm_self_binary_tool(tool_id) {
+        provision_self_binary_payload(workspace_cas).await.map(Some)
+    } else if is_builtin_code {
         Ok(None)
     } else {
         fetch_and_import_tool_payload(workspace_cas, tool_id, cache, effective_group, pre_resolved)
@@ -830,20 +885,23 @@ fn apply_entry_outcome(
             resolved_vcs_hash,
         } => {
             // A tool that resolves without a payload still needs a spec the
-            // workflow row can name; a document that already holds one keeps
-            // it, because the counter answers a different question from the
-            // document's contents. A builtin is registered under its own keyed
-            // entry, so writing a bare-id spec here would shadow it. A host
-            // builtin gets the definition the crate that supplies the runner
-            // writes — a builtin id, not a bare command-less executable — so the
-            // entry names the implementation a step dispatches to. The runtime it
-            // declares is the one the document carries; the sync derives its live
-            // set from that document rather than keeping a second copy.
+            // workflow row can name; a document that already holds one keeps it.
+            // The conductor's import builtin is registered under its own keyed
+            // entry, so this branch never writes a spec for it.
             if !is_builtin_code {
-                generated_doc
-                    .tools
-                    .entry(tool_id.clone())
-                    .or_insert_with(|| payload_free_tool_spec(&tool_id));
+                generated_doc.tools.entry(tool_id.clone()).or_insert_with(|| ToolSpec {
+                    version: None,
+                    name: tool_id.to_string(),
+                    kind: mediapm_conductor::ToolKindSpec::Executable {
+                        command: Vec::new(),
+                        env_vars: BTreeMap::new(),
+                        success_codes: vec![0],
+                    },
+                    inputs: BTreeMap::new(),
+                    default_inputs: BTreeMap::new(),
+                    outputs: BTreeMap::new(),
+                    runtime: ToolRuntime::default(),
+                });
             }
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
@@ -867,37 +925,6 @@ fn apply_entry_outcome(
             live_state.entry(tool_id.clone()).or_default().push(record.clone());
             report.tool_records.push(record);
         }
-    }
-}
-
-/// Returns the definition the entry of a payload-free tool carries.
-///
-/// The payload-free set is the one mediapm publishes
-/// ([`crate::builtins::is_payload_free_builtin_id`] over
-/// [`crate::builtins::HOST_BUILTIN_IDS`] plus `import`), and this arm reads it
-/// instead of naming an id of its own. A tool the host supplies a runner for
-/// answers for itself ([`crate::builtins::host_builtin_tool_spec`]): a builtin id
-/// and the runtime that definition declares. Any other payload-free tool keeps
-/// the shape the arm always wrote — a command-less executable — which declares
-/// itself pure.
-fn payload_free_tool_spec(tool_id: &str) -> ToolSpec {
-    if crate::builtins::is_payload_free_builtin_id(tool_id)
-        && let Some(spec) = crate::builtins::host_builtin_tool_spec(tool_id)
-    {
-        return spec;
-    }
-    ToolSpec {
-        version: None,
-        name: tool_id.to_string(),
-        kind: mediapm_conductor::ToolKindSpec::Executable {
-            command: Vec::new(),
-            env_vars: BTreeMap::new(),
-            success_codes: vec![0],
-        },
-        inputs: BTreeMap::new(),
-        default_inputs: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        runtime: ToolRuntime::default(),
     }
 }
 
@@ -2028,8 +2055,7 @@ pub(crate) async fn reconcile_desired_tools(
         entries.iter().map(|entry| entry.tool_id.as_str()).collect();
     let builtin_names: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.name).collect();
-    let host_builtin_names: HashSet<&str> =
-        crate::builtins::HOST_BUILTIN_IDS.iter().copied().collect();
+    let host_builtin_names: HashSet<&str> = HashSet::new();
 
     // One rule, read by the progress bar's count and by the `retain` below, so
     // the bar cannot promise a prune the document does not perform.

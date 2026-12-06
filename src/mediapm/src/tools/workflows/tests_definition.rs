@@ -39,7 +39,10 @@ fn every_managed_tool_derives_one_runtime() {
                 })
                 .collect();
         #[cfg(feature = "media-tagger")]
-        definitions.push(("media-tagger", super::media_tagger::build_media_tagger_spec()));
+        definitions.push((
+            "media-tagger",
+            super::media_tagger::build_media_tagger_spec(content_map.clone(), &os_exec_paths),
+        ));
         definitions
     };
 

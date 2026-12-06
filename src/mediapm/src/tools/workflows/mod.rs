@@ -1511,7 +1511,13 @@ mod tests {
                         "rsgain" => rsgain::build_rsgain_spec(empty_map.clone(), &empty_map),
                         "sd" => sd::build_sd_spec(empty_map.clone(), &empty_map),
                         #[cfg(feature = "media-tagger")]
-                        "media-tagger" => media_tagger::build_media_tagger_spec(),
+                        "media-tagger" => {
+                            media_tagger::build_media_tagger_spec(empty_map.clone(), &empty_map)
+                        }
+                        #[cfg(feature = "media-tag-edit")]
+                        "media-tag-edit" => {
+                            media_tag_edit::build_media_tag_edit_spec(empty_map.clone(), &empty_map)
+                        }
                         "import" => ToolDefinition::new(ToolSpec {
                             version: None,
                             name: "import".to_string(),
@@ -3002,7 +3008,7 @@ mod tests {
         use crate::config::MediaStepTool;
         use crate::tools::workflows::media_tagger::build_media_tagger_spec;
 
-        let spec = build_media_tagger_spec().into_spec();
+        let spec = build_media_tagger_spec(BTreeMap::new(), &BTreeMap::new()).into_spec();
         let generated_doc = NickelDocument {
             tools: BTreeMap::from([(spec.name.clone(), spec)]),
             ..NickelDocument::default()

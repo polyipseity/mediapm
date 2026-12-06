@@ -1639,12 +1639,15 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn temp_cache() -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerHttpCache) {
+    async fn temp_cache() -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerHttpCache) {
         let dir = mediapm_utils::temp::cache_dir().expect("temp cache dir");
         let cache = MediaTaggerHttpCache::new(
             Some(dir.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         (dir, cache)
     }
 
@@ -1732,7 +1735,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let (_dir, cache) = temp_cache();
+        let (_dir, cache) = temp_cache().await;
         let client = reqwest::Client::builder().build().expect("client");
         let shape = test_shape(&server.uri());
         let policy = MusicBrainzRetryPolicy { attempts: 6, max_delay: Duration::from_secs(1) };
@@ -1771,7 +1774,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let (_dir, cache) = temp_cache();
+            let (_dir, cache) = temp_cache().await;
             let client = reqwest::Client::builder().build().expect("client");
             let shape = test_shape(&server.uri());
             let started = Instant::now();
@@ -1809,7 +1812,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let (_dir, cache) = temp_cache();
+            let (_dir, cache) = temp_cache().await;
             let client = reqwest::Client::builder().build().expect("client");
             let shape = test_shape(&server.uri());
             let policy =

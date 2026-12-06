@@ -1038,6 +1038,7 @@ fn builtin_media_tagger_options(
         caa_endpoint: args.caa_endpoint,
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
+        use_cache: args.use_cache,
         write_all_tags: args.write_all_tags,
         write_all_images: args.write_all_images,
         save_images_to_tags: args.save_images_to_tags,
@@ -1082,6 +1083,15 @@ async fn run_builtin_media_tagger(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<()> {
+    if args.sandbox.is_some() {
+        return mediapm::builtins::cli::run_media_tagger_sandbox(&args, paths).await;
+    }
+    if args.input.trim().is_empty() {
+        anyhow::bail!("--input is required");
+    }
+    if args.output.trim().is_empty() {
+        anyhow::bail!("--output is required");
+    }
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
     let options = builtin_media_tagger_options(args, paths)?;
     mediapm::builtins::media_tagger::run_internal_media_tagger(options, &env_pairs).await
@@ -1094,11 +1104,16 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
 
     use mediapm::builtins::media_tag_edit::{self, ffmetadata, payload::TagPayload};
 
+    if args.sandbox.is_some() {
+        return mediapm::builtins::cli::run_media_tag_edit_sandbox(&args).await;
+    }
+
     let tag_name_policy = args
         .tag_name_policy
         .parse::<media_tag_edit::TagNamePolicy>()
         .map_err(|error| anyhow::anyhow!("media-tag-edit {error}"))?;
-    let input = PathBuf::from(&args.input);
+    let input_str = args.input.as_deref().ok_or_else(|| anyhow::anyhow!("--input is required"))?;
+    let input = PathBuf::from(input_str);
 
     if args.export {
         let output = args
@@ -1116,7 +1131,7 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
         return Ok(());
     }
 
-    let output = PathBuf::from(args.output.as_deref().unwrap_or(&args.input));
+    let output = PathBuf::from(args.output.as_deref().unwrap_or(input_str));
 
     if let Some(ffmetadata_path) = args.ffmetadata.as_deref() {
         let ffmetadata_text = tokio::fs::read_to_string(ffmetadata_path)

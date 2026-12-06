@@ -228,7 +228,7 @@ pub(super) struct MediaTaggerCacheIndexEntry {
 /// row drops from the index and reads as a miss. Cache construction runs
 /// [`Self::evict_expired`] once to retire stale and dangling rows and
 /// reclaim their blobs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct MediaTaggerHttpCache {
     /// Optional CAS storage directory under the cache root.
     store_dir: Option<PathBuf>,
@@ -238,20 +238,63 @@ pub(super) struct MediaTaggerHttpCache {
     index: Arc<Mutex<MediaTaggerCacheIndex>>,
     /// Expiry policy applied to cached rows.
     expiry: CacheExpiryPolicy,
+    /// Cache CAS handle opened once for the whole run (R46).
+    cas: Option<Arc<FileSystemCas>>,
+}
+
+impl std::fmt::Debug for MediaTaggerHttpCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaTaggerHttpCache")
+            .field("store_dir", &self.store_dir)
+            .field("index_path", &self.index_path)
+            .field("expiry", &self.expiry)
+            .field("cas_open", &self.cas.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MediaTaggerHttpCache {
     /// Creates one cache policy object from optional directory + expiry config.
-    #[must_use]
-    pub(super) fn new(root_dir: Option<PathBuf>, expiry: CacheExpiryPolicy) -> Self {
+    ///
+    /// Opens the cache CAS once when `use_cache` is enabled. A contended lock is
+    /// a hard failure that names the cache directory and the escapes.
+    pub(super) async fn new(
+        root_dir: Option<PathBuf>,
+        expiry: CacheExpiryPolicy,
+        use_cache: bool,
+    ) -> anyhow::Result<Self> {
+        if !use_cache {
+            return Ok(Self {
+                store_dir: None,
+                index_path: None,
+                index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
+                expiry,
+                cas: None,
+            });
+        }
         let normalized_root = root_dir.filter(|path| !path.as_os_str().is_empty());
 
         let store_dir = normalized_root.as_ref().map(|path| path.join("store"));
         let index_path =
             normalized_root.as_ref().map(|path| path.join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME));
         let index = index_path.as_deref().map(load_media_tagger_cache_index).unwrap_or_default();
+        let cas = match store_dir.as_ref() {
+            Some(dir) => Some(Arc::new(FileSystemCas::open(dir).await.map_err(|error| {
+                let holder = match &error {
+                    mediapm_cas::CasError::LockContention { .. } => {
+                        "unknown holder (CAS lock contention does not record holder identity)"
+                    }
+                    _ => "unknown holder (CAS open error did not identify a holder)",
+                };
+                anyhow::anyhow!(
+                    "opening media-tagger cache CAS store '{}' failed: {error} (another run may be using this cache; holder: {holder}; retry after it finishes, or run with use_cache=false)",
+                    dir.display()
+                )
+            })?)),
+            None => None,
+        };
 
-        Self { store_dir, index_path, index: Arc::new(Mutex::new(index)), expiry }
+        Ok(Self { store_dir, index_path, index: Arc::new(Mutex::new(index)), expiry, cas })
     }
 
     /// Expiry policy governing one cache namespace.
@@ -452,17 +495,9 @@ impl MediaTaggerHttpCache {
         self.upsert_index_entry(Self::cache_key(namespace, key), hash)
     }
 
-    /// Opens the media-tagger cache CAS store from `<cache_root>/store`.
-    pub(super) async fn open_cache_cas(&self) -> anyhow::Result<Option<FileSystemCas>> {
-        let Some(store_dir) = self.store_dir.as_ref() else {
-            return Ok(None);
-        };
-
-        let cas = FileSystemCas::open(store_dir).await.with_context(|| {
-            format!("opening media-tagger cache CAS store '{}'", store_dir.display())
-        })?;
-
-        Ok(Some(cas))
+    /// Returns the run-scoped cache CAS handle (opened once at construction).
+    pub(super) async fn open_cache_cas(&self) -> anyhow::Result<Option<Arc<FileSystemCas>>> {
+        Ok(self.cas.clone())
     }
 
     /// Upserts one cache metadata row and persists updated index JSON.
@@ -580,6 +615,14 @@ impl MediaTaggerHttpCache {
         let Some(cas) = self.open_cache_cas().await? else {
             return Ok(dropped);
         };
+        // Small puts are WAL-committed but may not yet be materialized into the
+        // metadata/blob stores on the filesystem backend (SYNC_MATERIALIZE=false).
+        // Materialize them before listing so list_hashes() sees every live blob,
+        // not only those that happened to be materialized already.
+        let _report = cas
+            .run_maintenance_cycle()
+            .await
+            .context("materializing media-tagger cache CAS before eviction")?;
         let present: BTreeSet<String> = cas
             .list_hashes()
             .await
@@ -1338,6 +1381,70 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn use_cache_false_does_not_open_the_store() {
+        let dir = mediapm_utils::temp::output_dir().expect("tempdir");
+        let cache = MediaTaggerHttpCache::new(
+            Some(dir.path().to_path_buf()),
+            CacheExpiryPolicy::from_seconds(0),
+            false,
+        )
+        .await
+        .expect("use_cache=false must not open the store");
+        assert!(cache.cas.is_none(), "use_cache=false must not hold a CAS handle");
+        assert!(cache.store_dir.is_none(), "use_cache=false must not bind a store dir");
+        assert!(cache.index_path.is_none(), "use_cache=false must not bind an index path");
+    }
+
+    #[tokio::test]
+    async fn contended_cache_open_fails_with_directory_and_both_escapes() {
+        let dir = mediapm_utils::temp::output_dir().expect("tempdir");
+        let store_dir = dir.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("create store dir");
+        let lock_path = store_dir.join("lock");
+        std::fs::write(&lock_path, b"").expect("create lock file");
+
+        // Hold the inter-process flock from a separate process (R46: contention is
+        // tested across processes, not by double-open in one process).
+        let mut child = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl,sys,time; f=open(sys.argv[1],'a+'); fcntl.flock(f.fileno(), fcntl.LOCK_EX); print('locked', flush=True); time.sleep(30)",
+                lock_path.to_str().expect("utf8"),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn python3 flock holder");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut ready = [0_u8; 6];
+        std::io::Read::read_exact(&mut stdout, &mut ready).expect("lock holder ready");
+
+        let error = MediaTaggerHttpCache::new(
+            Some(dir.path().to_path_buf()),
+            CacheExpiryPolicy::from_seconds(0),
+            true,
+        )
+        .await
+        .expect_err("contended cache must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&store_dir.display().to_string()),
+            "error names the cache directory: {message}"
+        );
+        assert!(message.contains("use_cache=false"), "error names the use_cache escape: {message}");
+        assert!(
+            message.contains("retry") || message.contains("wait") || message.contains("finishes"),
+            "error names the wait escape: {message}"
+        );
+        assert!(
+            message.contains("unknown holder"),
+            "error names the holder identity when it cannot be determined: {message}"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// Pins the invariant that rewriting the media-tagger cache index never
     /// leaves its destination file absent, because the only reader of that
     /// file treats a missing file as an empty index.
@@ -1385,8 +1492,8 @@ mod tests {
     /// `mediapm-conductor`'s `cache.rs`: no sleeps, and the reader is required
     /// to have sampled while the writer was still running, so the race cannot
     /// pass vacuously.
-    #[test]
-    fn index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader() {
         /// Safety valve for the rewriting thread. It stops as soon as the
         /// constructing thread is done, so a reader that fails early cannot
         /// leave the rewriting thread running.
@@ -1396,10 +1503,16 @@ mod tests {
         const MIN_READS: usize = 8;
 
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
-        let writer_cache = MediaTaggerHttpCache::new(
-            Some(root.path().to_path_buf()),
-            CacheExpiryPolicy::from_seconds(60),
-        );
+        // The writer only rewrites the index file; it must not hold the CAS
+        // lock because the reader below opens fresh caches on the same
+        // directory (R46: one handle per run).
+        let writer_cache = MediaTaggerHttpCache {
+            store_dir: Some(root.path().join("store")),
+            index_path: Some(root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME)),
+            index: Arc::new(Mutex::new(MediaTaggerCacheIndex::default())),
+            expiry: CacheExpiryPolicy::from_seconds(60),
+            cas: None,
+        };
 
         // The live row lives only in this file, so a reader can miss it only
         // while the file is missing, never because of anything else.
@@ -1439,10 +1552,16 @@ mod tests {
             let mut reads = 0usize;
             let mut reads_during_rewrites = 0usize;
             while !writer.is_finished() || reads < MIN_READS {
-                let reader = MediaTaggerHttpCache::new(
-                    Some(root.path().to_path_buf()),
-                    CacheExpiryPolicy::from_seconds(60),
-                );
+                // `new()` is async (R46) but this loop runs inside a synchronous
+                // std::thread::scope closure on a multi-thread tokio worker.
+                let reader = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(MediaTaggerHttpCache::new(
+                        Some(root.path().to_path_buf()),
+                        CacheExpiryPolicy::from_seconds(60),
+                        true,
+                    ))
+                })
+                .expect("cache");
                 reads += 1;
                 if !writer.is_finished() {
                     reads_during_rewrites += 1;
@@ -1471,7 +1590,10 @@ mod tests {
         let final_reader = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         assert!(
             final_reader
                 .index
@@ -1528,7 +1650,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let allowed = parse_caa_image_types_expression("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
@@ -1568,7 +1692,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let http_client = shared_http_client().expect("shared HTTP client");
         let url = format!("{}/front.jpg", server.uri());
 
@@ -1607,7 +1733,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let allowed = parse_caa_image_types_expression("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
@@ -1634,7 +1762,9 @@ mod tests {
     /// instant and hermetic.
     #[tokio::test]
     async fn a_cover_art_transport_failure_is_an_error_not_a_stale_fallback() {
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let allowed = parse_caa_image_types_expression("all").expect("all types");
         let endpoint = "http://127.0.0.1:9/release/11111111-1111-1111-1111-111111111111";
 
@@ -1674,7 +1804,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
         let stale_response: CoverArtArchiveResponse = serde_json::from_str(
             r#"{"images":[{"image":"https://example.test/stale.jpg","thumbnails":{},"types":["front"],"comment":"","approved":true}]}"#,
@@ -1712,7 +1845,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let http_client = shared_http_client().expect("shared HTTP client");
         let url = format!("{}/front.jpg", server.uri());
 
@@ -1743,7 +1878,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let allowed = parse_caa_image_types_expression("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
@@ -1798,7 +1935,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
         let selected = collect_musicbrainz_cover_art(
             &payload_with_release(),
             &cache,
@@ -1848,7 +1987,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let endpoint = "https://coverartarchive.org/release/11111111-1111-1111-1111-111111111111";
         let old_row = serde_json::json!([{
             "url": "https://example.test/legacy.jpg",
@@ -1967,7 +2109,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
         let front_only = parse_caa_image_types_expression("front").expect("front type");
@@ -2027,7 +2172,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let one_hour = 60 * 60;
 
         cache
@@ -2065,7 +2213,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(24 * 60 * 60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let twenty_five_hours = 25 * 60 * 60;
 
         cache
@@ -2129,7 +2280,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(-1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let ten_years = 10 * 365 * 24 * 60 * 60;
 
         for (namespace, key) in [
@@ -2157,7 +2311,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60 * 24 * 60 * 60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let forty_days = 40 * 24 * 60 * 60;
 
         cache
@@ -2200,7 +2357,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let one_hour = 60 * 60;
 
         cache
@@ -2251,7 +2411,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let endpoint = "https://example.test/dangling";
         cache
             .write_json_payload("caa-entries", endpoint, &serde_json::json!({"images": []}))
@@ -2264,11 +2427,17 @@ mod tests {
 
         let dropped = cache.evict_expired().await.expect("eviction");
         assert_eq!(dropped, 1, "a row without a blob can never be read again");
+        // R46: one CAS handle per run holds the directory lock, so drop the
+        // first cache before reopening the same store.
+        drop(cache);
 
         let reopened = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let key = MediaTaggerHttpCache::cache_key("caa-entries", endpoint);
         assert!(
             !reopened.index.lock().expect("index lock").entries.contains_key(&key),
@@ -2283,7 +2452,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(-1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let ten_years = 10 * 365 * 24 * 60 * 60;
         let rows = [
             ("musicbrainz-payloads", "recording=ancient|release="),
@@ -2315,7 +2487,9 @@ mod tests {
     /// A disabled cache retires nothing and touches no disk.
     #[tokio::test]
     async fn eviction_is_a_no_op_on_a_disabled_cache() {
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(1));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(1), false)
+            .await
+            .expect("cache");
         let dropped = cache.evict_expired().await.expect("eviction on a disabled cache");
         assert_eq!(dropped, 0, "a disabled cache holds no rows to retire");
     }
@@ -2371,7 +2545,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         cache
             .write_json_payload(
                 "caa-entries",
@@ -2412,7 +2589,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().to_path_buf()),
             CacheExpiryPolicy::from_seconds(1),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let one_hour = 60 * 60;
 
         for key in ["https://example.test/gone-a", "https://example.test/gone-b"] {

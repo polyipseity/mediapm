@@ -355,7 +355,9 @@ fn build_media_tagger_metadata_inputs(
         }
     }
     inputs.entry("ffmpeg_bin".to_string()).or_insert_with(|| ffmpeg_bin_for_metadata.to_string());
-    inputs.entry("cache_dir".to_string()).or_insert_with(|| cache_dir.to_string());
+    // R48: cache_dir travels as an inherited env ref (never instance-key material).
+    let _ = cache_dir;
+    inputs.insert("cache_dir".to_string(), "${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string());
     inputs
 }
 
@@ -596,7 +598,13 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
 /// The step's bindings remain the source of values: no default lives here, but
 /// plan-build validation uses this set to reject unknown step options.
 #[must_use]
-pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
+pub(crate) fn build_media_tagger_spec(
+    content_map: BTreeMap<String, String>,
+    os_exec_paths: &BTreeMap<String, String>,
+) -> ToolDefinition {
+    use mediapm_conductor::ToolInputKind;
+    use mediapm_conductor::tools::helpers::build_os_conditional_selector;
+    let command_path = build_os_conditional_selector(os_exec_paths);
     let accepted_inputs = [
         "acoustid_endpoint",
         "cache_dir",
@@ -644,29 +652,55 @@ pub(crate) fn build_media_tagger_spec() -> ToolDefinition {
         "folksonomy_tags",
         "write_all_images",
         "write_all_tags",
+        "use_cache",
     ];
-    let inputs = accepted_inputs
+    let mut inputs: BTreeMap<String, mediapm_conductor::ToolInputSpec> = accepted_inputs
         .into_iter()
         .map(|name| {
             (
                 name.to_string(),
-                mediapm_conductor::ToolInputSpec {
-                    kind: mediapm_conductor::ToolInputKind::String,
-                    required: false,
-                },
+                mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
             )
         })
         .collect();
+    inputs.insert(
+        INPUT_CONTENT.to_string(),
+        mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+    );
+    let mut command = vec![
+        command_path,
+        "builtin".to_string(),
+        "media-tagger".to_string(),
+        "--sandbox".to_string(),
+        ".".to_string(),
+        "--output".to_string(),
+        MEDIA_TAGGER_OUTPUT_FILE.to_string(),
+        format!("${{*inputs.{INPUT_CONTENT} ? --input | ''}}"),
+        format!("${{*inputs.{INPUT_CONTENT} ? inputs.{INPUT_CONTENT}:file(input/content) | ''}}"),
+    ];
+    for name in accepted_inputs {
+        let flag = format!("--{}", name.replace('_', "-"));
+        command.push(format!("${{*inputs.{name} ? {flag} | ''}}"));
+        command.push(format!("${{*inputs.{name} ? inputs.{name} | ''}}"));
+    }
     ToolDefinition::new(ToolSpec {
         version: None,
-        kind: ToolKindSpec::Builtin { builtin_id: MEDIA_TAGGER_BUILTIN_ID.to_string() },
+        kind: ToolKindSpec::Executable {
+            command,
+            env_vars: BTreeMap::new(),
+            success_codes: vec![0],
+        },
         name: MEDIA_TAGGER_BUILTIN_ID.to_string(),
         inputs,
-        default_inputs: BTreeMap::new(),
+        default_inputs: BTreeMap::from([(
+            "use_cache".to_string(),
+            mediapm_conductor::InputBinding::String("true".to_string()),
+        )]),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
             impure: true,
             max_concurrent_calls: Some(1),
+            content_map,
             ..ToolRuntime::default()
         },
     })
@@ -681,7 +715,7 @@ mod tests {
 
     #[test]
     fn media_tagger_caps_concurrency_and_inherits_the_retry_default() {
-        let runtime = build_media_tagger_spec().runtime();
+        let runtime = build_media_tagger_spec(BTreeMap::new(), &BTreeMap::new()).runtime();
         assert_eq!(
             runtime.max_concurrent_calls,
             Some(1),
@@ -716,28 +750,46 @@ mod tests {
         );
     }
 
-    /// The tool definition names the builtin and carries no payload.
-    ///
-    /// The entry a sync writes for `media-tagger` is what the run-start check
-    /// and the dispatcher read: a builtin id means the step runs the host
-    /// runner, and an empty content map means there is nothing to fetch,
-    /// materialize or place on a command line. The declared outputs are the
-    /// captures a run records, so they stay part of the definition.
-    #[test]
-    fn the_tool_definition_is_a_payload_free_builtin() {
-        let (spec, runtime) = build_media_tagger_spec().into_parts();
+    fn sample_content_map() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("mediapm-linux-x86_64".to_string(), "blake3:a".to_string()),
+            ("mediapm-macos-aarch64".to_string(), "blake3:b".to_string()),
+            ("mediapm-macos-x86_64".to_string(), "blake3:c".to_string()),
+            ("mediapm-windows-x86_64".to_string(), "blake3:d".to_string()),
+        ])
+    }
 
-        assert_eq!(
-            spec.kind,
-            ToolKindSpec::Builtin { builtin_id: MEDIA_TAGGER_BUILTIN_ID.to_string() },
-            "the tool must dispatch to the host runner, not to a command",
+    fn sample_os_exec_paths() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("linux".to_string(), "mediapm".to_string()),
+            ("macos".to_string(), "mediapm".to_string()),
+            ("windows".to_string(), "mediapm.exe".to_string()),
+        ])
+    }
+
+    /// The tool definition is an ordinary payload tool: it runs the mediapm
+    /// binary out of process and carries the executable as its content map.
+    #[test]
+    fn the_tool_definition_is_a_payload_tool() {
+        let (spec, runtime) =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+
+        assert!(
+            matches!(spec.kind, ToolKindSpec::Executable { .. }),
+            "media-tagger must run as a payload command"
         );
         assert_eq!(spec.name, MEDIA_TAGGER_BUILTIN_ID);
-        assert!(runtime.content_map.is_empty(), "a host builtin holds no payload");
+        assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
         assert!(runtime.impure, "tagging reaches the network, so the step is impure");
-        assert!(
-            spec.default_inputs.is_empty(),
-            "the step binds every option value it uses; a definition default would be a second home for it",
+        assert_eq!(
+            runtime.max_concurrent_calls,
+            Some(1),
+            "one concurrent call by default (R49): the on-disk cache is single-writer"
+        );
+        assert_eq!(
+            spec.default_inputs.get("use_cache"),
+            Some(&mediapm_conductor::InputBinding::String("true".to_string())),
+            "use_cache default must be declared (R47)"
         );
         for key in [
             "preserve_existing_tags",
@@ -746,11 +798,9 @@ mod tests {
             "ffmpeg_bin",
             "ffmpeg_version",
             "output_container",
+            "use_cache",
         ] {
-            assert!(
-                spec.inputs.contains_key(key),
-                "plan-build validation requires the tool to declare accepted option input '{key}'",
-            );
+            assert!(spec.inputs.contains_key(key), "missing declared option input '{key}'");
         }
         assert!(
             spec.outputs.contains_key(OUTPUT_CONTENT)
@@ -760,49 +810,40 @@ mod tests {
         );
     }
 
-    /// The regenerated demo document's `media-tagger` entry is this definition.
-    ///
-    /// `tests/fixtures/demo_conductor_generated.ncl` is hand-regenerated
-    /// whenever the generated-document shape changes, which leaves it able to
-    /// drift from the definition the sync actually writes. Pinning the entry
-    /// against [`build_media_tagger_spec`] makes the fixture itself the
-    /// assertion: a synthesizer change that is not mirrored into the fixture
-    /// fails here, and so does a fixture edit that no synthesizer produces.
+    /// The spec's command matches the sandbox CLI contract (R43): it invokes
+    /// `mediapm builtin media-tagger` with --sandbox/--output/--input.
     #[test]
-    fn the_regenerated_fixture_entry_matches_the_tool_definition() {
-        let bytes = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/demo_conductor_generated.ncl"),
-        )
-        .expect("read the regenerated demo conductor document");
-        let document = mediapm_conductor::decode_document(&bytes)
-            .expect("the regenerated demo conductor document decodes");
-        let entry = document.tools.get(MEDIA_TAGGER_BUILTIN_ID).unwrap_or_else(|| {
-            panic!(
-                "the fixture must hold a '{MEDIA_TAGGER_BUILTIN_ID}' entry, got {:?}",
-                document.tools.keys().collect::<Vec<_>>()
-            )
-        });
-
-        let (spec, runtime) = build_media_tagger_spec().into_parts();
-        assert_eq!(entry.kind, spec.kind, "the entry must dispatch to the host runner");
-        assert_eq!(entry.name, spec.name, "the entry keeps the builtin id as its name");
-        assert_eq!(entry.inputs, spec.inputs, "the definition declares no input of its own");
-        assert_eq!(
-            entry.default_inputs, spec.default_inputs,
-            "the definition declares no default of its own",
-        );
-        assert_eq!(entry.outputs, spec.outputs, "the captures a run records must match");
+    fn the_spec_command_matches_the_sandbox_cli_contract() {
+        let (spec, _runtime) =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+        let ToolKindSpec::Executable { command, .. } = spec.kind else {
+            panic!("expected executable tool kind");
+        };
+        let joined = command.join(" ");
+        assert!(joined.contains("builtin"), "command must invoke builtin subcommand: {joined}");
+        assert!(joined.contains("media-tagger"), "command must name media-tagger: {joined}");
+        assert!(joined.contains("--sandbox"), "command must pass --sandbox: {joined}");
+        assert!(joined.contains("--output"), "command must pass --output: {joined}");
         assert!(
-            entry.runtime.content_map.is_empty() && runtime.content_map.is_empty(),
-            "a host builtin holds no payload, so neither side names a content root: fixture {:?}",
-            entry.runtime.content_map
+            joined.contains(MEDIA_TAGGER_OUTPUT_FILE),
+            "command must pass the fixed output file: {joined}"
+        );
+        assert!(joined.contains("--input"), "command must pass --input: {joined}");
+        assert!(
+            !joined.contains("--input-content"),
+            "must not use stale --input-content flag: {joined}"
+        );
+        assert!(
+            joined.contains("inputs.input_content"),
+            "command must reference the declared input_content name: {joined}"
+        );
+        assert!(
+            !joined.contains("inputs.content ?") && !joined.contains("inputs.content:"),
+            "command must not reference undeclared 'content' input name: {joined}"
         );
     }
 
-    /// Ensures synthesized metadata inputs default `cache_dir` to the
-    /// caller-provided workspace cache directory (empty when omitted, so the
-    /// HTTP cache stays disabled unless a real path is threaded through).
+    /// R48: cache_dir is bound to an inherited env ref (never key material).
     #[test]
     fn build_media_tagger_metadata_inputs_default_cache_dir() {
         let step = MediaStep {
@@ -821,14 +862,13 @@ mod tests {
         );
         assert_eq!(
             inputs.get("cache_dir").map(String::as_str),
-            Some("/workspace/cache/media_tagger"),
-            "caller-provided cache dir must be injected when the step sets none"
+            Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
+            "cache_dir must be the inherited env ref (R48)"
         );
         assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
     }
 
-    /// Ensures a user-set `options.cache_dir` wins over the threaded
-    /// workspace default.
+    /// R48: a user-supplied cache_dir option does not override the env ref.
     #[test]
     fn build_media_tagger_metadata_inputs_step_cache_dir_wins() {
         let step = MediaStep {
@@ -850,8 +890,8 @@ mod tests {
         );
         assert_eq!(
             inputs.get("cache_dir").map(String::as_str),
-            Some("/user/cache"),
-            "user-set cache_dir must override the workspace default"
+            Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
+            "cache_dir must remain the inherited env ref even when user sets option (R48)"
         );
     }
 

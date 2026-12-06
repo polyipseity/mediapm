@@ -4,7 +4,6 @@
 pub mod cover_art;
 pub(crate) mod ebml_crc32;
 pub mod ffmetadata;
-pub mod host;
 pub mod id3;
 pub mod matroska;
 pub mod mp4;

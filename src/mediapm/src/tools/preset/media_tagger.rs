@@ -1,16 +1,22 @@
-//! Dependency declarations for the `media-tagger` managed tool.
-//!
-//! The tool has no preset of its own any more: it is a builtin mediapm's host
-//! runs, so its [`ToolSpec`](mediapm_conductor::ToolSpec) is written by
-//! [`crate::builtins::host_builtin_tool_spec`] rather than built from a fetched
-//! content map. What stays here is the dependency declaration the sync gates on.
+//! Preset for the `media-tagger` managed tool.
 
 use std::collections::BTreeMap;
 
 use crate::tools::dependency::DependencyTypes;
+use crate::tools::workflows;
+use crate::tools::workflows::definition::ToolDefinition;
 
 /// Returns the known `DependencyTypes` for each dependency of media-tagger.
 #[must_use]
 pub(crate) fn dependency_types() -> BTreeMap<&'static str, DependencyTypes> {
     BTreeMap::from([("ffmpeg", DependencyTypes::CROSS_STEP)])
+}
+
+/// Builds the [`ToolDefinition`] for `media-tagger`.
+#[must_use]
+pub(crate) fn apply(
+    content_map: BTreeMap<String, String>,
+    os_exec_paths: &BTreeMap<String, String>,
+) -> ToolDefinition {
+    workflows::media_tagger::build_media_tagger_spec(content_map, os_exec_paths)
 }

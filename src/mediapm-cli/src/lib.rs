@@ -555,11 +555,14 @@ pub enum BuiltinCommand {
 #[expect(clippy::struct_excessive_bools, reason = "media-tagger has many option toggles")]
 pub struct InternalMediaTaggerArgs {
     /// Input media file path.
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "")]
     pub input: String,
     /// Output file path.
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "")]
     pub output: String,
+    /// Sandbox directory (payload-tool mode).
+    #[arg(long)]
+    pub sandbox: Option<String>,
     /// `AcoustID` endpoint URL.
     #[arg(long, default_value = DEFAULT_ACOUSTID_ENDPOINT)]
     pub acoustid_endpoint: String,
@@ -575,6 +578,9 @@ pub struct InternalMediaTaggerArgs {
     /// Cache expiry in seconds.
     #[arg(long, default_value_t = DEFAULT_CACHE_EXPIRY_SECONDS as u64)]
     pub cache_expiry_seconds: u64,
+    /// Whether to use the on-disk metadata cache.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub use_cache: bool,
     /// Write all tags.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub write_all_tags: bool,
@@ -695,13 +701,33 @@ pub struct InternalMediaTaggerArgs {
 #[cfg(feature = "media-tag-edit")]
 #[derive(Debug, Args)]
 pub struct InternalMediaTagEditArgs {
-    /// Input media file path.
+    /// Sandbox directory (payload-tool mode). When set, the other `--*_content`
+    /// flags name files relative to this directory.
+    #[arg(long)]
+    pub sandbox: Option<String>,
+    /// Input content file, relative to `--sandbox` (payload-tool mode).
+    #[arg(long)]
+    pub input_content: Option<String>,
+    /// Cover-art content file, relative to `--sandbox` (payload-tool mode).
+    #[arg(long)]
+    pub cover_art_content: Option<String>,
+    /// Action (`apply`, `export_ffmetadata`, `apply_ffmetadata`).
+    #[arg(long)]
+    pub action: Option<String>,
+    /// ffmetadata content file, relative to `--sandbox` (payload-tool mode).
+    #[arg(long)]
+    pub ffmetadata_content: Option<String>,
+    /// Extra metadata key=value lines (payload-tool mode).
+    #[arg(long)]
+    pub metadata: Option<String>,
+
+    /// Input media file path (manual mode).
     #[arg(short, long)]
-    pub input: String,
-    /// Tag payload JSON file path (apply mode).
+    pub input: Option<String>,
+    /// Tag payload JSON file path (apply mode, manual mode).
     #[arg(long)]
     pub payload: Option<String>,
-    /// ffmetadata file path. Read for apply-ffmetadata; written for `--export`.
+    /// ffmetadata file path. Read for apply-ffmetadata; written for `--export` (manual mode).
     #[arg(long)]
     pub ffmetadata: Option<String>,
     /// Output file path. Defaults to the input for apply modes.

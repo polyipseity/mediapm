@@ -40,55 +40,43 @@ pub(crate) const MEDIA_TAG_EDIT_REPORT_FILE: &str = "output/report.json";
 /// Step output name carrying the tag-edit report JSON.
 pub(crate) const OUTPUT_REPORT: &str = "report";
 
-/// Builds the tool definition for the host-supplied `media-tag-edit` builtin.
+/// Builds the tool definition for the `media-tag-edit` payload tool.
 ///
-/// The tool is a payload-free host builtin: no command, no content map. It
-/// reads media content and mode-specific inputs from the step and writes the
-/// result to the sandbox.
+/// The tool runs the mediapm binary as a normal command (`mediapm builtin
+/// media-tag-edit ...`) with declared file inputs staged into the sandbox.
 #[must_use]
-pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
+pub(crate) fn build_media_tag_edit_spec(
+    content_map: BTreeMap<String, String>,
+    os_exec_paths: &BTreeMap<String, String>,
+) -> ToolDefinition {
+    use mediapm_conductor::ToolInputKind;
+    use mediapm_conductor::tools::helpers::build_os_conditional_selector;
+
+    let command_path = build_os_conditional_selector(os_exec_paths);
     let inputs = BTreeMap::from([
         (
             INPUT_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: true,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: true },
         ),
         (
             INPUT_COVER_ART_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
         (
             INPUT_ACTION.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
         (
             INPUT_FFMETADATA_CONTENT.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
         (
             INPUT_METADATA.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
         (
             INPUT_TAG_NAME_POLICY.to_string(),
-            mediapm_conductor::ToolInputSpec {
-                kind: mediapm_conductor::ToolInputKind::String,
-                required: false,
-            },
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
     ]);
 
@@ -115,19 +103,48 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
         ),
     ]);
 
-    let default_inputs = BTreeMap::from([(
-        "action".to_string(),
-        mediapm_conductor::InputBinding::String("apply".to_string()),
-    )]);
+    let default_inputs = BTreeMap::from([
+        (INPUT_ACTION.to_string(), mediapm_conductor::InputBinding::String("apply".to_string())),
+        (
+            INPUT_TAG_NAME_POLICY.to_string(),
+            mediapm_conductor::InputBinding::String("strict".to_string()),
+        ),
+    ]);
+
+    let command = vec![
+        command_path,
+        "builtin".to_string(),
+        "media-tag-edit".to_string(),
+        "--sandbox".to_string(),
+        ".".to_string(),
+        "--action".to_string(),
+        "${inputs.action}".to_string(),
+        "--tag-name-policy".to_string(),
+        "${inputs.tag_name_policy}".to_string(),
+        format!("${{*inputs.{INPUT_CONTENT} ? --input-content | ''}}"),
+        format!("${{*inputs.{INPUT_CONTENT} ? inputs.{INPUT_CONTENT}:file(input/content) | ''}}"),
+        "${*inputs.ffmetadata_content ? --ffmetadata-content | ''}".to_string(),
+        "${*inputs.ffmetadata_content ? inputs.ffmetadata_content:file(input/ffmetadata) | ''}"
+            .to_string(),
+        "${*inputs.cover_art_content ? --cover-art-content | ''}".to_string(),
+        "${*inputs.cover_art_content ? inputs.cover_art_content:file(input/cover_art) | ''}"
+            .to_string(),
+        "${*inputs.metadata ? --metadata | ''}".to_string(),
+        "${*inputs.metadata ? inputs.metadata | ''}".to_string(),
+    ];
 
     ToolDefinition::new(ToolSpec {
         version: None,
-        kind: ToolKindSpec::Builtin { builtin_id: MEDIA_TAG_EDIT_BUILTIN_ID.to_string() },
+        kind: ToolKindSpec::Executable {
+            command,
+            env_vars: BTreeMap::new(),
+            success_codes: vec![0],
+        },
         name: MEDIA_TAG_EDIT_BUILTIN_ID.to_string(),
         inputs,
         default_inputs,
         outputs,
-        runtime: ToolRuntime { impure: false, ..ToolRuntime::default() },
+        runtime: ToolRuntime { impure: false, content_map, ..ToolRuntime::default() },
     })
 }
 
@@ -135,15 +152,30 @@ pub(crate) fn build_media_tag_edit_spec() -> ToolDefinition {
 mod tests {
     use super::*;
 
+    fn sample_content_map() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("mediapm-linux-x86_64".to_string(), "blake3:a".to_string()),
+            ("mediapm-macos-aarch64".to_string(), "blake3:b".to_string()),
+            ("mediapm-macos-x86_64".to_string(), "blake3:c".to_string()),
+            ("mediapm-windows-x86_64".to_string(), "blake3:d".to_string()),
+        ])
+    }
+
+    fn sample_os_exec_paths() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("linux".to_string(), "mediapm".to_string()),
+            ("macos".to_string(), "mediapm".to_string()),
+            ("windows".to_string(), "mediapm.exe".to_string()),
+        ])
+    }
+
     #[test]
-    fn the_tool_definition_is_a_payload_free_builtin() {
-        let (spec, runtime) = build_media_tag_edit_spec().into_parts();
-        assert_eq!(
-            spec.kind,
-            ToolKindSpec::Builtin { builtin_id: MEDIA_TAG_EDIT_BUILTIN_ID.to_string() }
-        );
+    fn the_tool_definition_is_a_payload_tool() {
+        let (spec, runtime) =
+            build_media_tag_edit_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+        assert!(matches!(spec.kind, ToolKindSpec::Executable { .. }));
         assert_eq!(spec.name, MEDIA_TAG_EDIT_BUILTIN_ID);
-        assert!(runtime.content_map.is_empty());
+        assert_eq!(runtime.content_map.len(), 4);
         assert!(!runtime.impure);
         assert!(spec.inputs[INPUT_CONTENT].required);
         assert!(!spec.inputs.contains_key("tag_payload_content"));
@@ -162,28 +194,17 @@ mod tests {
             CaptureKind::parse_token(&format!("file:{MEDIA_TAG_EDIT_REPORT_FILE}"))
                 .expect("valid report capture token")
         );
-    }
-
-    /// The tool id, the host builtin registry, and the published spec agree.
-    ///
-    /// This keeps the id centralised: a literal bypass or a registry/spec
-    /// mismatch fails here instead of surfacing as a missing-tool run failure.
-    #[test]
-    fn the_tool_id_registry_and_spec_agree() {
+        let ToolKindSpec::Executable { command, .. } = &spec.kind else {
+            panic!("expected executable tool kind");
+        };
+        let joined = command.join(" ");
         assert!(
-            crate::builtins::HOST_BUILTIN_IDS
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(MEDIA_TAG_EDIT_BUILTIN_ID)),
-            "host builtin registry must contain {MEDIA_TAG_EDIT_BUILTIN_ID}"
+            joined.contains("inputs.input_content"),
+            "command must reference the declared input_content name: {joined}"
         );
-        let (spec, _) = build_media_tag_edit_spec().into_parts();
-        assert_eq!(spec.name, MEDIA_TAG_EDIT_BUILTIN_ID);
-        assert_eq!(
-            spec.kind,
-            ToolKindSpec::Builtin { builtin_id: MEDIA_TAG_EDIT_BUILTIN_ID.to_string() }
+        assert!(
+            !joined.contains("inputs.content ?") && !joined.contains("inputs.content:"),
+            "command must not reference undeclared 'content' input name: {joined}"
         );
-        let published = crate::builtins::host_builtin_tool_spec(MEDIA_TAG_EDIT_BUILTIN_ID)
-            .expect("host builtin spec is published for the id");
-        assert_eq!(published.name, MEDIA_TAG_EDIT_BUILTIN_ID);
     }
 }

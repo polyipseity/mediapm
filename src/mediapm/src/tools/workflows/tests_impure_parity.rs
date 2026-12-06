@@ -50,7 +50,7 @@ fn os_exec_paths(tool: &str) -> BTreeMap<String, String> {
 fn impure_classification_matches_every_tool_builder() {
     let yt_dlp = build_yt_dlp_spec(BTreeMap::new(), &os_exec_paths("yt-dlp")).runtime();
     #[cfg(feature = "media-tagger")]
-    let media_tagger = build_media_tagger_spec().runtime();
+    let media_tagger = build_media_tagger_spec(BTreeMap::new(), &BTreeMap::new()).runtime();
     let rsgain = build_rsgain_spec(BTreeMap::new(), &os_exec_paths("rsgain")).runtime();
     let ffmpeg =
         build_ffmpeg_spec(BTreeMap::new(), &os_exec_paths("ffmpeg"), FfmpegSlotLimits::default())

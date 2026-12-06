@@ -1,0 +1,492 @@
+//! Sandbox CLI runner for the `media-tagger` payload tool.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::conductor_bridge::constants::INPUT_CONTENT;
+use crate::error::MediaPmError;
+use crate::tools::workflows::media_tagger::MEDIA_TAGGER_OUTPUT_FILE;
+
+use super::{
+    DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
+    DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
+    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
+    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
+    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES,
+    DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT,
+    DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
+    DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
+    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, InternalMediaTaggerOptions,
+    MetadataSelection, run_internal_media_tagger,
+};
+
+const DEFAULT_WRITE_ALL_TAGS: bool = true;
+const DEFAULT_WRITE_ALL_IMAGES: bool = true;
+const DEFAULT_INCLUDE_USER_GENRES: bool = true;
+const DEFAULT_INCLUDE_USER_RATINGS: bool = true;
+const DEFAULT_INCLUDE_USER_COLLECTIONS: bool = true;
+const DEFAULT_INCLUDE_USER_TAGS: bool = true;
+
+const RETIRED_COMMAND_OPTIONS: [&str; 4] =
+    ["option_args", "leading_args", "trailing_args", "enable_acoustid"];
+
+const RENAMED_TAGGER_OPTIONS: [(&str, &str); 2] = [
+    ("clear_existing_tags", "preserve_existing_tags"),
+    ("preserve_images", "preserve_existing_images"),
+];
+
+pub(crate) async fn run_sandbox_media_tagger(
+    args: &BTreeMap<String, String>,
+    sandbox_dir: &Path,
+    env_pairs: &[(String, String)],
+    auth_file: Option<PathBuf>,
+) -> Result<(), MediaPmError> {
+    let input_path = args
+        .get(INPUT_CONTENT)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| sandbox_dir.join(v));
+    let output_path = args
+        .get("output")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| sandbox_dir.join(v))
+        .unwrap_or_else(|| sandbox_dir.join(MEDIA_TAGGER_OUTPUT_FILE));
+    let options = options_from_args(args, input_path, output_path, auth_file)?;
+    run_internal_media_tagger(options, env_pairs)
+        .await
+        .map_err(|error| MediaPmError::Workflow(format!("media-tagger failed: {error:#}")))
+}
+/// Builds the pipeline options one step describes.
+///
+/// `output_path` is the sandbox-relative path where the `FFmetadata` document
+/// is written (the step captures it). Cover-art artifacts are written under the
+/// sandbox root beside it.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when the step binds an option this
+/// runner has no field for because the retired command mapping used to consume
+/// it ([`RETIRED_COMMAND_OPTIONS`]), when a boolean is neither `true` nor
+/// `false`, or when a number does not parse.
+pub(crate) fn options_from_args(
+    args: &BTreeMap<String, String>,
+    input_path: Option<PathBuf>,
+    output_path: PathBuf,
+    auth_file: Option<PathBuf>,
+) -> Result<InternalMediaTaggerOptions, MediaPmError> {
+    reject_retired_command_options(args)?;
+
+    let musicbrainz_identity = parse_musicbrainz_identity(args)?;
+    let identifiers = parse_media_identifiers(args)?;
+    match musicbrainz_identity {
+        crate::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
+            return Err(MediaPmError::Workflow(
+                "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
+                    .to_string(),
+            ));
+        }
+        crate::config::MusicBrainzIdentityMode::None
+        | crate::config::MusicBrainzIdentityMode::AcoustId
+            if !identifiers.is_empty() =>
+        {
+            let names = identifiers.set_field_names().join(", ");
+            return Err(MediaPmError::Workflow(format!(
+                "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
+                musicbrainz_identity.as_str()
+            )));
+        }
+        _ => {}
+    }
+
+    Ok(InternalMediaTaggerOptions {
+        input_path,
+        output_path,
+        acoustid_endpoint: text(args, "acoustid_endpoint", DEFAULT_ACOUSTID_ENDPOINT),
+        musicbrainz_endpoint: text(args, "musicbrainz_endpoint", DEFAULT_MUSICBRAINZ_ENDPOINT),
+        caa_endpoint: text(args, "caa_endpoint", DEFAULT_CAA_ENDPOINT),
+        // R48: when the binding is absent, fall back to the shared env var so the
+        // runner reads the same variable the workflow wires into the step.
+        cache_dir: optional_text(args, "cache_dir")
+            .or_else(|| {
+                std::env::var("MEDIAPM_TAGGER_CACHE_DIR").ok().and_then(|value| {
+                    let trimmed = value.trim().to_owned();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                })
+            })
+            .map(PathBuf::from),
+        cache_expiry_seconds: number(args, "cache_expiry_seconds", DEFAULT_CACHE_EXPIRY_SECONDS)?,
+        use_cache: flag(args, "use_cache", true)?,
+        write_all_tags: flag(args, "write_all_tags", DEFAULT_WRITE_ALL_TAGS)?,
+        write_all_images: flag(args, "write_all_images", DEFAULT_WRITE_ALL_IMAGES)?,
+        save_images_to_tags: flag(args, "save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS)?,
+        embed_only_one_front_image: flag(
+            args,
+            "embed_only_one_front_image",
+            DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+        )?,
+        cover_art_slot_count: number(args, "cover_art_slot_count", DEFAULT_COVER_ART_SLOT_COUNT)?,
+        ca_providers: text(args, "ca_providers", DEFAULT_CA_PROVIDERS),
+        caa_image_types: text(args, "caa_image_types", DEFAULT_CAA_IMAGE_TYPES),
+        caa_image_size: text(args, "caa_image_size", DEFAULT_CAA_IMAGE_SIZE),
+        caa_approved_only: flag(args, "caa_approved_only", DEFAULT_CAA_APPROVED_ONLY)?,
+        preserve_existing_images: flag(
+            args,
+            "preserve_existing_images",
+            DEFAULT_PRESERVE_EXISTING_IMAGES,
+        )?,
+        preserve_existing_tags: flag(
+            args,
+            "preserve_existing_tags",
+            DEFAULT_PRESERVE_EXISTING_TAGS,
+        )?,
+        preserve_existing_stream_tags: flag(
+            args,
+            "preserve_existing_stream_tags",
+            DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+        )?,
+        enable_tag_saving: flag(args, "enable_tag_saving", DEFAULT_ENABLE_TAG_SAVING)?,
+        enable_ratings: flag(args, "enable_ratings", DEFAULT_ENABLE_RATINGS)?,
+        release_ars: flag(args, "release_ars", DEFAULT_RELEASE_ARS)?,
+        track_ars: flag(args, "track_ars", DEFAULT_TRACK_ARS)?,
+        use_genres: flag(args, "use_genres", DEFAULT_USE_GENRES)?,
+        only_my_genres: flag(args, "only_my_genres", DEFAULT_ONLY_MY_GENRES)?,
+        artists_genres: flag(args, "artists_genres", DEFAULT_ARTISTS_GENRES)?,
+        folksonomy_tags: flag(args, "folksonomy_tags", DEFAULT_FOLKSONOMY_TAGS)?,
+        max_genres: number(args, "max_genres", DEFAULT_MAX_GENRES)?,
+        min_genre_usage: number(args, "min_genre_usage", DEFAULT_MIN_GENRE_USAGE)?,
+        genres_filter: text(args, "genres_filter", DEFAULT_GENRES_FILTER),
+        join_genres: text(args, "join_genres", DEFAULT_JOIN_GENRES),
+        musicbrainz_identity,
+        identifiers,
+        enable_logged_in_features_musicbrainz: flag(
+            args,
+            "enable_logged_in_features_musicbrainz",
+            DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
+        )?,
+        enable_logged_in_features_acoustid: flag(
+            args,
+            "enable_logged_in_features_acoustid",
+            DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+        )?,
+        metadata_selection: MetadataSelection {
+            include_user_genres: flag(args, "include_user_genres", DEFAULT_INCLUDE_USER_GENRES)?,
+            include_user_ratings: flag(args, "include_user_ratings", DEFAULT_INCLUDE_USER_RATINGS)?,
+            include_user_collections: flag(
+                args,
+                "include_user_collections",
+                DEFAULT_INCLUDE_USER_COLLECTIONS,
+            )?,
+            include_user_tags: flag(args, "include_user_tags", DEFAULT_INCLUDE_USER_TAGS)?,
+        },
+        auth_file,
+    })
+}
+
+/// Refuses a step that binds a retired or renamed tagger option.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] naming the option and the value when
+/// the step binds one of [`RETIRED_COMMAND_OPTIONS`], a renamed tagger option,
+/// or the removed `strict_identification` option. Renamed options include their
+/// replacement and instruct the caller to migrate the document to v4; removed
+/// command-mapping options explain that no field of the host runner reads them.
+fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(), MediaPmError> {
+    if let Some(value) = args.get("strict_identification") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'strict_identification' is '{value}', but strict identification is always enforced; remove the option"
+        )));
+    }
+    for key in RETIRED_COMMAND_OPTIONS {
+        if let Some(value) = args.get(key) {
+            return Err(MediaPmError::Workflow(format!(
+                "media-tagger option '{key}' is '{value}', but the tagging step renders no command, so no field of it reads the option; remove it"
+            )));
+        }
+    }
+    for (key, replacement) in RENAMED_TAGGER_OPTIONS {
+        if let Some(value) = args.get(key) {
+            return Err(MediaPmError::Workflow(format!(
+                "media-tagger option '{key}' is '{value}', but this option was renamed to '{replacement}'; migrate the document to v4 and use '{replacement}' instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Parses the `musicbrainz_identity` step option.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when the value is not one of
+/// `none`, `acoustid`, or `explicit`.
+fn parse_musicbrainz_identity(
+    args: &BTreeMap<String, String>,
+) -> Result<crate::config::MusicBrainzIdentityMode, MediaPmError> {
+    let Some(value) = optional_text(args, "musicbrainz_identity") else {
+        return Ok(crate::config::MusicBrainzIdentityMode::AcoustId);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "none" => Ok(crate::config::MusicBrainzIdentityMode::None),
+        "acoustid" => Ok(crate::config::MusicBrainzIdentityMode::AcoustId),
+        "explicit" => Ok(crate::config::MusicBrainzIdentityMode::Explicit),
+        _ => Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'musicbrainz_identity' is '{value}', expected 'none', 'acoustid', or 'explicit'"
+        ))),
+    }
+}
+
+/// Parses flat identifier step options into a [`crate::config::MediaIdentifiers`].
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when any identifier value is malformed.
+#[expect(clippy::similar_names, reason = "isrc/iswc/discid are distinct identifier kinds")]
+fn parse_media_identifiers(
+    args: &BTreeMap<String, String>,
+) -> Result<crate::config::MediaIdentifiers, MediaPmError> {
+    let parse_mbid = |key: &str| -> Result<Option<crate::config::Mbid>, MediaPmError> {
+        optional_text(args, key)
+            .map(|v| {
+                crate::config::Mbid::parse(&v).map_err(|e| {
+                    MediaPmError::Workflow(format!("media-tagger option '{key}': {e}"))
+                })
+            })
+            .transpose()
+    };
+    let parse_isrc = || -> Result<Option<crate::config::Isrc>, MediaPmError> {
+        optional_text(args, "isrc")
+            .map(|v| {
+                crate::config::Isrc::parse(&v)
+                    .map_err(|e| MediaPmError::Workflow(format!("media-tagger option 'isrc': {e}")))
+            })
+            .transpose()
+    };
+    let parse_discid = || -> Result<Option<crate::config::DiscId>, MediaPmError> {
+        optional_text(args, "discid")
+            .map(|v| {
+                crate::config::DiscId::parse(&v).map_err(|e| {
+                    MediaPmError::Workflow(format!("media-tagger option 'discid': {e}"))
+                })
+            })
+            .transpose()
+    };
+    let parse_iswc = || -> Result<Option<crate::config::Iswc>, MediaPmError> {
+        optional_text(args, "iswc")
+            .map(|v| {
+                crate::config::Iswc::parse(&v)
+                    .map_err(|e| MediaPmError::Workflow(format!("media-tagger option 'iswc': {e}")))
+            })
+            .transpose()
+    };
+
+    let musicbrainz_release_id = match optional_text(args, "musicbrainz_release_id") {
+        Some(value) => value.parse::<crate::config::ReleaseChoice>().map_err(|e| {
+            MediaPmError::Workflow(format!("media-tagger option 'musicbrainz_release_id': {e}"))
+        })?,
+        None => crate::config::ReleaseChoice::Auto,
+    };
+
+    Ok(crate::config::MediaIdentifiers {
+        musicbrainz_recording_id: parse_mbid("musicbrainz_recording_id")?,
+        musicbrainz_release_id,
+        musicbrainz_release_group_id: parse_mbid("musicbrainz_release_group_id")?,
+        musicbrainz_track_id: parse_mbid("musicbrainz_track_id")?,
+        isrc: parse_isrc()?,
+        discid: parse_discid()?,
+        iswc: parse_iswc()?,
+    })
+}
+
+/// Returns the text option `key` binds, or `default` when the step binds none.
+fn text(args: &BTreeMap<String, String>, key: &str, default: &str) -> String {
+    args.get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| default.to_string(), ToString::to_string)
+}
+
+/// Returns the text option `key` binds, or `None` when the step binds none.
+///
+/// Blank text is `None`: an unset option and one set to nothing both mean the
+/// pipeline should decide, which is what the sentinel values it accepts
+/// (`auto`, an absent key) also resolve to.
+fn optional_text(args: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    args.get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Returns the boolean option `key` binds, or `default` when the step binds none.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] naming the option and the value when the
+/// bound text is neither `true` nor `false`: silently reading it as `false`
+/// would turn a mistyped option into a policy the user never asked for.
+fn flag(args: &BTreeMap<String, String>, key: &str, default: bool) -> Result<bool, MediaPmError> {
+    let Some(value) = args.get(key).map(|value| value.trim()).filter(|value| !value.is_empty())
+    else {
+        return Ok(default);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(MediaPmError::Workflow(format!(
+            "media-tagger option '{key}' is '{value}', which is neither 'true' nor 'false'"
+        ))),
+    }
+}
+
+/// Returns the numeric option `key` binds, or `default` when the step binds none.
+///
+/// `unlimited` is accepted case-insensitively and parsed via `u64::MAX`
+/// for numeric options that support it (e.g. `max_genres`).
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] naming the option and the value when the
+/// bound text does not parse as the number the pipeline reads.
+fn number<T: std::str::FromStr>(
+    args: &BTreeMap<String, String>,
+    key: &str,
+    default: T,
+) -> Result<T, MediaPmError> {
+    let Some(value) = args.get(key).map(|value| value.trim()).filter(|value| !value.is_empty())
+    else {
+        return Ok(default);
+    };
+    if value.eq_ignore_ascii_case("unlimited") {
+        return "18446744073709551615".parse::<T>().map_err(|_| {
+            MediaPmError::Workflow(format!(
+                "media-tagger option '{key}' is 'unlimited', which is not supported for this option"
+            ))
+        });
+    }
+    value.parse::<T>().map_err(|_| {
+        MediaPmError::Workflow(format!(
+            "media-tagger option '{key}' is '{value}', which is not a number in the form it reads"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: serialized by ENV_LOCK in the caller.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+
+        fn unset(key: &'static str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: serialized by ENV_LOCK in the caller.
+            unsafe { std::env::remove_var(key) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: serialized by ENV_LOCK in the caller.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cache_dir_falls_back_to_env_when_binding_absent() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::set("MEDIAPM_TAGGER_CACHE_DIR", "/tmp/mediapm-tagger-cache");
+        let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert_eq!(opts.cache_dir.as_deref(), Some(Path::new("/tmp/mediapm-tagger-cache")));
+    }
+
+    #[test]
+    fn cache_dir_binding_takes_precedence_over_env() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::set("MEDIAPM_TAGGER_CACHE_DIR", "/tmp/from-env");
+        let mut args = BTreeMap::new();
+        args.insert("cache_dir".to_string(), "/tmp/from-binding".to_string());
+        let opts =
+            options_from_args(&args, None, PathBuf::from("out.ffmeta"), None).expect("options");
+        assert_eq!(opts.cache_dir.as_deref(), Some(Path::new("/tmp/from-binding")));
+    }
+
+    #[test]
+    fn cache_dir_absent_binding_and_absent_env_yields_none() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _guard = EnvVarGuard::unset("MEDIAPM_TAGGER_CACHE_DIR");
+        let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert_eq!(opts.cache_dir, None);
+    }
+
+    /// Proves the sandbox runner actually wires the input file into the tagger:
+    /// when identity is `none` and existing tags are preserved, the input's tags
+    /// must appear in the emitted ffmetadata. A dropped input would leave the
+    /// output without the probe tag.
+    #[tokio::test]
+    async fn standalone_tagger_sandbox_proves_input_wiring() {
+        let dir = mediapm_utils::temp::output_dir().expect("tempdir");
+        let input = dir.path().join("in.wav");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=8000:cl=mono",
+                "-t",
+                "0.1",
+                "-metadata",
+                "title=ProbeTitle",
+            ])
+            .arg(&input)
+            .status()
+            .expect("spawn ffmpeg");
+        assert!(status.success(), "ffmpeg must create the fixture input");
+
+        let mut args = BTreeMap::new();
+        args.insert(INPUT_CONTENT.to_string(), "in.wav".to_string());
+        args.insert("output".to_string(), "out.ffmeta".to_string());
+        args.insert("musicbrainz_identity".to_string(), "none".to_string());
+        args.insert("preserve_existing_tags".to_string(), "true".to_string());
+        args.insert("use_cache".to_string(), "false".to_string());
+
+        let env_pairs = crate::child_env::default_host_inherited_env_pairs();
+        run_sandbox_media_tagger(&args, dir.path(), &env_pairs, None)
+            .await
+            .expect("sandbox tagger should run");
+
+        let output =
+            std::fs::read_to_string(dir.path().join("out.ffmeta")).expect("read output ffmetadata");
+        assert!(
+            output.contains("ProbeTitle"),
+            "output ffmetadata must contain the input's preserved title tag, proving the sandbox input was wired: {output}"
+        );
+    }
+}

@@ -281,3 +281,39 @@ fn decode_tool_requirements_aborts_naming_a_malformed_requirement() {
          failed to decode: {message}"
     );
 }
+
+#[test]
+fn media_builtins_are_self_binary_payload_tools() {
+    assert!(super::is_mediapm_self_binary_tool("media-tag-edit"));
+    assert!(super::is_mediapm_self_binary_tool("media-tagger"));
+    assert!(!super::is_mediapm_self_binary_tool("ffmpeg"));
+
+    let content_map = std::collections::BTreeMap::from([
+        ("mediapm-linux-x86_64".to_string(), "blake3:a".to_string()),
+        ("mediapm-macos-aarch64".to_string(), "blake3:b".to_string()),
+        ("mediapm-macos-x86_64".to_string(), "blake3:c".to_string()),
+        ("mediapm-windows-x86_64".to_string(), "blake3:d".to_string()),
+    ]);
+    let os_exec_paths = std::collections::BTreeMap::from([
+        ("linux".to_string(), "mediapm".to_string()),
+        ("macos".to_string(), "mediapm".to_string()),
+        ("windows".to_string(), "mediapm.exe".to_string()),
+    ]);
+
+    let (tagger, tagger_rt) = crate::tools::workflows::media_tagger::build_media_tagger_spec(
+        content_map.clone(),
+        &os_exec_paths,
+    )
+    .into_parts();
+    assert!(matches!(tagger.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
+    assert!(!tagger_rt.content_map.is_empty());
+    assert!(tagger_rt.content_map.values().all(|v| !v.is_empty()));
+
+    let (edit, edit_rt) = crate::tools::workflows::media_tag_edit::build_media_tag_edit_spec(
+        content_map,
+        &os_exec_paths,
+    )
+    .into_parts();
+    assert!(matches!(edit.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
+    assert!(!edit_rt.content_map.is_empty());
+}

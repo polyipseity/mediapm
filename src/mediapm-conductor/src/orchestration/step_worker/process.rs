@@ -206,6 +206,25 @@ pub(super) async fn run_executable_process(
     sandbox_dir: &Path,
     execution_env_vars: &BTreeMap<String, String>,
 ) -> Result<ExecutionResult, ConductorError> {
+    run_executable_process_with_progress_sink(
+        command_parts,
+        success_codes,
+        sandbox_dir,
+        execution_env_vars,
+        &mut default_progress_frame_sink,
+    )
+    .await
+}
+
+/// Runs an executable process and forwards stripped `::mediapm-progress:` frames
+/// to `on_progress_frame`.
+pub(super) async fn run_executable_process_with_progress_sink(
+    command_parts: &[String],
+    success_codes: &[i32],
+    sandbox_dir: &Path,
+    execution_env_vars: &BTreeMap<String, String>,
+    on_progress_frame: &mut (dyn FnMut(&str) + Send),
+) -> Result<ExecutionResult, ConductorError> {
     let timeout_duration = executable_timeout();
 
     let Some((command, args)) = command_parts.split_first() else {
@@ -266,7 +285,7 @@ pub(super) async fn run_executable_process(
     let mut stderr = Vec::new();
 
     let exit_code = match timeout(timeout_duration, async {
-        drain_child_output(&mut child, &mut stdout, &mut stderr).await?;
+        drain_child_output(&mut child, &mut stdout, &mut stderr, on_progress_frame).await?;
         child
             .wait()
             .await
@@ -334,6 +353,16 @@ fn output_tail(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[bytes.len() - TAIL_BYTES.min(bytes.len())..]).into_owned()
 }
 
+/// Default sink: forward each stripped progress frame to the conductor progress
+/// tracing target.
+fn default_progress_frame_sink(payload: &str) {
+    tracing::debug!(
+        target: "mediapm_conductor::progress",
+        progress_frame = %payload,
+        "forwarded mediapm progress frame from child stdout"
+    );
+}
+
 /// Drains the child's stdout and stderr into caller-owned buffers.
 ///
 /// The buffers live outside the timed future in [`run_executable_process`], so
@@ -341,26 +370,36 @@ fn output_tail(bytes: &[u8]) -> String {
 /// caller's diagnostic. [`run_executable_process`] awaits drain and exit inside
 /// that timed future and owns kill-and-reap on timeout or error so the child's
 /// CWD handle is released before sandbox cleanup on Windows.
+///
+/// Stripped `::mediapm-progress:` frames are forwarded to `on_progress_frame` so
+/// they reach the conductor progress sink rather than being only counted.
 async fn drain_child_output(
     child: &mut Child,
     stdout: &mut Vec<u8>,
     stderr: &mut Vec<u8>,
+    on_progress_frame: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(), ConductorError> {
     use tokio::io::AsyncReadExt;
 
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
 
-    let drain_stdout = async {
-        match out.as_mut() {
-            Some(reader) => reader
-                .read_to_end(stdout)
-                .await
-                .map(|_| ())
-                .map_err(|source| ConductorError::io("read child stdout", "stdout", source)),
-            None => Ok(()),
-        }
-    };
+    let drain_stdout =
+        async {
+            match out.as_mut() {
+                Some(reader) => {
+                    reader.read_to_end(stdout).await.map(|_| ()).map_err(|source| {
+                        ConductorError::io("read child stdout", "stdout", source)
+                    })?;
+                    let filtered = strip_progress_frames(stdout, |payload| {
+                        on_progress_frame(payload);
+                    });
+                    *stdout = filtered;
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        };
     let drain_stderr = async {
         match err.as_mut() {
             Some(reader) => reader
@@ -373,6 +412,33 @@ async fn drain_child_output(
     };
     tokio::try_join!(drain_stdout, drain_stderr)?;
     Ok(())
+}
+
+/// Strips `::mediapm-progress:` framed lines from captured stdout, routing
+/// each frame payload to `on_frame`. Unrecognised lines pass through unchanged.
+fn strip_progress_frames(stdout: &[u8], mut on_frame: impl FnMut(&str)) -> Vec<u8> {
+    const PREFIX: &[u8] = mediapm_utils::progress::MEDIAPM_PROGRESS_PREFIX.as_bytes();
+    if stdout.is_empty() || !stdout.windows(PREFIX.len()).any(|w| w == PREFIX) {
+        return stdout.to_vec();
+    }
+    let mut out = Vec::with_capacity(stdout.len());
+    let mut start = 0;
+    while start < stdout.len() {
+        let line_end = stdout[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| start + p + 1)
+            .unwrap_or(stdout.len());
+        let line_bytes = &stdout[start..line_end];
+        let line_text =
+            std::str::from_utf8(line_bytes).ok().map(|s| s.trim_end_matches(['\r', '\n']));
+        match line_text.and_then(mediapm_utils::progress::parse_progress_frame) {
+            Some(payload) => on_frame(payload),
+            None => out.extend_from_slice(line_bytes),
+        }
+        start = line_end;
+    }
+    out
 }
 
 /// Runs a builtin tool.
@@ -764,6 +830,47 @@ mod tests {
             !tail.contains("stderr-line-0\n"),
             "stderr tail must be truncated, not the whole flood: {message}"
         );
+    }
+
+    #[test]
+    fn strip_progress_frames_routes_frames_and_preserves_other_lines() {
+        let framed = mediapm_utils::progress::frame_progress_json(r#"{"kind":"tick"}"#);
+        let input = format!("hello\n{framed}\nworld\n");
+        let mut seen = Vec::new();
+        let output =
+            super::strip_progress_frames(input.as_bytes(), |payload| seen.push(payload.to_owned()));
+        assert_eq!(seen, vec![r#"{"kind":"tick"}"#.to_string()]);
+        assert_eq!(output, b"hello\nworld\n");
+    }
+
+    /// Progress frames stripped from a real child process must reach the sink,
+    /// while normal stdout lines remain in the captured output unchanged.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_executable_process_forwards_progress_frames_to_sink() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let framed = mediapm_utils::progress::frame_progress_json(r#"{"kind":"tick"}"#);
+        let command = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "printf 'hello\\n'; printf '%s\\n' \"$1\"; printf 'world\\n'".to_string(),
+            "sh".to_string(),
+            framed,
+        ];
+        let mut seen: Vec<String> = Vec::new();
+        let mut sink = |payload: &str| seen.push(payload.to_owned());
+        let result = super::run_executable_process_with_progress_sink(
+            &command,
+            &[0],
+            dir.path(),
+            &BTreeMap::<String, String>::new(),
+            &mut sink,
+        )
+        .await
+        .expect("run");
+        assert_eq!(seen, vec![r#"{"kind":"tick"}"#.to_string()]);
+        assert_eq!(result.stdout, b"hello\nworld\n");
+        assert_eq!(result.exit_code, 0);
     }
 
     /// A timed-out child must be reaped before the timeout error is returned.

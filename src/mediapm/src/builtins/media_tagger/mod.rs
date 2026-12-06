@@ -36,9 +36,9 @@ use crate::auth::store::AcoustIdCredential;
 mod acoustid;
 mod cover_art;
 mod gate;
-pub(crate) mod host;
 mod musicbrainz;
 mod resolve;
+pub(crate) mod sandbox;
 mod util;
 
 #[cfg(test)]
@@ -81,6 +81,7 @@ mod tests {
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: true,
                 write_all_tags: true,
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -154,6 +155,7 @@ mod tests {
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: true,
                 write_all_tags: true,
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -236,6 +238,7 @@ mod tests {
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: true,
                 write_all_tags: true,
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -301,6 +304,7 @@ mod tests {
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: true,
                 write_all_tags: true,
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -374,6 +378,7 @@ mod tests {
                 caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: true,
                 write_all_tags: true,
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -576,7 +581,9 @@ mod tests {
     async fn persist_cover_art_slot_artifacts_writes_empty_members_for_unused_slots() {
         let root = mediapm_utils::temp::output_dir().expect("tempdir");
         let output_path = root.path().join("metadata").join("output.ffmeta");
-        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0));
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
+            .await
+            .expect("cache");
 
         persist_cover_art_slot_artifacts(
             &output_path,
@@ -642,7 +649,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().join("cache-store")),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
 
         let response: CoverArtArchiveResponse = serde_json::from_str(
             r#"{"images":[{"image":"https://example.test/front.jpg","thumbnails":{},"types":["front"],"comment":"cover","approved":true}]}"#,
@@ -673,7 +683,10 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(
             Some(root.path().join("cache-store")),
             CacheExpiryPolicy::from_seconds(60),
-        );
+            true,
+        )
+        .await
+        .expect("cache");
         let shape = MusicBrainzFetchShape {
             write_all_tags: false,
             release_ars: false,
@@ -1067,6 +1080,8 @@ pub struct InternalMediaTaggerOptions {
     ///
     /// Negative values disable cache expiry and keep rows indefinitely.
     pub cache_expiry_seconds: i64,
+    /// Whether to use the on-disk metadata cache.
+    pub use_cache: bool,
     /// Whether to emit extended `Picard`-compatible tags from available payloads.
     pub write_all_tags: bool,
     /// Whether to add `Picard`-compatible `coverart_*` tags to metadata.
@@ -1147,6 +1162,17 @@ pub struct InternalMediaTaggerOptions {
     pub auth_file: Option<PathBuf>,
 }
 
+/// Emits a mediapm progress frame to stdout only when stdout is not a terminal
+/// (R45). Conductor drains strip these frames; standalone terminal runs see nothing.
+fn emit_progress_frame(phase: &str) {
+    use std::io::IsTerminal as _;
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let json = format!(r#"{{"tool":"media-tagger","phase":"{phase}"}}"#);
+    println!("{}", mediapm_utils::progress::frame_progress_json(&json));
+}
+
 /// Executes one full internal tagging pipeline.
 ///
 /// # Errors
@@ -1164,10 +1190,14 @@ pub async fn run_internal_media_tagger(
         bail!("input media path '{}' does not exist", input_path.display());
     }
 
+    emit_progress_frame("start");
     let output_path = options.output_path.clone();
     let fallback_input = options.input_path.clone();
     match run_internal_media_tagger_impl(options, env_pairs).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            emit_progress_frame("done");
+            Ok(())
+        }
         Err(error) => {
             let fallback_map = fallback_ffmetadata_map(fallback_input.as_deref(), env_pairs).await;
             let payload_path = output_path.with_file_name("output.tags.json");
@@ -1205,13 +1235,23 @@ async fn run_internal_media_tagger_impl(
     let media_tagger_cache = MediaTaggerHttpCache::new(
         options.cache_dir.clone(),
         CacheExpiryPolicy::from_seconds(options.cache_expiry_seconds),
-    );
-    media_tagger_cache.evict_expired().await.with_context(|| {
+        options.use_cache,
+    )
+    .await
+    .with_context(|| {
         format!(
-            "evicting expired media-tagger cache rows under '{}'",
+            "opening media-tagger cache under '{}'",
             options.cache_dir.as_deref().unwrap_or(Path::new("<disabled cache>")).display()
         )
     })?;
+    if options.use_cache {
+        media_tagger_cache.evict_expired().await.with_context(|| {
+            format!(
+                "evicting expired media-tagger cache rows under '{}'",
+                options.cache_dir.as_deref().unwrap_or(Path::new("<disabled cache>")).display()
+            )
+        })?;
+    }
     if !options.enable_tag_saving {
         let fallback_map = if options.preserve_existing_tags {
             fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
