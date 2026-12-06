@@ -926,7 +926,7 @@ fn synthesize_media_steps(
                     // step pair, which this build does not compile.
                     let _ = media_tagger_cache_dir;
                     return Err(MediaPmError::Workflow(format!(
-                        "media '{media_id}' {:?} uses media-tagger, which this build does not include:                          rebuild with the `media-tagger` feature",
+                        "media '{media_id}' {:?} uses media-tagger, which this build does not include: rebuild with the `media-tagger` feature",
                         step.tool,
                     )));
                 }

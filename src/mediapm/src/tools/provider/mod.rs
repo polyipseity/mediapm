@@ -1081,11 +1081,11 @@ mod tests {
     use super::*;
     use crate::example_isolation::lock_process_env;
 
-    /// Whether `name` names a builtin this build dispatches in-process.
+    /// Whether `name` is a payload-free builtin arm of `resolve_tool_fetch`.
     ///
-    /// The set is a compile-time fact: a build without `media-tag-edit` has no
-    /// runner for that id, so a document naming it has no implementation.
-    fn is_builtin_tool_name(name: &str) -> bool {
+    /// The set mirrors the in-process builtins this build dispatches: a build
+    /// without `media-tag-edit` has no runner for that id.
+    fn is_payload_free_provider_tool(name: &str) -> bool {
         let builtin = name == "import" || name == "media-tagger";
         #[cfg(feature = "media-tag-edit")]
         let builtin =
@@ -1188,7 +1188,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let builtin = is_builtin_tool_name(name);
+            let builtin = is_payload_free_provider_tool(name);
             if builtin {
                 // A builtin: mediapm dispatches it in-process, so the provider
                 // has nothing to fetch. The identity it reports is what the sync
