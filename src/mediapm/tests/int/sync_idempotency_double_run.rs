@@ -279,16 +279,16 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     Ok(())
 }
 
-/// `force_rerun` is the explicit invalidation surface for cached steps.
+/// `media invalidate` is the explicit invalidation surface for cached steps (R41).
 ///
 /// The user-level guarantee: when outside circumstances changed but the
 /// step's inputs did not — the definition of an impure step — the caller can
 /// still demand a fresh execution, without hand-editing state and without
-/// waiting on any clock. After the forced run, an unforced sync is free
+/// waiting on any clock. After the invalidated run, an unforced sync is free
 /// again: the re-execution re-records the instance under the same
-/// content-derived key, so force is run-scoped, not state-destroying.
+/// content-derived key, so invalidation is consumed, not state-destroying.
 #[tokio::test]
-async fn force_rerun_reexecutes_the_cached_workflow() -> Result<(), MediaPmError> {
+async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
 
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
@@ -297,47 +297,76 @@ async fn force_rerun_reexecutes_the_cached_workflow() -> Result<(), MediaPmError
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
         first.executed_steps >= 1,
-        "the first sync must execute the import workflow before the forced re-run means anything: {first:?}"
+        "the first sync must execute the import workflow before invalidation means anything: {first:?}"
     );
 
-    // Unforced re-run first: the step is a cache hit, so the forced run
+    // Unforced re-run first: the step is a cache hit, so the invalidated run
     // below is provably re-executing a cached step, not doing work the
     // first run left undone.
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
         second.executed_steps, 0,
-        "the unforced re-run must be a cache hit before force is exercised: {second:?}"
+        "the unforced re-run must be a cache hit before invalidation is exercised: {second:?}"
     );
 
-    // The explicit lever, armed per run through the options rather than held
-    // on the service: a forced run is a request about one run, and nothing
-    // about it should outlive that run.
-    let forced = service
-        .sync_library_with_progress_overrides(
-            mediapm::SyncLibraryOptions {
-                force_workflow_rerun: true,
-                ..mediapm::SyncLibraryOptions::default()
-            },
-            mediapm::SyncProgressOverrides {
-                terminal: Some(crate::common::test_progress_terminal()),
-                no_progress: false,
-            },
-        )
-        .await?;
+    // The explicit lever, instance-level (R41): invalidate the synthesized
+    // import step so the next run must re-execute it.
+    let media_id = media_id_from_uri(&uri);
+    let invalidation = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
+    assert!(
+        invalidation.changed_instances >= 1,
+        "invalidating the cached step must mark its instance: {invalidation:?}"
+    );
+
+    let forced = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
         forced.executed_steps >= 1,
-        "force_rerun must re-execute the cached import step: {forced:?} (unforced re-run: {second:?})"
+        "invalidation must re-execute the cached import step: {forced:?} (unforced re-run: {second:?})"
     );
 
-    // Run-scoped: with the option back at its default, the re-recorded
+    // Consumed: with the marker cleared by re-execution, the re-recorded
     // instance serves the cache again.
     let third = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
         third.executed_steps, 0,
-        "a sync after the forced one must be free again: {third:?}"
+        "a sync after the invalidated one must be free again: {third:?}"
     );
 
     // Release the CAS store lock before the workspace TempDir removes the tree.
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// `media invalidate --undo` clears the marker so the step is reusable again
+/// without any tool change (R41, Task 3B step 9).
+#[tokio::test]
+async fn invalidate_undo_makes_the_step_reusable_again() -> Result<(), MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+
+    let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+    seed_probe_workspace(&mut service, &uri).await?;
+
+    let first = sync_library_with_test_terminal(&mut service, false).await?;
+    assert!(
+        first.executed_steps >= 1,
+        "the first sync must execute the import workflow before invalidation means anything: {first:?}"
+    );
+    let second = sync_library_with_test_terminal(&mut service, false).await?;
+    assert_eq!(second.executed_steps, 0, "baseline must be cached: {second:?}");
+
+    let media_id = media_id_from_uri(&uri);
+    let invalidation = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
+    assert!(invalidation.changed_instances >= 1, "marker must be set: {invalidation:?}");
+
+    let undone = service.revalidate_media_step_tool_calls(&media_id, 0).await?;
+    assert!(undone.changed_instances >= 1, "undo must clear the marker: {undone:?}");
+
+    let after_undo = sync_library_with_test_terminal(&mut service, false).await?;
+    assert_eq!(
+        after_undo.executed_steps, 0,
+        "undo must make the step reusable again without any tool change: {after_undo:?}"
+    );
+
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }

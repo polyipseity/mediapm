@@ -175,6 +175,7 @@ async fn the_synthesized_apply_step_consumes_the_source_content() {
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         resolve_ffmpeg_slot_limits(&document),
         workspace.path(),
+        &super::StepPinning::default(),
     )
     .expect("the plan must synthesize");
     let steps = &plan.workflows[&managed_workflow_name(MEDIA_ID)].steps;

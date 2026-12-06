@@ -798,20 +798,14 @@ pub struct SyncArgs {
     /// Suppress all progress bar output (for headless/scripted use).
     #[arg(long, env = "MEDIAPM_NO_PROGRESS")]
     pub no_progress: bool,
-    /// Re-execute every workflow step this run, even when its instance is
-    /// cached.
+    /// Repin every managed workflow step to the active tool deployment.
     ///
-    /// Instance keys are content-derived, so elapsed time never expires a
-    /// step; this flag is the explicit way to re-run one whose external
-    /// circumstances changed. It applies to every workflow this run executes
-    /// and leaves nothing behind.
-    ///
-    /// A step marked by `mediapm media invalidate` re-executes on a plain sync
-    /// instead: the marker sits on the recorded instance, so the probe misses
-    /// without any run-wide flag. The scope here is the whole run, which is
-    /// wider than that command's one step.
+    /// A step whose work is unchanged keeps its previous tool deployment by
+    /// default, so a tool upgrade alone rewrites nothing. This flag drops that
+    /// reuse hypothesis for every step, rewrites each to the active tool id, and
+    /// thereby derives a new instance key.
     #[arg(long)]
-    pub force_rerun: bool,
+    pub repin_tools: bool,
 }
 
 /// Builds the `mediapm` command tree.

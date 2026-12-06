@@ -138,6 +138,24 @@ pub fn instance_matches_work(
     material.key_at(&instance.tool_call_id, instance.key_version, mode) == Some(stored_key)
 }
 
+/// Returns whether a recorded instance can be reused for `material`.
+///
+/// Reuse requires the same work identity (the instance re-derives from
+/// `material` to the key it is filed under), every required output satisfied,
+/// and no outstanding explicit invalidation.
+#[must_use]
+pub fn step_instance_reusable(
+    stored_key: DerivedHash,
+    instance: &ToolCallInstance,
+    material: &StepWorkMaterial,
+    outputs_satisfied: bool,
+    mode: &ResolvedSecretMode,
+) -> bool {
+    instance.invalidated_at_nk.is_none()
+        && outputs_satisfied
+        && instance_matches_work(stored_key, instance, material, mode)
+}
+
 /// Merges tool-level output specs (defaults) with step-level output specs.
 ///
 /// The tool owns the meaning of every artifact name it declares: its `capture`

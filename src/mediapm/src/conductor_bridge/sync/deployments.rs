@@ -58,14 +58,11 @@ impl ToolDeployments {
 
 /// The generated-document key a record names.
 ///
-/// A record with a content-map hash names `{tool_id}@{content_map_hash}`; a
-/// record with no content-map hash names the bare id.
+/// A record with a content-map hash names the prefixed content-addressed id;
+/// a record with no content-map hash names the prefixed bare id. Both forms
+/// live in the reserved `mediapm.tools.` namespace.
 fn record_key(record: &ToolRegistryEntry) -> String {
-    if record.content_map_hash.is_empty() {
-        record.tool_id.clone()
-    } else {
-        format!("{}@{}", record.tool_id, record.content_map_hash)
-    }
+    super::managed_tool_key(&record.tool_id, &record.content_map_hash)
 }
 
 #[cfg(test)]
@@ -96,20 +93,20 @@ mod tests {
             record("ffmpeg", "bbb", 20),
             record("deno", "", 5),
         ]);
-        assert_eq!(deployments.active_key("ffmpeg"), Some("ffmpeg@bbb"));
-        assert_eq!(deployments.active_key("deno"), Some("deno"));
+        assert_eq!(deployments.active_key("ffmpeg"), Some("mediapm.tools.ffmpeg@bbb"));
+        assert_eq!(deployments.active_key("deno"), Some("mediapm.tools.deno"));
         assert_eq!(deployments.active_key("yt-dlp"), None);
     }
 
     /// A payload-free tool's record has no content-map hash, so its key is the
-    /// bare id. That is how a host builtin resolves without a special case.
+    /// bare prefixed id.
     #[test]
     fn an_empty_content_map_names_the_bare_key() {
         let deployments = ToolDeployments::from_records(&[
             record("media-tagger", "", 1),
             record("ffmpeg", "cc", 9),
         ]);
-        assert_eq!(deployments.active_key("media-tagger"), Some("media-tagger"));
-        assert_eq!(deployments.active_key("ffmpeg"), Some("ffmpeg@cc"));
+        assert_eq!(deployments.active_key("media-tagger"), Some("mediapm.tools.media-tagger"));
+        assert_eq!(deployments.active_key("ffmpeg"), Some("mediapm.tools.ffmpeg@cc"));
     }
 }

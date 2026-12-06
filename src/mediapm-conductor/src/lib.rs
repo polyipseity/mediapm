@@ -78,5 +78,5 @@ pub use tools::registered_builtin_ids;
 pub use tools::spec;
 pub use work_material::{
     StepWorkMaterial, instance_matches_work, merge_output_specs, output_tokens,
-    producible_output_specs, warn_discarded_step_fields,
+    producible_output_specs, step_instance_reusable, warn_discarded_step_fields,
 };

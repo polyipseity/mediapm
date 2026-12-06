@@ -217,6 +217,7 @@ fn run_document(
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
         cache_dir,
+        &super::StepPinning::default(),
     )
     .expect("the plan must synthesize");
     let steps = &plan.workflows[&managed_workflow_name(MEDIA_ID)].steps;

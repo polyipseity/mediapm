@@ -56,18 +56,13 @@ pub struct SyncLibraryOptions {
     /// lines — result lines are governed by the observer (see
     /// [`SyncPhaseObserver`]).
     pub no_progress: bool,
-    /// Re-execute every workflow step this run even when its instance is
-    /// cached.
+    /// Repin every managed workflow step to the active tool deployment.
     ///
-    /// `false` (the default) serves every step whose key material is unchanged
-    /// from the conductor instance cache. Instance keys are content-derived, so
-    /// elapsed time never expires one: this flag, a marker set on the recorded
-    /// instance by explicit invalidation, or changed step material is what
-    /// re-executes a step. Scope is the whole run, because this flag has no
-    /// finer granularity than that. Unlike the marker — which names one step and
-    /// is written by whichever process invalidated it — this flag applies to
-    /// every workflow this run executes and leaves nothing behind.
-    pub force_workflow_rerun: bool,
+    /// `false` (the default) keeps a step on its previous tool deployment when
+    /// the step's work is reusable, so a tool upgrade alone rewrites nothing.
+    /// `true` drops the old-deployment hypothesis for every step, rewrites each
+    /// step to the active tool id, and thereby derives a new instance key.
+    pub repin_tools: bool,
     /// Receives one report per completed phase, in execution order.
     pub observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
 }

@@ -765,11 +765,12 @@ async fn resolve_step_output_hashes(
         .collect();
 
     if let Some(material) = &work.material
-        && let Some((_, instance)) = candidates.iter().find(|(key, instance)| {
-            mediapm_conductor::instance_matches_work(
+        && let Some((_key, instance)) = candidates.iter().find(|(key, instance)| {
+            mediapm_conductor::step_instance_reusable(
                 **key,
                 instance,
                 material,
+                instance_matches_required_output_names(instance, &required_output_names),
                 &ResolvedSecretMode::Unkeyed,
             )
         })
@@ -1850,10 +1851,11 @@ mod tests {
             .find(|(instance_key, instance)| {
                 (instance.tool_call_id == ffmpeg_step.tool
                     || instance.tool_call_id == *conductor_tool_key)
-                    && mediapm_conductor::instance_matches_work(
+                    && mediapm_conductor::step_instance_reusable(
                         **instance_key,
                         instance,
                         &material,
+                        true,
                         &ResolvedSecretMode::Unkeyed,
                     )
             })

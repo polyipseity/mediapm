@@ -52,7 +52,7 @@ pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
 use crate::tools::downloader::ToolDownloadCache;
 use crate::tools::is_known_tool_id;
-use crate::tools::workflows::{MANAGED_WORKFLOW_PREFIX, reconcile_media_workflows};
+use crate::tools::workflows::{MANAGED_WORKFLOW_PREFIX, ReuseEvidence, reconcile_media_workflows};
 
 use crate::{
     AddInsertPosition, MediaHierarchyPreset, MediaPackage, MediaStepInvalidationSummary,
@@ -1180,7 +1180,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // This entry point runs the tool phase and nothing after it, so no step
         // ever executes from the payloads the phase materialized and the guards
         // end with it.
-        self.sync_tools_from_document(&effective_paths, &merged, recheck_override, &terminal)
+        self.sync_tools_from_document(&effective_paths, &merged, recheck_override, &terminal, false)
             .await
             .map(|(summary, _payload_guards)| summary)
     }
@@ -1209,6 +1209,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         runtime_storage: &MediaRuntimeStorage,
         recheck_override: Option<ToolRecheck>,
         terminal: &ProgressTerminal,
+        repin_tools: bool,
     ) -> Result<(ToolsSyncSummary, Vec<ProvisionedTool>), MediaPmError> {
         // Build the desired tools map from runtime storage.
         let desired_tools: BTreeMap<String, serde_json::Value> = runtime_storage
@@ -1291,12 +1292,31 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let mut generated_doc = load_conductor_generated_document(effective_paths)?;
         let document = ensure_and_load_mediapm_document(effective_paths)?;
         let deployments = ToolDeployments::from_records(&state.managed_tools);
+        let (invalidated_steps, reuse_evidence) = {
+            let conductor_state = self.conductor.get_state()?;
+            let invalidated_steps = conductor_state
+                .tool_call_instances
+                .values()
+                .filter(|instance| instance.invalidated_at_nk.is_some())
+                .flat_map(|instance| {
+                    instance
+                        .step_ids_nk
+                        .iter()
+                        .map(|step| (step.workflow_id.clone(), step.step_id.clone()))
+                })
+                .collect::<std::collections::BTreeSet<(String, String)>>();
+            let reuse_evidence = ReuseEvidence::from_state(&conductor_state);
+            (invalidated_steps, reuse_evidence)
+        };
         reconcile_media_workflows(
             effective_paths,
             &document,
             &mut generated_doc,
             user_doc.as_ref(),
             &deployments,
+            repin_tools,
+            &invalidated_steps,
+            &reuse_evidence,
         )?;
 
         Ok((
@@ -1558,7 +1578,7 @@ impl MediaPmService<FileSystemCas> {
                 recheck_override,
                 no_progress,
                 observer: None,
-                force_workflow_rerun: false,
+                repin_tools: false,
             },
             SyncProgressOverrides::default(),
         )
@@ -1584,7 +1604,7 @@ impl MediaPmService<FileSystemCas> {
                 recheck_override,
                 no_progress,
                 observer,
-                force_workflow_rerun: false,
+                repin_tools: false,
             },
             SyncProgressOverrides::default(),
         )
@@ -1640,7 +1660,7 @@ impl MediaPmService<FileSystemCas> {
             recheck_override,
             no_progress,
             observer,
-            force_workflow_rerun,
+            repin_tools,
         } = options;
 
         // One terminal per sync (spec S1): every phase renders through this
@@ -1660,7 +1680,13 @@ impl MediaPmService<FileSystemCas> {
         // so the user's `--no-progress` flag reaches it through the terminal
         // rather than through a separate flag.
         let (tools_report, payload_guards) = self
-            .sync_tools_from_document(&effective_paths, &merged, recheck_override, &terminal)
+            .sync_tools_from_document(
+                &effective_paths,
+                &merged,
+                recheck_override,
+                &terminal,
+                repin_tools,
+            )
             .await?;
         // The guards hold every provisioned payload for the rest of this run:
         // the workflow phase executes managed tools and the materializer writes
@@ -1725,17 +1751,16 @@ impl MediaPmService<FileSystemCas> {
         let mut workflow_warnings = Vec::new();
         let mut workflow_errors = Vec::new();
         for workflow_name in workflow_names {
-            let mut run_options = conductor_run_workflow_options(
+            let run_options = conductor_run_workflow_options(
                 &merged,
                 &effective_paths.auth_file,
                 workflow_pg.clone(),
                 workflow_overall.clone(),
             )?;
-            // Only the run-scoped escape hatch reaches here. A per-step
-            // invalidation is recorded on the instances themselves, so the
-            // probe misses on its own and this flag has nothing to add — which
-            // is what keeps one decision from having two places to live.
-            run_options.force_rerun = force_workflow_rerun;
+            // `repin_tools` (R40) repins workflow step tool ids during synthesis so
+            // repinned steps derive new instance keys; it is not a blanket
+            // force-rerun. Per-step invalidation remains instance-level (R41).
+            let _ = repin_tools;
             let summary = self.conductor.run_workflow(&workflow_name, run_options).await?;
             // Counted from the run summary directly: a step's instance key is
             // content-derived, so a forced re-execution of unchanged material

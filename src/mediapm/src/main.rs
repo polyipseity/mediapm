@@ -807,7 +807,7 @@ fn sync_library_options(args: SyncArgs) -> mediapm::SyncLibraryOptions {
         recheck_override: resolve_recheck_override(args.recheck_policy),
         no_progress: args.no_progress,
         observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
-        force_workflow_rerun: args.force_rerun,
+        repin_tools: args.repin_tools,
     }
 }
 
@@ -1800,21 +1800,21 @@ mod tests {
         assert!(parsed.is_ok(), "tool prune route must parse");
     }
 
-    /// Protects the explicit-invalidation surface: `--force-rerun` reaches the
+    /// Protects the explicit-invalidation surface: `--repin-tools` reaches the
     /// library-sync options, and a plain sync stays cache-first.
     ///
     /// A flag that parses but never reaches the options looks identical from
     /// the command line, so the mapping — not just the parse — is asserted.
     #[test]
-    fn sync_force_rerun_flag_reaches_the_sync_options() {
-        let parsed = Cli::try_parse_from(["mediapm", "sync", "--force-rerun"])
-            .expect("sync --force-rerun must parse");
+    fn sync_repin_tools_flag_reaches_the_sync_options() {
+        let parsed = Cli::try_parse_from(["mediapm", "sync", "--repin-tools"])
+            .expect("sync --repin-tools must parse");
         let super::Command::Sync(args) = parsed.command else {
-            panic!("--force-rerun must parse onto the sync command");
+            panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(args).force_workflow_rerun,
-            "the flag must reach SyncLibraryOptions::force_workflow_rerun"
+            super::sync_library_options(args).repin_tools,
+            "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
         let default = Cli::try_parse_from(["mediapm", "sync"]).expect("plain sync must parse");
@@ -1822,9 +1822,12 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(default_args).force_workflow_rerun,
-            "a plain sync must not force re-execution"
+            !super::sync_library_options(default_args).repin_tools,
+            "a plain sync must not repin tools"
         );
+
+        let old = Cli::try_parse_from(["mediapm", "sync", "--force-rerun"]);
+        assert!(old.is_err(), "the old --force-rerun spelling must be rejected");
     }
 
     /// Extracts the parsed media-tagger arguments from a `builtin

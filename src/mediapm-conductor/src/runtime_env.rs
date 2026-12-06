@@ -328,9 +328,13 @@ pub const RUNTIME_DOTENV_GENERATED_HEADER: &str = concat!(
 );
 
 /// Helper: strips the `@hash` suffix from a tool key, returning the plain tool id.
+///
+/// Also strips the mediapm reserved namespace prefix (`mediapm.tools.`) so
+/// env var names stay stable across the R38 key-shape migration.
 #[must_use]
 fn strip_tool_key_hash(tool_key: &str) -> &str {
-    tool_key.split('@').next().unwrap_or(tool_key)
+    let without_hash = tool_key.split('@').next().unwrap_or(tool_key);
+    without_hash.strip_prefix("mediapm.tools.").unwrap_or(without_hash)
 }
 
 /// Derives the binary-entry env var name from an already-uppercased tool id

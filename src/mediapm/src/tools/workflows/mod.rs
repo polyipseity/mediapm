@@ -148,12 +148,9 @@ pub(crate) fn resolve_variant_save(
 
 /// Resolves the managed conductor tool id for one media-step tool.
 ///
-/// Conductor matches workflow step `tool` by bare
-/// [`mediapm_conductor::ToolSpec`] name (the name-not-key contract), so the
-/// returned id is `spec.name` — never the
-/// generated-doc map key (`{name}@{hash}`). The import builtin resolves
-/// through the same lookup: registration inserts `"import@v1"` keyed with
-/// `name: "import"`.
+/// The conductor resolves a step's tool by exact catalogue key (R37), so the
+/// returned id is the generated-document map key. Mediapm-provisioned tools use
+/// prefixed keys in the reserved `mediapm.tools.` namespace.
 ///
 /// # Errors
 ///
@@ -166,7 +163,7 @@ pub(crate) fn resolve_step_tool_id(
     deployments: &ToolDeployments,
 ) -> Result<String, MediaPmError> {
     let tool_name = tool.as_str();
-    let (_, spec) = find_active_tool_spec(generated_doc, deployments, tool_name).ok_or_else(|| {
+    let (key, _spec) = find_active_tool_spec(generated_doc, deployments, tool_name).ok_or_else(|| {
         if tool == MediaStepTool::Import {
             MediaPmError::Workflow(
                 "builtin tool 'import@v1' is required but not registered in conductor machine config"
@@ -178,7 +175,7 @@ pub(crate) fn resolve_step_tool_id(
             ))
         }
     })?;
-    Ok(spec.name.clone())
+    Ok(key.clone())
 }
 
 /// Resolves the managed conductor tool id for a dependency tool.
@@ -868,6 +865,7 @@ fn synthesize_media_steps(
     ffmpeg_slot_limits: FfmpegSlotLimits,
     media_tagger_cache_dir: &Path,
     context: &AutoSaveContext,
+    pinning: &StepPinning,
 ) -> Result<(), MediaPmError> {
     for (step_index, step) in source.steps.iter().enumerate() {
         let mappings = resolve_step_variant_flow(step)
@@ -970,6 +968,7 @@ fn synthesize_media_steps(
         }
     }
 
+    apply_step_tool_pinning(workflow, generated_doc, deployments, pinning);
     Ok(())
 }
 
@@ -1054,6 +1053,7 @@ fn build_media_workflow_plan_with_limits(
     deployments: &ToolDeployments,
     ffmpeg_slot_limits: FfmpegSlotLimits,
     media_tagger_cache_dir: &Path,
+    pinning: &StepPinning,
 ) -> Result<MediaWorkflowPlan, MediaPmError> {
     let mut plan = MediaWorkflowPlan::default();
 
@@ -1103,12 +1103,295 @@ fn build_media_workflow_plan_with_limits(
             ffmpeg_slot_limits,
             media_tagger_cache_dir,
             &context,
+            pinning,
         )?;
 
         plan.workflows.insert(managed_workflow_name(media_id), workflow);
     }
 
     Ok(plan)
+}
+
+/// Conservative reuse evidence derived from conductor state (R39).
+///
+/// Sync-time pinning cannot compute a full [`mediapm_conductor::StepWorkMaterial`],
+/// so it cannot call [`mediapm_conductor::step_instance_reusable`] literally.
+/// Instead it applies the predicate's observable conditions conservatively:
+/// no recorded instance for the previous step key => not reusable, invalidated
+/// => not reusable, and missing declared outputs => not reusable (outputs not
+/// provably satisfied). Missing evidence means take active.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReuseEvidence {
+    /// `workflow_name -> step_id -> stored instance key` pointer.
+    step_pointers: BTreeMap<String, BTreeMap<String, mediapm_conductor::DerivedHash>>,
+    /// Minimal instance facts keyed by stored instance key.
+    instances: BTreeMap<mediapm_conductor::DerivedHash, ReuseInstanceInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct ReuseInstanceInfo {
+    tool_call_id: String,
+    invalidated: bool,
+    output_names: BTreeSet<String>,
+}
+
+impl ReuseEvidence {
+    /// Builds reuse evidence from a conductor state snapshot.
+    #[must_use]
+    pub(crate) fn from_state(state: &mediapm_conductor::ConductorState) -> Self {
+        let instances = state
+            .tool_call_instances
+            .iter()
+            .map(|(key, instance)| {
+                (
+                    *key,
+                    ReuseInstanceInfo {
+                        tool_call_id: instance.tool_call_id.clone(),
+                        invalidated: instance.invalidated_at_nk.is_some(),
+                        output_names: instance.outputs.keys().cloned().collect(),
+                    },
+                )
+            })
+            .collect();
+        Self { step_pointers: state.step_instances.clone(), instances }
+    }
+
+    /// Returns `true` only when the old step has provable reuse evidence.
+    ///
+    /// A missing pointer/instance, invalidation, tool mismatch, or any missing
+    /// declared output name means the step would run and must take the active
+    /// deployment.
+    fn can_reuse_old_step(
+        &self,
+        workflow_name: &str,
+        step_id: &str,
+        previous_tool_id: &str,
+        declared_output_names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> bool {
+        let Some(pointer) =
+            self.step_pointers.get(workflow_name).and_then(|steps| steps.get(step_id))
+        else {
+            return false;
+        };
+        let Some(instance) = self.instances.get(pointer) else {
+            return false;
+        };
+        if instance.invalidated {
+            return false;
+        }
+        if instance.tool_call_id != previous_tool_id {
+            return false;
+        }
+        declared_output_names.into_iter().all(|name| instance.output_names.contains(name.as_ref()))
+    }
+
+    /// Test helper: evidence that marks one step as reusable for `previous_tool_id`.
+    #[cfg(test)]
+    fn test_reusable(
+        workflow_name: &str,
+        step_id: &str,
+        previous_tool_id: &str,
+        declared_output_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        let key = mediapm_conductor::DerivedHash::from(Hash::from_bytes([0x42; 32]));
+        let mut pointers = BTreeMap::new();
+        pointers
+            .entry(workflow_name.to_owned())
+            .or_insert_with(BTreeMap::new)
+            .insert(step_id.to_owned(), key);
+        let mut instances = BTreeMap::new();
+        instances.insert(
+            key,
+            ReuseInstanceInfo {
+                tool_call_id: previous_tool_id.to_owned(),
+                invalidated: false,
+                output_names: declared_output_names.into_iter().map(Into::into).collect(),
+            },
+        );
+        Self { step_pointers: pointers, instances }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct StepPinning {
+    previous_workflows: BTreeMap<String, WorkflowSpec>,
+    repin_tools: bool,
+    /// Workflow-step pairs with at least one explicitly invalidated instance.
+    ///
+    /// Invalidation is an instance-level "must run" signal (R41). At sync time
+    /// we do not have the fully derived instance key, so we conservatively treat
+    /// an invalidated step as not reusable for pinning and pin it to the active
+    /// deployment.
+    invalidated_steps: BTreeSet<(String, String)>,
+    /// Conservative reuse evidence. Missing evidence means not reusable.
+    reuse_evidence: ReuseEvidence,
+}
+
+fn capture_previous_managed_workflows(
+    generated_doc: &NickelDocument,
+) -> BTreeMap<String, WorkflowSpec> {
+    generated_doc
+        .workflows
+        .iter()
+        .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
+        .map(|workflow| (workflow.name.clone(), workflow.clone()))
+        .collect()
+}
+
+fn managed_logical_tool_id_from_step_tool(tool_ref: &str) -> Option<&str> {
+    let logical = crate::conductor_bridge::sync::managed_tool_logical_id(tool_ref);
+    matches!(
+        logical,
+        "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tagger" | "media-tag-edit"
+    )
+    .then_some(logical)
+}
+
+fn step_config_unchanged_except_tool(
+    previous: &WorkflowStepSpec,
+    current: &WorkflowStepSpec,
+) -> bool {
+    let mut previous = previous.clone();
+    let mut current = current.clone();
+    previous.tool.clear();
+    current.tool.clear();
+    previous == current
+}
+
+/// Decides which conductor tool id a synthesized step should reference (R39/R40).
+///
+/// - missing previous step => active
+/// - repin requested / different logical tool / config changed / invalidated /
+///   previous ref missing => active
+/// - same config and previous key present => ask reuse predicate; keep the old
+///   id only when reuse is proven, otherwise take active
+///
+/// The conductor's reuse predicate is the runtime authority. Sync-time pinning
+/// cannot build full [`mediapm_conductor::StepWorkMaterial`], so it applies the
+/// predicate's observable conditions conservatively: no recorded instance for
+/// the previous step key, invalidation, or outputs not provably satisfied means
+/// not reusable (R39). Missing evidence means take active.
+fn pin_step_tool(
+    previous: Option<&WorkflowStepSpec>,
+    active_tool: &str,
+    candidate: &WorkflowStepSpec,
+    generated_doc: &NickelDocument,
+    invalidated: bool,
+    reusable: bool,
+) -> String {
+    let Some(previous) = previous else {
+        return active_tool.to_owned();
+    };
+    let previous_tool = previous.tool.as_str();
+    if previous_tool == active_tool {
+        return active_tool.to_owned();
+    }
+    let previous_logical = managed_logical_tool_id_from_step_tool(previous_tool);
+    let active_logical = managed_logical_tool_id_from_step_tool(active_tool);
+    if previous_logical.is_none() || previous_logical != active_logical {
+        return active_tool.to_owned();
+    }
+    if !step_config_unchanged_except_tool(previous, candidate) {
+        return active_tool.to_owned();
+    }
+    if invalidated {
+        return active_tool.to_owned();
+    }
+    if !generated_doc.tools.contains_key(previous_tool) {
+        return active_tool.to_owned();
+    }
+    // Same config and previous key present: keep old only when the reuse
+    // predicate says it is reusable. Missing evidence means take active.
+    if !reusable {
+        return active_tool.to_owned();
+    }
+    previous_tool.to_owned()
+}
+
+fn apply_step_tool_pinning(
+    workflow: &mut WorkflowSpec,
+    generated_doc: &NickelDocument,
+    _deployments: &ToolDeployments,
+    pinning: &StepPinning,
+) {
+    let Some(previous_workflow) = pinning.previous_workflows.get(&workflow.name) else {
+        return;
+    };
+    let previous_steps: BTreeMap<&str, &WorkflowStepSpec> =
+        previous_workflow.steps.iter().map(|step| (step.id.as_str(), step)).collect();
+    for step in &mut workflow.steps {
+        if pinning.repin_tools {
+            continue;
+        }
+        let previous = previous_steps.get(step.id.as_str()).copied();
+        let invalidated =
+            pinning.invalidated_steps.contains(&(workflow.name.clone(), step.id.clone()));
+        let reusable = previous.is_some_and(|previous_step| {
+            pinning.reuse_evidence.can_reuse_old_step(
+                &workflow.name,
+                &step.id,
+                &previous_step.tool,
+                step.outputs.keys(),
+            )
+        });
+        let pinned =
+            pin_step_tool(previous, &step.tool, step, generated_doc, invalidated, reusable);
+        step.tool = pinned;
+    }
+}
+
+fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
+    let referenced: BTreeSet<String> = generated_doc
+        .workflows
+        .iter()
+        .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
+        .flat_map(|workflow| workflow.steps.iter().map(|step| step.tool.clone()))
+        .collect();
+    let keys: Vec<String> = generated_doc.tools.keys().cloned().collect();
+    for key in &keys {
+        if key.starts_with("mediapm.tools.") {
+            continue;
+        }
+        let logical = crate::conductor_bridge::sync::managed_tool_logical_id(key);
+        if !matches!(
+            logical,
+            "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tagger" | "media-tag-edit"
+        ) {
+            continue;
+        }
+        let legacy_hash = generated_doc
+            .tools
+            .get(key)
+            .map(|spec| crate::conductor_bridge::sync::content_map_hash(&spec.runtime.content_map))
+            .unwrap_or_default();
+        let has_prefixed_same_deployment = keys.iter().any(|other| {
+            if !other.starts_with("mediapm.tools.") {
+                return false;
+            }
+            if crate::conductor_bridge::sync::managed_tool_logical_id(other) != logical {
+                return false;
+            }
+            let prefixed_hash = generated_doc
+                .tools
+                .get(other)
+                .map(|spec| {
+                    crate::conductor_bridge::sync::content_map_hash(&spec.runtime.content_map)
+                })
+                .unwrap_or_default();
+            !prefixed_hash.is_empty() && prefixed_hash == legacy_hash
+        });
+        // Empty the map only when it describes the same deployment as a prefixed one.
+        if has_prefixed_same_deployment {
+            if let Some(spec) = generated_doc.tools.get_mut(key) {
+                spec.runtime.content_map.clear();
+            }
+        }
+        // Keep an unprefixed entry (empty map) whenever a step still references it;
+        // drop unprefixed entries no step references.
+        if !referenced.contains(key) {
+            generated_doc.tools.remove(key);
+        }
+    }
 }
 
 /// Reconciles managed media workflows into the conductor generated document.
@@ -1131,7 +1414,16 @@ pub(crate) fn reconcile_media_workflows(
     generated_doc: &mut NickelDocument,
     user_doc: Option<&NickelDocument>,
     deployments: &ToolDeployments,
+    repin_tools: bool,
+    invalidated_steps: &BTreeSet<(String, String)>,
+    reuse_evidence: &ReuseEvidence,
 ) -> Result<(), MediaPmError> {
+    let pinning = StepPinning {
+        previous_workflows: capture_previous_managed_workflows(generated_doc),
+        repin_tools,
+        invalidated_steps: invalidated_steps.clone(),
+        reuse_evidence: reuse_evidence.clone(),
+    };
     generated_doc.workflows.retain(|workflow| !workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX));
 
     let ffmpeg_slot_limits = resolve_ffmpeg_slot_limits(document);
@@ -1141,6 +1433,7 @@ pub(crate) fn reconcile_media_workflows(
         deployments,
         ffmpeg_slot_limits,
         &paths.workspace_media_tagger_cache_dir(),
+        &pinning,
     )?;
 
     generated_doc.workflows.extend(plan.workflows.into_values());
@@ -1161,6 +1454,7 @@ pub(crate) fn reconcile_media_workflows(
         }
     }
 
+    cleanup_legacy_tool_entries(generated_doc);
     save_conductor_generated_document(paths, generated_doc)
 }
 
@@ -1169,6 +1463,9 @@ mod tests_definition;
 
 #[cfg(test)]
 mod tests_impure_parity;
+
+#[cfg(test)]
+mod tests_tool_pinning;
 
 #[cfg(all(test, feature = "media-tagger"))]
 mod tests_media_tagger_apply;
@@ -1563,6 +1860,7 @@ mod tests {
             &crate::conductor_bridge::sync::ToolDeployments::empty(),
             resolve_ffmpeg_slot_limits(document),
             Path::new(""),
+            &StepPinning::default(),
         )
     }
 
@@ -1804,7 +2102,7 @@ mod tests {
         assert_eq!(workflow.steps.len(), 1);
         let step = &workflow.steps[0];
         assert_eq!(step.id, "step-0-0-import-source-to-source");
-        assert_eq!(step.tool, "import");
+        assert_eq!(step.tool, "import@v1");
         assert_eq!(step.inputs.get("hash").map(String::as_str), Some(AAA_HASH));
         assert_eq!(step.inputs.get("kind").map(String::as_str), Some("cas_hash"));
         assert_eq!(step.depends_on.len(), 0, "the import step has no dependency");
@@ -2072,6 +2370,7 @@ mod tests {
             &crate::conductor_bridge::sync::ToolDeployments::empty(),
             resolve_ffmpeg_slot_limits(&document),
             Path::new(""),
+            &StepPinning::default(),
         )
         .expect_err("default slot limits reject idx 70");
         assert!(
@@ -2085,6 +2384,7 @@ mod tests {
             &crate::conductor_bridge::sync::ToolDeployments::empty(),
             FfmpegSlotLimits { max_input_slots: 128, max_output_slots: 128 },
             Path::new(""),
+            &StepPinning::default(),
         )
         .expect("custom slot limits accept idx 70");
         assert!(

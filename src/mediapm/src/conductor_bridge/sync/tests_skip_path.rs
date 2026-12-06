@@ -96,15 +96,11 @@ async fn reconcile_desired_tools_skipped_tool_preserves_env_entries() {
         content.contains("MEDIAPM_MEDIA_TAGGER_MACOS_DIR"),
         "env file should have MEDIAPM_MEDIA_TAGGER_MACOS_DIR\n--- content:\n{content}",
     );
-    let media_tagger_payload =
-        mediapm_conductor::runtime_env::provisioned_payload_dir(&paths.tools_dir, "media-tagger")
-            .join("linux")
-            .display()
-            .to_string();
+    // The path points at the provisioned payload dir for the active key
+    // (legacy or namespaced). The env var name is the stable logical name.
     assert!(
-        content.contains(&media_tagger_payload),
-        "env file paths must point at the media-tagger payload directory \
-         {media_tagger_payload}\n--- content:\n{content}",
+        content.contains("/payload/linux/"),
+        "env file paths must point at a linux payload directory\n--- content:\n{content}",
     );
 }
 
@@ -123,8 +119,9 @@ async fn reconcile_keys_tool_runtimes_by_conductor_tool_id() {
     // the skip path refuses a record whose content map the active spec no
     // longer describes.
     let recorded_hash = content_map_hash(&content_map);
+    let conductor_tool_id = managed_tool_key("yt-dlp", &recorded_hash);
     let tool_spec = ToolSpec {
-        name: "yt-dlp".to_string(),
+        name: conductor_tool_id.clone(),
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             content_map,
@@ -134,7 +131,6 @@ async fn reconcile_keys_tool_runtimes_by_conductor_tool_id() {
         ..Default::default()
     };
     let mut tools = BTreeMap::new();
-    let conductor_tool_id = format!("yt-dlp@{recorded_hash}");
     tools.insert(conductor_tool_id.clone(), tool_spec);
     let doc = NickelDocument { tools, ..Default::default() };
     save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
@@ -332,13 +328,9 @@ async fn reconcile_media_tagger(
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
     let paths = MediaPmPaths::from_root(tmp.path());
     let spec_hash = content_map_hash(&spec_content_map);
-    let conductor_tool_id = if spec_hash.is_empty() {
-        "media-tagger".to_string()
-    } else {
-        format!("media-tagger@{spec_hash}")
-    };
+    let conductor_tool_id = managed_tool_key("media-tagger", &spec_hash);
     let spec = ToolSpec {
-        name: "media-tagger".to_string(),
+        name: conductor_tool_id.clone(),
         kind: ToolKindSpec::default(),
         runtime: ToolRuntime {
             payload_staging: ConfigPayloadStaging::Copy,
@@ -375,7 +367,7 @@ async fn reconcile_media_tagger(
         TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
-        PayloadStaging::InPlace,
+        PayloadStaging::Copy,
         None,
         &state,
         Some(cache_root.path()),
@@ -455,11 +447,7 @@ fn assert_document_and_record_agree(paths: &MediaPmPaths, report: &ToolSyncRepor
         .find(|entry| entry.tool_id == "media-tagger")
         .expect("the pass records the tool it provisioned");
     let document_hash = content_map_hash(&spec.runtime.content_map);
-    let expected_key = if document_hash.is_empty() {
-        "media-tagger".to_string()
-    } else {
-        format!("media-tagger@{document_hash}")
-    };
+    let expected_key = managed_tool_key("media-tagger", &document_hash);
     assert_eq!(
         document_hash, recorded.content_map_hash,
         "the document's active spec and the record must state one identity",
@@ -822,9 +810,9 @@ fn skip_reuse_clears_superseded_content_maps() {
     let mut doc = NickelDocument {
         tools: BTreeMap::from([
             (
-                "ffmpeg@old".to_string(),
+                "mediapm.tools.ffmpeg@old".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg@old".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([("bin/ffmpeg".to_string(), "h1".to_string())]),
@@ -834,9 +822,9 @@ fn skip_reuse_clears_superseded_content_maps() {
                 },
             ),
             (
-                "ffmpeg@new".to_string(),
+                "mediapm.tools.ffmpeg@new".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg@new".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([("bin/ffmpeg".to_string(), "h2".to_string())]),
@@ -863,9 +851,9 @@ fn skip_reuse_clears_superseded_content_maps() {
         clear_all_superseded_content_maps(&mut doc, &deployments, vec!["ffmpeg".to_string()]);
 
     assert_eq!(cleared, 1);
-    assert!(doc.tools["ffmpeg@old"].runtime.content_map.is_empty());
+    assert!(doc.tools["mediapm.tools.ffmpeg@old"].runtime.content_map.is_empty());
     assert_eq!(
-        doc.tools["ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
         Some(&"h2".to_string())
     );
 }
@@ -879,9 +867,9 @@ fn post_apply_pass_clears_superseded_content_maps_for_fetched_outcome() {
     let mut fetched_doc = NickelDocument {
         tools: BTreeMap::from([
             (
-                "ffmpeg@old".to_string(),
+                "mediapm.tools.ffmpeg@old".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg@old".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([(
@@ -894,9 +882,9 @@ fn post_apply_pass_clears_superseded_content_maps_for_fetched_outcome() {
                 },
             ),
             (
-                "ffmpeg@new".to_string(),
+                "mediapm.tools.ffmpeg@new".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg@new".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([(
@@ -927,9 +915,9 @@ fn post_apply_pass_clears_superseded_content_maps_for_fetched_outcome() {
         vec!["ffmpeg".to_string()],
     );
     assert_eq!(fetched_cleared, 1, "fetched outcome must clear the stale sibling");
-    assert!(fetched_doc.tools["ffmpeg@old"].runtime.content_map.is_empty());
+    assert!(fetched_doc.tools["mediapm.tools.ffmpeg@old"].runtime.content_map.is_empty());
     assert_eq!(
-        fetched_doc.tools["ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        fetched_doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
         Some(&"new".to_string())
     );
 }
@@ -943,9 +931,9 @@ fn post_apply_pass_clears_superseded_content_maps_for_no_payload_outcome() {
     let mut no_payload_doc = NickelDocument {
         tools: BTreeMap::from([
             (
-                "media-tagger@old".to_string(),
+                "mediapm.tools.media-tagger@old".to_string(),
                 ToolSpec {
-                    name: "media-tagger".to_string(),
+                    name: "mediapm.tools.media-tagger@old".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([(
@@ -958,9 +946,9 @@ fn post_apply_pass_clears_superseded_content_maps_for_no_payload_outcome() {
                 },
             ),
             (
-                "media-tagger".to_string(),
+                "mediapm.tools.media-tagger".to_string(),
                 ToolSpec {
-                    name: "media-tagger".to_string(),
+                    name: "mediapm.tools.media-tagger".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime::default(),
                     ..Default::default()
@@ -985,8 +973,8 @@ fn post_apply_pass_clears_superseded_content_maps_for_no_payload_outcome() {
         vec!["media-tagger".to_string()],
     );
     assert_eq!(no_payload_cleared, 1, "no-payload outcome must clear the stale sibling");
-    assert!(no_payload_doc.tools["media-tagger@old"].runtime.content_map.is_empty());
-    assert!(no_payload_doc.tools["media-tagger"].runtime.content_map.is_empty());
+    assert!(no_payload_doc.tools["mediapm.tools.media-tagger@old"].runtime.content_map.is_empty());
+    assert!(no_payload_doc.tools["mediapm.tools.media-tagger"].runtime.content_map.is_empty());
 }
 
 /// Regression: a stale bare tool key coexisting with a live hashed key must not
@@ -1000,9 +988,9 @@ fn regression_clear_all_superseded_content_maps_prefers_deployment_over_stale_ba
     let mut doc = NickelDocument {
         tools: BTreeMap::from([
             (
-                "ffmpeg".to_string(),
+                "mediapm.tools.ffmpeg".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([(
@@ -1015,9 +1003,9 @@ fn regression_clear_all_superseded_content_maps_prefers_deployment_over_stale_ba
                 },
             ),
             (
-                "ffmpeg@new".to_string(),
+                "mediapm.tools.ffmpeg@new".to_string(),
                 ToolSpec {
-                    name: "ffmpeg".to_string(),
+                    name: "mediapm.tools.ffmpeg@new".to_string(),
                     kind: ToolKindSpec::default(),
                     runtime: ToolRuntime {
                         content_map: BTreeMap::from([(
@@ -1048,12 +1036,168 @@ fn regression_clear_all_superseded_content_maps_prefers_deployment_over_stale_ba
 
     assert_eq!(cleared, 1, "only the stale bare key should be cleared");
     assert!(
-        doc.tools["ffmpeg"].runtime.content_map.is_empty(),
+        doc.tools["mediapm.tools.ffmpeg"].runtime.content_map.is_empty(),
         "stale bare key must be cleared when deployments name the hashed key live"
     );
     assert_eq!(
-        doc.tools["ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
         Some(&"live-hashed".to_string()),
         "live hashed key content map must be preserved"
+    );
+}
+
+/// Legacy migration: an unprefixed entry is emptied only when it describes the
+/// same deployment as a prefixed one (R38 step 7).
+#[test]
+fn clear_all_superseded_content_maps_empties_unprefixed_only_for_same_deployment() {
+    use mediapm_utils::Timestamp;
+
+    let same_map = BTreeMap::from([("bin/ffmpeg".to_string(), "same".to_string())]);
+    let same_hash = super::content_map_hash(&same_map);
+    let prefixed_same = super::managed_tool_key("ffmpeg", &same_hash);
+
+    let mut doc = NickelDocument {
+        tools: BTreeMap::from([
+            (
+                format!("ffmpeg@{same_hash}"),
+                ToolSpec {
+                    name: "ffmpeg".to_string(),
+                    kind: ToolKindSpec::default(),
+                    runtime: ToolRuntime { content_map: same_map.clone(), ..Default::default() },
+                    ..Default::default()
+                },
+            ),
+            (
+                prefixed_same.clone(),
+                ToolSpec {
+                    name: prefixed_same.clone(),
+                    kind: ToolKindSpec::default(),
+                    runtime: ToolRuntime { content_map: same_map, ..Default::default() },
+                    ..Default::default()
+                },
+            ),
+            (
+                "ffmpeg@old-different".to_string(),
+                ToolSpec {
+                    name: "ffmpeg".to_string(),
+                    kind: ToolKindSpec::default(),
+                    runtime: ToolRuntime {
+                        content_map: BTreeMap::from([(
+                            "bin/ffmpeg".to_string(),
+                            "old".to_string(),
+                        )]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    let deployments = ToolDeployments::from_records(&[ToolRegistryEntry {
+        tool_id: "ffmpeg".to_string(),
+        version: "v".to_string(),
+        canonical_version: "c".to_string(),
+        content_map_hash: same_hash.clone(),
+        deployed_at: Timestamp::from_unix_nanos(6),
+        resolved_tag: None,
+        resolved_version: None,
+        resolved_vcs_hash: None,
+    }]);
+
+    clear_all_superseded_content_maps(&mut doc, &deployments, vec!["ffmpeg".to_string()]);
+
+    // Same-deployment legacy entry: emptied (prefixed same deployment exists).
+    assert!(
+        doc.tools[&format!("ffmpeg@{same_hash}")].runtime.content_map.is_empty(),
+        "legacy same-deployment entry must be emptied"
+    );
+    // Active prefixed entry: preserved.
+    assert!(
+        !doc.tools[&prefixed_same].runtime.content_map.is_empty(),
+        "active prefixed entry must keep its content map"
+    );
+    // Different-deployment unprefixed entry: NOT emptied by clear_all_superseded_content_maps
+    // (no prefixed same-deployment). It remains for workflow reconciliation to
+    // drop if unreferenced / keep if referenced.
+    assert!(
+        !doc.tools["ffmpeg@old-different"].runtime.content_map.is_empty(),
+        "unprefixed different-deployment entry must not be emptied without a prefixed same-deployment"
+    );
+}
+
+/// A superseded prefixed entry survives two sync passes: its content map is
+/// cleared but the entry remains resolvable by exact key (R38).
+#[test]
+fn superseded_prefixed_entry_survives_two_syncs_map_cleared_entry_resolvable() {
+    use mediapm_utils::Timestamp;
+
+    let mut doc = NickelDocument {
+        tools: BTreeMap::from([
+            (
+                "mediapm.tools.ffmpeg@old".to_string(),
+                ToolSpec {
+                    name: "mediapm.tools.ffmpeg@old".to_string(),
+                    kind: ToolKindSpec::default(),
+                    runtime: ToolRuntime {
+                        content_map: BTreeMap::from([(
+                            "bin/ffmpeg".to_string(),
+                            "old".to_string(),
+                        )]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+            (
+                "mediapm.tools.ffmpeg@new".to_string(),
+                ToolSpec {
+                    name: "mediapm.tools.ffmpeg@new".to_string(),
+                    kind: ToolKindSpec::default(),
+                    runtime: ToolRuntime {
+                        content_map: BTreeMap::from([(
+                            "bin/ffmpeg".to_string(),
+                            "new".to_string(),
+                        )]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    let deployments = ToolDeployments::from_records(&[ToolRegistryEntry {
+        tool_id: "ffmpeg".to_string(),
+        version: "v".to_string(),
+        canonical_version: "c".to_string(),
+        content_map_hash: "new".to_string(),
+        deployed_at: Timestamp::from_unix_nanos(5),
+        resolved_tag: None,
+        resolved_version: None,
+        resolved_vcs_hash: None,
+    }]);
+
+    clear_all_superseded_content_maps(&mut doc, &deployments, vec!["ffmpeg".to_string()]);
+    let after_first = doc.clone();
+
+    clear_all_superseded_content_maps(&mut doc, &deployments, vec!["ffmpeg".to_string()]);
+
+    assert!(doc.tools.contains_key("mediapm.tools.ffmpeg@old"), "superseded entry must remain");
+    assert!(
+        doc.tools["mediapm.tools.ffmpeg@old"].runtime.content_map.is_empty(),
+        "superseded entry map must remain cleared"
+    );
+    // resolvable by exact key (present in map)
+    assert!(doc.tools.get("mediapm.tools.ffmpeg@old").is_some());
+    // active preserved
+    assert_eq!(
+        doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        Some(&"new".to_string())
+    );
+    assert_eq!(
+        format!("{doc:#?}"),
+        format!("{after_first:#?}"),
+        "second sync pass must be byte-identical"
     );
 }

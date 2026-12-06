@@ -729,6 +729,73 @@ pub fn content_map_hash(content_map: &BTreeMap<String, String>) -> String {
     format!("blake3:{}", blake3::hash(json.as_bytes()).to_hex())
 }
 
+/// Namespace prefix for every mediapm-provisioned conductor tool.
+const MEDIAPM_TOOL_NAMESPACE: &str = "mediapm.tools";
+
+/// Returns the conductor catalogue key for a mediapm-provisioned tool.
+///
+/// Managed tools live in the reserved `mediapm.tools.` namespace so they can
+/// never collide with a user-defined tool. The key carries the content-map
+/// hash when one exists, so each deployment is addressable by its exact id.
+#[must_use]
+pub(crate) fn managed_tool_key(tool_id: &str, content_map_hash: &str) -> String {
+    if content_map_hash.is_empty() {
+        format!("{MEDIAPM_TOOL_NAMESPACE}.{tool_id}")
+    } else {
+        format!("{MEDIAPM_TOOL_NAMESPACE}.{tool_id}@{content_map_hash}")
+    }
+}
+
+/// Returns the logical mediapm tool id from a conductor tool id.
+///
+/// Accepts the new prefixed form (`mediapm.tools.ffmpeg@<hash>` or
+/// `mediapm.tools.ffmpeg`), the legacy hashed form (`ffmpeg@<hash>`), and a
+/// bare logical id (`ffmpeg`). The result is the logical id used by preset and
+/// policy lookup.
+#[must_use]
+pub(crate) fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
+    let without_hash =
+        conductor_tool_id.split_once('@').map_or(conductor_tool_id, |(bare, _hash)| bare);
+    without_hash
+        .strip_prefix(MEDIAPM_TOOL_NAMESPACE)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(without_hash)
+}
+
+/// Returns the legacy (unprefixed) key for a prefixed managed tool key.
+///
+/// A prefixed key `mediapm.tools.ffmpeg@<hash>` maps to `ffmpeg@<hash>`. A
+/// prefixed bare key `mediapm.tools.ffmpeg` maps to `ffmpeg`. Non-prefixed keys
+/// return `None`.
+#[must_use]
+pub(crate) fn legacy_tool_key_from_prefixed(conductor_tool_id: &str) -> Option<String> {
+    let rest = conductor_tool_id.strip_prefix(MEDIAPM_TOOL_NAMESPACE)?.strip_prefix('.')?;
+    Some(rest.to_owned())
+}
+
+/// Ensures a prefixed catalog entry exists for a managed tool that is still
+/// recorded under a legacy key.
+///
+/// Migration keeps the legacy key resolvable for steps that still reference it
+/// (so cache hits survive) while also publishing the prefixed active key.
+fn ensure_prefixed_tool_alias(
+    generated_doc: &mut NickelDocument,
+    existing_key: &str,
+    tool_id: &str,
+    content_map_hash: &str,
+) {
+    let prefixed = managed_tool_key(tool_id, content_map_hash);
+    if prefixed == existing_key || generated_doc.tools.contains_key(&prefixed) {
+        return;
+    }
+    let Some(spec) = generated_doc.tools.get(existing_key).cloned() else {
+        return;
+    };
+    let mut prefixed_spec = spec;
+    prefixed_spec.name = prefixed.clone();
+    generated_doc.tools.insert(prefixed, prefixed_spec);
+}
+
 /// Stamp the current preset's policy into an already-persisted tool spec.
 ///
 /// A skipped entry reuses the document's spec instead of building a new one, so
@@ -742,13 +809,13 @@ fn stamp_preset_policy(
     max_input_slots: u32,
     max_output_slots: u32,
 ) {
-    let bare_id = conductor_tool_id.split_once('@').map_or(conductor_tool_id, |(bare, _hash)| bare);
-    if !matches!(bare_id, "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd") {
+    let logical_id = managed_tool_logical_id(conductor_tool_id);
+    if !matches!(logical_id, "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd") {
         return;
     }
     let limits = resolve_ffmpeg_slot_limits(max_input_slots, max_output_slots);
     let preset_runtime =
-        build_tool_spec(bare_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
+        build_tool_spec(logical_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
     // Resolve the key first and mutate second: holding a `&ToolSpec` from the
     // lookup across the `get_mut` would borrow the document twice.
     let key = find_active_tool_spec(generated_doc, deployments, conductor_tool_id)
@@ -812,6 +879,12 @@ fn apply_entry_outcome(
                 tool_req.max_input_slots,
                 tool_req.max_output_slots,
             );
+            ensure_prefixed_tool_alias(
+                generated_doc,
+                &key,
+                &tool_record.tool_id,
+                &tool_record.content_map_hash,
+            );
             report.tool_records.push(*tool_record);
             report.tools_skipped += 1;
             progress.advance_once(entry_index);
@@ -823,6 +896,12 @@ fn apply_entry_outcome(
                 &key,
                 tool_req.max_input_slots,
                 tool_req.max_output_slots,
+            );
+            ensure_prefixed_tool_alias(
+                generated_doc,
+                &key,
+                &tool_record.tool_id,
+                &tool_record.content_map_hash,
             );
             report.resolved_field_backfills.push(backfill);
             report.tool_records.push(*tool_record);
@@ -851,7 +930,12 @@ fn apply_entry_outcome(
             // generated document can carry the claim it actually made. A
             // workflow row reads it back through the merged tool spec.
             definition.spec_mut().version = Some(payload.human_readable_version.clone());
-            let spec = definition.into_spec();
+            let tool_key = managed_tool_key(&tool_id, &map_hash);
+            let mut spec = definition.into_spec();
+            // Every mediapm-provisioned tool is a non-builtin entry in the
+            // reserved namespace; the spec name is the exact catalogue key so a
+            // step can reference it by id.
+            spec.name = tool_key.clone();
 
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
@@ -871,9 +955,6 @@ fn apply_entry_outcome(
             live_state.entry(tool_id.clone()).or_default().push(record.clone());
             report.tool_records.push(record);
 
-            let tool_key =
-                if map_hash.is_empty() { tool_id.clone() } else { format!("{tool_id}@{map_hash}") };
-
             generated_doc.tools.insert(tool_key.clone(), spec);
         }
         EntryOutcome::FetchedNone {
@@ -889,9 +970,10 @@ fn apply_entry_outcome(
             // The conductor's import builtin is registered under its own keyed
             // entry, so this branch never writes a spec for it.
             if !is_builtin_code {
-                generated_doc.tools.entry(tool_id.clone()).or_insert_with(|| ToolSpec {
+                let tool_key = managed_tool_key(&tool_id, "");
+                generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| ToolSpec {
                     version: None,
-                    name: tool_id.to_string(),
+                    name: tool_key.clone(),
                     kind: mediapm_conductor::ToolKindSpec::Executable {
                         command: Vec::new(),
                         env_vars: BTreeMap::new(),
@@ -1523,25 +1605,50 @@ pub fn find_active_tool_spec<'a>(
     deployments: &ToolDeployments,
     tool_name: &str,
 ) -> Option<(&'a String, &'a ToolSpec)> {
-    if let Some(active) = deployments.active_key(tool_name)
-        && let Some((key, spec)) = doc.tools.get_key_value(active)
-        && spec.name == tool_name
-    {
-        return Some((key, spec));
-    }
-    let mut fallback: Option<(&'a String, &'a ToolSpec)> = None;
-    for (key, spec) in &doc.tools {
-        if spec.name != tool_name {
-            continue;
-        }
-        if !spec.runtime.content_map.is_empty() {
+    let matches_tool = |spec: &ToolSpec, key: &str| -> bool {
+        spec.name == tool_name
+            || managed_tool_logical_id(&spec.name) == tool_name
+            || managed_tool_logical_id(key) == tool_name
+    };
+    if let Some(active) = deployments.active_key(tool_name) {
+        if let Some((key, spec)) = doc.tools.get_key_value(active)
+            && matches_tool(spec, key)
+        {
             return Some((key, spec));
         }
-        if fallback.is_none() {
-            fallback = Some((key, spec));
+        // Legacy migration: the deployment record now names a prefixed key, but
+        // the document may still carry the pre-migration unprefixed key for the
+        // same deployment.
+        if let Some(legacy) = legacy_tool_key_from_prefixed(active)
+            && let Some((key, spec)) = doc.tools.get_key_value(legacy.as_str())
+            && matches_tool(spec, key)
+        {
+            return Some((key, spec));
         }
     }
-    fallback
+    let mut fallback: Option<(&'a String, &'a ToolSpec)> = None;
+    let mut legacy_fallback: Option<(&'a String, &'a ToolSpec)> = None;
+    for (key, spec) in &doc.tools {
+        if !matches_tool(spec, key) {
+            continue;
+        }
+        let is_prefixed = key.starts_with(MEDIAPM_TOOL_NAMESPACE);
+        if !spec.runtime.content_map.is_empty() {
+            if is_prefixed {
+                return Some((key, spec));
+            }
+            if fallback.is_none() {
+                fallback = Some((key, spec));
+            }
+            continue;
+        }
+        if is_prefixed && fallback.is_none() {
+            fallback = Some((key, spec));
+        } else if legacy_fallback.is_none() {
+            legacy_fallback = Some((key, spec));
+        }
+    }
+    fallback.or(legacy_fallback)
 }
 
 /// Empty the content maps of every generated-document key for `tool_id` except
@@ -1550,26 +1657,73 @@ pub fn find_active_tool_spec<'a>(
 /// A keyed entry whose map is non-empty answers a document-only resolution, so
 /// leaving a superseded key populated is what makes two keys for one tool look
 /// live. The maps are cleared rather than the entries removed: the entry keeps
-/// its spec for display, and the retain pass drops it on the next sync because
-/// an empty map for a managed name is what marks it superseded.
+/// its spec for display, and the retain pass keeps the entry resolvable by its
+/// exact key for cached steps that still reference it.
 fn clear_superseded_content_maps(
     generated_doc: &mut NickelDocument,
     tool_id: &str,
     live_key: &str,
 ) -> usize {
-    let prefix = format!("{tool_id}@");
-    let stale: Vec<String> = generated_doc
-        .tools
-        .keys()
-        .filter(|key| (**key == tool_id || key.starts_with(&prefix)) && key.as_str() != live_key)
+    let legacy_prefix = format!("{tool_id}@");
+    let prefixed = format!("{MEDIAPM_TOOL_NAMESPACE}.{tool_id}");
+    let prefixed_prefix = format!("{prefixed}@");
+    let keys: Vec<String> = generated_doc.tools.keys().cloned().collect();
+    let stale: Vec<String> = keys
+        .iter()
+        .filter(|key| {
+            let k = key.as_str();
+            k != live_key
+                && (k == tool_id
+                    || k.starts_with(&legacy_prefix)
+                    || k == prefixed
+                    || k.starts_with(&prefixed_prefix))
+        })
         .cloned()
         .collect();
+    let mut cleared = 0usize;
     for key in &stale {
+        let is_prefixed = key.starts_with(MEDIAPM_TOOL_NAMESPACE);
+        if !is_prefixed {
+            // Legacy migration (R38): empty an unprefixed entry only when it
+            // describes the same deployment as a prefixed one. An unprefixed
+            // entry that is the sole representative of its deployment keeps its
+            // content map; referenced/unreferenced retention is handled by
+            // workflow reconciliation.
+            let legacy_hash = generated_doc
+                .tools
+                .get(key)
+                .map(|spec| content_map_hash(&spec.runtime.content_map))
+                .unwrap_or_default();
+            let has_prefixed_same_deployment = keys.iter().any(|other| {
+                if !other.starts_with(MEDIAPM_TOOL_NAMESPACE) {
+                    return false;
+                }
+                if managed_tool_logical_id(other) != tool_id {
+                    return false;
+                }
+                let prefixed_hash = generated_doc
+                    .tools
+                    .get(other)
+                    .map(|spec| content_map_hash(&spec.runtime.content_map))
+                    .unwrap_or_default();
+                !prefixed_hash.is_empty() && prefixed_hash == legacy_hash
+            });
+            if !has_prefixed_same_deployment {
+                continue;
+            }
+        }
         if let Some(spec) = generated_doc.tools.get_mut(key) {
-            spec.runtime.content_map.clear();
+            if !spec.runtime.content_map.is_empty() {
+                spec.runtime.content_map.clear();
+                cleared += 1;
+            } else {
+                // Keep the historical "stale sibling seen" count stable for
+                // already-empty superseded entries.
+                cleared += 1;
+            }
         }
     }
-    stale.len()
+    cleared
 }
 
 fn clear_all_superseded_content_maps(
@@ -2065,7 +2219,7 @@ pub(crate) async fn reconcile_desired_tools(
     // was a fetched one, and keeping it would leave a command shadowing the
     // builtin the step now dispatches to.
     let keeps_entry = |key: &str, spec: &mediapm_conductor::ToolSpec| {
-        let bare = key.split('@').next().unwrap_or(key);
+        let bare = managed_tool_logical_id(key);
         if builtin_names.contains(bare) {
             return true;
         }
@@ -2075,10 +2229,11 @@ pub(crate) async fn reconcile_desired_tools(
         if !provisioned_names.contains(bare) {
             return false;
         }
-        // Drop pruned version keys whose content_map was cleared — an empty
-        // map still matches workflow step `tool = "{name}"` and shadows the
-        // active `{name}@{hash}` entry.
-        !spec.runtime.content_map.is_empty()
+        // R38/Step 6: superseded managed entries are retained (content_map may be
+        // empty) because cached steps may still reference them by exact key.
+        // Only drop truly unrecognised/manual entries (handled above).
+        let _ = spec;
+        true
     };
 
     // [prn] Bar: count prune candidates (document rewrite + filesystem prune).
@@ -2304,13 +2459,12 @@ fn stamp_payload_roots(
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
         };
-        // `live_keys` holds conductor tool ids (`{name}@{hash}`, or the bare
-        // name for a no-payload tool) while a requirement is keyed by the
-        // mediapm tool id, which is that key without the hash.
-        let bare_id =
-            conductor_tool_id.split_once('@').map_or(conductor_tool_id.as_str(), |(bare, _)| bare);
+        // `live_keys` holds conductor tool ids (`mediapm.tools.{name}@{hash}`,
+        // or a legacy/bare id) while a requirement is keyed by the logical
+        // mediapm tool id.
+        let logical_id = managed_tool_logical_id(conductor_tool_id);
         let staging =
-            tool_staging_choices.get(bare_id).copied().unwrap_or(ConfigPayloadStaging::Inherit);
+            tool_staging_choices.get(logical_id).copied().unwrap_or(ConfigPayloadStaging::Inherit);
         if let Some(spec) = generated_doc.tools.get_mut(&spec_key) {
             if spec.runtime.content_map.is_empty() {
                 continue;
@@ -2334,8 +2488,8 @@ fn active_spec_key(
     if generated_doc.tools.contains_key(conductor_tool_id) {
         return Some(conductor_tool_id.to_string());
     }
-    find_active_tool_spec(generated_doc, deployments, conductor_tool_id)
-        .map(|(key, _spec)| key.clone())
+    let logical = managed_tool_logical_id(conductor_tool_id);
+    find_active_tool_spec(generated_doc, deployments, logical).map(|(key, _spec)| key.clone())
 }
 
 #[cfg(test)]
@@ -2374,3 +2528,5 @@ mod tests_same_step_deps;
 mod tests_skip_path;
 #[cfg(test)]
 mod tests_tool_change_counts;
+#[cfg(test)]
+mod tests_tool_pinning;

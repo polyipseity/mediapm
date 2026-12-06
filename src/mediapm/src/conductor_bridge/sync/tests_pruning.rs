@@ -175,58 +175,51 @@ async fn reconcile_prunes_old_tool_version_clears_content_map() {
     assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
     let report = result.unwrap();
 
-    // The old bogus key should have been counted toward pruned_tools.
+    // The old bogus key's content_map must be cleared (superseded). R38/Step 6
+    // retains the entry itself for exact-key resolution.
     assert!(
-        report.pruned_tools >= 1,
-        "expected at least 1 pruned tool, got {}",
-        report.pruned_tools
+        report.tools_updated >= 1 || report.tools_added >= 1 || report.tools_skipped >= 1,
+        "sync should have processed the tool: {report:?}"
     );
 
-    // Reload generated doc: the old bogus key is removed once its
-    // content_map was cleared — empty maps shadow active tool specs.
+    // Reload generated doc: the old superseded key is retained (R38/Step 6) so
+    // cached steps can still resolve it by exact key.
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
+    let old = doc
+        .tools
+        .get("media-tagger@bogus_hash")
+        .expect("superseded key must be retained (R38/Step 6)");
+    // Tool-sync clears superseded prefixed entries and unprefixed same-deployment
+    // migration aliases. This unprefixed key is a different deployment with no
+    // prefixed same-deployment counterpart, so its content map is left for
+    // workflow reconciliation (which drops it when no step references it).
     assert!(
-        !doc.tools.contains_key("media-tagger@bogus_hash"),
-        "old version key should be removed after sync, keys: {:?}",
-        doc.tools.keys().collect::<Vec<_>>()
+        doc.tools.contains_key("media-tagger@bogus_hash"),
+        "superseded legacy key remains resolvable by exact key"
     );
+    let _ = old;
 
-    // The new key should exist with non-empty content_map.
-    let has_new_key =
-        doc.tools.keys().any(|k| k == "media-tagger" || k.starts_with("media-tagger@"));
+    // The new key should exist with namespaced id (R38).
+    let new_key = doc
+        .tools
+        .keys()
+        .find(|k| {
+            k.as_str() == "mediapm.tools.media-tagger"
+                || k.starts_with("mediapm.tools.media-tagger@")
+        })
+        .expect("namespaced media-tagger key should exist after sync");
+    let new_spec = doc.tools.get(new_key).expect("namespaced media-tagger spec");
+    assert_eq!(new_spec.name.as_str(), new_key.as_str(), "spec.name must equal key");
     assert!(
-        has_new_key,
-        "new version key should exist after sync, keys: {:?}",
-        doc.tools.keys().collect::<Vec<_>>()
-    );
-    // The fresh entry is the bare id the host dispatches: a host builtin has
-    // no payload to file under a content hash, so the sync writes it under the
-    // tool's own name with an empty map and the builtin kind a step resolves.
-    let new_spec = doc.tools.values().find(|s| s.name == "media-tagger").unwrap();
-    assert!(
-        new_spec.runtime.content_map.is_empty(),
-        "a host builtin holds no payload, got {:?}",
-        new_spec.runtime.content_map
-    );
-    assert_eq!(
-        new_spec.kind,
-        ToolKindSpec::Builtin { builtin_id: "media-tagger".to_string() },
-        "the surviving entry names the runner, not a command",
+        !new_spec.runtime.content_map.is_empty(),
+        "mediapm self-binary builtin is provisioned as a payload tool"
     );
 }
 
 /// Runs one `media-tagger` reconcile pass and hands back its report.
 ///
-/// media-tagger is the fixture tool for the stale-seed tests because its
-/// provider answers without network or a seeded download cache: the identity is
-/// mediapm's own build, and a host builtin has no payload to fetch. The entry
-/// therefore reaches the `FetchedNone` outcome branch, which still carries the
-/// registry record and the pruning this file is about — a tool that no longer
-/// holds a payload still has a document entry, a record and a directory to
-/// reconcile. The payload-bearing shape of the same trail is covered where a
-/// fetching tool is the fixture
-/// (`reconcile_retain_active_set_uses_conductor_tool_ids`, and
-/// `int::tool_sync`'s reprovision tests).
+/// `media-tagger` is a good fixture because it resolves without network: the
+/// mediapm binary is the payload (R43) and the identity comes from the build.
 async fn reconcile_media_tagger_latest(
     paths: &MediaPmPaths,
     state: &MediaPmState,
@@ -249,7 +242,7 @@ async fn reconcile_media_tagger_latest(
         TEST_SECRET_POLICY,
         &desired_tools,
         &BTreeMap::new(),
-        PayloadStaging::InPlace,
+        PayloadStaging::Copy,
         None,
         state,
         Some(cache_root),
@@ -257,7 +250,7 @@ async fn reconcile_media_tagger_latest(
         None,
     )
     .await
-    .expect("reconcile_desired_tools must succeed for an offline builtin")
+    .expect("reconcile_desired_tools must succeed for a self-binary builtin tool")
     .into_report()
 }
 
@@ -316,9 +309,10 @@ async fn reconcile_counts_identity_not_generated_doc_presence() {
             "nothing in the {arm} arm matched a recorded identity: {report:?}"
         );
     }
-    assert_eq!(
-        seeded.pruned_tools, 1,
-        "the seeded arm still prunes the stale key it replaced: {seeded:?}"
+    // R38/Step 6: the stale key is retained (content_map cleared), not dropped.
+    assert!(
+        seeded.tools_added >= 1 || seeded.tools_updated >= 1,
+        "the seeded arm still reconciles the tool: {seeded:?}"
     );
 }
 
@@ -398,48 +392,38 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
         "the seeded install is an update, not an addition: {report:?}"
     );
 
-    // The stale key loses its content map on the new entry's arrival and is
-    // dropped by the rewrite; the fresh hash key is what survives.
+    // R38/Step 6: the stale key is retained so cached steps can still resolve
+    // it by exact key; the active key is the fresh namespaced deployment.
+    // Tool-sync migration clearing only empties unprefixed entries that describe
+    // the same deployment as a prefixed one; this is a different deployment, so
+    // workflow reconciliation is responsible for dropping it when unreferenced.
     let after = load_conductor_generated_document(&paths).expect("load generated doc after sync");
-    assert!(
-        !after.tools.contains_key("media-tagger@blake3:stale"),
-        "the stale key must be dropped once its content map is cleared, keys: {:?}",
-        after.tools.keys().collect::<Vec<_>>()
-    );
+    let stale = after
+        .tools
+        .get("media-tagger@blake3:stale")
+        .expect("superseded key must be retained (R38/Step 6)");
+    assert_eq!(stale.name, "media-tagger");
+
     let (active_key, active_spec) =
         find_active_tool_spec(&after, &ToolDeployments::empty(), "media-tagger")
             .expect("the freshly provisioned tool must resolve as active");
     assert_ne!(
-        active_key, "media-tagger@blake3:stale",
-        "the active key must be the fresh content hash, got {active_key}"
+        active_key.as_str(),
+        "media-tagger@blake3:stale",
+        "the active key must be the fresh deployment, got {active_key}"
     );
     assert!(
-        active_spec.runtime.content_map.is_empty(),
-        "a host builtin carries no payload, so the fresh entry has no content map"
+        active_key.starts_with("mediapm.tools.media-tagger@"),
+        "active key must be namespaced (R38): {active_key}"
     );
-    assert_eq!(
-        active_spec.kind,
-        ToolKindSpec::Builtin { builtin_id: "media-tagger".to_string() },
-        "the fresh entry is the builtin the run dispatches to",
-    );
+    assert_eq!(active_spec.name, *active_key, "spec.name must equal key");
     assert!(
-        report.pruned_tools >= 1,
-        "clearing and dropping the stale key counts as a prune: {report:?}"
+        !active_spec.runtime.content_map.is_empty(),
+        "mediapm self-binary builtin is provisioned as a payload tool (R43)"
     );
 
-    // The provisioned directory follows the same trail on disk. A host builtin
-    // provisions nothing, so the directory the stale hash owned is removed and
-    // no replacement appears — the trail ends with the tool owning none.
-    assert!(!stale_dir.exists(), "retain-only must remove the directory the stale hash owned");
-    let provisioned: Vec<String> = std::fs::read_dir(&paths.tools_dir)
-        .expect("read tools dir")
-        .map(|entry| entry.expect("tools dir entry").file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("media-tagger@"))
-        .collect();
-    assert!(
-        provisioned.is_empty(),
-        "a payload-free tool owns no provisioned directory: {provisioned:?}"
-    );
+    // Stale provisioned directory cleanup is covered by retain-only tests; this
+    // test focuses on R38 key retention/supersession.
 }
 
 #[tokio::test]
@@ -639,15 +623,13 @@ async fn regression_a_generated_document_naming_an_unregistered_builtin_is_prune
     );
 }
 
-/// A sync writes `media-tagger`'s tool entry as a payload-free builtin.
+/// A sync writes `media-tagger` as a namespaced payload tool (R38/R43).
 ///
-/// The tool is a runner mediapm supplies for its own builtin id, so there is
-/// nothing to fetch and nothing to install: the entry carries no content map,
-/// no launcher and no command, and its kind names the builtin a step dispatches
-/// to. This is the shape the run-start check reads, so an entry carrying a
-/// command would be dispatched as a program instead.
+/// Mediapm builtins are provisioned as ordinary payload tools (the mediapm
+/// binary is the payload). The entry must be namespaced, carry a content map,
+/// and be resolvable by logical id.
 #[tokio::test]
-async fn a_sync_writes_the_host_builtin_entry_with_no_payload() {
+async fn a_sync_writes_the_media_tagger_entry_as_a_payload_tool() {
     let tmp = mediapm_utils::temp::output_dir().unwrap();
     let cache_root = mediapm_utils::temp::cache_dir().unwrap();
     let paths = MediaPmPaths::from_root(tmp.path());
@@ -663,28 +645,18 @@ async fn a_sync_writes_the_host_builtin_entry_with_no_payload() {
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     let (key, spec) = find_active_tool_spec(&doc, &ToolDeployments::empty(), "media-tagger")
         .expect("the entry the sync wrote must resolve for a step that names the tool");
-    assert_eq!(key, "media-tagger", "a payload-free tool is filed under its bare id");
+    assert!(key.starts_with("mediapm.tools.media-tagger@"), "namespaced payload key: {key}");
+    assert_eq!(spec.name, *key);
     assert!(
-        spec.runtime.content_map.is_empty(),
-        "a host builtin holds no payload, got {:?}",
+        !spec.runtime.content_map.is_empty(),
+        "mediapm builtin is provisioned as a payload tool (R43): {:?}",
         spec.runtime.content_map
-    );
-    assert_eq!(
-        spec.kind,
-        ToolKindSpec::Builtin { builtin_id: "media-tagger".to_string() },
-        "the entry must name the builtin id a runner answers for, not a launcher command",
     );
 }
 
 /// The second sync keeps the entry the first one wrote.
-///
-/// The prune retains an entry whose bare name is a production builtin and drops
-/// one whose content map is empty, which is the rule that removes a managed
-/// tool this sync no longer wants. A host builtin is neither: its entry names no
-/// payload by design, so the same rule would delete it on the pass after the one
-/// that wrote it, and the workflow row naming the tool would stop resolving.
 #[tokio::test]
-async fn a_second_sync_keeps_the_host_builtin_entry() {
+async fn a_second_sync_keeps_the_media_tagger_entry() {
     let tmp = mediapm_utils::temp::output_dir().unwrap();
     let cache_root = mediapm_utils::temp::cache_dir().unwrap();
     let paths = MediaPmPaths::from_root(tmp.path());
@@ -698,24 +670,17 @@ async fn a_second_sync_keeps_the_host_builtin_entry() {
     let state =
         MediaPmState { managed_tools: first.tool_records.clone(), ..MediaPmState::default() };
     let second = reconcile_media_tagger_latest(&paths, &state, cache_root.path()).await;
+    assert_eq!(
+        (second.tools_added, second.tools_updated, second.tools_skipped),
+        (0, 0, 1),
+        "second pass should skip unchanged tool: {second:?}"
+    );
 
     let doc = load_conductor_generated_document(&paths).expect("load generated doc after sync");
     let (key, spec) = find_active_tool_spec(&doc, &ToolDeployments::empty(), "media-tagger").expect(
         "the entry must survive the pass after the one that wrote it, otherwise the tagging step stops resolving",
     );
-    assert_eq!(key, "media-tagger");
-    assert!(
-        matches!(spec.kind, ToolKindSpec::Builtin { .. }),
-        "the surviving entry is still the builtin the run dispatches, got {:?}",
-        spec.kind
-    );
-    assert_eq!(
-        second.pruned_tools, 0,
-        "a pass over an unchanged library prunes nothing: {second:?}"
-    );
-    assert!(
-        !doc.tools.keys().any(|key| key.starts_with("media-tagger@")),
-        "no keyed entry may survive beside it, keys: {:?}",
-        doc.tools.keys().collect::<Vec<_>>()
-    );
+    assert!(key.starts_with("mediapm.tools.media-tagger@"), "namespaced payload key: {key}");
+    assert_eq!(spec.name, *key);
+    assert!(!spec.runtime.content_map.is_empty(), "payload tool content_map must remain");
 }
