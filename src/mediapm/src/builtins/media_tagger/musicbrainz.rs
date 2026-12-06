@@ -255,6 +255,16 @@ pub(super) struct MusicBrainzFetchShape {
     pub(super) use_genres: bool,
     /// Whether to only use the authenticated user's own genres/tags.
     pub(super) only_my_genres: bool,
+    /// Whether cover-art metadata (`cover-art-archive` inc) should be requested.
+    ///
+    /// Conditional on image writing being selected so cover-art metadata requests
+    /// are not widened unconditionally.
+    pub(super) include_cover_art_archive: bool,
+    /// Whether work-detail tags are selected (`work-rels`/work-level data).
+    ///
+    /// Conditional on work-related tag selection so work fetches are not widened
+    /// unconditionally.
+    pub(super) include_work_details: bool,
 }
 
 impl MusicBrainzFetchShape {
@@ -274,7 +284,7 @@ impl MusicBrainzFetchShape {
             release_mbid.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("");
         let domain = musicbrainz_host_for_endpoint(&self.endpoint)?;
         Ok(format!(
-            "recording={recording_mbid}|release={release_mbid}|ext_tags={}|release_ars={}|track_ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}",
+            "recording={recording_mbid}|release={release_mbid}|ext_tags={}|release_ars={}|track_ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}|cover_art_archive={}|work_details={}",
             u8::from(self.include_extended_tags),
             u8::from(self.release_ars),
             u8::from(self.track_ars),
@@ -284,6 +294,8 @@ impl MusicBrainzFetchShape {
             u8::from(self.include_user_tags),
             u8::from(self.use_genres),
             u8::from(self.only_my_genres),
+            u8::from(self.include_cover_art_archive),
+            u8::from(self.include_work_details),
         ))
     }
 }
@@ -342,6 +354,12 @@ fn recording_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
             "work-rels",
         ]);
     }
+    // Work-detail tags (musicbrainz_workid/work/language/iswc/~workcomment) need
+    // the recording->work relation and work object fields. Conditional on the
+    // corresponding tag set being selected (do not widen unconditionally).
+    if shape.include_work_details {
+        includes.extend(["work-rels", "work-level-rels"]);
+    }
     if shape.include_user_genres || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-genres");
     }
@@ -384,6 +402,17 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     }
     if shape.track_ars {
         includes.push("work-level-rels");
+    }
+    // Cover-art metadata (cover-art-archive release field) only when image writing
+    // is selected (do not widen unconditionally).
+    if shape.include_cover_art_archive {
+        includes.push("cover-art-archive");
+    }
+    // Work-detail tags need work relation data; conditional on selected tag set.
+    // (work-rels, recording-level-rels, work-level-rels requested only when the
+    // corresponding tag set is selected; do not widen unconditionally.)
+    if shape.include_work_details {
+        includes.extend(["work-rels", "recording-level-rels", "work-level-rels"]);
     }
     if shape.include_user_genres || (shape.use_genres && shape.only_my_genres) {
         includes.push("user-genres");
@@ -1703,6 +1732,9 @@ pub(super) fn build_ffmetadata_map(
         );
     }
     insert_relation_tags(&mut entries, payload, write_tags);
+    // Work-detail tags (musicbrainz_workid/work/language/~iswc/~workcomment) and
+    // work-level artist relations (e.g. writer) come from recording->work relations.
+    insert_work_tags(&mut entries, payload, write_tags);
     if !genre_values.is_empty() && write_tags.writes(TagKey::Genre) {
         if genre_config.join_genres.is_empty() {
             for value in genre_values {
@@ -1790,6 +1822,135 @@ fn insert_relation_tags(
     {
         for relation in relations {
             apply_artist_relation(relation);
+        }
+    }
+}
+
+/// Inserts work-detail tags from recording->work relations.
+///
+/// Maps Picard `mbjson.work_to_metadata` (scripts/picard-parity/vendored/picard/mbjson.py:872-889):
+/// - `musicbrainz_workid` from work id
+/// - `work` from work title
+/// - `language` from work languages/language
+/// - `~iswc` from work ISWCs
+/// - `~workcomment` from work disambiguation
+///
+/// Also descends into work relations so artist-work relation tags (e.g. writer,
+/// composer, lyricist) are emitted when work-level relation data is present.
+fn insert_work_tags(
+    entries: &mut Vec<(String, String)>,
+    payload: &MusicBrainzPayload,
+    write_tags: &WriteTags,
+) {
+    fn relation_artist_name(
+        relation: &musicbrainz_rs::entity::relations::Relation,
+    ) -> Option<&str> {
+        match &relation.content {
+            musicbrainz_rs::entity::relations::RelationContent::Artist(artist) => {
+                Some(artist.name.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn push_unique(entries: &mut Vec<(String, String)>, key: &str, value: &str) {
+        if value.trim().is_empty() {
+            return;
+        }
+        if entries
+            .iter()
+            .any(|(existing_key, existing_value)| existing_key == key && existing_value == value)
+        {
+            return;
+        }
+        entries.push((key.to_string(), value.to_string()));
+    }
+
+    fn apply_artist_relation(
+        entries: &mut Vec<(String, String)>,
+        write_tags: &WriteTags,
+        relation: &musicbrainz_rs::entity::relations::Relation,
+    ) {
+        let Some(artist_name) = relation_artist_name(relation) else {
+            return;
+        };
+        let tag_key = match relation.relation_type.as_str() {
+            "composer" => TagKey::Composer,
+            "lyricist" => TagKey::Lyricist,
+            "writer" => TagKey::Writer,
+            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => {
+                TagKey::Arranger
+            }
+            "producer" => TagKey::Producer,
+            "remixer" => TagKey::Remixer,
+            "conductor" => TagKey::Conductor,
+            "mix" => TagKey::Mixer,
+            "engineer" | "audio" | "sound" | "live sound" => TagKey::Engineer,
+            "mix-DJ" => TagKey::DjMixer,
+            "audio director" | "video director" => TagKey::Director,
+            _ => return,
+        };
+        if !write_tags.writes(tag_key) {
+            return;
+        }
+        push_unique(entries, tag_key.as_str(), artist_name);
+    }
+
+    let Some(relations) = payload.recording.relations.as_ref() else {
+        return;
+    };
+
+    for relation in relations {
+        let musicbrainz_rs::entity::relations::RelationContent::Work(work) = &relation.content
+        else {
+            continue;
+        };
+
+        if write_tags.writes(TagKey::MusicbrainzWorkId) {
+            push_unique(entries, TagKey::MusicbrainzWorkId.as_str(), &work.id);
+        }
+        if write_tags.writes(TagKey::Work) {
+            push_unique(entries, TagKey::Work.as_str(), &work.title);
+        }
+        if write_tags.writes(TagKey::Language) {
+            if let Some(languages) = work.languages.as_ref() {
+                for language in languages {
+                    let trimmed = language.trim();
+                    if !trimmed.is_empty() {
+                        push_unique(entries, TagKey::Language.as_str(), trimmed);
+                    }
+                }
+            } else if let Some(language) = work.language.as_ref() {
+                let trimmed = language.trim();
+                if !trimmed.is_empty() {
+                    push_unique(entries, TagKey::Language.as_str(), trimmed);
+                }
+            }
+        }
+        if write_tags.writes(TagKey::Iswc) {
+            if let Some(iswcs) = work.iswcs.as_ref() {
+                for iswc in iswcs {
+                    let trimmed = iswc.trim();
+                    if !trimmed.is_empty() {
+                        push_unique(entries, TagKey::Iswc.as_str(), trimmed);
+                    }
+                }
+            }
+        }
+        if write_tags.writes(TagKey::WorkComment) {
+            if let Some(comment) = work.disambiguation.as_ref() {
+                let trimmed = comment.trim();
+                if !trimmed.is_empty() {
+                    push_unique(entries, TagKey::WorkComment.as_str(), trimmed);
+                }
+            }
+        }
+
+        // Descend into work-level artist relations (requires work-level-rels).
+        if let Some(work_relations) = work.relations.as_ref() {
+            for work_relation in work_relations {
+                apply_artist_relation(entries, write_tags, work_relation);
+            }
         }
     }
 }
@@ -1894,6 +2055,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         }
     }
 
@@ -2133,6 +2296,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let base = normalized_endpoint_base(&shape.endpoint).expect("base");
         let url = entity_url(&base, "recording", mbid, &recording_includes(&shape)).expect("url");
@@ -2162,6 +2327,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let http_base = normalized_endpoint_base(&http_shape.endpoint).expect("http base");
         let http_url = entity_url(&http_base, "recording", mbid, &recording_includes(&http_shape))
@@ -2183,6 +2350,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let plain_shape = MusicBrainzFetchShape {
             include_extended_tags: false,
@@ -2196,6 +2365,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let secure_key = secure_shape.cache_key(recording_mbid(), None).expect("https key");
         let plain_key = plain_shape.cache_key(recording_mbid(), None).expect("http key");
@@ -2309,6 +2480,8 @@ mod tests {
             include_user_tags: true,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let incs = recording_includes(&shape);
         assert!(incs.contains(&"user-genres"));
@@ -3507,6 +3680,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let recording_inc = recording_includes(&shape);
         assert!(recording_inc.contains(&"artist-rels"), "recording inc: {recording_inc:?}");
@@ -3539,6 +3714,8 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let recording_inc = recording_includes(&shape);
         let count = recording_inc.iter().filter(|inc| **inc == "work-level-rels").count();
@@ -3560,11 +3737,203 @@ mod tests {
             include_user_tags: false,
             use_genres: false,
             only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let release_inc = release_includes(&shape);
         assert!(
             !release_inc.contains(&"recording-level-rels"),
             "include_extended_tags alone must not over-fetch recording-level-rels; got {release_inc:?}"
+        );
+    }
+
+    /// Task 12 (R24): cover-art-archive inc must be conditional on image selection.
+    #[test]
+    fn release_includes_cover_art_archive_only_when_selected() {
+        let base = MusicBrainzFetchShape {
+            include_extended_tags: false,
+            release_ars: false,
+            track_ars: false,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
+        };
+        let without = release_includes(&base);
+        assert!(
+            !without.contains(&"cover-art-archive"),
+            "cover-art-archive must not be requested unconditionally; got {without:?}"
+        );
+
+        let with = release_includes(&MusicBrainzFetchShape {
+            include_cover_art_archive: true,
+            ..base.clone()
+        });
+        assert!(
+            with.contains(&"cover-art-archive"),
+            "cover-art-archive must be requested when selected; got {with:?}"
+        );
+    }
+
+    /// Task 12 (R24): work-rels/recording-level-rels/work-level-rels must be
+    /// conditional on the corresponding tag set being selected.
+    #[test]
+    fn work_detail_includes_are_conditional_on_selected_tag_set() {
+        let base = MusicBrainzFetchShape {
+            include_extended_tags: false,
+            release_ars: false,
+            track_ars: false,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
+        };
+        let recording = recording_includes(&base);
+        assert!(
+            !recording.contains(&"work-rels"),
+            "work-rels must not be requested unconditionally; got {recording:?}"
+        );
+        assert!(
+            !recording.contains(&"work-level-rels"),
+            "work-level-rels must not be requested unconditionally; got {recording:?}"
+        );
+        let release = release_includes(&base);
+        assert!(
+            !release.contains(&"work-rels"),
+            "release work-rels must not be requested unconditionally; got {release:?}"
+        );
+        assert!(
+            !release.contains(&"work-level-rels"),
+            "release work-level-rels must not be requested unconditionally; got {release:?}"
+        );
+        assert!(
+            !release.contains(&"recording-level-rels"),
+            "recording-level-rels must not be requested unconditionally; got {release:?}"
+        );
+
+        let selected = MusicBrainzFetchShape { include_work_details: true, ..base };
+        let recording = recording_includes(&selected);
+        assert!(
+            recording.contains(&"work-rels"),
+            "work-rels missing when work tags selected; got {recording:?}"
+        );
+        assert!(
+            recording.contains(&"work-level-rels"),
+            "work-level-rels missing when work tags selected; got {recording:?}"
+        );
+        let release = release_includes(&selected);
+        assert!(
+            release.contains(&"work-rels"),
+            "release work-rels missing when work tags selected; got {release:?}"
+        );
+        assert!(
+            release.contains(&"work-level-rels"),
+            "release work-level-rels missing when work tags selected; got {release:?}"
+        );
+        assert!(
+            release.contains(&"recording-level-rels"),
+            "release recording-level-rels missing when work tags selected; got {release:?}"
+        );
+    }
+
+    /// Task 12 (R24): work detail tags map when data is present and selected.
+    #[test]
+    fn build_ffmetadata_map_emits_work_detail_tags_when_selected() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "relations": [{
+                    "type": "performance",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "work": {
+                        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                        "title": "Work Title",
+                        "languages": ["eng", "fra"],
+                        "iswcs": ["T-123.456.789-0"],
+                        "disambiguation": "live version",
+                        "relations": [{
+                            "type": "writer",
+                            "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                            "direction": "backward",
+                            "artist": {
+                                "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                                "name": "Writer Person",
+                                "sort-name": "Person, Writer"
+                            }
+                        }]
+                    }
+                }]
+            }))
+            .expect("recording with work relation"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let cfg = GenreConfig {
+            use_genres: false,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: false,
+        };
+
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+            .expect("tags");
+        let values = |name: &str| {
+            tags.iter()
+                .filter(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values("musicbrainz_workid"), vec!["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]);
+        assert_eq!(values("work"), vec!["Work Title"]);
+        assert_eq!(values("language"), vec!["eng", "fra"]);
+        assert_eq!(values("~iswc"), vec!["T-123.456.789-0"]);
+        assert_eq!(values("~workcomment"), vec!["live version"]);
+        assert!(
+            tags.iter().any(|(k, v)| k == "writer" && v == "Writer Person"),
+            "writer from work-level relation must be emitted; got {tags:?}"
+        );
+
+        // Selection off: work keys must not be emitted.
+        let no_work = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse(
+                "all,-musicbrainz_workid,-work,-language,-~iswc,-~workcomment,-writer",
+            )
+            .unwrap(),
+            true,
+            &cfg,
+        )
+        .expect("tags");
+        assert!(
+            no_work.iter().all(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "musicbrainz_workid"
+                        | "work"
+                        | "language"
+                        | "~iswc"
+                        | "~workcomment"
+                        | "writer"
+                )
+            }),
+            "deselected work keys must not be emitted; got {no_work:?}"
         );
     }
 
@@ -3699,6 +4068,9 @@ mod tests {
                 || (genre_config.use_genres && genre_config.only_my_genres),
             use_genres: genre_config.use_genres,
             only_my_genres: genre_config.only_my_genres,
+            // Keep parity oracle scoped to its existing inc contract tokens.
+            include_cover_art_archive: false,
+            include_work_details: false,
         };
         let allowed: BTreeSet<String> = config["inc_contract_tokens"]
             .as_array()
