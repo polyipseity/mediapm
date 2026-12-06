@@ -59,7 +59,7 @@ fn regenerate_local_fixtures_match_pinned_facts() {
 
 #[test]
 fn committed_fixtures_match_pinned_facts() {
-    // demo.mkv is network-sourced by regeneration command; assert committed facts only.
+    // demo.mkv is lavfi-generated (local, no network); committed-fact assertion here avoids a slow veryslow encode.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let demo = root.join("src/mediapm/tests/fixtures/media/demo.mkv");
     let bytes = std::fs::read(&demo).expect("demo.mkv");

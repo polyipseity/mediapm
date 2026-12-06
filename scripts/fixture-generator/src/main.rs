@@ -20,7 +20,7 @@ enum CommandName {
     SilentM4a { path: PathBuf },
     /// Silent MKV fixture used by media-tag-edit tests (generated at test time, not committed).
     SilentMkv { path: PathBuf },
-    /// Committed demo.mkv: 640x360 H.264 + AAC stereo 44.1kHz ~3s, <= ~61 KiB. Source: Internet Archive NeverGonnaGiveYouUp4K.mp4.
+    /// Committed demo.mkv: 320x180 H.264 + AAC mono 44.1kHz ~10s, <= 1 MiB. Source: ffmpeg lavfi (no network).
     DemoMkv {
         #[arg(default_value = "src/mediapm/tests/fixtures/media/demo.mkv")]
         path: PathBuf,

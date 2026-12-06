@@ -122,38 +122,41 @@ pub fn write_silent_mkv(path: &Path, env_pairs: &[(String, String)]) {
     );
 }
 
-/// Writes the committed `demo.mkv` fixture (public-domain video+audio, pinned facts).
+/// Writes the committed `demo.mkv` fixture (synthetic lavfi, pinned facts).
 ///
-/// Source: Internet Archive item `NeverGonnaGiveYouUp` (`NeverGonnaGiveYouUp4K.mp4`).
-/// Pinned facts: 61330 bytes, Matroska, 640x360 H.264 + AAC stereo 44.1kHz ~3s.
+/// Source: ffmpeg lavfi (`testsrc2` + `anullsrc`), no network.
+/// Pinned facts: Matroska, 320x180 H.264 + AAC mono 44.1kHz ~10s, title/ARTIST tags.
 pub fn write_demo_mkv(path: &Path, env_pairs: &[(String, String)]) {
     run_ffmpeg(
         &[
             "-v",
             "error",
             "-y",
-            "-ss",
-            "0",
+            "-f",
+            "lavfi",
             "-i",
-            "https://archive.org/download/NeverGonnaGiveYouUp/NeverGonnaGiveYouUp4K.mp4",
-            "-t",
-            "3",
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-vf",
-            "scale=640:-2",
+            "testsrc2=size=320x180:rate=15:duration=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-shortest",
             "-c:v",
             "libx264",
-            "-crf",
-            "35",
+            "-pix_fmt",
+            "yuv420p",
             "-preset",
-            "veryfast",
+            "veryslow",
+            "-crf",
+            "40",
             "-c:a",
             "aac",
             "-b:a",
-            "96k",
+            "24k",
+            "-metadata",
+            "title=mediapm fixture",
+            "-metadata",
+            "artist=mediapm",
         ],
         path,
         env_pairs,
