@@ -13,4 +13,8 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["help", "usage", "error-context", "suggestions"] }
+crc32fast = { workspace = true }
 mediapm-utils = { path = "../../src/mediapm-utils" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

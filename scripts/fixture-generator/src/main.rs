@@ -30,30 +30,18 @@ enum CommandName {
         #[arg(default_value = "src/mediapm/tests/fixtures/media/sample-av.mp4")]
         path: PathBuf,
     },
+    /// Committed crc-tags.mkv: silent Matroska with valid Tags-level and nested Tag CRC32 elements.
+    CrcTagsMkv {
+        #[arg(default_value = "src/mediapm/tests/fixtures/media/crc-tags.mkv")]
+        path: PathBuf,
+    },
     /// Generate all committed fixtures.
     All,
 }
 
-fn default_env() -> Vec<(String, String)> {
-    [
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-        "SystemRoot",
-        "WINDIR",
-        "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH",
-    ]
-    .into_iter()
-    .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_owned(), v)))
-    .collect()
-}
-
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let env = default_env();
+    let env = fixture_generator::host_env_pairs();
     match cli.command {
         CommandName::SilentFlac { path } => fixture_generator::write_silent_flac(&path, &env),
         CommandName::SilentMp3 { path } => fixture_generator::write_silent_mp3(&path, &env),
@@ -61,6 +49,7 @@ fn main() -> anyhow::Result<()> {
         CommandName::SilentMkv { path } => fixture_generator::write_silent_mkv(&path, &env),
         CommandName::DemoMkv { path } => fixture_generator::write_demo_mkv(&path, &env),
         CommandName::SampleAvMp4 { path } => fixture_generator::write_sample_av_mp4(&path, &env),
+        CommandName::CrcTagsMkv { path } => fixture_generator::write_crc_tags_mkv(&path, &env)?,
         CommandName::All => {
             std::fs::create_dir_all("src/mediapm/tests/fixtures/media")
                 .context("create fixture dir")?;
@@ -72,6 +61,10 @@ fn main() -> anyhow::Result<()> {
                 PathBuf::from("src/mediapm/tests/fixtures/media/sample-av.mp4").as_path(),
                 &env,
             );
+            fixture_generator::write_crc_tags_mkv(
+                PathBuf::from("src/mediapm/tests/fixtures/media/crc-tags.mkv").as_path(),
+                &env,
+            )?;
         }
     }
     Ok(())

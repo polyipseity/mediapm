@@ -30,3 +30,15 @@ Consumers:
 - `src/mediapm/examples/mediapm_demo.rs`
 - `src/mediapm/examples/mediapm_cli_add_sources.rs`
 - `src/mediapm/examples/mediapm_cli_add_hierarchy.rs`
+
+## `crc-tags.mkv`
+
+Small Matroska fixture carrying valid Tags-level and nested Tag CRC-32 elements.
+
+- 662 bytes, Matroska, silent mono audio
+- `TITLE` = `CRC Fixture`
+- Tags CRC-32 present and valid; nested Tag CRC-32 present and valid
+
+Consumers:
+
+- `mediapm::builtins::media_tag_edit::matroska` CRC-preservation tests (generated/regenerated via fixture-generator)
