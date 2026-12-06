@@ -25,7 +25,7 @@ use crate::instance_key_secret::{
 };
 use crate::keyed_hash::KeyedHash;
 use crate::orchestration::node::ConductorActorClient;
-use crate::orchestration::protocol::{UnifiedNickelDocument, find_tool_by_name};
+use crate::orchestration::protocol::UnifiedNickelDocument;
 use crate::orchestration::step_worker::process::set_child_environment;
 use crate::state::{ConductorState, StepRef};
 
@@ -647,7 +647,7 @@ where
     ) -> Result<i32, ConductorError> {
         let unified = load_unified_config(self.storage_paths())?;
 
-        let tool_spec = find_tool_by_name(&unified.tools, tool).ok_or_else(|| {
+        let tool_spec = unified.tools.get(tool).ok_or_else(|| {
             ConductorError::Workflow(format!("tool '{tool}' not found in unified config"))
         })?;
 
@@ -2500,7 +2500,7 @@ mod tests {
         let second = if fail_second {
             WorkflowStepSpec {
                 id: "step-b".to_string(),
-                tool: "fail".to_string(),
+                tool: "fail@v1".to_string(),
                 inputs: std::collections::BTreeMap::new(),
                 outputs: std::collections::BTreeMap::new(),
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
@@ -2509,7 +2509,7 @@ mod tests {
         } else {
             WorkflowStepSpec {
                 id: "step-b".to_string(),
-                tool: "echo".to_string(),
+                tool: "echo@v1".to_string(),
                 inputs: std::collections::BTreeMap::from([(
                     "text".to_string(),
                     "world".to_string(),
@@ -2541,7 +2541,7 @@ mod tests {
                 steps: vec![
                     WorkflowStepSpec {
                         id: "step-a".to_string(),
-                        tool: "echo".to_string(),
+                        tool: "echo@v1".to_string(),
                         inputs: std::collections::BTreeMap::from([(
                             "text".to_string(),
                             "hello".to_string(),
@@ -2675,5 +2675,60 @@ mod tests {
             "old re-keyed key must be removed in the same settlement write",
         );
         conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// Facade tool passthrough resolves tools by exact catalogue key only.
+    #[tokio::test]
+    async fn run_tool_passthrough_resolves_tools_by_exact_catalog_id_only() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let doc = crate::config::NickelDocument {
+            tools: std::collections::BTreeMap::from([(
+                "mediapm.tools.echo@somehash".to_string(),
+                crate::config::ToolSpec {
+                    kind: crate::config::ToolKindSpec::Builtin {
+                        builtin_id: "echo@v1".to_string(),
+                    },
+                    name: "mediapm.tools.echo@somehash".to_string(),
+                    version: None,
+                    inputs: std::collections::BTreeMap::new(),
+                    default_inputs: std::collections::BTreeMap::new(),
+                    outputs: std::collections::BTreeMap::new(),
+                    runtime: crate::config::ToolRuntime::default(),
+                },
+            )]),
+            workflows: Vec::new(),
+            ..crate::config::NickelDocument::default()
+        };
+        std::fs::write(
+            dir.path().join("conductor.ncl"),
+            versions::encode_document(doc).expect("encode config"),
+        )
+        .expect("write config");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        // Bare logical id must not resolve.
+        let err = conductor
+            .run_tool_passthrough("echo", &[])
+            .await
+            .expect_err("bare logical id must not resolve");
+        assert!(
+            err.to_string().contains("not found in unified config"),
+            "bare logical id should be a lookup error: {err}"
+        );
+
+        // Exact catalog key resolves (then fails because builtins have no process).
+        let err = conductor
+            .run_tool_passthrough("mediapm.tools.echo@somehash", &[])
+            .await
+            .expect_err("builtin tool has no executable process");
+        assert!(
+            err.to_string().contains("no executable process"),
+            "exact key should resolve past lookup: {err}"
+        );
     }
 }

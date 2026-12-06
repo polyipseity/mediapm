@@ -35,8 +35,7 @@ use ractor::rpc::CallResult;
 
 use super::config::default_worker_pool_size;
 use super::protocol::{
-    StepExecutionBundle, StepExecutionRequest, StepOutputs, UnifiedNickelDocument,
-    find_tool_by_name,
+    StepExecutionBundle, StepExecutionRequest, StepOutputs, UnifiedNickelDocument, UnifiedToolSpec,
 };
 use super::step_worker::{StepWorkerMessage, spawn_step_worker_pool};
 use crate::tools::host_builtin;
@@ -857,13 +856,7 @@ where
                             ))
                         })?;
 
-                    let tool_spec =
-                        find_tool_by_name(&unified.tools, &step.tool).ok_or_else(|| {
-                            ConductorError::Workflow(format!(
-                                "step '{}' references unknown tool '{}'",
-                                step.id, step.tool,
-                            ))
-                        })?;
+                    let tool_spec = resolve_step_tool_spec(&unified.tools, step)?;
 
                     // Tool concurrency cap: a step dispatches only while its
                     // tool is under `max_concurrent_calls`. A saturated tool's
@@ -1071,13 +1064,7 @@ where
                 // tool's count, and an absent override means the tool's value
                 // applies. `0` is a real answer, so the comparison is on the
                 // attempt count, not on a truthiness test.
-                let effective_max_retries = step
-                    .runtime
-                    .and_then(|r| r.max_retries)
-                    .unwrap_or_else(|| {
-                        find_tool_by_name(&unified.tools, &step.tool)
-                            .map_or(crate::config::DEFAULT_TOOL_MAX_RETRIES, |t| t.max_retries)
-                    });
+                let effective_max_retries = effective_max_retries_for_step(&step, &unified.tools)?;
                 let may_retry =
                     (attempt as usize) <= effective_max_retries && effective_max_retries > 0;
 
@@ -1392,11 +1379,8 @@ where
                         .find(|s| s.id == parked_id)
                         .map(|s| s.tool.as_str())
                         .unwrap_or_default();
-                    let parked_spec = find_tool_by_name(&unified.tools, parked_tool);
                     let running = in_flight_by_tool.get(parked_tool).copied().unwrap_or(0);
-                    let capped = parked_spec
-                        .and_then(|t| t.max_concurrent_calls)
-                        .is_some_and(|cap| running >= cap);
+                    let capped = tool_at_concurrency_cap(&unified.tools, parked_tool, running)?;
                     if capped {
                         still_parked.push((parked_id, parked_attempt, parked_origin));
                     } else {
@@ -1573,6 +1557,59 @@ where
         }
         Ok(())
     }
+}
+
+/// Resolves a tool spec by exact catalogue key.
+///
+/// A missing key is a hard error at every site; a bare logical id never
+/// resolves.
+fn resolve_step_tool_spec<'a>(
+    tools: &'a BTreeMap<String, UnifiedToolSpec>,
+    step: &WorkflowStepSpec,
+) -> Result<&'a UnifiedToolSpec, ConductorError> {
+    tools.get(&step.tool).ok_or_else(|| {
+        ConductorError::Workflow(format!(
+            "step '{}' references unknown tool '{}'",
+            step.id, step.tool,
+        ))
+    })
+}
+
+/// Resolves the effective retry limit for a step.
+///
+/// Uses the step's own `runtime.max_retries` override when present;
+/// otherwise the tool's configured limit. A missing tool is a hard error so an
+/// unknown tool never silently degrades to the default retry count.
+fn effective_max_retries_for_step(
+    step: &WorkflowStepSpec,
+    tools: &BTreeMap<String, UnifiedToolSpec>,
+) -> Result<usize, ConductorError> {
+    if let Some(n) = step.runtime.and_then(|r| r.max_retries) {
+        return Ok(n);
+    }
+    let tool_spec = tools.get(&step.tool).ok_or_else(|| {
+        ConductorError::Workflow(format!(
+            "step '{}' references unknown tool '{}'",
+            step.id, step.tool,
+        ))
+    })?;
+    Ok(tool_spec.max_retries)
+}
+
+/// Returns whether a tool is at its concurrency cap for the given in-flight
+/// count.
+///
+/// A missing tool is a hard error so an unknown tool never silently degrades to
+/// unlimited concurrency.
+fn tool_at_concurrency_cap(
+    tools: &BTreeMap<String, UnifiedToolSpec>,
+    tool_id: &str,
+    in_flight: usize,
+) -> Result<bool, ConductorError> {
+    let spec = tools.get(tool_id).ok_or_else(|| {
+        ConductorError::Workflow(format!("tool '{tool_id}' not found in unified config"))
+    })?;
+    Ok(spec.max_concurrent_calls.is_some_and(|cap| in_flight >= cap))
 }
 
 #[cfg(test)]
@@ -1960,5 +1997,129 @@ mod tests {
             first,
             "no stored record leaves the incoming record unchanged"
         );
+    }
+
+    /// Pre-dispatch validation resolves tools by exact catalogue key only.
+    #[test]
+    fn resolve_step_tool_spec_rejects_bare_logical_id() {
+        let tools = BTreeMap::from([(
+            "mediapm.tools.echo@somehash".to_string(),
+            UnifiedToolSpec {
+                name: "mediapm.tools.echo@somehash".to_string(),
+                version: None,
+                is_impure: false,
+                max_concurrent_calls: None,
+                max_retries: 0,
+                inputs: BTreeMap::new(),
+                default_inputs: BTreeMap::new(),
+                command_parts: Vec::new(),
+                success_codes: Vec::new(),
+                execution_env_vars: BTreeMap::new(),
+                literal_env_vars: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                tool_content_map: BTreeMap::new(),
+                payload_root: String::new(),
+                payload_staging: crate::config::PayloadStaging::Copy,
+                builtin_id: Some("echo@v1".to_string()),
+            },
+        )]);
+        let step = WorkflowStepSpec {
+            id: "step-1".to_string(),
+            tool: "echo".to_string(), // bare logical id
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            runtime: None,
+            depends_on: Vec::new(),
+        };
+        let err =
+            resolve_step_tool_spec(&tools, &step).expect_err("bare logical id must not resolve");
+        assert!(err.to_string().contains("unknown tool"));
+        assert!(err.to_string().contains("echo"));
+
+        let exact = WorkflowStepSpec { tool: "mediapm.tools.echo@somehash".to_string(), ..step };
+        let spec = resolve_step_tool_spec(&tools, &exact).expect("exact key must resolve");
+        assert_eq!(spec.name, "mediapm.tools.echo@somehash");
+    }
+
+    /// Retry policy must fail loudly for an unknown tool instead of degrading
+    /// to the default retry count.
+    #[test]
+    fn effective_max_retries_fails_loudly_for_unknown_tool() {
+        let tools = BTreeMap::from([(
+            "mediapm.tools.echo@somehash".to_string(),
+            UnifiedToolSpec {
+                name: "mediapm.tools.echo@somehash".to_string(),
+                version: None,
+                is_impure: false,
+                max_concurrent_calls: None,
+                max_retries: 7,
+                inputs: BTreeMap::new(),
+                default_inputs: BTreeMap::new(),
+                command_parts: Vec::new(),
+                success_codes: Vec::new(),
+                execution_env_vars: BTreeMap::new(),
+                literal_env_vars: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                tool_content_map: BTreeMap::new(),
+                payload_root: String::new(),
+                payload_staging: crate::config::PayloadStaging::Copy,
+                builtin_id: Some("echo@v1".to_string()),
+            },
+        )]);
+        let step = WorkflowStepSpec {
+            id: "step-1".to_string(),
+            tool: "echo".to_string(), // bare logical id
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            runtime: None,
+            depends_on: Vec::new(),
+        };
+        let err = effective_max_retries_for_step(&step, &tools)
+            .expect_err("unknown tool must not degrade to the default retry count");
+        assert!(err.to_string().contains("unknown tool"));
+
+        // Step override wins without tool lookup.
+        let overridden = WorkflowStepSpec {
+            runtime: Some(crate::config::StepRuntime { max_retries: Some(2) }),
+            ..step.clone()
+        };
+        assert_eq!(effective_max_retries_for_step(&overridden, &tools).unwrap(), 2);
+
+        // Exact key resolves to the tool's configured limit.
+        let exact = WorkflowStepSpec { tool: "mediapm.tools.echo@somehash".to_string(), ..step };
+        assert_eq!(effective_max_retries_for_step(&exact, &tools).unwrap(), 7);
+    }
+
+    /// Concurrency cap must fail loudly for an unknown tool instead of
+    /// degrading to unlimited concurrency.
+    #[test]
+    fn tool_concurrency_cap_fails_loudly_for_unknown_tool() {
+        let tools = BTreeMap::from([(
+            "mediapm.tools.echo@somehash".to_string(),
+            UnifiedToolSpec {
+                name: "mediapm.tools.echo@somehash".to_string(),
+                version: None,
+                is_impure: false,
+                max_concurrent_calls: Some(2),
+                max_retries: 0,
+                inputs: BTreeMap::new(),
+                default_inputs: BTreeMap::new(),
+                command_parts: Vec::new(),
+                success_codes: Vec::new(),
+                execution_env_vars: BTreeMap::new(),
+                literal_env_vars: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                tool_content_map: BTreeMap::new(),
+                payload_root: String::new(),
+                payload_staging: crate::config::PayloadStaging::Copy,
+                builtin_id: Some("echo@v1".to_string()),
+            },
+        )]);
+        let err = tool_at_concurrency_cap(&tools, "echo", 0)
+            .expect_err("unknown tool must not degrade to unlimited concurrency");
+        assert!(err.to_string().contains("not found in unified config"));
+
+        assert!(!tool_at_concurrency_cap(&tools, "mediapm.tools.echo@somehash", 1).unwrap());
+        assert!(tool_at_concurrency_cap(&tools, "mediapm.tools.echo@somehash", 2).unwrap());
     }
 }

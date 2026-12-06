@@ -19,9 +19,7 @@ use crate::instance_key::{
     instance_key_hash_from_resolved_value_bytes,
 };
 use crate::instance_key_secret::ResolvedSecretMode;
-use crate::orchestration::protocol::{
-    StepExecutionBundle, StepExecutionRequest, UnifiedToolSpec, find_tool_entry_by_name,
-};
+use crate::orchestration::protocol::{StepExecutionBundle, StepExecutionRequest, UnifiedToolSpec};
 use crate::state::{ResolvedInput, StepRef, ToolCallInstance};
 use crate::work_material::{
     StepWorkMaterial, merge_output_specs, output_tokens, producible_output_specs,
@@ -184,20 +182,19 @@ fn prepare_step_execution<'a>(
     request: &'a StepExecutionRequest,
     resolved_inputs: &[ResolvedInput],
 ) -> Result<PreparedStep<'a>, ConductorError> {
-    // Resolve the tool spec by name, but key instance identity on the step's
-    // logical tool name rather than the versioned catalog map key. The catalog
-    // key for a managed tool includes its content hash, so using it would make
-    // a payload update look like a different tool and invalidate finished work.
-    // The step's tool reference is the stable identity: upgrading the tool
-    // binary changes no step's instance key.
-    let tool_spec = find_tool_entry_by_name(&request.unified.tools, &request.step.tool)
-        .map(|(_, spec)| spec)
-        .ok_or_else(|| {
-            ConductorError::Workflow(format!(
-                "step '{}' references unknown tool '{}'",
-                request.step.id, request.step.tool,
-            ))
-        })?;
+    // Resolve the tool spec by exact catalogue key. The step's `tool`
+    // reference is that key (for a mediapm-managed tool it is the exact
+    // versioned id), and it is also the tool-call identity hashed into the
+    // instance key. Mediapm decides which key a step carries (keep the old
+    // deployment when reusable, repin to the active one when not), so a tool
+    // upgrade alone never rewrites an untouched step and a repinned step
+    // derives a new key. A missing key is a hard error.
+    let tool_spec = request.unified.tools.get(&request.step.tool).ok_or_else(|| {
+        ConductorError::Workflow(format!(
+            "step '{}' references unknown tool '{}'",
+            request.step.id, request.step.tool,
+        ))
+    })?;
     let tool_call_id = request.step.tool.clone();
 
     // Key material (argv/inputs) and current material for v9 lookup/derivation.
@@ -682,7 +679,7 @@ mod tests {
             workflow_id: "test-workflow".to_string(),
             step: WorkflowStepSpec {
                 id: step_id.to_string(),
-                tool: "echo".to_string(),
+                tool: tool_id.to_string(),
                 inputs: BTreeMap::from([("text".to_string(), "hi".to_string())]),
                 outputs: step_outputs,
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
@@ -1552,7 +1549,7 @@ mod tests {
             workflow_id: "test-workflow".to_string(),
             step: WorkflowStepSpec {
                 id: "step-0-writer".to_string(),
-                tool: "writer".to_string(),
+                tool: tool_id.to_string(),
                 inputs: BTreeMap::new(),
                 outputs: step_outputs,
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
@@ -1649,5 +1646,63 @@ mod tests {
             message.contains("allow_empty is false") || message.contains("matched nothing"),
             "unexpected error when a restated strict content capture matches nothing: {message}",
         );
+    }
+
+    /// A step referencing a tool by bare logical id (not the exact catalogue
+    /// key) is a hard error at dispatch.
+    #[tokio::test]
+    async fn execute_step_rejects_bare_logical_tool_id() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let cas = mediapm_cas::new_in_memory_cas();
+        let tool = UnifiedToolSpec {
+            name: "mediapm.tools.echo@somehash".to_string(),
+            version: None,
+            is_impure: false,
+            max_concurrent_calls: None,
+            max_retries: 0,
+            inputs: BTreeMap::new(),
+            default_inputs: BTreeMap::new(),
+            command_parts: Vec::new(),
+            success_codes: Vec::new(),
+            execution_env_vars: BTreeMap::new(),
+            literal_env_vars: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            tool_content_map: BTreeMap::new(),
+            payload_root: String::new(),
+            payload_staging: crate::config::PayloadStaging::Copy,
+            builtin_id: Some("echo@v1".to_string()),
+        };
+        let request = StepExecutionRequest {
+            unified: Arc::new(UnifiedNickelDocument {
+                tools: BTreeMap::from([("mediapm.tools.echo@somehash".to_string(), tool)]),
+                workflows: BTreeMap::new(),
+                tool_content_hashes: BTreeSet::new(),
+                external_data_policies: BTreeMap::new(),
+                runtime: crate::config::ConductorRuntimeConfig::default(),
+            }),
+            workflow_id: "wf".to_string(),
+            step: WorkflowStepSpec {
+                id: "step-1".to_string(),
+                tool: "echo".to_string(), // bare logical id, not the exact key
+                inputs: BTreeMap::from([("text".to_string(), "hi".to_string())]),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: Vec::new(),
+            },
+            impure_timestamp: None,
+            state_snapshot: Arc::new(ConductorState::new_empty()),
+            outermost_config_dir: tmp.path().to_path_buf(),
+            conductor_tmp_dir: tmp.path().join("runtime"),
+            runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
+            host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
+            step_outputs: Arc::new(BTreeMap::new()),
+            required_output_names: BTreeSet::new(),
+            force_rerun: false,
+            instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+        };
+        let err = execute_step(&cas, request).await.expect_err("bare logical id must not resolve");
+        let msg = err.to_string();
+        assert!(msg.contains("unknown tool"), "{msg}");
+        assert!(msg.contains("echo"), "{msg}");
     }
 }

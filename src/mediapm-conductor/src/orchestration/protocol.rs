@@ -22,44 +22,11 @@ use crate::derived_hash::DerivedHash;
 use crate::instance_key_secret::ResolvedSecretMode;
 pub(super) use crate::state::{ConductorState, ToolCallInstance};
 
-/// Finds a tool catalog entry by its `name` field (not by map key).
+/// Tool resolution is by exact catalogue key only.
 ///
-/// When multiple document keys share the same `name` (for example a pruned
-/// stale `{name}@{hash}` entry and the active provisioned tool), prefers the
-/// spec whose `tool_content_map` is non-empty, or a builtin registration.
-#[must_use]
-pub(crate) fn find_tool_entry_by_name<'a>(
-    tools: &'a BTreeMap<String, UnifiedToolSpec>,
-    name: &str,
-) -> Option<(&'a String, &'a UnifiedToolSpec)> {
-    let mut fallback_content: Option<(&'a String, &'a UnifiedToolSpec)> = None;
-    let mut fallback_any: Option<(&'a String, &'a UnifiedToolSpec)> = None;
-    for (key, spec) in tools {
-        if spec.name != name {
-            continue;
-        }
-        if spec.builtin_id.is_some() {
-            return Some((key, spec));
-        }
-        if !spec.tool_content_map.is_empty() {
-            fallback_content = Some((key, spec));
-        } else if fallback_any.is_none() {
-            fallback_any = Some((key, spec));
-        }
-    }
-    fallback_content.or(fallback_any)
-}
-
-/// Finds a tool spec by its name field (not by map key).
-///
-/// Delegates to [`find_tool_entry_by_name`].
-#[must_use]
-pub(crate) fn find_tool_by_name<'a>(
-    tools: &'a BTreeMap<String, UnifiedToolSpec>,
-    name: &str,
-) -> Option<&'a UnifiedToolSpec> {
-    find_tool_entry_by_name(tools, name).map(|(_, spec)| spec)
-}
+/// A step's `tool` reference is the exact catalogue map key. Name-based
+/// scanning is deliberately absent: a bare logical id does not resolve, and a
+/// missing key is a hard error at every site.
 
 /// Collected output hash slots keyed by producing step id and declared output name.
 pub(super) type StepOutputs = BTreeMap<String, BTreeMap<String, Hash>>;
@@ -119,8 +86,12 @@ pub(crate) struct UnifiedToolSpec {
     /// step stages exactly what its tool declared rather than what the executor
     /// would have guessed.
     pub payload_staging: PayloadStaging,
-    /// The versioned builtin identifier (e.g. `"echo@v1"`) for builtin tools,
-    /// or `None` for executable tools.
+    /// The host-runner identifier for a builtin tool, or `None` for an
+    /// executable tool.
+    ///
+    /// This is the id the host runner dispatches on, not the catalogue key. It
+    /// is versioned for conductor builtins (for example `"echo@v1"`); a
+    /// non-builtin tool carries no builtin id.
     pub builtin_id: Option<String>,
 }
 
@@ -305,63 +276,23 @@ mod tests {
         )])
     }
 
-    /// `find_tool_by_name` recognizes ONLY PREFIXED MANAGED NAMES (fact 28(5),
-    /// Q-D): managed specs carry the prefixed conductor tool id as their name,
-    /// so a `mediapm.tools.*`-prefixed query matches the managed spec while a
-    /// BARE logical id and the versioned-key form both return `None`. Bare
-    /// `step.tool` references resolve via map-key lookup, never this lookup.
+    /// Tool resolution is by exact catalogue key only.
+    ///
+    /// A bare logical id must not resolve; only the exact key (the catalogue
+    /// map key, which is the step's `tool` reference) resolves. Name-based
+    /// scanning is deliberately absent, so no "prefer active over stale"
+    /// disambiguation exists.
     #[test]
-    fn find_tool_by_name_recognizes_only_prefixed_managed_names() {
+    fn tool_resolution_is_exact_catalog_key_only() {
         let tools = managed_tools_map();
-        assert!(find_tool_by_name(&tools, "echo").is_none());
-        assert!(find_tool_by_name(&tools, "echo@v1").is_none());
-        assert_eq!(
-            find_tool_by_name(&tools, "mediapm.tools.yt-dlp@somehash")
-                .map(|spec| spec.name.as_str()),
-            Some("mediapm.tools.yt-dlp@somehash")
+        assert!(tools.get("yt-dlp").is_none(), "a bare logical id must not resolve");
+        assert!(
+            tools.get("mediapm.tools.yt-dlp").is_none(),
+            "a prefix without the deployment hash must not resolve"
         );
-    }
-
-    #[test]
-    fn find_tool_by_name_prefers_active_content_map_over_pruned_stale() {
-        let base = || UnifiedToolSpec {
-            name: "ffmpeg".to_string(),
-            version: None,
-            is_impure: false,
-            max_concurrent_calls: None,
-            max_retries: 0,
-            inputs: BTreeMap::new(),
-            default_inputs: BTreeMap::new(),
-            command_parts: Vec::new(),
-            success_codes: vec![0],
-            execution_env_vars: BTreeMap::new(),
-            literal_env_vars: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
-            payload_staging: PayloadStaging::Copy,
-            builtin_id: None,
-        };
-        let stale = {
-            let mut spec = base();
-            spec.command_parts = vec!["./legacy/ffmpeg/tool.bin".to_string()];
-            spec
-        };
-        let active = {
-            let mut spec = base();
-            spec.command_parts = vec!["./bin/ffmpeg".to_string()];
-            spec.tool_content_map =
-                BTreeMap::from([("bin/ffmpeg".to_string(), "blake3:abc".to_string())]);
-            spec
-        };
-        let tools = BTreeMap::from([
-            ("ffmpeg@stale".to_string(), stale),
-            ("ffmpeg@fresh".to_string(), active),
-        ]);
-        let (key, resolved) =
-            find_tool_entry_by_name(&tools, "ffmpeg").expect("active ffmpeg spec");
-        assert_eq!(key, "ffmpeg@fresh");
-        assert!(!resolved.tool_content_map.is_empty());
-        assert_eq!(resolved.command_parts[0], "./bin/ffmpeg");
+        let resolved = tools
+            .get("mediapm.tools.yt-dlp@somehash")
+            .expect("the exact catalogue key must resolve");
+        assert_eq!(resolved.name, "mediapm.tools.yt-dlp@somehash");
     }
 }

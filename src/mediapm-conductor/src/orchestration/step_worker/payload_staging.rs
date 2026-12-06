@@ -285,9 +285,10 @@ async fn run_step(
 ) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
     let tool_name = format!("script-{variant}");
     tool.name = tool_name.clone();
+    let tool_id = format!("{tool_name}@{variant}");
     let request = StepExecutionRequest {
         unified: Arc::new(UnifiedNickelDocument {
-            tools: BTreeMap::from([(format!("{tool_name}@{variant}"), tool)]),
+            tools: BTreeMap::from([(tool_id.clone(), tool)]),
             workflows: BTreeMap::new(),
             tool_content_hashes: BTreeSet::new(),
             external_data_policies: BTreeMap::new(),
@@ -295,7 +296,7 @@ async fn run_step(
         }),
         step: WorkflowStepSpec {
             id: step_id.to_string(),
-            tool: tool_name,
+            tool: tool_id,
             inputs: BTreeMap::new(),
             outputs: BTreeMap::new(),
             runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
