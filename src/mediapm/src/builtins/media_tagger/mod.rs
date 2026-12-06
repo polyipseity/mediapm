@@ -967,8 +967,9 @@ pub const DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ: bool = true;
 pub const DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID: bool = true;
 /// Managed default for MusicBrainz genre usage.
 ///
-/// Picard default: `use_genres = false`.
-pub const DEFAULT_USE_GENRES: bool = false;
+/// Picard default: `use_genres = false`. mediapm defaults to `true` for
+/// comprehensive metadata by default (R27; more, never drop).
+pub const DEFAULT_USE_GENRES: bool = true;
 /// Managed default for restricting genres to the authenticated user's genres.
 ///
 /// Picard default: `only_my_genres = false`.
@@ -1981,6 +1982,12 @@ mod divergences {
             "false",
             "Mediapm uses folksonomy merged source by default (D15).",
         ),
+        (
+            "DEFAULT_USE_GENRES",
+            "true",
+            "false",
+            "Comprehensive metadata by default (R27; more, never drop).",
+        ),
     ];
 
     /// DEFAULT_* consts that match Picard 3.0.4 or are mediapm-internal (not a Picard option).
@@ -2000,7 +2007,6 @@ mod divergences {
         ("DEFAULT_USE_CACHE", "mediapm-internal cache policy (R47: default on)"),
         ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ", "mediapm auth default"),
         ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID", "mediapm auth default"),
-        ("DEFAULT_USE_GENRES", "matches Picard default false"),
         ("DEFAULT_ONLY_MY_GENRES", "matches Picard default false"),
         ("DEFAULT_GENRES_FILTER", "matches Picard default filter list"),
         ("DEFAULT_JOIN_GENRES", "matches Picard default empty"),
@@ -2019,6 +2025,7 @@ mod divergences {
             ("DEFAULT_TRACK_ARS", DEFAULT_TRACK_ARS.to_string()),
             ("DEFAULT_ARTISTS_GENRES", DEFAULT_ARTISTS_GENRES.to_string()),
             ("DEFAULT_FOLKSONOMY_TAGS", DEFAULT_FOLKSONOMY_TAGS.to_string()),
+            ("DEFAULT_USE_GENRES", DEFAULT_USE_GENRES.to_string()),
         ]);
         for (name, mediapm, _picard, reason) in DIVERGENCES {
             let value = actual.get(name).unwrap_or_else(|| panic!("missing {name}"));

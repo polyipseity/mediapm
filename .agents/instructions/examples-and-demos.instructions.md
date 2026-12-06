@@ -68,6 +68,7 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
   | `caa_image_size` | full | 500 | full resolution |
   | `write_all_tags` | true | false | keep alias tags |
   | ratings | enabled | gated off | keep ratings |
+  | `use_genres` | true | false | write genres by default |
   | `~`/user tags | emitted | private | keep data |
 
 - D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.

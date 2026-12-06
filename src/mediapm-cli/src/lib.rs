@@ -72,7 +72,10 @@ mod defaults {
     /// Managed default for allowing `AcoustID` login-gated features.
     pub const DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID: bool = true;
     /// Managed default for `MusicBrainz` genre usage.
-    pub const DEFAULT_USE_GENRES: bool = false;
+    ///
+    /// Picard default: `use_genres = false`. mediapm defaults to `true` for
+    /// comprehensive metadata by default (R27; more, never drop).
+    pub const DEFAULT_USE_GENRES: bool = true;
     /// Managed default for restricting genres to the authenticated user's genres.
     pub const DEFAULT_ONLY_MY_GENRES: bool = false;
     /// Managed default for using artist genres as fallback.
