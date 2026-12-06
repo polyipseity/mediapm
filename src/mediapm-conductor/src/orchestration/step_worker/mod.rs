@@ -65,6 +65,8 @@ fn executable_timeout() -> Duration {
 /// this lock for the whole window, including any awaited
 /// `run_executable_process` call, so a threads-mode run cannot interleave
 /// them. A `tokio::sync::Mutex` (not std) because holders await while locked.
+/// Covers the timeout tests in `process.rs`, including
+/// `executable_timeout_reaps_child_before_removing_sandbox_cwd`.
 #[cfg(test)]
 static EXECUTABLE_TIMEOUT_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
