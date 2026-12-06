@@ -10,12 +10,26 @@ use crate::tools::preset;
 use crate::tools::workflows::definition::ToolDefinition;
 
 /// ffmpeg slot-limit configuration derived from tool requirements.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct FfmpegSlotLimits {
     /// Maximum number of ffmpeg input content / cover-art slots.
     pub(crate) max_input_slots: usize,
     /// Maximum number of ffmpeg indexed output-file slots.
     pub(crate) max_output_slots: usize,
+}
+
+impl Default for FfmpegSlotLimits {
+    /// The declared defaults (R35/R36): 64 input and 64 output slots.
+    ///
+    /// This mirrors [`crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS`]
+    /// and [`crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS`] so the
+    /// type carries the same default the config and spec declare.
+    fn default() -> Self {
+        Self {
+            max_input_slots: crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS as usize,
+            max_output_slots: crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS as usize,
+        }
+    }
 }
 
 /// Resolves ffmpeg slot limits from config default or overrides.

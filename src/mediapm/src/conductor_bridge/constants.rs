@@ -48,4 +48,8 @@ pub(crate) const OUTPUT_YT_DLP_PLAYLIST_INFOJSON_FILE: &str = "yt_dlp_playlist_i
 pub(crate) const MEDIAPM_TOOL_ID_PREFIX: &str = "mediapm.tools";
 
 /// Default maximum number of indexed ffmpeg output slots.
-pub(crate) const DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS: usize = 4;
+///
+/// Mirrors [`crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS`]; kept
+/// as a `usize` for conductor-bridge callers. A document that omits
+/// `max_output_slots` now means 64.
+pub(crate) const DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS: usize = 64;

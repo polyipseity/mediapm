@@ -837,6 +837,31 @@ mod tests {
         assert!(defaults.contains_key(&ffmpeg_output_path_input_name(1)));
     }
 
+    /// R35/R36: the ffmpeg slot defaults are declared as 64 and the spec
+    /// carries them (a document that omits the fields now means 64).
+    #[test]
+    fn ffmpeg_slot_defaults_are_declared_as_64() {
+        let limits = crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default();
+        assert_eq!(
+            limits.max_input_slots,
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS as usize,
+            "FfmpegSlotLimits::default() must carry the declared input-slot default"
+        );
+        assert_eq!(
+            limits.max_output_slots,
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS as usize,
+            "FfmpegSlotLimits::default() must carry the declared output-slot default"
+        );
+
+        let defaults =
+            build_ffmpeg_default_input_defaults(limits.max_input_slots, limits.max_output_slots);
+        // The spec declares a default for every slot, so the default carries 64.
+        assert!(defaults.contains_key(&ffmpeg_input_content_name(63)));
+        assert!(defaults.contains_key(&ffmpeg_output_path_input_name(63)));
+        assert!(!defaults.contains_key(&ffmpeg_input_content_name(64)));
+        assert!(!defaults.contains_key(&ffmpeg_output_path_input_name(64)));
+    }
+
     #[test]
     fn build_ffmpeg_spec_sets_runtime_defaults() {
         use crate::conductor_bridge::tool_runtime::FfmpegSlotLimits;
