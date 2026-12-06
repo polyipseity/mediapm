@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep};
 use mediapm_conductor::http::client::shared_http_client;
 
 use super::acoustid::AcoustIdLookupResponse;
+use super::images::{ImageType, WriteImages};
 use super::musicbrainz::MusicBrainzPayload;
 use super::util::{join_unique, normalize_optional_text};
 use super::{
@@ -67,28 +68,6 @@ pub(super) struct CoverArtArchiveImage {
     #[serde(default)]
     pub(super) approved: Option<bool>,
 }
-
-/// Canonical Cover Art Archive type labels recognized by managed filtering.
-const CAA_SUPPORTED_TYPES: [&str; 18] = [
-    "front",
-    "back",
-    "booklet",
-    "medium",
-    "tray",
-    "obi",
-    "spine",
-    "track",
-    "liner",
-    "sticker",
-    "poster",
-    "watermark",
-    "raw/unedited",
-    "matrix/runout",
-    "top",
-    "bottom",
-    "panel",
-    "other",
-];
 
 /// Parsed CAA image-size preference used for URL selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -755,14 +734,13 @@ pub(super) async fn collect_musicbrainz_cover_art(
     cache: &MediaTaggerHttpCache,
     caa_endpoint: &str,
     providers_expression: &str,
-    caa_image_types_expression: &str,
+    write_images: &WriteImages,
     caa_image_size: &str,
     caa_approved_only: bool,
     release_ars: bool,
     deadline: Instant,
 ) -> anyhow::Result<Vec<SelectedCoverArt>> {
     let providers = parse_cover_art_providers_expression(providers_expression)?;
-    let allowed_types = parse_caa_image_types_expression(caa_image_types_expression)?;
     let image_size = parse_caa_image_size_preference(caa_image_size)?;
     let caa_base = caa_endpoint.trim_end_matches('/');
 
@@ -776,7 +754,7 @@ pub(super) async fn collect_musicbrainz_cover_art(
                     for entry in fetch_cover_art_entries(
                         &endpoint,
                         cache,
-                        &allowed_types,
+                        write_images,
                         image_size,
                         caa_approved_only,
                         deadline,
@@ -792,7 +770,7 @@ pub(super) async fn collect_musicbrainz_cover_art(
                         for entry in fetch_cover_art_entries(
                             &endpoint,
                             cache,
-                            &allowed_types,
+                            write_images,
                             image_size,
                             caa_approved_only,
                             deadline,
@@ -824,12 +802,12 @@ pub(super) async fn collect_musicbrainz_cover_art(
 
 /// Filters one raw archive response down to the entries the current options ask for.
 ///
-/// This runs on every read — cached or fresh — so `caa_image_types`,
+/// This runs on every read — cached or fresh — so `write_images`,
 /// `caa_approved_only`, and the size preference shape the selection without
 /// ever entering the cache key. The cache row stays what the server said.
 fn select_cover_art_images(
     response: &CoverArtArchiveResponse,
-    allowed_types: &BTreeSet<String>,
+    write_images: &WriteImages,
     image_size: CaaImageSizePreference,
     caa_approved_only: bool,
 ) -> Vec<SelectedCoverArt> {
@@ -840,7 +818,9 @@ fn select_cover_art_images(
         }
 
         let types = normalized_cover_art_types(image);
-        if !types.iter().any(|kind| allowed_types.contains(kind)) {
+        if !types.iter().any(|kind| {
+            ImageType::from_token(kind).is_some_and(|image_type| write_images.writes(image_type))
+        }) {
             continue;
         }
 
@@ -881,7 +861,7 @@ fn select_cover_art_images(
 async fn fetch_cover_art_entries(
     endpoint: &str,
     cache: &MediaTaggerHttpCache,
-    allowed_types: &BTreeSet<String>,
+    write_images: &WriteImages,
     image_size: CaaImageSizePreference,
     caa_approved_only: bool,
     deadline: Instant,
@@ -895,7 +875,7 @@ async fn fetch_cover_art_entries(
     {
         return Ok(select_cover_art_images(
             &cached.payload,
-            allowed_types,
+            write_images,
             image_size,
             caa_approved_only,
         ));
@@ -930,7 +910,7 @@ async fn fetch_cover_art_entries(
         .context("decoding cover-art JSON")?;
     let _ = cache.write_cover_art_entries(endpoint, &payload).await;
 
-    Ok(select_cover_art_images(&payload, allowed_types, image_size, caa_approved_only))
+    Ok(select_cover_art_images(&payload, write_images, image_size, caa_approved_only))
 }
 
 /// Returns one normalized highest-quality URL for one CAA image entry.
@@ -1005,57 +985,6 @@ fn parse_caa_image_size_preference(raw: &str) -> anyhow::Result<CaaImageSizePref
             "unsupported caa_image_size '{raw}'; supported values: full, large/1200, medium/500, small/250"
         ),
     }
-}
-
-/// Parses one CAA image-type selector expression.
-fn parse_caa_image_types_expression(raw: &str) -> anyhow::Result<BTreeSet<String>> {
-    let mut include_all = false;
-    let mut includes = BTreeSet::new();
-    let mut excludes = BTreeSet::new();
-
-    for token in raw.split(',').map(str::trim).filter(|token| !token.is_empty()) {
-        let is_exclusion = token.starts_with('-') || token.starts_with('!');
-        let normalized =
-            token.trim_start_matches('-').trim_start_matches('!').trim().to_ascii_lowercase();
-
-        if normalized.is_empty() {
-            continue;
-        }
-
-        if matches!(normalized.as_str(), "all" | "*") {
-            include_all = true;
-            continue;
-        }
-
-        if !CAA_SUPPORTED_TYPES.contains(&normalized.as_str()) {
-            bail!(
-                "unsupported caa_image_types token '{normalized}'; supported types: {}",
-                CAA_SUPPORTED_TYPES.join(", ")
-            );
-        }
-
-        if is_exclusion {
-            excludes.insert(normalized);
-        } else {
-            includes.insert(normalized);
-        }
-    }
-
-    let mut resolved = if include_all || includes.is_empty() {
-        CAA_SUPPORTED_TYPES.iter().map(|value| (*value).to_string()).collect::<BTreeSet<_>>()
-    } else {
-        includes
-    };
-
-    for excluded in excludes {
-        resolved.remove(&excluded);
-    }
-
-    if resolved.is_empty() {
-        bail!("caa_image_types resolved to an empty set; include at least one CAA image type");
-    }
-
-    Ok(resolved)
 }
 
 /// Parses one cover-art provider selector expression.
@@ -1166,30 +1095,48 @@ pub(super) fn cover_art_type_priority(kind: &str) -> usize {
 ///
 /// The image subset passed to this function should already be filtered using
 /// [`select_cover_art_for_tag_embedding`] so default embedding behavior stays
-/// aligned with Picard's `embed_only_one_front_image` policy.
+/// aligned with Picard's `embed_only_one_front_image` policy. Only image types
+/// selected by `write_images` are emitted so `coverart_*` link tags follow the
+/// same selection as embedded image types. Ordering: tag deletion runs first
+/// (Task 7), then image/link tag emission.
 pub(super) fn insert_musicbrainz_image_tags(
     tags: &mut Vec<(String, String)>,
     images: &[SelectedCoverArt],
+    write_images: &WriteImages,
 ) {
     fn set_tag(tags: &mut Vec<(String, String)>, key: &str, value: String) {
         tags.retain(|(existing_key, _)| existing_key != key);
         tags.push((key.to_string(), value));
     }
 
-    if images.is_empty() {
+    let filtered = images
+        .iter()
+        .filter(|image| {
+            image.types.iter().any(|kind| {
+                ImageType::from_token(kind)
+                    .is_some_and(|image_type| write_images.writes(image_type))
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if filtered.is_empty() {
         return;
     }
 
-    let primary = images.iter().find(|image| image.maintype == "front").unwrap_or(&images[0]);
+    let primary = filtered.iter().find(|image| image.maintype == "front").unwrap_or(&filtered[0]);
 
     set_tag(tags, "coverart_url", primary.url.clone());
-    for (index, image) in images.iter().enumerate() {
+    for (index, image) in filtered.iter().enumerate() {
         set_tag(tags, &format!("coverart_url_{index}"), image.url.clone());
     }
     set_tag(tags, "coverart_maintype", primary.maintype.clone());
 
-    let all_types =
-        join_unique(images.iter().flat_map(|image| image.types.iter().map(String::as_str)));
+    let all_types = join_unique(
+        filtered.iter().flat_map(|image| image.types.iter().map(String::as_str)).filter(|kind| {
+            ImageType::from_token(kind).is_some_and(|image_type| write_images.writes(image_type))
+        }),
+    );
     if !all_types.trim().is_empty() {
         set_tag(tags, "coverart_types", all_types);
     }
@@ -1253,7 +1200,7 @@ pub(super) async fn persist_cover_art_slot_artifacts(
 
     if selected_cover_art.len() > slot_count {
         bail!(
-            "media-tagger resolved {} cover-art entries but only {slot_count} slot(s) are available; increase tools.ffmpeg.max_input_slots to at least {}",
+            "media-tagger resolved {} cover-art entries but only {slot_count} slot(s) are available (cover_art_slot_count); reduce the write_images selection or increase cover_art_slot_count/tools.ffmpeg.max_input_slots to at least {}",
             selected_cover_art.len(),
             selected_cover_art.len() + 1,
         );
@@ -1653,7 +1600,7 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
-        let allowed = parse_caa_image_types_expression("all").expect("all types");
+        let allowed = WriteImages::parse("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
         let started = Instant::now();
@@ -1736,7 +1683,7 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
-        let allowed = parse_caa_image_types_expression("all").expect("all types");
+        let allowed = WriteImages::parse("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
         let result = fetch_cover_art_entries(
@@ -1765,7 +1712,7 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
-        let allowed = parse_caa_image_types_expression("all").expect("all types");
+        let allowed = WriteImages::parse("all").expect("all types");
         let endpoint = "http://127.0.0.1:9/release/11111111-1111-1111-1111-111111111111";
 
         let result = fetch_cover_art_entries(
@@ -1816,7 +1763,7 @@ mod tests {
         cache.write_cover_art_entries(&endpoint, &stale_response).await.expect("seed stale row");
         tokio::time::sleep(Duration::from_millis(2500)).await;
 
-        let allowed = parse_caa_image_types_expression("all").expect("all types");
+        let allowed = WriteImages::parse("all").expect("all types");
         let result = fetch_cover_art_entries(
             &endpoint,
             &cache,
@@ -1881,7 +1828,7 @@ mod tests {
         let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(0), false)
             .await
             .expect("cache");
-        let allowed = parse_caa_image_types_expression("all").expect("all types");
+        let allowed = WriteImages::parse("all").expect("all types");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
         let entries = fetch_cover_art_entries(
@@ -1943,7 +1890,7 @@ mod tests {
             &cache,
             &server.uri(),
             "caa_release,caa_release_group",
-            "all",
+            &WriteImages::parse("all").expect("all"),
             "full",
             false,
             false,
@@ -2086,7 +2033,7 @@ mod tests {
     /// One cached raw archive response serves every filter combination.
     ///
     /// The cache stores the archive's answer, not our selection, so changing
-    /// `caa_image_types`, `caa_approved_only`, or the size preference
+    /// `write_images`, `caa_approved_only`, or the size preference
     /// re-derives from the cached response instead of pinning the first
     /// run's choices — and without a second request. The server's request
     /// count is the cache-hit proof; the two differing selections are the
@@ -2115,7 +2062,7 @@ mod tests {
         .expect("cache");
         let endpoint = format!("{}/release/11111111-1111-1111-1111-111111111111", server.uri());
 
-        let front_only = parse_caa_image_types_expression("front").expect("front type");
+        let front_only = WriteImages::parse("front").expect("front type");
         let strict = fetch_cover_art_entries(
             &endpoint,
             &cache,
@@ -2132,7 +2079,7 @@ mod tests {
             "a 500px request falls down to 250px, never up to the 1200px thumbnail"
         );
 
-        let everything = parse_caa_image_types_expression("all").expect("all types");
+        let everything = WriteImages::parse("all").expect("all types");
         let loose = fetch_cover_art_entries(
             &endpoint,
             &cache,
@@ -2662,7 +2609,7 @@ mod tests {
             expression.push_str(",-");
             expression.push_str(&excluded);
         }
-        let allowed = parse_caa_image_types_expression(&expression).expect("allowed types");
+        let allowed = WriteImages::parse(&expression).expect("allowed types");
         // Picard's config stores the width as a number; mediapm's selector takes text.
         let image_size = config["caa_image_size"]
             .as_u64()

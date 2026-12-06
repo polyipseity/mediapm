@@ -1041,11 +1041,13 @@ fn builtin_media_tagger_options(
         use_cache: args.use_cache,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::parse(&args.write_tags)
             .map_err(|e| anyhow::anyhow!("--write-tags: {e}"))?,
-        write_all_images: args.write_all_images,
+        write_images: mediapm::builtins::media_tagger::images::WriteImages::parse(
+            &args.write_images,
+        )
+        .map_err(|e| anyhow::anyhow!("--write-images: {e}"))?,
         save_images_to_tags: args.save_images_to_tags,
         embed_only_one_front_image: args.embed_only_one_front_image,
         ca_providers: args.ca_providers,
-        caa_image_types: args.caa_image_types,
         caa_image_size: args.caa_image_size,
         caa_approved_only: args.caa_approved_only,
         preserve_existing_images: args.preserve_existing_images,
@@ -1915,13 +1917,13 @@ mod tests {
     #[cfg(feature = "media-tagger")]
     #[test]
     fn media_tagger_boolean_option_accepts_explicit_false() {
-        let spaced = parse_media_tagger_args(&["--write-all-images", "false"])
-            .expect("--write-all-images false must parse");
-        assert!(!spaced.write_all_images, "--write-all-images false must parse to false");
+        let spaced = parse_media_tagger_args(&["--save-images-to-tags", "false"])
+            .expect("--save-images-to-tags false must parse");
+        assert!(!spaced.save_images_to_tags, "--save-images-to-tags false must parse to false");
 
-        let equals = parse_media_tagger_args(&["--write-all-images=false"])
-            .expect("--write-all-images=false must parse");
-        assert!(!equals.write_all_images, "--write-all-images=false must parse to false");
+        let equals = parse_media_tagger_args(&["--save-images-to-tags=false"])
+            .expect("--save-images-to-tags=false must parse");
+        assert!(!equals.save_images_to_tags, "--save-images-to-tags=false must parse to false");
     }
 
     /// Protects the defaults every absent boolean flag must keep: toggles
@@ -1931,8 +1933,8 @@ mod tests {
     #[test]
     fn media_tagger_boolean_option_defaults_are_preserved() {
         let args = parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse");
-        assert!(args.write_all_images, "absent --write-all-images must default to true");
         assert_eq!(args.write_tags, "all", "absent --write-tags must default to all");
+        assert_eq!(args.write_images, "all", "absent --write-images must default to all");
         assert!(args.save_images_to_tags, "absent --save-images-to-tags must default to true");
         assert!(args.enable_tag_saving, "absent --enable-tag-saving must default to true");
         assert!(args.release_ars, "absent --release-ars must default to true");

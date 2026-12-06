@@ -7,23 +7,20 @@ use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::error::MediaPmError;
 use crate::tools::workflows::media_tagger::MEDIA_TAGGER_OUTPUT_FILE;
 
+use super::images::WriteImages;
 use super::tags::WriteTags;
 use super::{
     DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
     DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
-    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
-    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
-    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES,
-    DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT,
-    DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
+    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
+    DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
+    DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
+    DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
     DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, InternalMediaTaggerOptions,
-    MetadataSelection, run_internal_media_tagger,
+    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
+    DEFAULT_WRITE_TAGS, InternalMediaTaggerOptions, MetadataSelection, run_internal_media_tagger,
 };
-
-const DEFAULT_WRITE_TAGS: &str = "all";
-const DEFAULT_WRITE_ALL_IMAGES: bool = true;
 const DEFAULT_INCLUDE_USER_GENRES: bool = true;
 const DEFAULT_INCLUDE_USER_RATINGS: bool = true;
 const DEFAULT_INCLUDE_USER_COLLECTIONS: bool = true;
@@ -127,7 +124,12 @@ pub(crate) fn options_from_args(
                 MediaPmError::Workflow(format!("media-tagger option 'write_tags': {e}"))
             })?
         },
-        write_all_images: flag(args, "write_all_images", DEFAULT_WRITE_ALL_IMAGES)?,
+        write_images: {
+            let s = text(args, "write_images", DEFAULT_WRITE_IMAGES);
+            WriteImages::parse(&s).map_err(|e| {
+                MediaPmError::Workflow(format!("media-tagger option 'write_images': {e}"))
+            })?
+        },
         save_images_to_tags: flag(args, "save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS)?,
         embed_only_one_front_image: flag(
             args,
@@ -136,7 +138,6 @@ pub(crate) fn options_from_args(
         )?,
         cover_art_slot_count: number(args, "cover_art_slot_count", DEFAULT_COVER_ART_SLOT_COUNT)?,
         ca_providers: text(args, "ca_providers", DEFAULT_CA_PROVIDERS),
-        caa_image_types: text(args, "caa_image_types", DEFAULT_CAA_IMAGE_TYPES),
         caa_image_size: text(args, "caa_image_size", DEFAULT_CAA_IMAGE_SIZE),
         caa_approved_only: flag(args, "caa_approved_only", DEFAULT_CAA_APPROVED_ONLY)?,
         preserve_existing_images: flag(
@@ -210,6 +211,16 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
     if let Some(value) = args.get("write_all_tags") {
         return Err(MediaPmError::Workflow(format!(
             "media-tagger option 'write_all_tags' is '{value}', but it was retired; use write_tags (all writes every tag)"
+        )));
+    }
+    if let Some(value) = args.get("write_all_images") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'write_all_images' is '{value}', but it was retired; use write_images (all writes every type)"
+        )));
+    }
+    if let Some(value) = args.get("caa_image_types") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'caa_image_types' is '{value}', but it was retired; use write_images (same all/-name grammar)"
         )));
     }
     for key in RETIRED_COMMAND_OPTIONS {
@@ -512,6 +523,36 @@ mod tests {
         assert!(
             output.contains("ProbeTitle"),
             "output ffmetadata must contain the input's preserved title tag, proving the sandbox input was wired: {output}"
+        );
+    }
+
+    #[test]
+    fn retired_write_all_images_is_rejected_with_replacement() {
+        let mut args = BTreeMap::new();
+        args.insert("write_all_images".to_string(), "true".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let message = format!("{error:#}");
+        assert!(message.contains("write_all_images"), "message names old option: {message}");
+        assert!(message.contains("write_images"), "message names replacement: {message}");
+        assert!(
+            message.contains("all writes every type"),
+            "message gives replacement guidance: {message}"
+        );
+    }
+
+    #[test]
+    fn retired_caa_image_types_is_rejected_with_replacement() {
+        let mut args = BTreeMap::new();
+        args.insert("caa_image_types".to_string(), "front".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let message = format!("{error:#}");
+        assert!(message.contains("caa_image_types"), "message names old option: {message}");
+        assert!(message.contains("write_images"), "message names replacement: {message}");
+        assert!(
+            message.contains("same all/-name grammar"),
+            "message gives replacement guidance: {message}"
         );
     }
 }

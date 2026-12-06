@@ -36,6 +36,7 @@ use crate::auth::store::AcoustIdCredential;
 mod acoustid;
 mod cover_art;
 mod gate;
+pub mod images;
 mod musicbrainz;
 mod resolve;
 pub(crate) mod sandbox;
@@ -84,11 +85,10 @@ mod tests {
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
-                write_all_images: true,
+                write_images: images::WriteImages::default(),
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
                 ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-                caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
@@ -158,11 +158,10 @@ mod tests {
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
-                write_all_images: true,
+                write_images: images::WriteImages::default(),
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
                 ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-                caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
@@ -241,11 +240,10 @@ mod tests {
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
-                write_all_images: true,
+                write_images: images::WriteImages::default(),
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
                 ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-                caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
@@ -307,11 +305,10 @@ mod tests {
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
-                write_all_images: true,
+                write_images: images::WriteImages::default(),
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
                 ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-                caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
@@ -381,11 +378,10 @@ mod tests {
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
                 write_tags: tags::WriteTags::default(),
-                write_all_images: true,
+                write_images: images::WriteImages::default(),
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
                 ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-                caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
@@ -456,6 +452,7 @@ mod tests {
                 types: vec!["front".to_string(), "booklet".to_string()],
                 comment: "Scanned sleeve".to_string(),
             }],
+            &images::WriteImages::default(),
         );
         let get = |key: &str| {
             tags.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.as_str())
@@ -909,16 +906,10 @@ pub const DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE: bool = false;
 /// `Cover Art Archive`, `Allowed Cover Art URLs`,
 /// `Cover Art Archive: Release Group`.
 pub const DEFAULT_CA_PROVIDERS: &str = "caa_release,url_relationships,caa_release_group";
-/// Managed default CAA image-type selector expression.
+/// Managed default `write_images` selection expression.
 ///
-/// Expression syntax supports:
-/// - `all` / `*` include-all token,
-/// - comma-separated explicit include tokens,
-/// - exclusion tokens prefixed with `-` / `!`.
-///
-/// Default keeps all known CAA kinds except `matrix/runout`,
-/// `raw/unedited`, and `watermark`.
-pub const DEFAULT_CAA_IMAGE_TYPES: &str = "all,-matrix/runout,-raw/unedited,-watermark";
+/// Default is `all` (all 18 CAA image types, no exclusions).
+pub const DEFAULT_WRITE_IMAGES: &str = "all";
 /// Managed default CAA image-size selector.
 ///
 /// Picard default is typically thumbnail-sized requests; mediapm intentionally
@@ -1088,8 +1079,8 @@ pub struct InternalMediaTaggerOptions {
     pub use_cache: bool,
     /// Which global tags to write (selection expression).
     pub write_tags: tags::WriteTags,
-    /// Whether to add `Picard`-compatible `coverart_*` tags to metadata.
-    pub write_all_images: bool,
+    /// Which cover-art image types to embed and emit as `coverart_*` link tags.
+    pub write_images: images::WriteImages,
     /// Whether cover-art images should be embedded into saved tags.
     pub save_images_to_tags: bool,
     /// Whether embedding should keep only one front cover image.
@@ -1106,9 +1097,6 @@ pub struct InternalMediaTaggerOptions {
     pub cover_art_slot_count: usize,
     /// Ordered provider selector list for cover-art discovery.
     pub ca_providers: String,
-    /// CAA type-selector expression controlling which cover-art image kinds
-    /// are eligible for embedding/tag metadata.
-    pub caa_image_types: String,
     /// Requested CAA image-size selector.
     pub caa_image_size: String,
     /// Whether only CAA entries approved by the CAA moderation flow should be
@@ -1491,13 +1479,13 @@ async fn run_internal_media_tagger_impl(
 
     let mut selected_cover_art = Vec::new();
     let cover_art_deadline = tokio::time::Instant::now() + COVER_ART_PHASE_BUDGET;
-    if options.write_all_images && options.save_images_to_tags {
+    if options.save_images_to_tags {
         let discovered_cover_art = collect_musicbrainz_cover_art(
             &metadata_payload,
             &media_tagger_cache,
             &options.caa_endpoint,
             &options.ca_providers,
-            &options.caa_image_types,
+            &options.write_images,
             &options.caa_image_size,
             options.caa_approved_only,
             options.release_ars,
@@ -1509,7 +1497,13 @@ async fn run_internal_media_tagger_impl(
             &discovered_cover_art,
             options.embed_only_one_front_image,
         );
-        insert_musicbrainz_image_tags(&mut ffmetadata_map, &selected_cover_art);
+        // Order: tag deletion (Task 7) runs before writes; image/link tag emission
+        // follows write_images selection so coverart_* tags match embedded types.
+        insert_musicbrainz_image_tags(
+            &mut ffmetadata_map,
+            &selected_cover_art,
+            &options.write_images,
+        );
     }
 
     if options.preserve_existing_tags
@@ -1941,10 +1935,10 @@ mod divergences {
             "Mediapm keeps every cover image (D17).",
         ),
         (
-            "DEFAULT_CAA_IMAGE_TYPES",
-            "all,-matrix/runout,-raw/unedited,-watermark",
+            "DEFAULT_WRITE_IMAGES",
+            "all",
             "front",
-            "Mediapm keeps more image types (D17).",
+            "Mediapm writes all CAA image types by default (D17/R34); Picard defaults to front.",
         ),
         ("DEFAULT_CAA_IMAGE_SIZE", "full", "500", "Mediapm keeps full resolution (D17)."),
         ("DEFAULT_ENABLE_RATINGS", "true", "false", "Mediapm stores ratings by default (D16/D17)."),
@@ -1997,7 +1991,7 @@ mod divergences {
             ("DEFAULT_MIN_GENRE_USAGE", DEFAULT_MIN_GENRE_USAGE.to_string()),
             ("DEFAULT_WRITE_TAGS", DEFAULT_WRITE_TAGS.to_string()),
             ("DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE", DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE.to_string()),
-            ("DEFAULT_CAA_IMAGE_TYPES", DEFAULT_CAA_IMAGE_TYPES.to_string()),
+            ("DEFAULT_WRITE_IMAGES", DEFAULT_WRITE_IMAGES.to_string()),
             ("DEFAULT_CAA_IMAGE_SIZE", DEFAULT_CAA_IMAGE_SIZE.to_string()),
             ("DEFAULT_ENABLE_RATINGS", DEFAULT_ENABLE_RATINGS.to_string()),
             ("DEFAULT_TRACK_ARS", DEFAULT_TRACK_ARS.to_string()),

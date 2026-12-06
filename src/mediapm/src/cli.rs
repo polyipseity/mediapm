@@ -97,7 +97,7 @@ mod tests {
             ("save-images-to-tags", tagger::DEFAULT_SAVE_IMAGES_TO_TAGS.to_string()),
             ("embed-only-one-front-image", tagger::DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE.to_string()),
             ("ca-providers", tagger::DEFAULT_CA_PROVIDERS.to_string()),
-            ("caa-image-types", tagger::DEFAULT_CAA_IMAGE_TYPES.to_string()),
+            ("write-images", tagger::DEFAULT_WRITE_IMAGES.to_string()),
             ("caa-image-size", tagger::DEFAULT_CAA_IMAGE_SIZE.to_string()),
             ("caa-approved-only", tagger::DEFAULT_CAA_APPROVED_ONLY.to_string()),
             ("preserve-existing-images", tagger::DEFAULT_PRESERVE_EXISTING_IMAGES.to_string()),

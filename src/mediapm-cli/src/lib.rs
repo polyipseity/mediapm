@@ -49,8 +49,8 @@ mod defaults {
     pub const DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE: bool = false;
     /// Cover-art providers consulted, in order.
     pub const DEFAULT_CA_PROVIDERS: &str = "caa_release,url_relationships,caa_release_group";
-    /// Cover-art image types kept.
-    pub const DEFAULT_CAA_IMAGE_TYPES: &str = "all,-matrix/runout,-raw/unedited,-watermark";
+    /// Cover-art image types kept (all 18 CAA types).
+    pub const DEFAULT_WRITE_IMAGES: &str = "all";
     /// Cover-art image size requested.
     pub const DEFAULT_CAA_IMAGE_SIZE: &str = "full";
     /// Whether only approved cover-art entries are used.
@@ -97,14 +97,13 @@ mod defaults {
 use defaults::{
     DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
     DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
-    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
-    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
-    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES,
-    DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE, DEFAULT_MUSICBRAINZ_ENDPOINT,
-    DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
+    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
+    DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
+    DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
+    DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
     DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
+    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
 };
 
 /// `mediapm` orchestration CLI.
@@ -584,9 +583,9 @@ pub struct InternalMediaTaggerArgs {
     /// Write tags selection expression (all, all,-name, or name,name,...).
     #[arg(long, default_value = "all")]
     pub write_tags: String,
-    /// Write all images.
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
-    pub write_all_images: bool,
+    /// Write images selection expression (all, all,-name, or name,name,...).
+    #[arg(long, default_value = DEFAULT_WRITE_IMAGES)]
+    pub write_images: String,
     /// Save images to tags.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_SAVE_IMAGES_TO_TAGS)]
     pub save_images_to_tags: bool,
@@ -596,9 +595,6 @@ pub struct InternalMediaTaggerArgs {
     /// Cover art providers.
     #[arg(long, default_value_t = DEFAULT_CA_PROVIDERS.to_string())]
     pub ca_providers: String,
-    /// CAA image types filter.
-    #[arg(long, default_value_t = DEFAULT_CAA_IMAGE_TYPES.to_string())]
-    pub caa_image_types: String,
     /// CAA image size.
     #[arg(long, default_value_t = DEFAULT_CAA_IMAGE_SIZE.to_string())]
     pub caa_image_size: String,

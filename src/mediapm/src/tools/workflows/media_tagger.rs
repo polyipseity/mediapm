@@ -612,7 +612,6 @@ pub(crate) fn build_media_tagger_spec(
         "caa_approved_only",
         "caa_endpoint",
         "caa_image_size",
-        "caa_image_types",
         "ca_providers",
         "cover_art_slot_count",
         "embed_only_one_front_image",
@@ -650,7 +649,7 @@ pub(crate) fn build_media_tagger_spec(
         "use_genres",
         "artists_genres",
         "folksonomy_tags",
-        "write_all_images",
+        "write_images",
         "write_tags",
         "use_cache",
     ];
@@ -695,6 +694,10 @@ pub(crate) fn build_media_tagger_spec(
         default_inputs: BTreeMap::from([
             ("use_cache".to_string(), mediapm_conductor::InputBinding::String("true".to_string())),
             ("write_tags".to_string(), mediapm_conductor::InputBinding::String("all".to_string())),
+            (
+                "write_images".to_string(),
+                mediapm_conductor::InputBinding::String("all".to_string()),
+            ),
         ]),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {

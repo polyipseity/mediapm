@@ -320,13 +320,12 @@ pub async fn run_media_tagger_sandbox(
     set_u64(&mut map, "cache_expiry_seconds", args.cache_expiry_seconds);
     set_bool(&mut map, "use_cache", args.use_cache);
     set(&mut map, "write_tags", args.write_tags.clone());
-    set_bool(&mut map, "write_all_images", args.write_all_images);
+    set(&mut map, "write_images", args.write_images.clone());
     set_bool(&mut map, "save_images_to_tags", args.save_images_to_tags);
     set_bool(&mut map, "embed_only_one_front_image", args.embed_only_one_front_image);
     set(&mut map, "ca_providers", args.ca_providers.clone());
     set_bool(&mut map, "caa_approved_only", args.caa_approved_only);
     set(&mut map, "caa_image_size", args.caa_image_size.clone());
-    set(&mut map, "caa_image_types", args.caa_image_types.clone());
     set_u64(&mut map, "cover_art_slot_count", args.cover_art_slot_count as u64);
     set_bool(&mut map, "enable_tag_saving", args.enable_tag_saving);
     set_bool(&mut map, "preserve_existing_tags", args.preserve_existing_tags);
