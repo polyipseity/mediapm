@@ -1373,14 +1373,36 @@ pub(super) fn build_ffmetadata_map(
     if let Some(artist) = artist_credit_text(payload.recording.artist_credit.as_deref()) {
         insert_selected_tag(&mut tags, write_tags, TagKey::Artist, artist);
     }
+    // Picard emits per-artist `artists` (multi-value) from the track artist credit
+    // (scripts/picard-parity/vendored/picard/mbjson.py artist_credit_to_metadata:
+    // m['artists'].append(artist['name'])).
+    let artists_values: Vec<String> = payload
+        .recording
+        .artist_credit
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|credit| credit.name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
 
-    if let Some(first_release_date) = payload.recording.first_release_date.as_ref() {
-        insert_selected_tag(
-            &mut tags,
-            write_tags,
-            TagKey::OriginalDate,
-            first_release_date.0.clone(),
-        );
+    // Picard primary source for originaldate is release-group first-release-date
+    // (scripts/picard-parity/vendored/picard/mbjson.py:983-984: originaldate =
+    // ~releasegroup_firstreleasedate, originalyear = originaldate[:4]); recording
+    // first-release-date is the factual fallback when no release-group date exists.
+    let original_date_value = payload
+        .release
+        .as_ref()
+        .and_then(|release| release.release_group.as_ref())
+        .and_then(|release_group| release_group.first_release_date.as_ref())
+        .or(payload.recording.first_release_date.as_ref())
+        .map(|date| date.0.clone());
+    if let Some(original_date) = original_date_value.as_ref() {
+        insert_selected_tag(&mut tags, write_tags, TagKey::OriginalDate, original_date.clone());
+        let original_year: String = original_date.chars().take(4).collect();
+        if original_year.len() == 4 && original_year.chars().all(|c| c.is_ascii_digit()) {
+            insert_selected_tag(&mut tags, write_tags, TagKey::OriginalYear, original_year);
+        }
     }
 
     // MusicBrainz models ISRCs as a per-recording list (`Recording.isrcs: Option<Vec<String>>`,
@@ -1409,6 +1431,49 @@ pub(super) fn build_ffmetadata_map(
             && !country.trim().is_empty()
         {
             insert_selected_tag(&mut tags, write_tags, TagKey::ReleaseCountry, country.clone());
+        }
+        // Picard: release status -> releasestatus (mbjson.py release_to_metadata).
+        if let Some(status) = release.status.as_ref()
+            && let Ok(serde_json::Value::String(status_name)) = serde_json::to_value(status)
+        {
+            let status_name = status_name.trim().to_owned();
+            if !status_name.is_empty() {
+                insert_selected_tag(&mut tags, write_tags, TagKey::ReleaseStatus, status_name);
+            }
+        }
+        // Picard: release disambiguation -> ~releasecomment (mbjson.py _RELEASE_TO_METADATA).
+        let release_comment = release.disambiguation.as_deref().unwrap_or("").trim();
+        if !release_comment.is_empty() {
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::ReleaseComment,
+                release_comment.to_owned(),
+            );
+        }
+        // Picard: text-representation language/script (mbjson.py release_to_metadata).
+        if let Some(text_repr) = release.text_representation.as_ref() {
+            if let Some(language) = text_repr.language.as_ref()
+                && let Ok(serde_json::Value::String(language)) = serde_json::to_value(language)
+            {
+                let language = language.trim();
+                if !language.is_empty() {
+                    insert_selected_tag(
+                        &mut tags,
+                        write_tags,
+                        TagKey::ReleaseLanguage,
+                        language.to_owned(),
+                    );
+                }
+            }
+            if let Some(script) = text_repr.script.as_ref()
+                && let Ok(serde_json::Value::String(script)) = serde_json::to_value(script)
+            {
+                let script = script.trim();
+                if !script.is_empty() {
+                    insert_selected_tag(&mut tags, write_tags, TagKey::Script, script.to_owned());
+                }
+            }
         }
         if let Some(label_info) = release.label_info.as_ref() {
             let labels = label_info
@@ -1446,6 +1511,63 @@ pub(super) fn build_ffmetadata_map(
                 TagKey::ReleaseGroup,
                 release_group.title.clone(),
             );
+            // Picard: release-group disambiguation -> ~releasegroupcomment
+            // (mbjson.py _RELEASE_GROUP_TO_METADATA).
+            let release_group_comment = release_group.disambiguation.trim();
+            if !release_group_comment.is_empty() {
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::ReleaseGroupComment,
+                    release_group_comment.to_owned(),
+                );
+            }
+            // Picard: primary-type/secondary-types -> releasetype
+            // (mbjson.py release_group_to_metadata: primary + secondary; 976/985/990).
+            let primary_type = release_group.primary_type.as_ref().and_then(|value| {
+                serde_json::to_value(value)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .filter(|s| !s.trim().is_empty())
+            });
+            let secondary_types: Vec<String> = release_group
+                .secondary_types
+                .iter()
+                .filter_map(|value| {
+                    serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned))
+                })
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if let Some(primary) = primary_type.as_ref() {
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::PrimaryReleaseType,
+                    primary.clone(),
+                );
+            }
+            if !secondary_types.is_empty() {
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::SecondaryReleaseType,
+                    secondary_types.join("; "),
+                );
+            }
+            let mut release_type_values: Vec<String> = Vec::new();
+            if let Some(primary) = primary_type {
+                release_type_values.push(primary);
+            }
+            release_type_values.extend(secondary_types);
+            if !release_type_values.is_empty() {
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::ReleaseType,
+                    release_type_values.join("; "),
+                );
+            }
         }
 
         if let Some(release_artist) = artist_credit_text(release.artist_credit.as_deref()) {
@@ -1471,6 +1593,15 @@ pub(super) fn build_ffmetadata_map(
                 TagKey::DiscNumber,
                 track_info.disc_number.to_string(),
             );
+            if let Some(disc_subtitle) = track_info.disc_subtitle.as_ref() {
+                // Picard: medium title -> discsubtitle (mbjson.py _MEDIUM_TO_METADATA).
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::DiscSubtitle,
+                    disc_subtitle.clone(),
+                );
+            }
             if let Some(total_tracks) = track_info.total_tracks {
                 insert_selected_tag(
                     &mut tags,
@@ -1562,6 +1693,13 @@ pub(super) fn build_ffmetadata_map(
         entries.splice(
             insert_at..insert_at,
             isrc_values.into_iter().map(|value| (TagKey::Isrc.as_str().to_string(), value)),
+        );
+    }
+    if !artists_values.is_empty() && write_tags.writes(TagKey::Artists) {
+        let insert_at = entries.partition_point(|(key, _)| key.as_str() < TagKey::Artists.as_str());
+        entries.splice(
+            insert_at..insert_at,
+            artists_values.into_iter().map(|value| (TagKey::Artists.as_str().to_string(), value)),
         );
     }
     insert_relation_tags(&mut entries, payload, write_tags);
@@ -1671,20 +1809,12 @@ pub(super) fn insert_extended_picard_tags(
         (TagKey::ArtistSort, "musicbrainz_recording_artist_credit_0_artist_sort_name"),
         (TagKey::ArtistCredit, "artist"),
         (TagKey::AlbumArtistCredit, "albumartist"),
-        (TagKey::ReleaseStatus, "musicbrainz_release_status"),
-        (TagKey::ReleaseType, "musicbrainz_release_release_group_primary_type"),
-        (TagKey::SecondaryReleaseType, "musicbrainz_release_release_group_secondary_types"),
-        (TagKey::PrimaryReleaseType, "musicbrainz_release_release_group_primary_type"),
         (TagKey::ReleaseGroup, "musicbrainz_release_release_group_title"),
         (TagKey::MusicbrainzReleaseGroupId, "musicbrainz_release_release_group_id"),
         (TagKey::MusicbrainzArtistId, "musicbrainz_recording_artist_credit_0_artist_id"),
         (TagKey::MusicbrainzAlbumArtistId, "musicbrainz_release_artist_credit_0_artist_id"),
         (TagKey::RecordingTitle, "musicbrainz_recording_title"),
         (TagKey::RecordingComment, "musicbrainz_recording_disambiguation"),
-        (TagKey::ReleaseComment, "musicbrainz_release_disambiguation"),
-        (TagKey::ReleaseGroupComment, "musicbrainz_release_release_group_disambiguation"),
-        (TagKey::ReleaseLanguage, "musicbrainz_release_text_representation_language"),
-        (TagKey::Script, "musicbrainz_release_text_representation_script"),
         (TagKey::ReleaseAnnotation, "musicbrainz_release_annotation"),
         (TagKey::RecordingAnnotation, "musicbrainz_recording_annotation"),
         (TagKey::ReleaseDate, "date"),
@@ -2473,6 +2603,256 @@ mod tests {
                 "WriteTags::parse(\"all\") must select emitted key '{key}'"
             );
         }
+    }
+
+    /// Task 10: emit already-fetched Picard keys.
+    #[test]
+    fn build_ffmetadata_map_emits_picard_album_level_keys() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "artist-credit": [
+                    {
+                        "name": "Track Artist",
+                        "artist": {
+                            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                            "name": "Track Artist",
+                            "sort-name": "Artist, Track"
+                        },
+                        "joinphrase": " & "
+                    },
+                    {
+                        "name": "Guest",
+                        "artist": {
+                            "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                            "name": "Guest",
+                            "sort-name": "Guest"
+                        },
+                        "joinphrase": ""
+                    }
+                ],
+                "first-release-date": "2000-01-01"
+            }))
+            .expect("recording"),
+            release: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "Album",
+                    "status": "Official",
+                    "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+                    "disambiguation": "special edition",
+                    "text-representation": { "language": "eng", "script": "Latn" },
+                    "release-group": {
+                        "id": "33333333-3333-3333-3333-333333333333",
+                        "title": "Album RG",
+                        "primary-type": "Album",
+                        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+                        "secondary-types": ["Compilation"],
+                        "secondary-type-ids": ["dd2a21e1-0c00-3729-a7a0-de60b84eb5d1"],
+                        "disambiguation": "rg comment",
+                        "first-release-date": "1987-07-27"
+                    }
+                }))
+                .expect("release"),
+            ),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").expect("all"),
+            true,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 5,
+                min_genre_usage: 90,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let value = |key: &str| {
+            tags.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.as_str())
+        };
+        let values = |key: &str| {
+            tags.iter()
+                .filter(|(existing, _)| existing == key)
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        // Picard: originaldate from release-group first-release-date (mbjson.py:983),
+        // recording first-release-date is fallback.
+        assert_eq!(value("originaldate"), Some("1987-07-27"));
+        // Picard: originalyear = originaldate[:4] (mbjson.py:984).
+        assert_eq!(value("originalyear"), Some("1987"));
+
+        // Picard: artists multi-value from track artist credit names (mbjson.py:729).
+        assert_eq!(values("artists"), vec!["Track Artist", "Guest"]);
+
+        // Total disc/track counts are emitted when present (see discsubtitle test below).
+
+        // Emitted unconditionally when present.
+        assert_eq!(value("releasestatus"), Some("Official"));
+        assert_eq!(value("releasetype"), Some("Album; Compilation"));
+        assert_eq!(value("script"), Some("Latn"));
+        assert_eq!(value("releaselanguage"), Some("eng"));
+        assert_eq!(value("releasecomment"), Some("special edition"));
+        assert_eq!(value("releasegroupcomment"), Some("rg comment"));
+    }
+
+    #[test]
+    fn build_ffmetadata_map_emits_discsubtitle_and_disc_totals() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song"
+            }))
+            .expect("recording"),
+            release: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "Album",
+                    "release-group": {
+                        "id": "33333333-3333-3333-3333-333333333333",
+                        "title": "Album RG",
+                        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+                        "secondary-type-ids": [],
+                        "first-release-date": "1987-07-27"
+                    },
+                    "media": [
+                        {
+                            "id": "55555555-5555-5555-5555-555555555555",
+                            "position": 1,
+                            "track-count": 10,
+                            "disc-count": 2,
+                            "format": "CD",
+                            "title": "Disc One",
+                            "tracks": [
+                                {
+                                    "id": "44444444-4444-4444-4444-444444444444",
+                                    "number": "3",
+                                    "position": 3,
+                                    "title": "Song",
+                                    "recording": {
+                                        "id": "11111111-1111-1111-1111-111111111111",
+                                        "title": "Song"
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }))
+                .expect("release"),
+            ),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").expect("all"),
+            true,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 5,
+                min_genre_usage: 90,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let value = |key: &str| {
+            tags.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.as_str())
+        };
+        // Picard: medium title -> discsubtitle (mbjson.py:109).
+        assert_eq!(value("discsubtitle"), Some("Disc One"));
+        // Total disc/track counts are emitted when present.
+        assert_eq!(value("totaldiscs"), Some("2"));
+        assert_eq!(value("disctotal"), Some("2"));
+        assert_eq!(value("totaltracks"), Some("10"));
+        assert_eq!(value("tracktotal"), Some("10"));
+    }
+
+    /// Task 11: extended alias path must not drop keys that the payload carries.
+    #[test]
+    fn maximal_payload_yields_extended_alias_tags_when_selected() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "disambiguation": "live take"
+            }))
+            .expect("recording"),
+            release: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "title": "Album",
+                    "status": "Official",
+                    "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+                    "disambiguation": "special edition",
+                    "country": "US",
+                    "asin": "B000TEST",
+                    "date": "1987-07-27",
+                    "text-representation": { "language": "eng", "script": "Latn" },
+                    "release-group": {
+                        "id": "33333333-3333-3333-3333-333333333333",
+                        "title": "Album RG",
+                        "primary-type": "Album",
+                        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+                        "secondary-types": ["Compilation"],
+                        "secondary-type-ids": ["dd2a21e1-0c00-3729-a7a0-de60b84eb5d1"],
+                        "disambiguation": "rg comment",
+                        "first-release-date": "1987-01-01"
+                    }
+                }))
+                .expect("release"),
+            ),
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").expect("all"),
+            true,
+            &GenreConfig {
+                use_genres: false,
+                only_my_genres: false,
+                max_genres: 5,
+                min_genre_usage: 90,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: false,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let value = |key: &str| {
+            tags.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("script"), Some("Latn"), "script must survive alias/flatten path");
+        assert_eq!(
+            value("releaselanguage"),
+            Some("eng"),
+            "releaselanguage must survive alias/flatten path"
+        );
+        assert_eq!(
+            value("releasestatus"),
+            Some("Official"),
+            "releasestatus must survive alias/flatten path"
+        );
+        // Picard combines primary+secondary types (mbjson.py:985: releasetype = primary + secondary).
+        assert_eq!(
+            value("releasetype"),
+            Some("Album; Compilation"),
+            "releasetype must survive alias/flatten path"
+        );
     }
 
     #[test]

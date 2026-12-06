@@ -26,6 +26,8 @@ pub(super) struct TrackPosition {
     pub(super) total_tracks: Option<u32>,
     /// Optional total disc count for the release.
     pub(super) total_discs: Option<u32>,
+    /// Optional medium title (Picard `discsubtitle`, mbjson.py _MEDIUM_TO_METADATA).
+    pub(super) disc_subtitle: Option<String>,
 }
 
 /// Resolves track/disc position metadata by matching recording MBID.
@@ -45,12 +47,20 @@ pub(super) fn resolve_track_position(
                 continue;
             }
 
+            let disc_subtitle = media
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+
             return Some(TrackPosition {
                 track_id: track.id.clone(),
                 track_number: track.number.clone(),
                 disc_number: media.position.unwrap_or(1),
                 total_tracks: Some(media.track_count),
                 total_discs: media.disc_count,
+                disc_subtitle,
             });
         }
     }

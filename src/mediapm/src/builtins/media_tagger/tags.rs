@@ -19,7 +19,13 @@ pub enum TagKey {
     Title,
     MusicbrainzRecordingId,
     Artist,
+    /// Picard `artists` (multi-value): individual track artist names from recording artist credits.
+    /// (mbjson.py artist_credit_to_metadata: m['artists'].append(artist['name']))
+    Artists,
     OriginalDate,
+    /// Picard `originalyear`: year component of originaldate.
+    /// (mbjson.py release_group_to_metadata: m['originalyear'] = m['originaldate'][:4])
+    OriginalYear,
     Isrc,
     Album,
     MusicbrainzAlbumId,
@@ -34,6 +40,9 @@ pub enum TagKey {
     MusicbrainzTrackId,
     TrackNumber,
     DiscNumber,
+    /// Picard `discsubtitle`: medium title for the disc containing the track.
+    /// (mbjson.py _MEDIUM_TO_METADATA: 'title' -> 'discsubtitle')
+    DiscSubtitle,
     TrackTotal,
     TotalTracks,
     DiscTotal,
@@ -86,7 +95,9 @@ impl TagKey {
         TagKey::Title,
         TagKey::MusicbrainzRecordingId,
         TagKey::Artist,
+        TagKey::Artists,
         TagKey::OriginalDate,
+        TagKey::OriginalYear,
         TagKey::Isrc,
         TagKey::Album,
         TagKey::MusicbrainzAlbumId,
@@ -101,6 +112,7 @@ impl TagKey {
         TagKey::MusicbrainzTrackId,
         TagKey::TrackNumber,
         TagKey::DiscNumber,
+        TagKey::DiscSubtitle,
         TagKey::TrackTotal,
         TagKey::TotalTracks,
         TagKey::DiscTotal,
@@ -149,7 +161,9 @@ impl TagKey {
             "title" => Some(TagKey::Title),
             "musicbrainz_recordingid" => Some(TagKey::MusicbrainzRecordingId),
             "artist" => Some(TagKey::Artist),
+            "artists" => Some(TagKey::Artists),
             "originaldate" => Some(TagKey::OriginalDate),
+            "originalyear" => Some(TagKey::OriginalYear),
             "isrc" => Some(TagKey::Isrc),
             "album" => Some(TagKey::Album),
             "musicbrainz_albumid" => Some(TagKey::MusicbrainzAlbumId),
@@ -164,6 +178,7 @@ impl TagKey {
             "musicbrainz_trackid" => Some(TagKey::MusicbrainzTrackId),
             "tracknumber" => Some(TagKey::TrackNumber),
             "discnumber" => Some(TagKey::DiscNumber),
+            "discsubtitle" => Some(TagKey::DiscSubtitle),
             "tracktotal" => Some(TagKey::TrackTotal),
             "totaltracks" => Some(TagKey::TotalTracks),
             "disctotal" => Some(TagKey::DiscTotal),
@@ -214,7 +229,9 @@ impl TagKey {
             TagKey::Title => "title",
             TagKey::MusicbrainzRecordingId => "musicbrainz_recordingid",
             TagKey::Artist => "artist",
+            TagKey::Artists => "artists",
             TagKey::OriginalDate => "originaldate",
+            TagKey::OriginalYear => "originalyear",
             TagKey::Isrc => "isrc",
             TagKey::Album => "album",
             TagKey::MusicbrainzAlbumId => "musicbrainz_albumid",
@@ -229,6 +246,7 @@ impl TagKey {
             TagKey::MusicbrainzTrackId => "musicbrainz_trackid",
             TagKey::TrackNumber => "tracknumber",
             TagKey::DiscNumber => "discnumber",
+            TagKey::DiscSubtitle => "discsubtitle",
             TagKey::TrackTotal => "tracktotal",
             TagKey::TotalTracks => "totaltracks",
             TagKey::DiscTotal => "disctotal",
@@ -282,7 +300,9 @@ impl TagKey {
             TagKey::Title
             | TagKey::MusicbrainzRecordingId
             | TagKey::Artist
+            | TagKey::Artists
             | TagKey::OriginalDate
+            | TagKey::OriginalYear
             | TagKey::Isrc
             | TagKey::Album
             | TagKey::MusicbrainzAlbumId
@@ -297,6 +317,7 @@ impl TagKey {
             | TagKey::MusicbrainzTrackId
             | TagKey::TrackNumber
             | TagKey::DiscNumber
+            | TagKey::DiscSubtitle
             | TagKey::TrackTotal
             | TagKey::TotalTracks
             | TagKey::DiscTotal
@@ -440,7 +461,9 @@ impl WriteTags {
             TagKey::Title
             | TagKey::MusicbrainzRecordingId
             | TagKey::Artist
+            | TagKey::Artists
             | TagKey::OriginalDate
+            | TagKey::OriginalYear
             | TagKey::Isrc
             | TagKey::Album
             | TagKey::MusicbrainzAlbumId
@@ -455,6 +478,7 @@ impl WriteTags {
             | TagKey::MusicbrainzTrackId
             | TagKey::TrackNumber
             | TagKey::DiscNumber
+            | TagKey::DiscSubtitle
             | TagKey::TrackTotal
             | TagKey::TotalTracks
             | TagKey::DiscTotal
