@@ -93,3 +93,19 @@ mediapm-conductor-cli = { path = "../mediapm-conductor-cli" }
 name = "mediapm-conductor"
 path = "src/main.rs"
 required-features = ["cli"]
+
+[[test]]
+name = "mod"
+required-features = ["test-builtins"]
+
+[[example]]
+name = "conductor_cache_and_rematerialization"
+required-features = ["cli"]
+
+[[example]]
+name = "conductor_demo"
+required-features = ["cli"]
+
+[[example]]
+name = "conductor_runtime_diagnostics"
+required-features = ["cli"]

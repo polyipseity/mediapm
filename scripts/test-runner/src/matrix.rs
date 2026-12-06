@@ -15,9 +15,12 @@
 //!    regardless, so only probing the crate directly gives a minimal build.
 //! 2. Eight bin targets need `required-features = ["cli"]`, so cargo skips
 //!    them on every probe without it. Expected, not a failure.
-//! 3. No `--all-targets`, so `#[cfg(test)]` code depending on an optional
-//!    dependency goes unchecked. Adding it would unify dev-dependency
-//!    features across all probes and mask a genuinely missing dependency.
+//! 3. Every shape also runs with `--all-targets`, so test and example
+//!    targets are checked too. Dev-dependency feature unification can mask
+//!    a missing optional dependency only on shapes that enable some, not
+//!    all, optional dependencies; `--no-default-features --all-targets`
+//!    enables none, so it catches missing-dependency errors that a
+//!    defaults-on probe would hide.
 
 use std::ffi::OsString;
 
@@ -125,6 +128,7 @@ fn probe_argv(args: &MatrixArgs, probe: &Probe) -> Vec<OsString> {
 ///
 /// Per package: `--no-default-features`, then each declared feature in
 /// sorted order except the implicit `default`, then `--all-features`.
+/// Each shape is emitted twice: once as-is and once with `--all-targets`.
 /// `cargo metadata` reports `default` alongside the real features, and
 /// sweeping it alone is redundant, so it is filtered out.
 ///
@@ -138,20 +142,16 @@ pub fn probes(metadata: &Metadata) -> Vec<Probe> {
 
     let mut derived = Vec::new();
     for package in packages {
-        derived.push(Probe {
-            package: package.name.clone(),
-            flags: vec!["--no-default-features".to_string()],
-        });
+        let mut shapes = vec![vec!["--no-default-features".to_string()]];
         for feature in package.features.keys().filter(|name| name.as_str() != "default") {
-            derived.push(Probe {
-                package: package.name.clone(),
-                flags: vec!["--features".to_string(), feature.clone()],
-            });
+            shapes.push(vec!["--features".to_string(), feature.clone()]);
         }
-        derived.push(Probe {
-            package: package.name.clone(),
-            flags: vec!["--all-features".to_string()],
-        });
+        shapes.push(vec!["--all-features".to_string()]);
+        for mut flags in shapes {
+            derived.push(Probe { package: package.name.clone(), flags: flags.clone() });
+            flags.push("--all-targets".to_string());
+            derived.push(Probe { package: package.name.clone(), flags });
+        }
     }
     derived
 }
@@ -206,14 +206,24 @@ mod tests {
     /// Every member is covered whether or not it declares features, so a
     /// crate that gains its first `[features]` section is already checked
     /// by the same derivation rather than by an edit to a hard-coded list.
+    /// Each shape is emitted twice: once for lib-only checks and once with
+    /// `--all-targets` so tests and examples are compiled too.
     #[test]
-    fn a_package_without_features_gets_two_endpoints() {
+    fn a_package_without_features_gets_four_endpoints() {
         let got = probes(&metadata(&[("alpha", &[])]));
         assert_eq!(
             got,
             vec![
                 Probe { package: "alpha".into(), flags: vec!["--no-default-features".into()] },
+                Probe {
+                    package: "alpha".into(),
+                    flags: vec!["--no-default-features".into(), "--all-targets".into()],
+                },
                 Probe { package: "alpha".into(), flags: vec!["--all-features".into()] },
+                Probe {
+                    package: "alpha".into(),
+                    flags: vec!["--all-features".into(), "--all-targets".into()],
+                },
             ]
         );
     }
@@ -225,12 +235,22 @@ mod tests {
     #[test]
     fn the_implicit_default_feature_is_not_swept_on_its_own() {
         let got = probes(&metadata(&[("alpha", &["cli", "default", "proptest"])]));
-        assert_eq!(got.len(), 4);
-        assert_eq!(got[1].flags, vec!["--features".to_string(), "cli".to_string()]);
-        assert_eq!(got[2].flags, vec!["--features".to_string(), "proptest".to_string()]);
-        assert!(
-            got.iter().all(|p| p.flags != vec!["--features".to_string(), "default".to_string()])
+        assert_eq!(got.len(), 8);
+        assert_eq!(got[2].flags, vec!["--features".to_string(), "cli".to_string()]);
+        assert_eq!(
+            got[3].flags,
+            vec!["--features".to_string(), "cli".to_string(), "--all-targets".to_string()]
         );
+        assert_eq!(got[4].flags, vec!["--features".to_string(), "proptest".to_string()]);
+        assert!(got.iter().all(|p| {
+            p.flags != vec!["--features".to_string(), "default".to_string()]
+                && p.flags
+                    != vec![
+                        "--features".to_string(),
+                        "default".to_string(),
+                        "--all-targets".to_string(),
+                    ]
+        }));
     }
 
     /// Ordering is by name rather than by whatever order `cargo metadata`
@@ -240,7 +260,13 @@ mod tests {
     fn packages_are_ordered_by_name() {
         let got = probes(&metadata(&[("zulu", &[]), ("alpha", &[]), ("mike", &[])]));
         let names: Vec<&str> = got.iter().map(|p| p.package.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "alpha", "mike", "mike", "zulu", "zulu"]);
+        assert_eq!(
+            names,
+            vec![
+                "alpha", "alpha", "alpha", "alpha", "mike", "mike", "mike", "mike", "zulu", "zulu",
+                "zulu", "zulu"
+            ]
+        );
     }
 
     /// The synthetic fixtures above are hand-built JSON, so this is the
@@ -302,6 +328,27 @@ mod tests {
                 OsString::from("--package"),
                 OsString::from("mediapm-utils"),
                 OsString::from("--no-default-features"),
+            ]
+        );
+    }
+
+    /// `--all-targets` is carried as a probe flag, so the spawned argv keeps
+    /// it after the feature-selection flags.
+    #[test]
+    fn probe_argv_keeps_all_targets_after_feature_flags() {
+        let probe = Probe {
+            package: "mediapm".into(),
+            flags: vec!["--no-default-features".into(), "--all-targets".into()],
+        };
+        assert_eq!(
+            probe_argv(&matrix_args(&[]), &probe),
+            vec![
+                OsString::from("check"),
+                OsString::from("--locked"),
+                OsString::from("--package"),
+                OsString::from("mediapm"),
+                OsString::from("--no-default-features"),
+                OsString::from("--all-targets"),
             ]
         );
     }

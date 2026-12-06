@@ -759,9 +759,11 @@ fn transform_zip_bytes(zip_bytes: &[u8], params: &StringMap) -> Result<Vec<u8>, 
 mod tests {
     use std::collections::BTreeMap;
 
+    #[cfg(feature = "cli")]
+    use super::describe_json;
     use super::{
-        BinaryInputMap, describe_json, execute_content_map,
-        pack_directory_to_uncompressed_zip_bytes, unpack_zip_bytes_to_directory,
+        BinaryInputMap, execute_content_map, pack_directory_to_uncompressed_zip_bytes,
+        unpack_zip_bytes_to_directory,
     };
 
     /// Verifies file pack emits one ZIP payload that can be unpacked to a file.
@@ -832,6 +834,7 @@ mod tests {
     }
 
     /// Verifies descriptor serialization keeps the stable builtin identifier.
+    #[cfg(feature = "cli")]
     #[test]
     fn descriptor_json_contains_tool_id() {
         let json = describe_json();

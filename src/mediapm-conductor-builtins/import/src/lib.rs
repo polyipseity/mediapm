@@ -400,7 +400,9 @@ fn is_valid_blake3_digest(value: &str) -> bool {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{describe_json, execute_content_map, execute_content_map_with_hash_resolver};
+    #[cfg(feature = "cli")]
+    use super::describe_json;
+    use super::{execute_content_map, execute_content_map_with_hash_resolver};
 
     /// Verifies importing a local file by default relative mode returns bytes.
     #[test]
@@ -507,6 +509,7 @@ mod tests {
     }
 
     /// Verifies descriptor serialization keeps the stable builtin identifier.
+    #[cfg(feature = "cli")]
     #[test]
     fn descriptor_json_contains_tool_id() {
         let json = describe_json();

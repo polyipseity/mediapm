@@ -105,6 +105,10 @@ build-utils = { path = "../../scripts/build-utils" }
 # which is a regression against the shell-out this replaces.
 mediapm-cli = { path = "../mediapm-cli" }
 
+[[example]]
+name = "mediapm_demo_online"
+required-features = ["media-tag-edit"]
+
 [dev-dependencies]
 build-utils = { path = "../../scripts/build-utils" }
 # Examples flatten the shared `ExampleArgs` into their own parsers even when

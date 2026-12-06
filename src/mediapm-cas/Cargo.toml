@@ -49,3 +49,11 @@ mediapm-cas-cli = { path = "../mediapm-cas-cli" }
 name = "mediapm-cas"
 path = "src/main.rs"
 required-features = ["cli"]
+
+[[example]]
+name = "cas_demo"
+required-features = ["cli"]
+
+[[example]]
+name = "cas_maintenance"
+required-features = ["cli"]

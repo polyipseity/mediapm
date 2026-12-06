@@ -264,6 +264,7 @@ mod tests {
     /// repeats the conductor CLI's entries verbatim, so the composed root
     /// registry cannot render a second spelling of a switch a caller already
     /// knows from `conductor`.
+    #[cfg(feature = "cli")]
     #[test]
     fn mediapm_secret_env_names_match_the_conductor_cli_table() {
         let conductor = mediapm_conductor_cli::env_registry::env_registry();

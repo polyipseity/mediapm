@@ -211,8 +211,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[cfg(feature = "cli")]
+    use super::describe_json;
+    use super::execute_string_map;
+    #[cfg(feature = "cli")]
     use super::{BuiltinCliArgs, run_cli_command};
-    use super::{describe_json, execute_string_map};
     #[cfg(feature = "cli")]
     use clap::Parser;
 
@@ -345,6 +347,7 @@ mod tests {
     }
 
     /// Verifies descriptor serialization keeps the stable builtin identifier.
+    #[cfg(feature = "cli")]
     #[test]
     fn descriptor_json_contains_tool_id() {
         let json = describe_json();

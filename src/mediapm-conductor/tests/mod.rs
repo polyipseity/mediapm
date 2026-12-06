@@ -4,12 +4,9 @@
 //! multi-step workflows.
 
 // The integration suites dispatch to the `flaky@v1` and `slow@v1` test
-// doubles, which exist only under `test-builtins`. A build without the feature
-// must fail here instead of running a silently smaller suite.
-#[cfg(not(feature = "test-builtins"))]
-compile_error!(
-    "the conductor integration suite needs the `test-builtins` feature: run `cargo test-pkg mediapm-conductor`"
-);
+// doubles, which exist only under `test-builtins`. The `[[test]]` target
+// requires that feature so `--all-targets` checks and default test runs do
+// not compile a partial suite. Use `cargo test-pkg mediapm-conductor`.
 
 use std::collections::BTreeMap;
 #[cfg(feature = "cli")]

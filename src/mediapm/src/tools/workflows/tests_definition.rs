@@ -18,22 +18,30 @@ fn every_managed_tool_derives_one_runtime() {
     let os_exec_paths = std::collections::BTreeMap::new();
     let content_map = std::collections::BTreeMap::new();
 
-    let mut definitions: Vec<(&str, ToolDefinition)> = ["ffmpeg", "yt-dlp", "deno", "rsgain", "sd"]
-        .into_iter()
-        .map(|tool| {
-            (
-                tool,
-                crate::tools::preset::apply_preset(
-                    tool,
-                    content_map.clone(),
-                    &os_exec_paths,
-                    crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
-                ),
-            )
-        })
-        .collect();
-    #[cfg(feature = "media-tagger")]
-    definitions.push(("media-tagger", super::media_tagger::build_media_tagger_spec()));
+    let definitions: Vec<(&str, ToolDefinition)> = {
+        #[cfg_attr(
+            not(feature = "media-tagger"),
+            expect(unused_mut, reason = "push is compiled only with media-tagger")
+        )]
+        let mut definitions: Vec<(&str, ToolDefinition)> =
+            ["ffmpeg", "yt-dlp", "deno", "rsgain", "sd"]
+                .into_iter()
+                .map(|tool| {
+                    (
+                        tool,
+                        crate::tools::preset::apply_preset(
+                            tool,
+                            content_map.clone(),
+                            &os_exec_paths,
+                            crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
+                        ),
+                    )
+                })
+                .collect();
+        #[cfg(feature = "media-tagger")]
+        definitions.push(("media-tagger", super::media_tagger::build_media_tagger_spec()));
+        definitions
+    };
 
     assert!(!definitions.is_empty(), "at least one managed tool must be present");
     for (tool, definition) in definitions {

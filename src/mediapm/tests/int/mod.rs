@@ -29,6 +29,7 @@ mod all_platform;
 /// Offline auth commands reaching the configured auth file through the API.
 mod auth_commands;
 /// Online auth commands driven by the local mock and the library endpoint seam.
+#[cfg(feature = "cli")]
 mod auth_commands_online_mocked;
 /// A test or example may not resolve the default user download cache root;
 /// the scan allowlists the lines that legitimately name it (spec S4).
