@@ -2171,6 +2171,72 @@ mod tests {
     }
 
     #[test]
+    fn write_recomputes_a_stale_nested_tag_crc_and_reports_it() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("tag-stale-crc.mkv");
+        let simple_tags = vec![matroska::SimpleTagElement {
+            name: "TITLE".to_string(),
+            value: "Old".to_string(),
+            language: None,
+            default_flag: None,
+            other_children: Vec::new(),
+        }];
+        let tags = vec![matroska::TagElement {
+            targets: vec![matroska::Element::uint(
+                matroska::TARGET_TYPE_VALUE_ID,
+                matroska::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags,
+            other_children: Vec::new(),
+            crc_present: true,
+        }];
+        let mut tags_bytes = matroska::build_tags_element(&tags, false);
+        let tags_header =
+            matroska::read_element_header(&tags_bytes, 0, tags_bytes.len()).expect("tags header");
+        let mut cursor = tags_header.data_start;
+        while cursor < tags_header.data_end {
+            let Some(child) =
+                matroska::read_element_header(&tags_bytes, cursor, tags_header.data_end)
+            else {
+                break;
+            };
+            if child.id == matroska::TAG_ID {
+                tags_bytes[child.data_start + 2] ^= 0xFF;
+                break;
+            }
+            cursor = child.data_end;
+        }
+        write_fixture(&path, &mkv_stream(Some(&info_body(Some("Old"), false)), Some(&tags_bytes)));
+
+        let report =
+            matroska::write(&path, &TagPayload::from_pairs(vec![("TITLE".into(), "New".into())]))
+                .expect("write");
+        assert_eq!(report.stale_crc_elements, vec!["Tag(TITLE)".to_owned()]);
+
+        let bytes = std::fs::read(&path).expect("bytes");
+        let segment = matroska::find_segment(&bytes).expect("segment");
+        let tags_el =
+            matroska::find_top_level_element(&bytes, &segment, matroska::TAGS_ID).expect("tags");
+        let mut cursor = tags_el.data_start;
+        let mut tag_header = None;
+        while cursor < tags_el.data_end {
+            let Some(child) = matroska::read_element_header(&bytes, cursor, tags_el.data_end)
+            else {
+                break;
+            };
+            if child.id == matroska::TAG_ID {
+                tag_header = Some(child);
+                break;
+            }
+            cursor = child.data_end;
+        }
+        let tag_header = tag_header.expect("tag child");
+        let status = crate::builtins::media_tag_edit::ebml_crc32::crc32_status(&bytes, &tag_header)
+            .expect("status");
+        assert!(status.present && status.valid, "stale nested Tag CRC must be recomputed");
+    }
+
+    #[test]
     fn write_grows_info_past_its_in_place_slot_without_corrupting_the_file() {
         // The grow path: void the old `Info` and append a complete new one.
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
