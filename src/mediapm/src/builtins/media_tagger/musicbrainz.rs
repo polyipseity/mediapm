@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use super::cover_art::MediaTaggerHttpCache;
+use super::tags::{TagKey, WriteTags};
 use super::util::{
     artist_credit_text, flatten_entity_json, join_unique, resolve_track_position,
     sanitize_metadata_key, truncate_metadata_value, unique_values,
@@ -223,7 +224,7 @@ fn musicbrainz_host_for_endpoint(endpoint: &str) -> anyhow::Result<String> {
 /// Every input that changes what one MusicBrainz fetch asks for, bundled so
 /// the fetch and its cache row cannot drift apart.
 ///
-/// `write_all_tags`, `release_ars`, and `track_ars` add annotation/relation
+/// `include_extended_tags`, `release_ars`, and `track_ars` add annotation/relation
 /// includes to the requests, and `endpoint` selects the server. The fetch and
 /// the cache key are built from this one value, so adding a field forces the
 /// construction site that fills the shape into view instead of leaving a
@@ -234,8 +235,8 @@ fn musicbrainz_host_for_endpoint(endpoint: &str) -> anyhow::Result<String> {
     reason = "fetch shape mirrors independent MusicBrainz request dimensions"
 )]
 pub(super) struct MusicBrainzFetchShape {
-    /// Whether the extended Picard tag block was requested.
-    pub(super) write_all_tags: bool,
+    /// Whether any selected extended tag requires annotation/extra fetch includes.
+    pub(super) include_extended_tags: bool,
     /// Whether release-level relations were requested.
     pub(super) release_ars: bool,
     /// Whether track-level relations were requested.
@@ -273,8 +274,8 @@ impl MusicBrainzFetchShape {
             release_mbid.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("");
         let domain = musicbrainz_host_for_endpoint(&self.endpoint)?;
         Ok(format!(
-            "recording={recording_mbid}|release={release_mbid}|all_tags={}|release_ars={}|track_ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}",
-            u8::from(self.write_all_tags),
+            "recording={recording_mbid}|release={release_mbid}|ext_tags={}|release_ars={}|track_ars={}|endpoint={domain}|user_genres={}|user_ratings={}|user_collections={}|user_tags={}|use_genres={}|only_my_genres={}",
+            u8::from(self.include_extended_tags),
             u8::from(self.release_ars),
             u8::from(self.track_ars),
             u8::from(self.include_user_genres),
@@ -327,7 +328,7 @@ fn recording_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.use_genres && !shape.only_my_genres {
         includes.extend(["genres", "tags"]);
     }
-    if shape.write_all_tags {
+    if shape.include_extended_tags {
         includes.extend(["annotation", "work-level-rels"]);
     }
     if shape.track_ars {
@@ -361,10 +362,10 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.use_genres && !shape.only_my_genres {
         includes.extend(["genres", "tags"]);
     }
-    if shape.write_all_tags {
+    if shape.include_extended_tags {
         includes.push("annotation");
     }
-    if shape.write_all_tags || shape.release_ars || shape.track_ars {
+    if shape.include_extended_tags || shape.release_ars || shape.track_ars {
         includes.push("release-group-level-rels");
     }
     if shape.release_ars || shape.track_ars {
@@ -1355,21 +1356,31 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
 )]
 pub(super) fn build_ffmetadata_map(
     payload: &MusicBrainzPayload,
-    write_all_tags: bool,
+    write_tags: &WriteTags,
     enable_ratings: bool,
     genre_config: &GenreConfig,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let mut tags = BTreeMap::new();
 
-    tags.insert("title".to_string(), payload.recording.title.clone());
-    tags.insert("musicbrainz_recordingid".to_string(), payload.recording.id.clone());
+    insert_selected_tag(&mut tags, write_tags, TagKey::Title, payload.recording.title.clone());
+    insert_selected_tag(
+        &mut tags,
+        write_tags,
+        TagKey::MusicbrainzRecordingId,
+        payload.recording.id.clone(),
+    );
 
     if let Some(artist) = artist_credit_text(payload.recording.artist_credit.as_deref()) {
-        tags.insert("artist".to_string(), artist);
+        insert_selected_tag(&mut tags, write_tags, TagKey::Artist, artist);
     }
 
     if let Some(first_release_date) = payload.recording.first_release_date.as_ref() {
-        tags.insert("originaldate".to_string(), first_release_date.0.clone());
+        insert_selected_tag(
+            &mut tags,
+            write_tags,
+            TagKey::OriginalDate,
+            first_release_date.0.clone(),
+        );
     }
 
     // MusicBrainz models ISRCs as a per-recording list (`Recording.isrcs: Option<Vec<String>>`,
@@ -1383,21 +1394,21 @@ pub(super) fn build_ffmetadata_map(
         .unwrap_or_default();
 
     if let Some(release) = payload.release.as_ref() {
-        tags.insert("album".to_string(), release.title.clone());
-        tags.insert("musicbrainz_albumid".to_string(), release.id.clone());
+        insert_selected_tag(&mut tags, write_tags, TagKey::Album, release.title.clone());
+        insert_selected_tag(&mut tags, write_tags, TagKey::MusicbrainzAlbumId, release.id.clone());
 
         if let Some(date) = release.date.as_ref() {
-            tags.insert("date".to_string(), date.0.clone());
+            insert_selected_tag(&mut tags, write_tags, TagKey::Date, date.0.clone());
         }
         if let Some(barcode) = release.barcode.as_ref()
             && !barcode.trim().is_empty()
         {
-            tags.insert("barcode".to_string(), barcode.clone());
+            insert_selected_tag(&mut tags, write_tags, TagKey::Barcode, barcode.clone());
         }
         if let Some(country) = release.country.as_ref()
             && !country.trim().is_empty()
         {
-            tags.insert("releasecountry".to_string(), country.clone());
+            insert_selected_tag(&mut tags, write_tags, TagKey::ReleaseCountry, country.clone());
         }
         if let Some(label_info) = release.label_info.as_ref() {
             let labels = label_info
@@ -1405,7 +1416,7 @@ pub(super) fn build_ffmetadata_map(
                 .filter_map(|info| info.label.as_ref().map(|label| label.name.as_str()))
                 .collect::<Vec<_>>();
             if !labels.is_empty() {
-                tags.insert("label".to_string(), join_unique(labels));
+                insert_selected_tag(&mut tags, write_tags, TagKey::Label, join_unique(labels));
             }
 
             let catalog_numbers = label_info
@@ -1413,30 +1424,80 @@ pub(super) fn build_ffmetadata_map(
                 .filter_map(|info| info.catalog_number.as_deref())
                 .collect::<Vec<_>>();
             if !catalog_numbers.is_empty() {
-                tags.insert("catalognumber".to_string(), join_unique(catalog_numbers));
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::CatalogNumber,
+                    join_unique(catalog_numbers),
+                );
             }
         }
 
         if let Some(release_group) = release.release_group.as_ref() {
-            tags.insert("musicbrainz_releasegroupid".to_string(), release_group.id.clone());
-            tags.insert("releasegroup".to_string(), release_group.title.clone());
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::MusicbrainzReleaseGroupId,
+                release_group.id.clone(),
+            );
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::ReleaseGroup,
+                release_group.title.clone(),
+            );
         }
 
         if let Some(release_artist) = artist_credit_text(release.artist_credit.as_deref()) {
-            tags.insert("albumartist".to_string(), release_artist);
+            insert_selected_tag(&mut tags, write_tags, TagKey::AlbumArtist, release_artist);
         }
 
         if let Some(track_info) = resolve_track_position(&payload.recording.id, release) {
-            tags.insert("musicbrainz_trackid".to_string(), track_info.track_id);
-            tags.insert("tracknumber".to_string(), track_info.track_number);
-            tags.insert("discnumber".to_string(), track_info.disc_number.to_string());
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::MusicbrainzTrackId,
+                track_info.track_id,
+            );
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::TrackNumber,
+                track_info.track_number,
+            );
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::DiscNumber,
+                track_info.disc_number.to_string(),
+            );
             if let Some(total_tracks) = track_info.total_tracks {
-                tags.insert("tracktotal".to_string(), total_tracks.to_string());
-                tags.insert("totaltracks".to_string(), total_tracks.to_string());
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::TrackTotal,
+                    total_tracks.to_string(),
+                );
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::TotalTracks,
+                    total_tracks.to_string(),
+                );
             }
             if let Some(total_discs) = track_info.total_discs {
-                tags.insert("disctotal".to_string(), total_discs.to_string());
-                tags.insert("totaldiscs".to_string(), total_discs.to_string());
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::DiscTotal,
+                    total_discs.to_string(),
+                );
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::TotalDiscs,
+                    total_discs.to_string(),
+                );
             }
         }
     }
@@ -1445,11 +1506,13 @@ pub(super) fn build_ffmetadata_map(
         && let Some(rating) =
             payload.recording_user_data.user_rating.or(payload.release_user_data.user_rating)
     {
-        tags.insert("~rating".to_string(), rating.to_string());
+        insert_selected_tag(&mut tags, write_tags, TagKey::Rating, rating.to_string());
     }
     if !payload.release_user_data.user_collections.is_empty() {
-        tags.insert(
-            "musicbrainz_collectionid".to_string(),
+        insert_selected_tag(
+            &mut tags,
+            write_tags,
+            TagKey::MusicbrainzCollectionId,
             join_unique(payload.release_user_data.user_collections.iter().map(String::as_str)),
         );
     }
@@ -1466,54 +1529,62 @@ pub(super) fn build_ffmetadata_map(
         all_user_tags.sort();
         all_user_tags.dedup();
         if !all_user_tags.is_empty() {
-            tags.insert(
-                "~usertags".to_string(),
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::UserTags,
                 join_unique(all_user_tags.iter().map(String::as_str)),
             );
         }
     }
     let genre_values = compute_genre_values(payload, genre_config);
 
-    if write_all_tags {
-        let mut recording_flattened = BTreeMap::new();
+    // Compute extended tags (filtered later by write_tags)
+    let mut recording_flattened = BTreeMap::new();
+    flatten_entity_json(
+        "musicbrainz_recording",
+        &serde_json::to_value(&payload.recording)?,
+        &mut recording_flattened,
+    );
+    let mut release_flattened = BTreeMap::new();
+    if let Some(release) = payload.release.as_ref() {
         flatten_entity_json(
-            "musicbrainz_recording",
-            &serde_json::to_value(&payload.recording)?,
-            &mut recording_flattened,
+            "musicbrainz_release",
+            &serde_json::to_value(release)?,
+            &mut release_flattened,
         );
-        let mut release_flattened = BTreeMap::new();
-        if let Some(release) = payload.release.as_ref() {
-            flatten_entity_json(
-                "musicbrainz_release",
-                &serde_json::to_value(release)?,
-                &mut release_flattened,
-            );
-        }
-
-        insert_extended_picard_tags(&mut tags, &recording_flattened, &release_flattened);
     }
+    insert_extended_picard_tags(&mut tags, write_tags, &recording_flattened, &release_flattened);
 
     let mut entries: Vec<(String, String)> = tags.into_iter().collect();
-    if !isrc_values.is_empty() {
+    if !isrc_values.is_empty() && write_tags.writes(TagKey::Isrc) {
         let insert_at = entries.partition_point(|(key, _)| key.as_str() < "isrc");
         entries.splice(
             insert_at..insert_at,
-            isrc_values.into_iter().map(|value| ("isrc".to_string(), value)),
+            isrc_values.into_iter().map(|value| (TagKey::Isrc.as_str().to_string(), value)),
         );
     }
-    insert_relation_tags(&mut entries, payload);
-    if !genre_values.is_empty() {
+    insert_relation_tags(&mut entries, payload, write_tags);
+    if !genre_values.is_empty() && write_tags.writes(TagKey::Genre) {
         if genre_config.join_genres.is_empty() {
             for value in genre_values {
                 if entries.len() >= super::MAX_FLATTENED_METADATA_ENTRIES {
                     break;
                 }
-                entries.push(("genre".to_string(), value));
+                entries.push((TagKey::Genre.as_str().to_string(), value));
             }
         } else if entries.len() < super::MAX_FLATTENED_METADATA_ENTRIES {
-            entries.push(("genre".to_string(), genre_values.join(&genre_config.join_genres)));
+            entries.push((
+                TagKey::Genre.as_str().to_string(),
+                genre_values.join(&genre_config.join_genres),
+            ));
         }
     }
+    // Safety net: keep only known keys selected by write_tags; drop unknown/unmapped keys.
+    entries.retain(|(key, _)| match TagKey::from_token(key) {
+        Some(tk) => write_tags.writes(tk),
+        None => false,
+    });
     entries.truncate(super::MAX_FLATTENED_METADATA_ENTRIES);
 
     Ok(entries)
@@ -1524,7 +1595,11 @@ pub(super) fn build_ffmetadata_map(
 /// Picard-compatible tag names. The mapping is intentionally minimal (common
 /// relation types) but real: relations fetched via track_ars/release_ars become
 /// visible tags instead of being silently dropped.
-fn insert_relation_tags(entries: &mut Vec<(String, String)>, payload: &MusicBrainzPayload) {
+fn insert_relation_tags(
+    entries: &mut Vec<(String, String)>,
+    payload: &MusicBrainzPayload,
+    write_tags: &WriteTags,
+) {
     fn relation_artist_name(
         relation: &musicbrainz_rs::entity::relations::Relation,
     ) -> Option<&str> {
@@ -1540,20 +1615,26 @@ fn insert_relation_tags(entries: &mut Vec<(String, String)>, payload: &MusicBrai
         let Some(artist_name) = relation_artist_name(relation) else {
             return;
         };
-        let tag_name = match relation.relation_type.as_str() {
-            "composer" => "composer",
-            "lyricist" => "lyricist",
-            "writer" => "writer",
-            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => "arranger",
-            "producer" => "producer",
-            "remixer" => "remixer",
-            "conductor" => "conductor",
-            "mix" => "mixer",
-            "engineer" | "audio" | "sound" | "live sound" => "engineer",
-            "mix-DJ" => "djmixer",
-            "audio director" | "video director" => "director",
+        let tag_key = match relation.relation_type.as_str() {
+            "composer" => TagKey::Composer,
+            "lyricist" => TagKey::Lyricist,
+            "writer" => TagKey::Writer,
+            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => {
+                TagKey::Arranger
+            }
+            "producer" => TagKey::Producer,
+            "remixer" => TagKey::Remixer,
+            "conductor" => TagKey::Conductor,
+            "mix" => TagKey::Mixer,
+            "engineer" | "audio" | "sound" | "live sound" => TagKey::Engineer,
+            "mix-DJ" => TagKey::DjMixer,
+            "audio director" | "video director" => TagKey::Director,
             _ => return,
         };
+        if !write_tags.writes(tag_key) {
+            return;
+        }
+        let tag_name = tag_key.as_str();
         let already_present =
             entries.iter().any(|(key, value)| key == tag_name && value == artist_name);
         if !already_present {
@@ -1581,43 +1662,59 @@ fn insert_relation_tags(entries: &mut Vec<(String, String)>, payload: &MusicBrai
 /// previous broad flatten/alias expansion to avoid non-Picard metadata keys.
 pub(super) fn insert_extended_picard_tags(
     tags: &mut BTreeMap<String, String>,
+    write_tags: &WriteTags,
     recording_flattened: &BTreeMap<String, String>,
     release_flattened: &BTreeMap<String, String>,
 ) {
     for (alias, source_key) in [
-        ("albumartistsort", "musicbrainz_release_artist_credit_0_artist_sort_name"),
-        ("artistsort", "musicbrainz_recording_artist_credit_0_artist_sort_name"),
-        ("artistcredit", "artist"),
-        ("albumartistcredit", "albumartist"),
-        ("releasestatus", "musicbrainz_release_status"),
-        ("releasetype", "musicbrainz_release_release_group_primary_type"),
-        ("secondaryreleasetype", "musicbrainz_release_release_group_secondary_types"),
-        ("primaryreleasetype", "musicbrainz_release_release_group_primary_type"),
-        ("releasegroup", "musicbrainz_release_release_group_title"),
-        ("musicbrainz_releasegroupid", "musicbrainz_release_release_group_id"),
-        ("musicbrainz_artistid", "musicbrainz_recording_artist_credit_0_artist_id"),
-        ("musicbrainz_albumartistid", "musicbrainz_release_artist_credit_0_artist_id"),
-        ("recordingtitle", "musicbrainz_recording_title"),
-        ("recordingcomment", "musicbrainz_recording_disambiguation"),
-        ("releasecomment", "musicbrainz_release_disambiguation"),
-        ("releasegroupcomment", "musicbrainz_release_release_group_disambiguation"),
-        ("releaselanguage", "musicbrainz_release_text_representation_language"),
-        ("script", "musicbrainz_release_text_representation_script"),
-        ("releaseannotation", "musicbrainz_release_annotation"),
-        ("recordingannotation", "musicbrainz_recording_annotation"),
-        ("releasedate", "date"),
-        ("releasecountry", "musicbrainz_release_country"),
-        ("media", "musicbrainz_release_media_0_format"),
-        ("asin", "musicbrainz_release_asin"),
+        (TagKey::AlbumArtistSort, "musicbrainz_release_artist_credit_0_artist_sort_name"),
+        (TagKey::ArtistSort, "musicbrainz_recording_artist_credit_0_artist_sort_name"),
+        (TagKey::ArtistCredit, "artist"),
+        (TagKey::AlbumArtistCredit, "albumartist"),
+        (TagKey::ReleaseStatus, "musicbrainz_release_status"),
+        (TagKey::ReleaseType, "musicbrainz_release_release_group_primary_type"),
+        (TagKey::SecondaryReleaseType, "musicbrainz_release_release_group_secondary_types"),
+        (TagKey::PrimaryReleaseType, "musicbrainz_release_release_group_primary_type"),
+        (TagKey::ReleaseGroup, "musicbrainz_release_release_group_title"),
+        (TagKey::MusicbrainzReleaseGroupId, "musicbrainz_release_release_group_id"),
+        (TagKey::MusicbrainzArtistId, "musicbrainz_recording_artist_credit_0_artist_id"),
+        (TagKey::MusicbrainzAlbumArtistId, "musicbrainz_release_artist_credit_0_artist_id"),
+        (TagKey::RecordingTitle, "musicbrainz_recording_title"),
+        (TagKey::RecordingComment, "musicbrainz_recording_disambiguation"),
+        (TagKey::ReleaseComment, "musicbrainz_release_disambiguation"),
+        (TagKey::ReleaseGroupComment, "musicbrainz_release_release_group_disambiguation"),
+        (TagKey::ReleaseLanguage, "musicbrainz_release_text_representation_language"),
+        (TagKey::Script, "musicbrainz_release_text_representation_script"),
+        (TagKey::ReleaseAnnotation, "musicbrainz_release_annotation"),
+        (TagKey::RecordingAnnotation, "musicbrainz_recording_annotation"),
+        (TagKey::ReleaseDate, "date"),
+        (TagKey::ReleaseCountry, "musicbrainz_release_country"),
+        (TagKey::Media, "musicbrainz_release_media_0_format"),
+        (TagKey::Asin, "musicbrainz_release_asin"),
     ] {
+        if !write_tags.writes(alias) {
+            continue;
+        }
         if let Some(value) = tags.get(source_key).cloned().or_else(|| {
             recording_flattened
                 .get(source_key)
                 .cloned()
                 .or_else(|| release_flattened.get(source_key).cloned())
         }) {
-            insert_tag_if_absent(tags, alias, &value);
+            insert_tag_if_absent(tags, alias.as_str(), &value);
         }
+    }
+}
+
+/// Inserts a global tag when selected by `write_tags`.
+fn insert_selected_tag(
+    tags: &mut BTreeMap<String, String>,
+    write_tags: &WriteTags,
+    key: TagKey,
+    value: impl Into<String>,
+) {
+    if write_tags.writes(key) {
+        tags.insert(key.as_str().to_string(), value.into());
     }
 }
 
@@ -1657,7 +1754,7 @@ mod tests {
 
     fn test_shape(endpoint: &str) -> MusicBrainzFetchShape {
         MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: endpoint.to_string(),
@@ -1895,7 +1992,7 @@ mod tests {
     fn request_url_honors_scheme_and_carries_expected_shape() {
         let mbid = recording_mbid();
         let shape = MusicBrainzFetchShape {
-            write_all_tags: true,
+            include_extended_tags: true,
             release_ars: false,
             track_ars: false,
             endpoint: "https://musicbrainz.example.test".to_string(),
@@ -1924,7 +2021,7 @@ mod tests {
         assert_eq!(inc, "artists releases isrcs annotation work-level-rels");
 
         let http_shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: "http://musicbrainz.example.test".to_string(),
@@ -1945,7 +2042,7 @@ mod tests {
     #[test]
     fn cache_key_remains_host_port_and_ignores_scheme() {
         let secure_shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: "https://musicbrainz.example.test:8443/base".to_string(),
@@ -1958,7 +2055,7 @@ mod tests {
             only_my_genres: false,
         };
         let plain_shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: "http://musicbrainz.example.test:8443/base".to_string(),
@@ -2072,7 +2169,7 @@ mod tests {
     #[test]
     fn recording_includes_user_data_incs_when_requested() {
         let shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
@@ -2134,7 +2231,7 @@ mod tests {
         };
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2208,7 +2305,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: false,
@@ -2239,7 +2336,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2270,7 +2367,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2304,7 +2401,7 @@ mod tests {
         };
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: false,
@@ -2327,6 +2424,57 @@ mod tests {
         );
     }
 
+    /// Guard: every global tag key emitted from a maximal fixture payload is a known `TagKey`
+    /// and is selected by `WriteTags::parse("all")`.
+    #[test]
+    fn maximal_fixture_payload_emits_only_known_tag_keys_selected_by_all() {
+        use std::fs;
+        use std::path::Path;
+
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/picard-parity/fixtures");
+        let node: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(fixtures.join("mb_node.json")).expect("read MB fixture"),
+        )
+        .expect("parse MB fixture");
+        let recording: Recording =
+            serde_json::from_value(node["recording"].clone()).expect("recording entity");
+        let release: Release =
+            serde_json::from_value(node["release"].clone()).expect("release entity");
+        let payload = MusicBrainzPayload {
+            recording,
+            release: Some(release),
+            recording_user_data: extract_user_data(&node["recording"]),
+            release_user_data: extract_user_data(&node["release"]),
+        };
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").expect("all"),
+            true,
+            &GenreConfig {
+                use_genres: true,
+                only_my_genres: false,
+                max_genres: 100,
+                min_genre_usage: 0,
+                genres_filter: String::new(),
+                join_genres: String::new(),
+                artists_genres: true,
+                folksonomy_tags: false,
+            },
+        )
+        .expect("tags");
+        let write_all = WriteTags::parse("all").expect("all");
+        assert!(!tags.is_empty(), "maximal payload should emit tags");
+        for (key, _value) in &tags {
+            let tag_key = TagKey::from_token(key)
+                .unwrap_or_else(|| panic!("emitted tag key '{key}' is missing a TagKey variant"));
+            assert!(
+                write_all.writes(tag_key),
+                "WriteTags::parse(\"all\") must select emitted key '{key}'"
+            );
+        }
+    }
+
     #[test]
     fn build_ffmetadata_map_applies_genre_filter_min_usage_and_max() {
         let payload = genre_payload(
@@ -2343,7 +2491,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2389,7 +2537,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2421,7 +2569,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2462,16 +2610,26 @@ mod tests {
             folksonomy_tags,
         };
 
-        let genre_tags = build_ffmetadata_map(&payload, false, true, &genre_cfg(false))
-            .expect("genre source tags");
+        let genre_tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &genre_cfg(false),
+        )
+        .expect("genre source tags");
         assert_eq!(
             genre_values(&genre_tags),
             vec!["My-Genre", "Release-Genre"],
             "only_my_genres with folksonomy_tags=false should use user genres",
         );
 
-        let folksonomy_tags = build_ffmetadata_map(&payload, false, true, &genre_cfg(true))
-            .expect("folksonomy source tags");
+        let folksonomy_tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &genre_cfg(true),
+        )
+        .expect("folksonomy source tags");
         assert_eq!(
             genre_values(&folksonomy_tags),
             vec!["My-Tag", "Release-Tag"],
@@ -2508,7 +2666,7 @@ mod tests {
         };
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2556,7 +2714,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2587,7 +2745,7 @@ mod tests {
         );
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2613,7 +2771,7 @@ mod tests {
             genre_payload(&serde_json::Value::Array(genres), vec![], vec![], vec![], vec![]);
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2645,7 +2803,7 @@ mod tests {
             genre_payload(&serde_json::Value::Array(genres), vec![], vec![], vec![], vec![]);
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: true,
@@ -2703,7 +2861,7 @@ mod tests {
         };
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             true,
             &GenreConfig {
                 use_genres: false,
@@ -2733,7 +2891,7 @@ mod tests {
         payload.recording_user_data.user_rating = Some(4);
         let tags = build_ffmetadata_map(
             &payload,
-            false,
+            &WriteTags::parse("all").unwrap(),
             false,
             &GenreConfig {
                 use_genres: false,
@@ -2787,15 +2945,25 @@ mod tests {
             artists_genres: true,
             folksonomy_tags: false,
         };
-        let tags = build_ffmetadata_map(&empty_payload, false, true, &cfg).expect("tags");
+        let tags =
+            build_ffmetadata_map(&empty_payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+                .expect("tags");
         assert_eq!(genre_values(&tags), vec!["Electronic"]);
 
         let disabled = GenreConfig { artists_genres: false, ..cfg.clone() };
-        let tags = build_ffmetadata_map(&empty_payload, false, true, &disabled).expect("tags");
+        let tags = build_ffmetadata_map(
+            &empty_payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &disabled,
+        )
+        .expect("tags");
         assert_eq!(genre_values(&tags), [] as [&str; 0]);
 
         let non_empty_payload = make_payload(serde_json::json!([{"name":"rock","count":10}]));
-        let tags = build_ffmetadata_map(&non_empty_payload, false, true, &cfg).expect("tags");
+        let tags =
+            build_ffmetadata_map(&non_empty_payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+                .expect("tags");
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
@@ -2853,7 +3021,8 @@ mod tests {
             recording_user_data: MusicBrainzUserData::default(),
             release_user_data: MusicBrainzUserData::default(),
         };
-        let tags = build_ffmetadata_map(&va_payload, false, true, &cfg).expect("tags");
+        let tags = build_ffmetadata_map(&va_payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+            .expect("tags");
         assert_eq!(
             genre_values(&tags),
             vec!["Electronic"],
@@ -2895,7 +3064,13 @@ mod tests {
             recording_user_data: MusicBrainzUserData::default(),
             release_user_data: MusicBrainzUserData::default(),
         };
-        let tags = build_ffmetadata_map(&album_artist_payload, false, true, &cfg).expect("tags");
+        let tags = build_ffmetadata_map(
+            &album_artist_payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &cfg,
+        )
+        .expect("tags");
         assert_eq!(
             genre_values(&tags),
             vec!["Classical"],
@@ -2928,18 +3103,21 @@ mod tests {
             artists_genres: false,
             folksonomy_tags: true,
         };
-        let tags = build_ffmetadata_map(&payload, false, true, &folksonomy).expect("tags");
+        let tags =
+            build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &folksonomy)
+                .expect("tags");
         assert_eq!(genre_values(&tags), vec!["Indie"]);
 
         let genres = GenreConfig { folksonomy_tags: false, ..folksonomy };
-        let tags = build_ffmetadata_map(&payload, false, true, &genres).expect("tags");
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &genres)
+            .expect("tags");
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
     #[test]
     fn track_ars_adds_track_relations_to_includes() {
         let shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: true,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
@@ -2967,11 +3145,11 @@ mod tests {
     }
 
     /// I24: `work-level-rels` must not be fetched twice when both
-    /// `write_all_tags` and `track_ars` are enabled.
+    /// `include_extended_tags` and `track_ars` are enabled.
     #[test]
     fn recording_includes_dedupes_work_level_rels() {
         let shape = MusicBrainzFetchShape {
-            write_all_tags: true,
+            include_extended_tags: true,
             release_ars: false,
             track_ars: true,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
@@ -2988,11 +3166,11 @@ mod tests {
     }
 
     /// I25: `recording-level-rels` is only needed for track/release relation
-    /// mapping, not for `write_all_tags` flattening alone.
+    /// mapping, not for extended-tag flattening alone.
     #[test]
-    fn release_includes_omits_recording_level_rels_for_write_all_tags_only() {
+    fn release_includes_omits_recording_level_rels_for_extended_tags_only() {
         let shape = MusicBrainzFetchShape {
-            write_all_tags: true,
+            include_extended_tags: true,
             release_ars: false,
             track_ars: false,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
@@ -3006,7 +3184,7 @@ mod tests {
         let release_inc = release_includes(&shape);
         assert!(
             !release_inc.contains(&"recording-level-rels"),
-            "write_all_tags alone must not over-fetch recording-level-rels; got {release_inc:?}"
+            "include_extended_tags alone must not over-fetch recording-level-rels; got {release_inc:?}"
         );
     }
 
@@ -3094,13 +3272,10 @@ mod tests {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         };
-        let tags = build_ffmetadata_map(
-            &payload,
-            bool_flag("write_all_tags"),
-            bool_flag("enable_ratings"),
-            &genre_config,
-        )
-        .expect("tags");
+        let write_tags = WriteTags::parse("all").expect("all tags");
+        let tags =
+            build_ffmetadata_map(&payload, &write_tags, bool_flag("enable_ratings"), &genre_config)
+                .expect("tags");
 
         let mut actual_tags: Vec<Vec<String>> = Vec::new();
         for key in ["genre", "~usertags", "~rating", "musicbrainz_collectionid"] {
@@ -3128,7 +3303,8 @@ mod tests {
         assert_eq!(actual_tags, expected_tags, "touched tag keys and values differ");
 
         let shape = MusicBrainzFetchShape {
-            write_all_tags: bool_flag("write_all_tags"),
+            // Parity fixture requests no extended annotation/alias tags; write_tags is "all" above.
+            include_extended_tags: false,
             release_ars: bool_flag("release_ars"),
             track_ars: config
                 .get("track_ars")
@@ -3202,7 +3378,8 @@ mod tests {
             artists_genres: false,
             folksonomy_tags: false,
         };
-        let tags = build_ffmetadata_map(&payload, false, true, &cfg).expect("tags");
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+            .expect("tags");
         assert!(
             tags.iter().any(|(k, v)| k == "composer" && v == "Composer Person"),
             "track_ars relation composer tag must be observable; got {tags:?}"

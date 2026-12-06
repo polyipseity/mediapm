@@ -1166,7 +1166,7 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
-        write_all_tags = {
+        write_tags = {
           kind = "string",
           required = false,
         },

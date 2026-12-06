@@ -1039,7 +1039,8 @@ fn builtin_media_tagger_options(
         cache_dir: args.cache_dir.map(std::path::PathBuf::from),
         cache_expiry_seconds: args.cache_expiry_seconds as i64,
         use_cache: args.use_cache,
-        write_all_tags: args.write_all_tags,
+        write_tags: mediapm::builtins::media_tagger::tags::WriteTags::parse(&args.write_tags)
+            .map_err(|e| anyhow::anyhow!("--write-tags: {e}"))?,
         write_all_images: args.write_all_images,
         save_images_to_tags: args.save_images_to_tags,
         embed_only_one_front_image: args.embed_only_one_front_image,
@@ -1931,7 +1932,7 @@ mod tests {
     fn media_tagger_boolean_option_defaults_are_preserved() {
         let args = parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse");
         assert!(args.write_all_images, "absent --write-all-images must default to true");
-        assert!(args.write_all_tags, "absent --write-all-tags must default to true");
+        assert_eq!(args.write_tags, "all", "absent --write-tags must default to all");
         assert!(args.save_images_to_tags, "absent --save-images-to-tags must default to true");
         assert!(args.enable_tag_saving, "absent --enable-tag-saving must default to true");
         assert!(args.release_ars, "absent --release-ars must default to true");

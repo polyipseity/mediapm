@@ -651,7 +651,7 @@ pub(crate) fn build_media_tagger_spec(
         "artists_genres",
         "folksonomy_tags",
         "write_all_images",
-        "write_all_tags",
+        "write_tags",
         "use_cache",
     ];
     let mut inputs: BTreeMap<String, mediapm_conductor::ToolInputSpec> = accepted_inputs
@@ -692,10 +692,10 @@ pub(crate) fn build_media_tagger_spec(
         },
         name: MEDIA_TAGGER_BUILTIN_ID.to_string(),
         inputs,
-        default_inputs: BTreeMap::from([(
-            "use_cache".to_string(),
-            mediapm_conductor::InputBinding::String("true".to_string()),
-        )]),
+        default_inputs: BTreeMap::from([
+            ("use_cache".to_string(), mediapm_conductor::InputBinding::String("true".to_string())),
+            ("write_tags".to_string(), mediapm_conductor::InputBinding::String("all".to_string())),
+        ]),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
             impure: true,

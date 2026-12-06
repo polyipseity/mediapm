@@ -7,6 +7,7 @@ use crate::conductor_bridge::constants::INPUT_CONTENT;
 use crate::error::MediaPmError;
 use crate::tools::workflows::media_tagger::MEDIA_TAGGER_OUTPUT_FILE;
 
+use super::tags::WriteTags;
 use super::{
     DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
     DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
@@ -21,7 +22,7 @@ use super::{
     MetadataSelection, run_internal_media_tagger,
 };
 
-const DEFAULT_WRITE_ALL_TAGS: bool = true;
+const DEFAULT_WRITE_TAGS: &str = "all";
 const DEFAULT_WRITE_ALL_IMAGES: bool = true;
 const DEFAULT_INCLUDE_USER_GENRES: bool = true;
 const DEFAULT_INCLUDE_USER_RATINGS: bool = true;
@@ -120,7 +121,12 @@ pub(crate) fn options_from_args(
             .map(PathBuf::from),
         cache_expiry_seconds: number(args, "cache_expiry_seconds", DEFAULT_CACHE_EXPIRY_SECONDS)?,
         use_cache: flag(args, "use_cache", true)?,
-        write_all_tags: flag(args, "write_all_tags", DEFAULT_WRITE_ALL_TAGS)?,
+        write_tags: {
+            let s = text(args, "write_tags", DEFAULT_WRITE_TAGS);
+            WriteTags::parse(&s).map_err(|e| {
+                MediaPmError::Workflow(format!("media-tagger option 'write_tags': {e}"))
+            })?
+        },
         write_all_images: flag(args, "write_all_images", DEFAULT_WRITE_ALL_IMAGES)?,
         save_images_to_tags: flag(args, "save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS)?,
         embed_only_one_front_image: flag(
@@ -199,6 +205,11 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
     if let Some(value) = args.get("strict_identification") {
         return Err(MediaPmError::Workflow(format!(
             "media-tagger option 'strict_identification' is '{value}', but strict identification is always enforced; remove the option"
+        )));
+    }
+    if let Some(value) = args.get("write_all_tags") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'write_all_tags' is '{value}', but it was retired; use write_tags (all writes every tag)"
         )));
     }
     for key in RETIRED_COMMAND_OPTIONS {
@@ -441,6 +452,20 @@ mod tests {
         let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
             .expect("options");
         assert_eq!(opts.cache_dir, None);
+    }
+
+    #[test]
+    fn retired_write_all_tags_is_rejected_with_replacement() {
+        let mut args = BTreeMap::new();
+        args.insert("write_all_tags".to_string(), "true".to_string());
+        let err = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("write_all_tags"), "message must name old option: {msg}");
+        assert!(
+            msg.contains("write_tags (all writes every tag)"),
+            "message must name replacement: {msg}"
+        );
     }
 
     /// Proves the sandbox runner actually wires the input file into the tagger:

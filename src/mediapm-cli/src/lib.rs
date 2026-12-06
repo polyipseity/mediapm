@@ -581,9 +581,9 @@ pub struct InternalMediaTaggerArgs {
     /// Whether to use the on-disk metadata cache.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub use_cache: bool,
-    /// Write all tags.
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
-    pub write_all_tags: bool,
+    /// Write tags selection expression (all, all,-name, or name,name,...).
+    #[arg(long, default_value = "all")]
+    pub write_tags: String,
     /// Write all images.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub write_all_images: bool,

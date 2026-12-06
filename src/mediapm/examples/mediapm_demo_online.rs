@@ -1345,7 +1345,7 @@ fn configure_document_for_online_demo(
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RELEASE_MBID.to_string()),
         ),
         ("write_all_images".to_string(), TransformInputValue::String("false".to_string())),
-        ("write_all_tags".to_string(), TransformInputValue::String("true".to_string())),
+        ("write_tags".to_string(), TransformInputValue::String("all".to_string())),
         ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
     ]);
     if let Some(endpoint) = musicbrainz_endpoint {

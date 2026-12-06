@@ -39,6 +39,7 @@ mod gate;
 mod musicbrainz;
 mod resolve;
 pub(crate) mod sandbox;
+pub mod tags;
 mod util;
 
 #[cfg(test)]
@@ -82,7 +83,7 @@ mod tests {
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
-                write_all_tags: true,
+                write_tags: tags::WriteTags::default(),
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
@@ -156,7 +157,7 @@ mod tests {
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
-                write_all_tags: true,
+                write_tags: tags::WriteTags::default(),
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
@@ -239,7 +240,7 @@ mod tests {
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
-                write_all_tags: true,
+                write_tags: tags::WriteTags::default(),
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
@@ -305,7 +306,7 @@ mod tests {
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
-                write_all_tags: true,
+                write_tags: tags::WriteTags::default(),
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
@@ -379,7 +380,7 @@ mod tests {
                 cache_dir: None,
                 cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
                 use_cache: true,
-                write_all_tags: true,
+                write_tags: tags::WriteTags::default(),
                 write_all_images: true,
                 save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
                 embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
@@ -621,7 +622,12 @@ mod tests {
             "Album Artist Sort".to_string(),
         )]);
 
-        insert_extended_picard_tags(&mut tags, &recording_flattened, &release_flattened);
+        insert_extended_picard_tags(
+            &mut tags,
+            &tags::WriteTags::default(),
+            &recording_flattened,
+            &release_flattened,
+        );
 
         assert_eq!(tags.get("artistsort"), Some(&"Recording Artist Sort".to_string()));
         assert_eq!(tags.get("albumartistsort"), Some(&"Album Artist Sort".to_string()));
@@ -688,7 +694,7 @@ mod tests {
         .await
         .expect("cache");
         let shape = MusicBrainzFetchShape {
-            write_all_tags: false,
+            include_extended_tags: false,
             release_ars: false,
             track_ars: false,
             endpoint: "https://musicbrainz.org/ws/2".to_string(),
@@ -888,11 +894,9 @@ pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 16;
 ///
 /// Picard default: `save_images_to_tags = true`.
 pub const DEFAULT_SAVE_IMAGES_TO_TAGS: bool = true;
-/// Managed default for emitting the full Picard-compatible alias tag set.
-///
-/// Picard default: `write_all_tags = false`. mediapm defaults to `true` (D17)
-/// to store more comprehensive tag data.
-pub const DEFAULT_WRITE_ALL_TAGS: bool = true;
+/// Managed default for written tag selection.
+/// Default is "all" (write every tag). Use "all,-tagname" to exclude, or "tag1,tag2" for only those.
+pub const DEFAULT_WRITE_TAGS: &str = "all";
 /// Managed default for Picard-compatible embedding subset selection.
 ///
 /// Picard default: `embed_only_one_front_image = true`.
@@ -1082,8 +1086,8 @@ pub struct InternalMediaTaggerOptions {
     pub cache_expiry_seconds: i64,
     /// Whether to use the on-disk metadata cache.
     pub use_cache: bool,
-    /// Whether to emit extended `Picard`-compatible tags from available payloads.
-    pub write_all_tags: bool,
+    /// Which global tags to write (selection expression).
+    pub write_tags: tags::WriteTags,
     /// Whether to add `Picard`-compatible `coverart_*` tags to metadata.
     pub write_all_images: bool,
     /// Whether cover-art images should be embedded into saved tags.
@@ -1289,7 +1293,7 @@ async fn run_internal_media_tagger_impl(
     // Resolution only needs identity fields; user-data is requested later under
     // the gated MusicBrainz-login path.
     let mb_fetch_shape = MusicBrainzFetchShape {
-        write_all_tags: options.write_all_tags,
+        include_extended_tags: options.write_tags.needs_extended_fetch(),
         release_ars: options.release_ars,
         track_ars: options.track_ars,
         endpoint: options.musicbrainz_endpoint.clone(),
@@ -1440,7 +1444,7 @@ async fn run_internal_media_tagger_impl(
     {
         fetch_musicbrainz_payloads(
             &MusicBrainzFetchShape {
-                write_all_tags: options.write_all_tags,
+                include_extended_tags: options.write_tags.needs_extended_fetch(),
                 release_ars: options.release_ars,
                 track_ars: options.track_ars,
                 endpoint: options.musicbrainz_endpoint.clone(),
@@ -1470,7 +1474,7 @@ async fn run_internal_media_tagger_impl(
 
     let mut ffmetadata_map = build_ffmetadata_map(
         &metadata_payload,
-        options.write_all_tags,
+        &options.write_tags,
         options.enable_ratings,
         &GenreConfig {
             use_genres: options.use_genres,
@@ -1925,10 +1929,10 @@ mod divergences {
             "Picard drops all but top genre at 90; mediapm stores more (D16).",
         ),
         (
-            "DEFAULT_WRITE_ALL_TAGS",
-            "true",
-            "false",
-            "Mediapm emits full Picard-compatible alias set (D17).",
+            "DEFAULT_WRITE_TAGS",
+            "all",
+            "(n/a)",
+            "Mediapm writes all tags by default (D17); Picard has no direct write-tags selector.",
         ),
         (
             "DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE",
@@ -1991,7 +1995,7 @@ mod divergences {
         let actual: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::from([
             ("DEFAULT_MAX_GENRES", DEFAULT_MAX_GENRES.to_string()),
             ("DEFAULT_MIN_GENRE_USAGE", DEFAULT_MIN_GENRE_USAGE.to_string()),
-            ("DEFAULT_WRITE_ALL_TAGS", DEFAULT_WRITE_ALL_TAGS.to_string()),
+            ("DEFAULT_WRITE_TAGS", DEFAULT_WRITE_TAGS.to_string()),
             ("DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE", DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE.to_string()),
             ("DEFAULT_CAA_IMAGE_TYPES", DEFAULT_CAA_IMAGE_TYPES.to_string()),
             ("DEFAULT_CAA_IMAGE_SIZE", DEFAULT_CAA_IMAGE_SIZE.to_string()),
@@ -2085,15 +2089,13 @@ mod divergences {
 
     #[test]
     fn divergences_allow_list_rejects_undocumented_change() {
-        const _: () = {
-            assert!(DEFAULT_MAX_GENRES == 100);
-            assert!(DEFAULT_MIN_GENRE_USAGE == 0);
-            assert!(DEFAULT_WRITE_ALL_TAGS);
-            assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
-            assert!(DEFAULT_ENABLE_RATINGS);
-            assert!(DEFAULT_TRACK_ARS);
-            assert!(DEFAULT_ARTISTS_GENRES);
-            assert!(DEFAULT_FOLKSONOMY_TAGS);
-        };
+        assert!(DEFAULT_MAX_GENRES == 100);
+        assert!(DEFAULT_MIN_GENRE_USAGE == 0);
+        assert_eq!(DEFAULT_WRITE_TAGS, "all");
+        assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
+        assert!(DEFAULT_ENABLE_RATINGS);
+        assert!(DEFAULT_TRACK_ARS);
+        assert!(DEFAULT_ARTISTS_GENRES);
+        assert!(DEFAULT_FOLKSONOMY_TAGS);
     }
 }

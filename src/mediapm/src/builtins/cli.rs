@@ -319,7 +319,7 @@ pub async fn run_media_tagger_sandbox(
     }
     set_u64(&mut map, "cache_expiry_seconds", args.cache_expiry_seconds);
     set_bool(&mut map, "use_cache", args.use_cache);
-    set_bool(&mut map, "write_all_tags", args.write_all_tags);
+    set(&mut map, "write_tags", args.write_tags.clone());
     set_bool(&mut map, "write_all_images", args.write_all_images);
     set_bool(&mut map, "save_images_to_tags", args.save_images_to_tags);
     set_bool(&mut map, "embed_only_one_front_image", args.embed_only_one_front_image);

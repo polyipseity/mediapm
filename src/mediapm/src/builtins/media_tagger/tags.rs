@@ -1,0 +1,545 @@
+//! Typed tag-key vocabulary and `write_tags` selection for the media-tagger.
+//!
+//! Every global tag the tagger can emit has exactly one [`TagKey`] variant. Emission
+//! is filtered through [`WriteTags`]; a `match` on `TagKey` is exhaustive so a new
+//! tag cannot be added without a vocabulary entry.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use anyhow::{Context, bail};
+
+/// One emitted global tag key.
+///
+/// Relation tags are individual variants. `coverart_*` link tags are handled by
+/// `write_images` (Task 5), not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TagKey {
+    // Core (always-emitted candidates, filtered by WriteTags)
+    Title,
+    MusicbrainzRecordingId,
+    Artist,
+    OriginalDate,
+    Isrc,
+    Album,
+    MusicbrainzAlbumId,
+    Date,
+    Barcode,
+    ReleaseCountry,
+    Label,
+    CatalogNumber,
+    MusicbrainzReleaseGroupId,
+    ReleaseGroup,
+    AlbumArtist,
+    MusicbrainzTrackId,
+    TrackNumber,
+    DiscNumber,
+    TrackTotal,
+    TotalTracks,
+    DiscTotal,
+    TotalDiscs,
+    /// `~rating`
+    Rating,
+    MusicbrainzCollectionId,
+    /// `~usertags`
+    UserTags,
+    Genre,
+    // Extended (aliases/extra tags requiring extended fetch data)
+    AlbumArtistSort,
+    ArtistSort,
+    ArtistCredit,
+    AlbumArtistCredit,
+    ReleaseStatus,
+    ReleaseType,
+    SecondaryReleaseType,
+    PrimaryReleaseType,
+    MusicbrainzArtistId,
+    MusicbrainzAlbumArtistId,
+    RecordingTitle,
+    RecordingComment,
+    ReleaseComment,
+    ReleaseGroupComment,
+    ReleaseLanguage,
+    Script,
+    ReleaseAnnotation,
+    RecordingAnnotation,
+    ReleaseDate,
+    Media,
+    Asin,
+    // Relations
+    Composer,
+    Lyricist,
+    Writer,
+    Arranger,
+    Producer,
+    Remixer,
+    Conductor,
+    Mixer,
+    Engineer,
+    DjMixer,
+    Director,
+}
+
+impl TagKey {
+    /// All tag keys in declaration order.
+    pub const ALL: &'static [TagKey] = &[
+        TagKey::Title,
+        TagKey::MusicbrainzRecordingId,
+        TagKey::Artist,
+        TagKey::OriginalDate,
+        TagKey::Isrc,
+        TagKey::Album,
+        TagKey::MusicbrainzAlbumId,
+        TagKey::Date,
+        TagKey::Barcode,
+        TagKey::ReleaseCountry,
+        TagKey::Label,
+        TagKey::CatalogNumber,
+        TagKey::MusicbrainzReleaseGroupId,
+        TagKey::ReleaseGroup,
+        TagKey::AlbumArtist,
+        TagKey::MusicbrainzTrackId,
+        TagKey::TrackNumber,
+        TagKey::DiscNumber,
+        TagKey::TrackTotal,
+        TagKey::TotalTracks,
+        TagKey::DiscTotal,
+        TagKey::TotalDiscs,
+        TagKey::Rating,
+        TagKey::MusicbrainzCollectionId,
+        TagKey::UserTags,
+        TagKey::Genre,
+        TagKey::AlbumArtistSort,
+        TagKey::ArtistSort,
+        TagKey::ArtistCredit,
+        TagKey::AlbumArtistCredit,
+        TagKey::ReleaseStatus,
+        TagKey::ReleaseType,
+        TagKey::SecondaryReleaseType,
+        TagKey::PrimaryReleaseType,
+        TagKey::MusicbrainzArtistId,
+        TagKey::MusicbrainzAlbumArtistId,
+        TagKey::RecordingTitle,
+        TagKey::RecordingComment,
+        TagKey::ReleaseComment,
+        TagKey::ReleaseGroupComment,
+        TagKey::ReleaseLanguage,
+        TagKey::Script,
+        TagKey::ReleaseAnnotation,
+        TagKey::RecordingAnnotation,
+        TagKey::ReleaseDate,
+        TagKey::Media,
+        TagKey::Asin,
+        TagKey::Composer,
+        TagKey::Lyricist,
+        TagKey::Writer,
+        TagKey::Arranger,
+        TagKey::Producer,
+        TagKey::Remixer,
+        TagKey::Conductor,
+        TagKey::Mixer,
+        TagKey::Engineer,
+        TagKey::DjMixer,
+        TagKey::Director,
+    ];
+
+    /// Parses a tag key token (case-insensitive where appropriate; we match the exact ffmetadata key strings).
+    pub fn from_token(token: &str) -> Option<TagKey> {
+        match token {
+            "title" => Some(TagKey::Title),
+            "musicbrainz_recordingid" => Some(TagKey::MusicbrainzRecordingId),
+            "artist" => Some(TagKey::Artist),
+            "originaldate" => Some(TagKey::OriginalDate),
+            "isrc" => Some(TagKey::Isrc),
+            "album" => Some(TagKey::Album),
+            "musicbrainz_albumid" => Some(TagKey::MusicbrainzAlbumId),
+            "date" => Some(TagKey::Date),
+            "barcode" => Some(TagKey::Barcode),
+            "releasecountry" => Some(TagKey::ReleaseCountry),
+            "label" => Some(TagKey::Label),
+            "catalognumber" => Some(TagKey::CatalogNumber),
+            "musicbrainz_releasegroupid" => Some(TagKey::MusicbrainzReleaseGroupId),
+            "releasegroup" => Some(TagKey::ReleaseGroup),
+            "albumartist" => Some(TagKey::AlbumArtist),
+            "musicbrainz_trackid" => Some(TagKey::MusicbrainzTrackId),
+            "tracknumber" => Some(TagKey::TrackNumber),
+            "discnumber" => Some(TagKey::DiscNumber),
+            "tracktotal" => Some(TagKey::TrackTotal),
+            "totaltracks" => Some(TagKey::TotalTracks),
+            "disctotal" => Some(TagKey::DiscTotal),
+            "totaldiscs" => Some(TagKey::TotalDiscs),
+            "~rating" => Some(TagKey::Rating),
+            "musicbrainz_collectionid" => Some(TagKey::MusicbrainzCollectionId),
+            "~usertags" => Some(TagKey::UserTags),
+            "genre" => Some(TagKey::Genre),
+            "albumartistsort" => Some(TagKey::AlbumArtistSort),
+            "artistsort" => Some(TagKey::ArtistSort),
+            "artistcredit" => Some(TagKey::ArtistCredit),
+            "albumartistcredit" => Some(TagKey::AlbumArtistCredit),
+            "releasestatus" => Some(TagKey::ReleaseStatus),
+            "releasetype" => Some(TagKey::ReleaseType),
+            "secondaryreleasetype" => Some(TagKey::SecondaryReleaseType),
+            "primaryreleasetype" => Some(TagKey::PrimaryReleaseType),
+            "musicbrainz_artistid" => Some(TagKey::MusicbrainzArtistId),
+            "musicbrainz_albumartistid" => Some(TagKey::MusicbrainzAlbumArtistId),
+            "recordingtitle" => Some(TagKey::RecordingTitle),
+            "recordingcomment" => Some(TagKey::RecordingComment),
+            "releasecomment" => Some(TagKey::ReleaseComment),
+            "releasegroupcomment" => Some(TagKey::ReleaseGroupComment),
+            "releaselanguage" => Some(TagKey::ReleaseLanguage),
+            "script" => Some(TagKey::Script),
+            "releaseannotation" => Some(TagKey::ReleaseAnnotation),
+            "recordingannotation" => Some(TagKey::RecordingAnnotation),
+            "releasedate" => Some(TagKey::ReleaseDate),
+            "media" => Some(TagKey::Media),
+            "asin" => Some(TagKey::Asin),
+            "composer" => Some(TagKey::Composer),
+            "lyricist" => Some(TagKey::Lyricist),
+            "writer" => Some(TagKey::Writer),
+            "arranger" => Some(TagKey::Arranger),
+            "producer" => Some(TagKey::Producer),
+            "remixer" => Some(TagKey::Remixer),
+            "conductor" => Some(TagKey::Conductor),
+            "mixer" => Some(TagKey::Mixer),
+            "engineer" => Some(TagKey::Engineer),
+            "djmixer" => Some(TagKey::DjMixer),
+            "director" => Some(TagKey::Director),
+            _ => None,
+        }
+    }
+
+    /// Returns the ffmetadata tag key string for this variant.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TagKey::Title => "title",
+            TagKey::MusicbrainzRecordingId => "musicbrainz_recordingid",
+            TagKey::Artist => "artist",
+            TagKey::OriginalDate => "originaldate",
+            TagKey::Isrc => "isrc",
+            TagKey::Album => "album",
+            TagKey::MusicbrainzAlbumId => "musicbrainz_albumid",
+            TagKey::Date => "date",
+            TagKey::Barcode => "barcode",
+            TagKey::ReleaseCountry => "releasecountry",
+            TagKey::Label => "label",
+            TagKey::CatalogNumber => "catalognumber",
+            TagKey::MusicbrainzReleaseGroupId => "musicbrainz_releasegroupid",
+            TagKey::ReleaseGroup => "releasegroup",
+            TagKey::AlbumArtist => "albumartist",
+            TagKey::MusicbrainzTrackId => "musicbrainz_trackid",
+            TagKey::TrackNumber => "tracknumber",
+            TagKey::DiscNumber => "discnumber",
+            TagKey::TrackTotal => "tracktotal",
+            TagKey::TotalTracks => "totaltracks",
+            TagKey::DiscTotal => "disctotal",
+            TagKey::TotalDiscs => "totaldiscs",
+            TagKey::Rating => "~rating",
+            TagKey::MusicbrainzCollectionId => "musicbrainz_collectionid",
+            TagKey::UserTags => "~usertags",
+            TagKey::Genre => "genre",
+            TagKey::AlbumArtistSort => "albumartistsort",
+            TagKey::ArtistSort => "artistsort",
+            TagKey::ArtistCredit => "artistcredit",
+            TagKey::AlbumArtistCredit => "albumartistcredit",
+            TagKey::ReleaseStatus => "releasestatus",
+            TagKey::ReleaseType => "releasetype",
+            TagKey::SecondaryReleaseType => "secondaryreleasetype",
+            TagKey::PrimaryReleaseType => "primaryreleasetype",
+            TagKey::MusicbrainzArtistId => "musicbrainz_artistid",
+            TagKey::MusicbrainzAlbumArtistId => "musicbrainz_albumartistid",
+            TagKey::RecordingTitle => "recordingtitle",
+            TagKey::RecordingComment => "recordingcomment",
+            TagKey::ReleaseComment => "releasecomment",
+            TagKey::ReleaseGroupComment => "releasegroupcomment",
+            TagKey::ReleaseLanguage => "releaselanguage",
+            TagKey::Script => "script",
+            TagKey::ReleaseAnnotation => "releaseannotation",
+            TagKey::RecordingAnnotation => "recordingannotation",
+            TagKey::ReleaseDate => "releasedate",
+            TagKey::Media => "media",
+            TagKey::Asin => "asin",
+            TagKey::Composer => "composer",
+            TagKey::Lyricist => "lyricist",
+            TagKey::Writer => "writer",
+            TagKey::Arranger => "arranger",
+            TagKey::Producer => "producer",
+            TagKey::Remixer => "remixer",
+            TagKey::Conductor => "conductor",
+            TagKey::Mixer => "mixer",
+            TagKey::Engineer => "engineer",
+            TagKey::DjMixer => "djmixer",
+            TagKey::Director => "director",
+        }
+    }
+
+    /// Whether this tag is an "extended" Picard tag that requires annotation or
+    /// release-group-level relation fetch data beyond the core recording/release payload.
+    ///
+    /// This match is exhaustive so a new variant cannot be added without deciding
+    /// whether it needs extended fetches.
+    pub fn needs_extended_fetch_data(self) -> bool {
+        match self {
+            TagKey::Title
+            | TagKey::MusicbrainzRecordingId
+            | TagKey::Artist
+            | TagKey::OriginalDate
+            | TagKey::Isrc
+            | TagKey::Album
+            | TagKey::MusicbrainzAlbumId
+            | TagKey::Date
+            | TagKey::Barcode
+            | TagKey::ReleaseCountry
+            | TagKey::Label
+            | TagKey::CatalogNumber
+            | TagKey::MusicbrainzReleaseGroupId
+            | TagKey::ReleaseGroup
+            | TagKey::AlbumArtist
+            | TagKey::MusicbrainzTrackId
+            | TagKey::TrackNumber
+            | TagKey::DiscNumber
+            | TagKey::TrackTotal
+            | TagKey::TotalTracks
+            | TagKey::DiscTotal
+            | TagKey::TotalDiscs
+            | TagKey::Rating
+            | TagKey::MusicbrainzCollectionId
+            | TagKey::UserTags
+            | TagKey::Genre => false,
+            TagKey::AlbumArtistSort
+            | TagKey::ArtistSort
+            | TagKey::ArtistCredit
+            | TagKey::AlbumArtistCredit
+            | TagKey::ReleaseStatus
+            | TagKey::ReleaseType
+            | TagKey::SecondaryReleaseType
+            | TagKey::PrimaryReleaseType
+            | TagKey::MusicbrainzArtistId
+            | TagKey::MusicbrainzAlbumArtistId
+            | TagKey::RecordingTitle
+            | TagKey::RecordingComment
+            | TagKey::ReleaseComment
+            | TagKey::ReleaseGroupComment
+            | TagKey::ReleaseLanguage
+            | TagKey::Script
+            | TagKey::ReleaseAnnotation
+            | TagKey::RecordingAnnotation
+            | TagKey::ReleaseDate
+            | TagKey::Media
+            | TagKey::Asin => true,
+            // Relation tags are driven by track_ars/release_ars fetch shape, not this flag.
+            TagKey::Composer
+            | TagKey::Lyricist
+            | TagKey::Writer
+            | TagKey::Arranger
+            | TagKey::Producer
+            | TagKey::Remixer
+            | TagKey::Conductor
+            | TagKey::Mixer
+            | TagKey::Engineer
+            | TagKey::DjMixer
+            | TagKey::Director => false,
+        }
+    }
+}
+
+impl fmt::Display for TagKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Selection policy for which tags to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteTags {
+    include_all: bool,
+    include: BTreeSet<TagKey>,
+    exclude: BTreeSet<TagKey>,
+}
+
+impl WriteTags {
+    /// Parses a `write_tags` expression: `all`, `all,-name,...`, or `name,name,...`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unknown tokens or an empty resolution (e.g. `all,-all`).
+    pub fn parse(input: &str) -> anyhow::Result<Self> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            bail!("write_tags must not be empty; use 'all' to write every tag");
+        }
+        let parts: Vec<&str> =
+            trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            bail!("write_tags must not be empty; use 'all' to write every tag");
+        }
+        let mut include_all = false;
+        let mut include = BTreeSet::new();
+        let mut exclude = BTreeSet::new();
+        for part in parts {
+            if part == "all" || part == "*" {
+                include_all = true;
+                continue;
+            }
+            if let Some(name) = part.strip_prefix('-').or_else(|| part.strip_prefix('!')) {
+                let key = TagKey::from_token(name)
+                    .with_context(|| format!("unknown write_tags exclusion token '{name}'"))?;
+                exclude.insert(key);
+                continue;
+            }
+            let key = TagKey::from_token(part)
+                .with_context(|| format!("unknown write_tags token '{part}'"))?;
+            include.insert(key);
+        }
+        if include_all && exclude.contains(&TagKey::Title) {
+            // no-op: just checking; but better to detect if resolution becomes empty
+        }
+        // Check for empty resolution
+        if include_all {
+            // all except excluded; if excluded is ALL somehow? not possible, but check: if you exclude everything that's odd
+            // But easier: compute
+        } else {
+            if include.is_empty() {
+                bail!("write_tags must include at least one tag or 'all'");
+            }
+        }
+        // Validate not empty resolution
+        let mut any = false;
+        for k in TagKey::ALL {
+            if Self::writes_with(include_all, &include, &exclude, *k) {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            bail!("write_tags resolves to no tags (check your include/exclude list)");
+        }
+        Ok(Self { include_all, include, exclude })
+    }
+
+    fn writes_with(
+        include_all: bool,
+        include: &BTreeSet<TagKey>,
+        exclude: &BTreeSet<TagKey>,
+        key: TagKey,
+    ) -> bool {
+        if include_all { !exclude.contains(&key) } else { include.contains(&key) }
+    }
+
+    /// Returns true if this selection includes all tags by default (possibly with excludes).
+    pub fn includes_all(&self) -> bool {
+        self.include_all
+    }
+
+    /// Returns true if this tag key should be written.
+    ///
+    /// The match is exhaustive so adding a `TagKey` variant forces a conscious
+    /// decision about write-tag filtering.
+    pub fn writes(&self, key: TagKey) -> bool {
+        let selected = Self::writes_with(self.include_all, &self.include, &self.exclude, key);
+        match key {
+            TagKey::Title
+            | TagKey::MusicbrainzRecordingId
+            | TagKey::Artist
+            | TagKey::OriginalDate
+            | TagKey::Isrc
+            | TagKey::Album
+            | TagKey::MusicbrainzAlbumId
+            | TagKey::Date
+            | TagKey::Barcode
+            | TagKey::ReleaseCountry
+            | TagKey::Label
+            | TagKey::CatalogNumber
+            | TagKey::MusicbrainzReleaseGroupId
+            | TagKey::ReleaseGroup
+            | TagKey::AlbumArtist
+            | TagKey::MusicbrainzTrackId
+            | TagKey::TrackNumber
+            | TagKey::DiscNumber
+            | TagKey::TrackTotal
+            | TagKey::TotalTracks
+            | TagKey::DiscTotal
+            | TagKey::TotalDiscs
+            | TagKey::Rating
+            | TagKey::MusicbrainzCollectionId
+            | TagKey::UserTags
+            | TagKey::Genre
+            | TagKey::AlbumArtistSort
+            | TagKey::ArtistSort
+            | TagKey::ArtistCredit
+            | TagKey::AlbumArtistCredit
+            | TagKey::ReleaseStatus
+            | TagKey::ReleaseType
+            | TagKey::SecondaryReleaseType
+            | TagKey::PrimaryReleaseType
+            | TagKey::MusicbrainzArtistId
+            | TagKey::MusicbrainzAlbumArtistId
+            | TagKey::RecordingTitle
+            | TagKey::RecordingComment
+            | TagKey::ReleaseComment
+            | TagKey::ReleaseGroupComment
+            | TagKey::ReleaseLanguage
+            | TagKey::Script
+            | TagKey::ReleaseAnnotation
+            | TagKey::RecordingAnnotation
+            | TagKey::ReleaseDate
+            | TagKey::Media
+            | TagKey::Asin
+            | TagKey::Composer
+            | TagKey::Lyricist
+            | TagKey::Writer
+            | TagKey::Arranger
+            | TagKey::Producer
+            | TagKey::Remixer
+            | TagKey::Conductor
+            | TagKey::Mixer
+            | TagKey::Engineer
+            | TagKey::DjMixer
+            | TagKey::Director => selected,
+        }
+    }
+
+    /// Returns true when any selected tag requires extended MusicBrainz fetch data
+    /// (annotations / release-group-level relations) beyond the base payload.
+    pub fn needs_extended_fetch(&self) -> bool {
+        TagKey::ALL.iter().copied().any(|key| key.needs_extended_fetch_data() && self.writes(key))
+    }
+}
+
+impl Default for WriteTags {
+    fn default() -> Self {
+        // all
+        WriteTags { include_all: true, include: BTreeSet::new(), exclude: BTreeSet::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_tags_parses_all_includes_and_excludes() {
+        assert!(WriteTags::parse("all").expect("all").writes(TagKey::Date));
+        let exclude = WriteTags::parse("all,-date").expect("all,-date");
+        assert!(!exclude.writes(TagKey::Date));
+        assert!(exclude.writes(TagKey::Album));
+        let only = WriteTags::parse("title,album").expect("only");
+        assert!(only.writes(TagKey::Album));
+        assert!(!only.writes(TagKey::Date));
+        let error = WriteTags::parse("all,-nope").expect_err("unknown token");
+        assert!(error.to_string().contains("nope"));
+        assert!(WriteTags::parse("all,-all").is_err(), "an empty resolution is rejected");
+    }
+
+    #[test]
+    fn all_tag_keys_roundtrip_through_tokens() {
+        for key in TagKey::ALL {
+            let token = key.as_str();
+            assert_eq!(TagKey::from_token(token), Some(*key), "token {token} should roundtrip");
+        }
+        // "all" is selected by default parse
+        let all = WriteTags::parse("all").expect("all");
+        for key in TagKey::ALL {
+            assert!(all.writes(*key), "all should write {key}");
+        }
+    }
+}
