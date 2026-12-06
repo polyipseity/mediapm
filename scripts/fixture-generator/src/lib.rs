@@ -219,7 +219,7 @@ fn encode_id(id: u32) -> Vec<u8> {
     } else if id > 0x0000_00FF {
         id.to_be_bytes()[2..].to_vec()
     } else {
-        vec![id as u8]
+        vec![u8::try_from(id).expect("id fits one byte")]
     }
 }
 
@@ -250,8 +250,12 @@ fn crc32_element(children_after_crc: &[u8]) -> Vec<u8> {
 /// Writes a small Matroska file that carries a Tags element with a valid
 /// Tags-level CRC32 and a nested Tag with its own valid CRC32.
 ///
-/// Pinned facts: contains Tags > (CRC-32, Tag > (CRC-32, Targets, SimpleTag
+/// Pinned facts: contains Tags > (CRC-32, Tag > (CRC-32, Targets, `SimpleTag`
 /// TITLE="CRC Fixture")), both CRCs valid; under 1 MiB.
+///
+/// # Errors
+///
+/// Returns an error if ffmpeg fails or the generated file cannot be read or written.
 pub fn write_crc_tags_mkv(path: &Path, env_pairs: &[(String, String)]) -> anyhow::Result<()> {
     // Build a silent mkv base, then append a Tags element into the Segment.
     let base = path.with_extension("base.mkv");
@@ -267,14 +271,18 @@ pub fn write_crc_tags_mkv(path: &Path, env_pairs: &[(String, String)]) -> anyhow
     let size_pos = seg_pos + seg_id.len();
     let first = bytes[size_pos];
     let width = (8 - first.leading_zeros()) as usize;
-    anyhow::ensure!(width >= 1 && width <= 8, "invalid segment size vint");
-    let mut size: u64 = (first & ((1u8 << (8 - width)) - 1)) as u64;
+    anyhow::ensure!((1..=8).contains(&width), "invalid segment size vint");
+    let mut size: u64 = u64::from(first & ((1u8 << (8 - width)) - 1));
     for b in &bytes[size_pos + 1..size_pos + width] {
-        size = (size << 8) | (*b as u64);
+        size = (size << 8) | u64::from(*b);
     }
     let unknown = size == (1u64 << (7 * width)) - 1;
     let data_start = size_pos + width;
-    let data_end = if unknown { bytes.len() } else { data_start + size as usize };
+    let data_end = if unknown {
+        bytes.len()
+    } else {
+        data_start + usize::try_from(size).context("segment size does not fit usize")?
+    };
 
     // Build nested Tag with its own CRC32.
     let title = element(0x67C8, &{
@@ -287,16 +295,16 @@ pub fn write_crc_tags_mkv(path: &Path, env_pairs: &[(String, String)]) -> anyhow
     let mut tag_children = Vec::new();
     tag_children.extend(targets);
     tag_children.extend(title);
-    let mut tag_payload = Vec::new();
-    tag_payload.extend(crc32_element(&tag_children));
-    tag_payload.extend(tag_children);
-    let tag = element(0x7373, &tag_payload);
+    let mut one_tag = Vec::new();
+    one_tag.extend(crc32_element(&tag_children));
+    one_tag.extend(tag_children);
+    let tag = element(0x7373, &one_tag);
 
     // Build Tags with its own CRC32.
-    let mut tags_payload = Vec::new();
-    tags_payload.extend(crc32_element(&tag));
-    tags_payload.extend(tag);
-    let tags = element(0x1254_C367, &tags_payload);
+    let mut all_tags = Vec::new();
+    all_tags.extend(crc32_element(&tag));
+    all_tags.extend(tag);
+    let tags = element(0x1254_C367, &all_tags);
 
     // Append Tags into Segment.
     let insert_at = data_end.min(bytes.len());
@@ -304,7 +312,8 @@ pub fn write_crc_tags_mkv(path: &Path, env_pairs: &[(String, String)]) -> anyhow
 
     // Fix segment size if it was known.
     if !unknown {
-        let new_size = (size as usize) + tags.len();
+        let new_size =
+            usize::try_from(size).context("segment size does not fit usize")? + tags.len();
         let mut out = (new_size as u64).to_be_bytes()[(8 - width)..].to_vec();
         out[0] |= 1u8 << (8 - width);
         bytes[size_pos..size_pos + width].copy_from_slice(&out);
