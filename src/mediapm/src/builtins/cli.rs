@@ -56,6 +56,22 @@ pub async fn run_media_tag_edit_sandbox(
         .tag_name_policy
         .parse::<media_tag_edit::TagNamePolicy>()
         .map_err(|error| anyhow::anyhow!("media-tag-edit {error}"))?;
+    let delete_tags = args
+        .delete_tags
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(media_tag_edit::DeleteTags::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let delete_stream_tags = args
+        .delete_stream_tags
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(media_tag_edit::DeleteStreamTags::parse)
+        .transpose()?
+        .unwrap_or_default();
 
     let input_rel = args
         .input_content
@@ -93,6 +109,8 @@ pub async fn run_media_tag_edit_sandbox(
                     payload,
                     cover_images,
                     tag_name_policy,
+                    delete_tags: delete_tags.clone(),
+                    delete_stream_tags: delete_stream_tags.clone(),
                 },
                 &env_pairs,
             )
@@ -172,6 +190,8 @@ pub async fn run_media_tag_edit_sandbox(
                     payload: merged_payload,
                     cover_images,
                     tag_name_policy,
+                    delete_tags,
+                    delete_stream_tags,
                 },
                 &env_pairs,
             )
@@ -328,9 +348,13 @@ pub async fn run_media_tagger_sandbox(
     set(&mut map, "caa_image_size", args.caa_image_size.clone());
     set_u64(&mut map, "cover_art_slot_count", args.cover_art_slot_count as u64);
     set_bool(&mut map, "enable_tag_saving", args.enable_tag_saving);
-    set_bool(&mut map, "preserve_existing_tags", args.preserve_existing_tags);
+    if let Some(v) = &args.delete_tags {
+        set(&mut map, "delete_tags", v.clone());
+    }
     set_bool(&mut map, "preserve_existing_images", args.preserve_existing_images);
-    set_bool(&mut map, "preserve_existing_stream_tags", args.preserve_existing_stream_tags);
+    if let Some(v) = &args.delete_stream_tags {
+        set(&mut map, "delete_stream_tags", v.clone());
+    }
     set_bool(&mut map, "use_genres", args.use_genres);
     set_bool(&mut map, "artists_genres", args.artists_genres);
     set_bool(&mut map, "folksonomy_tags", args.folksonomy_tags);

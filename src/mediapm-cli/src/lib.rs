@@ -57,10 +57,6 @@ mod defaults {
     pub const DEFAULT_CAA_APPROVED_ONLY: bool = false;
     /// Whether existing embedded images and attachments are preserved.
     pub const DEFAULT_PRESERVE_EXISTING_IMAGES: bool = true;
-    /// Whether existing global tags the tagger does not overwrite are preserved.
-    pub const DEFAULT_PRESERVE_EXISTING_TAGS: bool = true;
-    /// Whether existing per-stream tags carried by the source media are preserved.
-    pub const DEFAULT_PRESERVE_EXISTING_STREAM_TAGS: bool = true;
     /// Whether tag writing is enabled.
     pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
     /// Whether rating tags are emitted.
@@ -102,8 +98,8 @@ use defaults::{
     DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
     DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
     DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-    DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
+    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
+    DEFAULT_WRITE_IMAGES,
 };
 
 /// `mediapm` orchestration CLI.
@@ -604,12 +600,12 @@ pub struct InternalMediaTaggerArgs {
     /// Preserve existing embedded images and attachments.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_PRESERVE_EXISTING_IMAGES)]
     pub preserve_existing_images: bool,
-    /// Preserve existing global tags the tagger does not overwrite.
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_PRESERVE_EXISTING_TAGS)]
-    pub preserve_existing_tags: bool,
-    /// Preserve existing per-stream tags carried by the source media.
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_PRESERVE_EXISTING_STREAM_TAGS)]
-    pub preserve_existing_stream_tags: bool,
+    /// Global tags to delete before applying (`all` or comma list).
+    #[arg(long)]
+    pub delete_tags: Option<String>,
+    /// Per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
+    #[arg(long)]
+    pub delete_stream_tags: Option<String>,
     /// Enable tag writing.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ENABLE_TAG_SAVING)]
     pub enable_tag_saving: bool,
@@ -735,6 +731,12 @@ pub struct InternalMediaTagEditArgs {
     /// Matroska `SimpleTag` name normalization (`strict` or `preserve`).
     #[arg(long, default_value = "strict")]
     pub tag_name_policy: String,
+    /// Global tags to delete before applying the payload (`all` or comma list).
+    #[arg(long)]
+    pub delete_tags: Option<String>,
+    /// Per-stream Matroska tags/blocks to delete before applying (`all` or comma list).
+    #[arg(long)]
+    pub delete_stream_tags: Option<String>,
 }
 
 /// Generic passthrough argument holder.

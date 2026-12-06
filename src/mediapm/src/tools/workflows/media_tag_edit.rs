@@ -78,6 +78,14 @@ pub(crate) fn build_media_tag_edit_spec(
             INPUT_TAG_NAME_POLICY.to_string(),
             mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
         ),
+        (
+            "delete_tags".to_string(),
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+        ),
+        (
+            "delete_stream_tags".to_string(),
+            mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+        ),
     ]);
 
     let outputs = BTreeMap::from([
@@ -131,6 +139,10 @@ pub(crate) fn build_media_tag_edit_spec(
             .to_string(),
         "${*inputs.metadata ? --metadata | ''}".to_string(),
         "${*inputs.metadata ? inputs.metadata | ''}".to_string(),
+        "${*inputs.delete_tags ? --delete-tags | ''}".to_string(),
+        "${*inputs.delete_tags ? inputs.delete_tags | ''}".to_string(),
+        "${*inputs.delete_stream_tags ? --delete-stream-tags | ''}".to_string(),
+        "${*inputs.delete_stream_tags ? inputs.delete_stream_tags | ''}".to_string(),
     ];
 
     ToolDefinition::new(ToolSpec {

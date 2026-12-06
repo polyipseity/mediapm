@@ -17,13 +17,12 @@ use mediapm::auth::store::{AcoustIdCredential, AuthFile, AuthServices, save_auth
 use mediapm::builtins::media_tagger::{
     DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
     DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
-    DEFAULT_CAA_IMAGE_TYPES, DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
-    DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
-    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
-    DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_PRESERVE_EXISTING_IMAGES,
-    DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, InternalMediaTaggerOptions,
-    MUSICBRAINZ_FETCH_ATTEMPTS, MetadataSelection, run_internal_media_tagger,
+    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+    DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
+    DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
+    DEFAULT_PRESERVE_EXISTING_IMAGES, DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS,
+    DEFAULT_TRACK_ARS, InternalMediaTaggerOptions, MUSICBRAINZ_FETCH_ATTEMPTS, MetadataSelection,
+    run_internal_media_tagger,
 };
 
 #[derive(Clone)]
@@ -70,19 +69,18 @@ fn hermetic_options(
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
         use_cache: true,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::default(),
-        write_all_images: false,
+        write_images: mediapm::builtins::media_tagger::images::WriteImages::default(),
         save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
         embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
         cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
         ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-        caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
         caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
         caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-        preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-        preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
-        enable_ratings: DEFAULT_ENABLE_RATINGS,
+        delete_tags: Default::default(),
+        delete_stream_tags: Default::default(),
         enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+        enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
         track_ars: DEFAULT_TRACK_ARS,
         use_genres: false,
@@ -447,7 +445,7 @@ async fn cover_art_is_discovered_and_downloaded_through_the_configured_archive_e
 
     let musicbrainz_endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &musicbrainz_endpoint, &archive.uri());
-    options.write_all_images = true;
+    options.write_images = mediapm::builtins::media_tagger::images::WriteImages::default();
     options.save_images_to_tags = true;
     options.embed_only_one_front_image = false;
     options.ca_providers = "caa_release".to_string();
@@ -552,7 +550,7 @@ async fn a_cover_art_archive_error_fails_the_step_and_names_the_endpoint() {
 
     let musicbrainz_endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &musicbrainz_endpoint, &archive.uri());
-    options.write_all_images = true;
+    options.write_images = mediapm::builtins::media_tagger::images::WriteImages::default();
     options.save_images_to_tags = true;
     options.embed_only_one_front_image = false;
     options.ca_providers = "caa_release".to_string();
@@ -617,19 +615,18 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
         use_cache: true,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::default(),
-        write_all_images: false,
+        write_images: mediapm::builtins::media_tagger::images::WriteImages::default(),
         save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
         embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
         cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
         ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-        caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
         caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
         caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-        preserve_existing_tags: true,
-        preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
-        enable_ratings: DEFAULT_ENABLE_RATINGS,
+        delete_tags: Default::default(),
+        delete_stream_tags: Default::default(),
         enable_tag_saving: false,
+        enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
         track_ars: DEFAULT_TRACK_ARS,
         use_genres: false,
@@ -681,19 +678,21 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
         use_cache: true,
         write_tags: mediapm::builtins::media_tagger::tags::WriteTags::default(),
-        write_all_images: false,
+        write_images: mediapm::builtins::media_tagger::images::WriteImages::default(),
         save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
         embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
         cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
         ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
-        caa_image_types: DEFAULT_CAA_IMAGE_TYPES.to_string(),
         caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
         caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-        preserve_existing_tags: false,
-        preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
-        enable_ratings: DEFAULT_ENABLE_RATINGS,
+        delete_tags: mediapm::builtins::media_tag_edit::DeleteTags {
+            all: true,
+            names: Default::default(),
+        },
+        delete_stream_tags: Default::default(),
         enable_tag_saving: false,
+        enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
         track_ars: DEFAULT_TRACK_ARS,
         use_genres: false,
@@ -742,7 +741,7 @@ async fn a_successful_tag_run_merges_existing_global_tags_with_tagger_values_win
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input);
-    options.preserve_existing_tags = true;
+    options.delete_tags = Default::default();
     let output_path = options.output_path.clone();
 
     run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())
@@ -777,7 +776,8 @@ async fn a_successful_tag_run_drops_existing_global_tags_when_not_preserved() {
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input);
-    options.preserve_existing_tags = false;
+    options.delete_tags =
+        mediapm::builtins::media_tag_edit::DeleteTags { all: true, names: Default::default() };
     let output_path = options.output_path.clone();
 
     run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())

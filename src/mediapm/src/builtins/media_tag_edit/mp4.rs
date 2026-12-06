@@ -14,15 +14,22 @@ use super::report::TagEditReport;
 
 /// Writes a list-preserving tag payload to an MP4 container.
 ///
-/// Existing values for names present in `payload` are replaced; other atoms are
-/// left untouched. MP4 ilst atoms hold value lists natively, so no values are
+/// Deletion runs before payload application (delete-then-write): names selected
+/// by `delete_tags` are removed first, then payload entries are written, so a
+/// tag named in both the deletion and the payload keeps the payload value.
+/// Names not selected by deletion and not present in the payload are left
+/// untouched. MP4 ilst atoms hold value lists natively, so no values are
 /// joined.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, is not an MP4 container, or
 /// cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
+pub fn write(
+    path: &Path,
+    payload: &TagPayload,
+    delete_tags: &super::DeleteTags,
+) -> anyhow::Result<TagEditReport> {
     let probe = Probe::open(path)
         .with_context(|| format!("failed to open {}", path.display()))?
         .guess_file_type()
@@ -38,6 +45,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
                 .with_context(|| format!("failed to read mp4 {}", path.display()))?;
             drop(reader);
             let ilst = ensure_ilst(&mut file);
+            apply_deletions(ilst, delete_tags);
             apply_payload(ilst, payload, &mut report)?;
             file.save_to_path(path, WriteOptions::default())
                 .with_context(|| format!("failed to write mp4 {}", path.display()))?;
@@ -78,6 +86,54 @@ fn ensure_ilst(file: &mut Mp4File) -> &mut Ilst {
         file.set_ilst(Ilst::new());
     }
     file.ilst_mut().expect("ilst was just inserted")
+}
+
+fn is_cover_art_ident(ident: &AtomIdent<'_>) -> bool {
+    matches!(ident, AtomIdent::Fourcc(fourcc) if fourcc == b"covr")
+}
+
+fn apply_deletions(ilst: &mut Ilst, delete_tags: &super::DeleteTags) {
+    if delete_tags.is_empty() {
+        return;
+    }
+    if delete_tags.all {
+        let idents: Vec<AtomIdent<'static>> = (&*ilst)
+            .into_iter()
+            .filter_map(|atom| {
+                let ident = atom.ident();
+                if is_cover_art_ident(ident) {
+                    return None;
+                }
+                Some(atom_ident_owned(ident))
+            })
+            .collect();
+        for ident in idents {
+            ilst.remove(&ident).for_each(drop);
+        }
+        return;
+    }
+
+    let idents: Vec<AtomIdent<'static>> = (&*ilst)
+        .into_iter()
+        .filter_map(|atom| {
+            let ident = atom.ident();
+            let name = ident_name(ident);
+            if delete_tags.matches(&name) { Some(atom_ident_owned(ident)) } else { None }
+        })
+        .collect();
+    for ident in idents {
+        ilst.remove(&ident).for_each(drop);
+    }
+}
+
+fn atom_ident_owned(ident: &AtomIdent<'_>) -> AtomIdent<'static> {
+    match ident {
+        AtomIdent::Fourcc(fourcc) => AtomIdent::Fourcc(*fourcc),
+        AtomIdent::Freeform { mean, name } => AtomIdent::Freeform {
+            mean: Cow::Owned(mean.to_string()),
+            name: Cow::Owned(name.to_string()),
+        },
+    }
 }
 
 fn apply_payload(
@@ -180,7 +236,8 @@ mod tests {
             ("\u{a9}gen".into(), "Jazz".into()),
             ("\u{a9}gen".into(), "Bebop".into()),
         ]);
-        let report = mp4::write(&path, &payload).expect("write");
+        let report =
+            mp4::write(&path, &payload, &super::super::DeleteTags::default()).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "MP4 holds lists natively");
         assert_eq!(
             report.repeated,
@@ -205,7 +262,7 @@ mod tests {
         let path = dir.path().join("t.m4a");
         write_silent_m4a(&path);
         let payload = TagPayload::from_pairs(vec![("\u{a9}nam".into(), "Title".into())]);
-        mp4::write(&path, &payload).expect("write title");
+        mp4::write(&path, &payload, &super::super::DeleteTags::default()).expect("write title");
         assert_eq!(
             mp4::read(&path).expect("read").get("\u{a9}nam"),
             Some(&["Title".to_string()][..])
@@ -217,7 +274,8 @@ mod tests {
                 values: vec![],
             }],
         };
-        let report = mp4::write(&path, &remove).expect("empty list removes");
+        let report = mp4::write(&path, &remove, &super::super::DeleteTags::default())
+            .expect("empty list removes");
         assert!(report.dropped.is_empty(), "removal is intentional, not a lossy drop");
         assert_eq!(mp4::read(&path).expect("read after remove").get("\u{a9}nam"), None);
     }

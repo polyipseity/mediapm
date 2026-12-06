@@ -239,16 +239,31 @@ fn assigned_tag_name(name: &str, policy: super::TagNamePolicy, is_new: bool) -> 
 /// Returns an error if the file cannot be read, is not a Matroska EBML file,
 /// carries a stale `Info` CRC-32, or cannot be written back.
 pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
-    write_with_policy(path, payload, super::TagNamePolicy::Strict)
+    write_with_policy(
+        path,
+        payload,
+        super::TagNamePolicy::Strict,
+        &super::DeleteTags::default(),
+        &super::DeleteStreamTags::default(),
+    )
 }
 
 /// Writes a list-preserving tag payload to a Matroska container.
 ///
+/// Deletion runs before payload application (delete-then-write). Global deletion
+/// (`delete_tags`) targets only the album-level `Tag` element (effective
+/// `TargetTypeValue` 50, the Matroska default when absent): `all` removes every
+/// global `SimpleTag` there, while a name list removes only matching names.
+/// Pictures/attachments and per-track `Tag` blocks are untouched by global
+/// deletion. Stream deletion (`delete_stream_tags`) targets non-album-level
+/// `Tag` blocks: `all` drops every per-track block, while a name list drops only
+/// matching names inside those blocks. A tag named in both deletion and the
+/// payload keeps the payload value because payload application runs after
+/// deletion.
+///
 /// Existing `SimpleTag` names present in `payload` are replaced only within the
-/// album-level `Tag` element (effective `TargetTypeValue` 50, the Matroska default
-/// when absent); other `Tag` elements, including same-named `SimpleTag`s at
-/// different target levels, and other `SimpleTag`s in the target element are left
-/// untouched. One `SimpleTag` is written per payload value.
+/// album-level `Tag` element; other `Tag` elements and other `SimpleTag`s in the
+/// target element are left untouched. One `SimpleTag` is written per payload value.
 ///
 /// A payload `title` is also written to `Segment\Info\Title`, from the same
 /// value that becomes the `TITLE` `SimpleTag`, and the `Info` CRC-32 is
@@ -267,6 +282,8 @@ pub fn write_with_policy(
     path: &Path,
     payload: &TagPayload,
     policy: super::TagNamePolicy,
+    delete_tags: &super::DeleteTags,
+    delete_stream_tags: &super::DeleteStreamTags,
 ) -> anyhow::Result<TagEditReport> {
     let mut file_bytes = std::fs::read(path)
         .with_context(|| format!("failed to read matroska file {}", path.display()))?;
@@ -300,7 +317,14 @@ pub fn write_with_policy(
     };
 
     let mut report = TagEditReport { stale_crc_elements, ..TagEditReport::default() };
-    apply_payload(&mut tags, payload, policy, &mut report)?;
+    apply_payload_with_deletions(
+        &mut tags,
+        payload,
+        policy,
+        delete_tags,
+        delete_stream_tags,
+        &mut report,
+    )?;
 
     let title = first_title_value(payload);
     if title.is_some()
@@ -674,12 +698,60 @@ fn raw_simple_tag_name(data: &[u8]) -> Option<String> {
     None
 }
 
-fn apply_payload(
+fn apply_payload_with_deletions(
     tags: &mut Vec<TagElement>,
     payload: &TagPayload,
     policy: super::TagNamePolicy,
+    delete_tags: &super::DeleteTags,
+    delete_stream_tags: &super::DeleteStreamTags,
     report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
+    // Stream-tag deletion first (block-level operations), then global deletion,
+    // then payload application (delete-then-write).
+    if !delete_stream_tags.is_empty() {
+        if delete_stream_tags.all {
+            tags.retain(|tag| tag.target_type_value().ok() == Some(DEFAULT_TARGET_TYPE_VALUE));
+        } else {
+            for tag in tags.iter_mut() {
+                if tag.target_type_value()? == DEFAULT_TARGET_TYPE_VALUE {
+                    continue;
+                }
+                tag.simple_tags.retain(|simple| !delete_stream_tags.matches(&simple.name));
+                tag.other_children.retain(|child| {
+                    if child.id != SIMPLE_TAG_ID {
+                        return true;
+                    }
+                    let Some(name) = raw_simple_tag_name(&child.data) else {
+                        return true;
+                    };
+                    !delete_stream_tags.matches(&name)
+                });
+            }
+        }
+    }
+
+    // Global (album-level) deletion.
+    if !delete_tags.is_empty() {
+        if let Some(index) = album_level_tag_index(tags)? {
+            if delete_tags.all {
+                tags[index].simple_tags.clear();
+                tags[index].other_children.retain(|child| child.id != SIMPLE_TAG_ID);
+            } else {
+                tags[index].simple_tags.retain(|simple| !delete_tags.matches(&simple.name));
+                tags[index].other_children.retain(|child| {
+                    if child.id != SIMPLE_TAG_ID {
+                        return true;
+                    }
+                    let Some(name) = raw_simple_tag_name(&child.data) else {
+                        return true;
+                    };
+                    !delete_tags.matches(&name)
+                });
+            }
+        }
+        // If no album-level tag exists, there is nothing to delete.
+    }
+
     let target_index = match album_level_tag_index(tags)? {
         Some(index) => index,
         None => {
@@ -3078,10 +3150,12 @@ mod tests {
             crc_present: false,
         }];
         let payload = TagPayload::from_pairs(vec![("date".to_owned(), "1987-07-27".to_owned())]);
-        super::apply_payload(
+        super::apply_payload_with_deletions(
             &mut tags,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
             &mut super::super::report::TagEditReport::default(),
         )
         .expect("apply");
@@ -3098,10 +3172,12 @@ mod tests {
             ("title".to_owned(), "Never Gonna Give You Up".to_owned()),
         ]);
         for _ in 0..2 {
-            super::apply_payload(
+            super::apply_payload_with_deletions(
                 &mut tags,
                 &payload,
                 crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+                &crate::builtins::media_tag_edit::DeleteTags::default(),
+                &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 &mut super::super::report::TagEditReport::default(),
             )
             .expect("apply");
@@ -3121,10 +3197,12 @@ mod tests {
             ("ARTIST".to_owned(), "Rick Astley".to_owned()),
             ("artist".to_owned(), "Rick Astley".to_owned()),
         ]);
-        super::apply_payload(
+        super::apply_payload_with_deletions(
             &mut tags,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
             &mut super::super::report::TagEditReport::default(),
         )
         .expect("apply");
@@ -3197,10 +3275,12 @@ mod tests {
         )]);
         let mut report = super::super::report::TagEditReport::default();
 
-        super::apply_payload(
+        super::apply_payload_with_deletions(
             &mut tags,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &super::super::DeleteTags::default(),
+            &super::super::DeleteStreamTags::default(),
             &mut report,
         )
         .expect("apply payload");
@@ -3231,12 +3311,16 @@ mod tests {
             &strict_path,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
         )
         .expect("strict write");
         matroska::write_with_policy(
             &preserve_path,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Preserve,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
         )
         .expect("preserve write");
 
@@ -3273,6 +3357,8 @@ mod tests {
             &path,
             &payload,
             crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
         )
         .expect("write");
 
@@ -3283,5 +3369,263 @@ mod tests {
         );
         assert!(read_back.entries.iter().any(|entry| entry.name == "ALBUM"));
         assert!(!read_back.entries.iter().any(|entry| entry.name == "album"));
+    }
+
+    #[test]
+    fn delete_tags_removes_an_upstream_tag_before_applying() {
+        let mut tags = vec![super::TagElement {
+            targets: vec![super::Element::uint(
+                super::TARGET_TYPE_VALUE_ID,
+                super::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags: vec![
+                super::SimpleTagElement {
+                    name: "DATE".to_owned(),
+                    value: "20091025".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                },
+                super::SimpleTagElement {
+                    name: "ENCODER".to_owned(),
+                    value: "Lavf".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                },
+            ],
+            other_children: Vec::new(),
+            crc_present: false,
+        }];
+        let payload = TagPayload::from_pairs(vec![("TITLE".to_owned(), "Hi".to_owned())]);
+        let deletion =
+            crate::builtins::media_tag_edit::DeleteTags::parse("encoder").expect("parse");
+        let mut report = super::super::report::TagEditReport::default();
+        super::apply_payload_with_deletions(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &deletion,
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
+            &mut report,
+        )
+        .expect("apply");
+        let names: Vec<String> =
+            tags[0].simple_tags.iter().map(|simple| simple.name.clone()).collect();
+        assert!(names.iter().all(|name| name != "ENCODER"), "deleted tag removed: {names:?}");
+        assert!(names.iter().any(|name| name == "DATE"), "untouched tag preserved: {names:?}");
+        assert!(names.iter().any(|name| name == "TITLE"), "payload applied: {names:?}");
+    }
+
+    #[test]
+    fn delete_tags_delete_then_write_keeps_payload_value() {
+        let mut tags = vec![super::TagElement {
+            targets: vec![super::Element::uint(
+                super::TARGET_TYPE_VALUE_ID,
+                super::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags: vec![super::SimpleTagElement {
+                name: "DATE".to_owned(),
+                value: "old".to_owned(),
+                language: None,
+                default_flag: None,
+                other_children: Vec::new(),
+            }],
+            other_children: Vec::new(),
+            crc_present: false,
+        }];
+        let payload = TagPayload::from_pairs(vec![("DATE".to_owned(), "new".to_owned())]);
+        let deletion = crate::builtins::media_tag_edit::DeleteTags::parse("date").expect("parse");
+        let mut report = super::super::report::TagEditReport::default();
+        super::apply_payload_with_deletions(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &deletion,
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
+            &mut report,
+        )
+        .expect("apply");
+        let values: Vec<String> = tags[0]
+            .simple_tags
+            .iter()
+            .filter(|simple| simple.name.eq_ignore_ascii_case("DATE"))
+            .map(|simple| simple.value.clone())
+            .collect();
+        assert_eq!(values, vec!["new".to_owned()], "delete first, then write payload");
+    }
+
+    #[test]
+    fn delete_tags_all_removes_only_global_simple_tags() {
+        let mut tags = vec![
+            super::TagElement {
+                targets: vec![super::Element::uint(
+                    super::TARGET_TYPE_VALUE_ID,
+                    super::DEFAULT_TARGET_TYPE_VALUE,
+                )],
+                simple_tags: vec![super::SimpleTagElement {
+                    name: "DATE".to_owned(),
+                    value: "20091025".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                }],
+                other_children: vec![super::Element::binary(super::CRC32_ID, vec![0, 0, 0, 0])],
+                crc_present: false,
+            },
+            super::TagElement {
+                targets: vec![super::Element::uint(super::TARGET_TYPE_VALUE_ID, 30)],
+                simple_tags: vec![super::SimpleTagElement {
+                    name: "TITLE".to_owned(),
+                    value: "Track title".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                }],
+                other_children: Vec::new(),
+                crc_present: false,
+            },
+        ];
+        let payload = TagPayload::default();
+        let deletion = crate::builtins::media_tag_edit::DeleteTags::parse("all").expect("parse");
+        let mut report = super::super::report::TagEditReport::default();
+        super::apply_payload_with_deletions(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &deletion,
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
+            &mut report,
+        )
+        .expect("apply");
+        let global = tags
+            .iter()
+            .find(|tag| tag.target_type_value().ok() == Some(super::DEFAULT_TARGET_TYPE_VALUE))
+            .expect("global tag block remains");
+        assert!(global.simple_tags.is_empty(), "all global simple tags removed");
+        assert!(
+            tags.iter().any(|tag| {
+                tag.target_type_value().ok() == Some(30)
+                    && tag.simple_tags.iter().any(|s| s.name == "TITLE" && s.value == "Track title")
+            }),
+            "per-track block untouched by delete_tags"
+        );
+    }
+
+    #[test]
+    fn delete_stream_tags_all_removes_per_track_blocks_only() {
+        let mut tags = vec![
+            super::TagElement {
+                targets: vec![super::Element::uint(
+                    super::TARGET_TYPE_VALUE_ID,
+                    super::DEFAULT_TARGET_TYPE_VALUE,
+                )],
+                simple_tags: vec![super::SimpleTagElement {
+                    name: "ALBUM".to_owned(),
+                    value: "Album".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                }],
+                other_children: Vec::new(),
+                crc_present: false,
+            },
+            super::TagElement {
+                targets: vec![super::Element::uint(super::TARGET_TYPE_VALUE_ID, 30)],
+                simple_tags: vec![super::SimpleTagElement {
+                    name: "TITLE".to_owned(),
+                    value: "Track".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                }],
+                other_children: Vec::new(),
+                crc_present: false,
+            },
+        ];
+        let payload = TagPayload::default();
+        let deletion = crate::builtins::media_tag_edit::DeleteTags::default();
+        let stream_deletion =
+            crate::builtins::media_tag_edit::DeleteStreamTags::parse("all").expect("parse");
+        let mut report = super::super::report::TagEditReport::default();
+        super::apply_payload_with_deletions(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &deletion,
+            &stream_deletion,
+            &mut report,
+        )
+        .expect("apply");
+        assert_eq!(tags.len(), 1, "only global block remains");
+        assert_eq!(tags[0].target_type_value().ok(), Some(super::DEFAULT_TARGET_TYPE_VALUE));
+        assert_eq!(tags[0].simple_tags[0].name, "ALBUM");
+    }
+
+    #[test]
+    fn delete_stream_tags_name_list_removes_only_named_tags_in_per_track_blocks() {
+        let mut tags = vec![
+            super::TagElement {
+                targets: vec![super::Element::uint(
+                    super::TARGET_TYPE_VALUE_ID,
+                    super::DEFAULT_TARGET_TYPE_VALUE,
+                )],
+                simple_tags: vec![super::SimpleTagElement {
+                    name: "TITLE".to_owned(),
+                    value: "Global".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                }],
+                other_children: Vec::new(),
+                crc_present: false,
+            },
+            super::TagElement {
+                targets: vec![super::Element::uint(super::TARGET_TYPE_VALUE_ID, 30)],
+                simple_tags: vec![
+                    super::SimpleTagElement {
+                        name: "TITLE".to_owned(),
+                        value: "Track".to_owned(),
+                        language: None,
+                        default_flag: None,
+                        other_children: Vec::new(),
+                    },
+                    super::SimpleTagElement {
+                        name: "ENCODER".to_owned(),
+                        value: "Lavf".to_owned(),
+                        language: None,
+                        default_flag: None,
+                        other_children: Vec::new(),
+                    },
+                ],
+                other_children: Vec::new(),
+                crc_present: false,
+            },
+        ];
+        let payload = TagPayload::default();
+        let deletion = crate::builtins::media_tag_edit::DeleteTags::default();
+        let stream_deletion =
+            crate::builtins::media_tag_edit::DeleteStreamTags::parse("title").expect("parse");
+        let mut report = super::super::report::TagEditReport::default();
+        super::apply_payload_with_deletions(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &deletion,
+            &stream_deletion,
+            &mut report,
+        )
+        .expect("apply");
+        let global = tags
+            .iter()
+            .find(|tag| tag.target_type_value().ok() == Some(super::DEFAULT_TARGET_TYPE_VALUE))
+            .expect("global");
+        assert!(global.simple_tags.iter().any(|s| s.name == "TITLE" && s.value == "Global"));
+        let track = tags
+            .iter()
+            .find(|tag| tag.target_type_value().ok() == Some(30))
+            .expect("track block remains");
+        assert!(track.simple_tags.iter().all(|s| s.name != "TITLE"));
+        assert!(track.simple_tags.iter().any(|s| s.name == "ENCODER"));
     }
 }

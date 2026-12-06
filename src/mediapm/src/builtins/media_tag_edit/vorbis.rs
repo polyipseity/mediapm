@@ -15,14 +15,21 @@ use super::report::TagEditReport;
 
 /// Writes a list-preserving tag payload to a Vorbis-comment container.
 ///
-/// Existing values for names present in `payload` are replaced; other tag names
-/// are left untouched.
+/// Deletion runs before payload application (delete-then-write): names selected
+/// by `delete_tags` are removed first, then payload entries are written, so a
+/// tag named in both the deletion and the payload keeps the payload value.
+/// Names not selected by deletion and not present in the payload are left
+/// untouched.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, is not a supported
 /// Vorbis-comment container, or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
+pub fn write(
+    path: &Path,
+    payload: &TagPayload,
+    delete_tags: &super::DeleteTags,
+) -> anyhow::Result<TagEditReport> {
     let probe = Probe::open(path)
         .with_context(|| format!("failed to open {}", path.display()))?
         .guess_file_type()
@@ -38,6 +45,7 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
                 .with_context(|| format!("failed to read flac {}", path.display()))?;
             drop(reader);
             let tag = ensure_flac_vorbis_comments(&mut file);
+            apply_deletions(tag, delete_tags);
             apply_payload(tag, payload, &mut report);
             file.save_to_path(path, WriteOptions::default())
                 .with_context(|| format!("failed to write flac {}", path.display()))?;
@@ -46,7 +54,9 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
             let mut file = VorbisFile::read_from(&mut reader, ParseOptions::default())
                 .with_context(|| format!("failed to read ogg vorbis {}", path.display()))?;
             drop(reader);
-            apply_payload(file.vorbis_comments_mut(), payload, &mut report);
+            let tag = file.vorbis_comments_mut();
+            apply_deletions(tag, delete_tags);
+            apply_payload(tag, payload, &mut report);
             file.save_to_path(path, WriteOptions::default())
                 .with_context(|| format!("failed to write ogg vorbis {}", path.display()))?;
         }
@@ -54,7 +64,9 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
             let mut file = OpusFile::read_from(&mut reader, ParseOptions::default())
                 .with_context(|| format!("failed to read opus {}", path.display()))?;
             drop(reader);
-            apply_payload(file.vorbis_comments_mut(), payload, &mut report);
+            let tag = file.vorbis_comments_mut();
+            apply_deletions(tag, delete_tags);
+            apply_payload(tag, payload, &mut report);
             file.save_to_path(path, WriteOptions::default())
                 .with_context(|| format!("failed to write opus {}", path.display()))?;
         }
@@ -108,6 +120,38 @@ fn ensure_flac_vorbis_comments(file: &mut FlacFile) -> &mut VorbisComments {
     file.vorbis_comments_mut().expect("vorbis comments were just inserted")
 }
 
+fn apply_deletions(tag: &mut VorbisComments, delete_tags: &super::DeleteTags) {
+    if delete_tags.is_empty() {
+        return;
+    }
+    if delete_tags.all {
+        // Remove every comment. Collect keys first to avoid mutation during iteration.
+        let keys: Vec<String> = tag.items().map(|(k, _)| k.to_string()).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for key in keys {
+            let lower = key.to_ascii_lowercase();
+            if seen.insert(lower) {
+                tag.remove(&key).for_each(drop);
+            }
+        }
+        return;
+    }
+    let keys: Vec<String> = tag
+        .items()
+        .filter_map(|(k, _)| {
+            let key = k.to_string();
+            delete_tags.matches(&key).then_some(key)
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for key in keys {
+        let lower = key.to_ascii_lowercase();
+        if seen.insert(lower) {
+            tag.remove(&key).for_each(drop);
+        }
+    }
+}
+
 fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut TagEditReport) {
     for entry in &payload.entries {
         // Replace existing values for this name, then insert every value as a
@@ -147,7 +191,8 @@ mod tests {
             ("ISRC".into(), "USX1".into()),
             ("ISRC".into(), "USX2".into()),
         ]);
-        let report = vorbis::write(&path, &payload).expect("write");
+        let report =
+            vorbis::write(&path, &payload, &super::super::DeleteTags::default()).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "FLAC holds lists, so nothing is joined");
         assert_eq!(
             report.repeated,
@@ -167,5 +212,55 @@ mod tests {
             )
         );
         assert_eq!(read_back.get("ISRC"), Some(&["USX1".to_string(), "USX2".to_string()][..]));
+    }
+
+    #[test]
+    fn delete_tags_removes_upstream_tag_then_payload_wins() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.flac");
+        write_silent_flac(&path);
+        // Seed existing tags.
+        let seed = TagPayload::from_pairs(vec![
+            ("DATE".into(), "20091025".into()),
+            ("ENCODER".into(), "Lavf".into()),
+            ("ALBUM".into(), "Keep".into()),
+        ]);
+        vorbis::write(&path, &seed, &super::super::DeleteTags::default()).expect("seed");
+
+        // Delete ENCODER and also delete DATE but then write DATE back (delete-then-write).
+        let payload = TagPayload::from_pairs(vec![("DATE".into(), "2024".into())]);
+        let deletion = super::super::DeleteTags::parse("encoder,date").expect("parse");
+        vorbis::write(&path, &payload, &deletion).expect("write");
+
+        let read_back = vorbis::read(&path).expect("read");
+        assert_eq!(read_back.get("ENCODER"), None, "deleted tag removed");
+        assert_eq!(
+            read_back.get("DATE"),
+            Some(&["2024".to_string()][..]),
+            "delete runs before payload application, so payload value survives"
+        );
+        assert_eq!(
+            read_back.get("ALBUM"),
+            Some(&["Keep".to_string()][..]),
+            "untouched tag preserved"
+        );
+    }
+
+    #[test]
+    fn delete_tags_all_removes_every_global_tag() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.flac");
+        write_silent_flac(&path);
+        let seed = TagPayload::from_pairs(vec![
+            ("DATE".into(), "20091025".into()),
+            ("ENCODER".into(), "Lavf".into()),
+        ]);
+        vorbis::write(&path, &seed, &super::super::DeleteTags::default()).expect("seed");
+
+        let deletion = super::super::DeleteTags::parse("all").expect("parse");
+        vorbis::write(&path, &TagPayload::default(), &deletion).expect("clear");
+
+        let read_back = vorbis::read(&path).expect("read");
+        assert!(read_back.entries.is_empty(), "all global tags removed: {:?}", read_back.entries);
     }
 }

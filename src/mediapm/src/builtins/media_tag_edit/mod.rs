@@ -11,6 +11,7 @@ pub mod payload;
 pub mod report;
 pub mod vorbis;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, anyhow, bail};
@@ -72,6 +73,189 @@ impl std::str::FromStr for TagNamePolicy {
     }
 }
 
+/// A tag name in a deletion list: a known tagger key or a validated passthrough.
+///
+/// Known keys are resolved through the tagger vocabulary (`TagKey`) when the
+/// `media-tagger` feature is enabled, so the canonical token is stored. Names
+/// outside the known vocabulary are accepted as validated passthroughs so a
+/// deletion can target any tag the file carries.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TagName {
+    /// A known key from the tagger vocabulary (canonical token).
+    Known(String),
+    /// A validated passthrough name outside the known vocabulary.
+    Passthrough(String),
+}
+
+impl TagName {
+    /// Parses one tag name token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the token is empty.
+    pub fn parse_token(token: &str) -> Result<Self, String> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err("tag name must not be empty".to_owned());
+        }
+        #[cfg(feature = "media-tagger")]
+        if let Some(key) = crate::builtins::media_tagger::tags::TagKey::from_token(trimmed) {
+            return Ok(Self::Known(key.as_str().to_owned()));
+        }
+        Ok(Self::Passthrough(trimmed.to_owned()))
+    }
+
+    /// Returns the name token for matching.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(name) | Self::Passthrough(name) => name,
+        }
+    }
+}
+
+impl std::fmt::Display for TagName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A selection of global tags to delete before applying a payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteTags {
+    /// When true, delete every global tag.
+    pub all: bool,
+    /// Specific tag names to delete (ignored when `all` is true).
+    pub names: BTreeSet<TagName>,
+}
+
+impl DeleteTags {
+    /// Parses a delete-tags expression.
+    ///
+    /// Accepts `all` or a comma-separated list of tag names. Exclusion syntax
+    /// (`-name`) is rejected because deletion has no "all except" baseline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the expression is empty, contains an exclusion, or
+    /// contains an empty/invalid name.
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("delete_tags must not be empty"));
+        }
+        if trimmed.eq_ignore_ascii_case("all") {
+            return Ok(Self { all: true, names: BTreeSet::new() });
+        }
+        let mut names = BTreeSet::new();
+        for raw in trimmed.split(',') {
+            let token = raw.trim();
+            if token.is_empty() {
+                return Err(anyhow!("delete_tags contains an empty name"));
+            }
+            if token.starts_with('-') {
+                return Err(anyhow!(
+                    "delete_tags does not support exclusion syntax ('{token}'); use an explicit name list, or 'all' to delete every global tag"
+                ));
+            }
+            if token.eq_ignore_ascii_case("all") {
+                return Err(anyhow!("delete_tags: 'all' must not be combined with other names"));
+            }
+            let name =
+                TagName::parse_token(token).map_err(|error| anyhow!("delete_tags: {error}"))?;
+            names.insert(name);
+        }
+        if names.is_empty() {
+            return Err(anyhow!("delete_tags must not be empty"));
+        }
+        Ok(Self { all: false, names })
+    }
+
+    /// Returns true when this selection deletes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.names.is_empty()
+    }
+
+    /// Returns true when `name` should be deleted.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        if self.all {
+            return true;
+        }
+        self.names.iter().any(|candidate| candidate.as_str().eq_ignore_ascii_case(name))
+    }
+}
+
+/// A selection of per-stream Matroska tags to delete before applying a payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteStreamTags {
+    /// When true, delete every per-track Tag block.
+    pub all: bool,
+    /// Specific tag names to delete inside per-track Tag blocks.
+    pub names: BTreeSet<TagName>,
+}
+
+impl DeleteStreamTags {
+    /// Parses a delete-stream-tags expression.
+    ///
+    /// Accepts `all` or a comma-separated list of tag names. Exclusion syntax
+    /// (`-name`) is rejected because deletion has no "all except" baseline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the expression is empty, contains an exclusion, or
+    /// contains an empty/invalid name.
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("delete_stream_tags must not be empty"));
+        }
+        if trimmed.eq_ignore_ascii_case("all") {
+            return Ok(Self { all: true, names: BTreeSet::new() });
+        }
+        let mut names = BTreeSet::new();
+        for raw in trimmed.split(',') {
+            let token = raw.trim();
+            if token.is_empty() {
+                return Err(anyhow!("delete_stream_tags contains an empty name"));
+            }
+            if token.starts_with('-') {
+                return Err(anyhow!(
+                    "delete_stream_tags does not support exclusion syntax ('{token}'); use an explicit name list, or 'all' to delete every per-track block"
+                ));
+            }
+            if token.eq_ignore_ascii_case("all") {
+                return Err(anyhow!(
+                    "delete_stream_tags: 'all' must not be combined with other names"
+                ));
+            }
+            let name = TagName::parse_token(token)
+                .map_err(|error| anyhow!("delete_stream_tags: {error}"))?;
+            names.insert(name);
+        }
+        if names.is_empty() {
+            return Err(anyhow!("delete_stream_tags must not be empty"));
+        }
+        Ok(Self { all: false, names })
+    }
+
+    /// Returns true when this selection deletes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.names.is_empty()
+    }
+
+    /// Returns true when `name` should be deleted from a per-track block.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        if self.all {
+            return true;
+        }
+        self.names.iter().any(|candidate| candidate.as_str().eq_ignore_ascii_case(name))
+    }
+}
+
 /// Options for one media-tag-edit invocation.
 #[derive(Debug, Clone, Default)]
 pub struct MediaTagEditOptions {
@@ -83,17 +267,25 @@ pub struct MediaTagEditOptions {
     pub cover_images: Vec<CoverImage>,
     /// How Matroska `SimpleTag` names are normalized.
     pub tag_name_policy: TagNamePolicy,
+    /// Global tags to delete before applying the payload.
+    pub delete_tags: DeleteTags,
+    /// Per-stream Matroska tags to delete before applying the payload.
+    pub delete_stream_tags: DeleteStreamTags,
 }
 
 /// Writes tags and cover art to `options.input` using the appropriate
 /// container backend.
 ///
-/// The payload is validated before any write is attempted.
+/// The payload is validated before any write is attempted. When deletion is
+/// requested, matching existing tags are removed before the payload is applied
+/// (delete-then-write), so a tag named in both the deletion and the payload
+/// keeps the payload value.
 ///
 /// # Errors
 ///
 /// Returns an error if the payload is invalid, the container is unsupported,
-/// or any backend write fails.
+/// a per-stream deletion is requested for a non-Matroska container, or any
+/// backend write fails.
 pub async fn run_media_tag_edit(
     options: MediaTagEditOptions,
     _env_pairs: &[(String, String)],
@@ -104,9 +296,18 @@ pub async fn run_media_tag_edit(
     let payload = options.payload.clone();
     let cover_images = options.cover_images.clone();
     let tag_name_policy = options.tag_name_policy;
+    let delete_tags = options.delete_tags.clone();
+    let delete_stream_tags = options.delete_stream_tags.clone();
 
     tokio::task::spawn_blocking(move || {
-        run_media_tag_edit_blocking(&input, &payload, &cover_images, tag_name_policy)
+        run_media_tag_edit_blocking(
+            &input,
+            &payload,
+            &cover_images,
+            tag_name_policy,
+            &delete_tags,
+            &delete_stream_tags,
+        )
     })
     .await
     .context("media-tag-edit blocking task panicked")?
@@ -118,13 +319,24 @@ fn run_media_tag_edit_blocking(
     payload: &TagPayload,
     cover_images: &[CoverImage],
     tag_name_policy: TagNamePolicy,
+    delete_tags: &DeleteTags,
+    delete_stream_tags: &DeleteStreamTags,
 ) -> anyhow::Result<TagEditReport> {
     let kind = container_kind(input)?;
+    if !delete_stream_tags.is_empty() && kind != ContainerKind::Matroska {
+        bail!("delete_stream_tags is only supported for Matroska containers (input is {kind:?})");
+    }
     let report = match kind {
-        ContainerKind::Vorbis => vorbis::write(input, payload)?,
-        ContainerKind::Id3 => id3::write(input, payload)?,
-        ContainerKind::Mp4 => mp4::write(input, payload)?,
-        ContainerKind::Matroska => matroska::write_with_policy(input, payload, tag_name_policy)?,
+        ContainerKind::Vorbis => vorbis::write(input, payload, delete_tags)?,
+        ContainerKind::Id3 => id3::write(input, payload, delete_tags)?,
+        ContainerKind::Mp4 => mp4::write(input, payload, delete_tags)?,
+        ContainerKind::Matroska => matroska::write_with_policy(
+            input,
+            payload,
+            tag_name_policy,
+            delete_tags,
+            delete_stream_tags,
+        )?,
     };
 
     if !cover_images.is_empty() {
@@ -433,6 +645,91 @@ mod tests {
         assert_eq!(
             written.get("replaygain_reference_loudness"),
             Some(&["89.0 dB".to_string()][..])
+        );
+    }
+}
+
+#[cfg(test)]
+mod delete_tags_tests {
+    use super::{DeleteStreamTags, DeleteTags, TagName};
+
+    #[test]
+    fn delete_tags_parses_all_and_names_and_rejects_exclusions() {
+        let all = DeleteTags::parse("all").expect("all");
+        assert!(all.all);
+        assert!(all.matches("DATE"));
+        assert!(all.matches("anything"));
+
+        let names = DeleteTags::parse("encoder,DATE").expect("names");
+        assert!(!names.all);
+        assert!(names.matches("encoder"));
+        assert!(names.matches("ENCODER"));
+        assert!(names.matches("date"));
+        assert!(!names.matches("album"));
+
+        let err = DeleteTags::parse("all,-date").expect_err("exclusion has no meaning here");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("all") || msg.contains("-date") || msg.contains("exclusion"),
+            "rejection names the problem: {msg}"
+        );
+
+        let err = DeleteTags::parse("-date").expect_err("exclusion rejected");
+        assert!(err.to_string().contains("-date") || err.to_string().contains("exclusion"));
+
+        let err = DeleteTags::parse("").expect_err("empty rejected");
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn delete_stream_tags_parses_all_and_names_and_rejects_exclusions() {
+        let all = DeleteStreamTags::parse("all").expect("all");
+        assert!(all.all);
+        assert!(all.matches("title"));
+
+        let names = DeleteStreamTags::parse("title,encoder").expect("names");
+        assert!(!names.all);
+        assert!(names.matches("TITLE"));
+        assert!(!names.matches("album"));
+
+        let err = DeleteStreamTags::parse("all,-title").expect_err("exclusion rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("exclusion") || msg.contains("-title") || msg.contains("all"),
+            "message: {msg}"
+        );
+    }
+
+    #[test]
+    fn tag_name_parses_known_and_passthrough_tokens() {
+        // "title" is a known tagger key when the media-tagger feature is enabled.
+        let name = TagName::parse_token("title").expect("token");
+        assert!(name.as_str().eq_ignore_ascii_case("title"));
+
+        let passthrough = TagName::parse_token("SOMETHING_CUSTOM").expect("passthrough");
+        assert_eq!(passthrough.as_str(), "SOMETHING_CUSTOM");
+    }
+
+    #[tokio::test]
+    async fn delete_stream_tags_is_rejected_for_non_matroska_container() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let input = dir.path().join("in.flac");
+        super::testutil::write_silent_flac(&input);
+
+        let err = super::run_media_tag_edit(
+            super::MediaTagEditOptions {
+                input,
+                delete_stream_tags: DeleteStreamTags::parse("all").expect("parse"),
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect_err("per-stream delete must fail on non-matroska");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("delete_stream_tags") && msg.contains("Matroska"),
+            "error must name the option and the limitation: {msg}"
         );
     }
 }

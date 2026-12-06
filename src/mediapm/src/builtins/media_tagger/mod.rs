@@ -92,8 +92,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-                preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+                delete_tags: Default::default(),
+                delete_stream_tags: Default::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -165,8 +165,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-                preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+                delete_tags: Default::default(),
+                delete_stream_tags: Default::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -247,8 +247,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-                preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+                delete_tags: Default::default(),
+                delete_stream_tags: Default::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -312,8 +312,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-                preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+                delete_tags: Default::default(),
+                delete_stream_tags: Default::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -385,8 +385,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                preserve_existing_tags: DEFAULT_PRESERVE_EXISTING_TAGS,
-                preserve_existing_stream_tags: DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
+                delete_tags: Default::default(),
+                delete_stream_tags: Default::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -936,15 +936,15 @@ pub const DEFAULT_CAA_APPROVED_ONLY: bool = false;
 ///
 /// This flag is independent from global tag and stream-tag preservation.
 pub const DEFAULT_PRESERVE_EXISTING_IMAGES: bool = true;
-/// Managed default for preserving global tags the tagger does not overwrite.
+/// Retired default for the old `preserve_existing_tags` option.
 ///
-/// When `false`, existing global tags are cleared before tagger values are
-/// applied.
+/// Use `delete_tags` instead (`all` removes every global tag). Kept only so
+/// existing callers compile; new code must use `DeleteTags`.
 pub const DEFAULT_PRESERVE_EXISTING_TAGS: bool = true;
-/// Managed default for preserving per-stream tags carried by the source media.
+/// Retired default for the old `preserve_existing_stream_tags` option.
 ///
-/// Apply-step handling of stream-tag removal is refined in later behavior
-/// work; this flag is accepted and propagated as part of the runtime contract.
+/// Use `delete_stream_tags` instead (`all` removes every per-track block). Kept
+/// only so existing callers compile; new code must use `DeleteStreamTags`.
 pub const DEFAULT_PRESERVE_EXISTING_STREAM_TAGS: bool = true;
 /// Managed default policy for writing tags to output media.
 pub const DEFAULT_ENABLE_TAG_SAVING: bool = true;
@@ -1117,12 +1117,10 @@ pub struct InternalMediaTaggerOptions {
     /// Whether existing embedded images and attachments in the source media are
     /// preserved.
     pub preserve_existing_images: bool,
-    /// Whether existing global tags the tagger does not overwrite are
-    /// preserved.
-    pub preserve_existing_tags: bool,
-    /// Whether existing per-stream tags carried by the source media are
-    /// preserved.
-    pub preserve_existing_stream_tags: bool,
+    /// Global tags to delete before applying the payload.
+    pub delete_tags: crate::builtins::media_tag_edit::DeleteTags,
+    /// Per-stream Matroska tags/blocks to delete before applying the payload.
+    pub delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags,
     /// Whether metadata/tag writing is enabled for this invocation.
     pub enable_tag_saving: bool,
     /// Whether rating tags should be emitted.
@@ -1257,10 +1255,14 @@ async fn run_internal_media_tagger_impl(
         })?;
     }
     if !options.enable_tag_saving {
-        let fallback_map = if options.preserve_existing_tags {
-            fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
-        } else {
+        let fallback_map = if options.delete_tags.all {
             Vec::new()
+        } else {
+            let mut map = fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await;
+            if !options.delete_tags.is_empty() {
+                map.retain(|(name, _)| !options.delete_tags.matches(name));
+            }
+            map
         };
 
         persist_cover_art_slot_artifacts(
@@ -1279,10 +1281,14 @@ async fn run_internal_media_tagger_impl(
     }
 
     if options.musicbrainz_identity == crate::config::MusicBrainzIdentityMode::None {
-        let fallback_map = if options.preserve_existing_tags {
-            fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await
-        } else {
+        let fallback_map = if options.delete_tags.all {
             Vec::new()
+        } else {
+            let mut map = fallback_ffmetadata_map(resolved_input.as_deref(), env_pairs).await;
+            if !options.delete_tags.is_empty() {
+                map.retain(|(name, _)| !options.delete_tags.matches(name));
+            }
+            map
         };
         let payload_path = options.output_path.with_file_name("output.tags.json");
         write_ffmetadata_document(&options.output_path, &fallback_map)?;
@@ -1518,10 +1524,13 @@ async fn run_internal_media_tagger_impl(
         );
     }
 
-    if options.preserve_existing_tags
+    if !options.delete_tags.all
         && let Some(input_path) = resolved_input.as_deref()
     {
-        let existing_metadata = extract_existing_ffmetadata_map(input_path, env_pairs).await?;
+        let mut existing_metadata = extract_existing_ffmetadata_map(input_path, env_pairs).await?;
+        if !options.delete_tags.is_empty() {
+            existing_metadata.retain(|(name, _)| !options.delete_tags.matches(name));
+        }
         if !existing_metadata.is_empty() {
             ffmetadata_map = merge_ffmetadata_maps(existing_metadata, ffmetadata_map);
         }

@@ -26,22 +26,30 @@ pub enum Id3Version {
 
 /// Writes a list-preserving tag payload to an `ID3v2` container using `ID3v2.4`.
 ///
-/// Existing text frames for names present in `payload` are replaced; other tag
-/// frames are left untouched.
+/// Deletion runs before payload application (delete-then-write): names selected
+/// by `delete_tags` are removed first, then payload entries are written, so a
+/// tag named in both the deletion and the payload keeps the payload value.
+/// Names not selected by deletion and not present in the payload are left
+/// untouched.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, is not a supported ID3
 /// container, or cannot be written back.
-pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport> {
-    write_versioned(path, payload, Id3Version::V24)
+pub fn write(
+    path: &Path,
+    payload: &TagPayload,
+    delete_tags: &super::DeleteTags,
+) -> anyhow::Result<TagEditReport> {
+    write_versioned(path, payload, Id3Version::V24, delete_tags)
 }
 
 /// Writes a list-preserving tag payload to an `ID3v2` container using a specific
 /// `ID3v2` version.
 ///
-/// For `ID3v2.3`, multiple values for one frame are joined with `"; "` and the
-/// frame name is recorded in [`TagEditReport::joined`].
+/// Deletion runs before payload application (delete-then-write). For `ID3v2.3`,
+/// multiple values for one frame are joined with `"; "` and the frame name is
+/// recorded in [`TagEditReport::joined`].
 ///
 /// # Errors
 ///
@@ -51,9 +59,11 @@ pub fn write_versioned(
     path: &Path,
     payload: &TagPayload,
     version: Id3Version,
+    delete_tags: &super::DeleteTags,
 ) -> anyhow::Result<TagEditReport> {
     let mut tag = read_or_create_id3v2(path)?;
     let mut report = TagEditReport::default();
+    apply_deletions(&mut tag, delete_tags);
     apply_payload(&mut tag, payload, version, &mut report);
     let write_options = write_options_for_version(version);
     tag.save_to_path(path, write_options)
@@ -107,6 +117,52 @@ fn read_or_create_id3v2(path: &Path) -> anyhow::Result<Id3v2Tag> {
             Ok(file.id3v2().cloned().unwrap_or_default())
         }
         other => bail!("unsupported id3 container: {other:?}"),
+    }
+}
+
+fn apply_deletions(tag: &mut Id3v2Tag, delete_tags: &super::DeleteTags) {
+    if delete_tags.is_empty() {
+        return;
+    }
+    if delete_tags.all {
+        let ids: Vec<FrameId<'static>> = tag
+            .iter()
+            .filter_map(|frame| {
+                if matches!(frame, Frame::Text(_)) {
+                    Some(FrameId::Valid(Cow::Owned(frame.id().as_str().to_string())))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for id in ids {
+            let key = id.as_str().to_ascii_uppercase();
+            if seen.insert(key) {
+                tag.remove(&id).for_each(drop);
+            }
+        }
+        return;
+    }
+
+    // Collect matching text frame ids (case-insensitive match on name).
+    let ids: Vec<FrameId<'static>> = tag
+        .iter()
+        .filter_map(|frame| {
+            let name = frame.id().as_str();
+            if delete_tags.matches(name) {
+                Some(FrameId::Valid(Cow::Owned(name.to_string())))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for id in ids {
+        let key = id.as_str().to_ascii_uppercase();
+        if seen.insert(key) {
+            tag.remove(&id).for_each(drop);
+        }
     }
 }
 
@@ -189,7 +245,8 @@ mod tests {
             ("TPE1".into(), "Sonny Rollins".into()),
             ("TPE1".into(), "Sonny Stitt".into()),
         ]);
-        let report = id3::write(&path, &payload).expect("write");
+        let report =
+            id3::write(&path, &payload, &super::super::DeleteTags::default()).expect("write");
         assert_eq!(report.joined, Vec::<String>::new(), "ID3v2.4 holds lists natively");
         assert_eq!(
             report.repeated,
@@ -212,7 +269,13 @@ mod tests {
             ("TPE1".into(), "Sonny Rollins".into()),
             ("TPE1".into(), "Sonny Stitt".into()),
         ]);
-        let report = id3::write_versioned(&path, &payload, Id3Version::V23).expect("write");
+        let report = id3::write_versioned(
+            &path,
+            &payload,
+            Id3Version::V23,
+            &super::super::DeleteTags::default(),
+        )
+        .expect("write");
         assert_eq!(report.joined, vec!["TPE1".to_string()]);
         assert_eq!(
             report.repeated,

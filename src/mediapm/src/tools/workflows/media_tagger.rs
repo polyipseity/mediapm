@@ -215,23 +215,35 @@ pub(crate) fn synthesize_media_tagger_step(
         });
 
         // Writer step: apply ffmetadata (and cover art) to the remuxed file.
+        let mut writer_inputs = BTreeMap::from([
+            (
+                INPUT_CONTENT.to_string(),
+                format!("${{step_output.{remux_step_id}.{remux_output_name}}}"),
+            ),
+            (
+                INPUT_FFMETADATA_CONTENT.to_string(),
+                format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
+            ),
+            (
+                INPUT_COVER_ART_CONTENT.to_string(),
+                format!("${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"),
+            ),
+        ]);
+        if let Some(value) =
+            step_option_scalar(step, "delete_tags").map(str::trim).filter(|value| !value.is_empty())
+        {
+            writer_inputs.insert("delete_tags".to_string(), value.to_string());
+        }
+        if let Some(value) = step_option_scalar(step, "delete_stream_tags")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            writer_inputs.insert("delete_stream_tags".to_string(), value.to_string());
+        }
         workflow.steps.push(WorkflowStepSpec {
             id: writer_step_id.clone(),
             tool: writer_tool_id.clone(),
-            inputs: BTreeMap::from([
-                (
-                    INPUT_CONTENT.to_string(),
-                    format!("${{step_output.{remux_step_id}.{remux_output_name}}}"),
-                ),
-                (
-                    INPUT_FFMETADATA_CONTENT.to_string(),
-                    format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
-                ),
-                (
-                    INPUT_COVER_ART_CONTENT.to_string(),
-                    format!("${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"),
-                ),
-            ]),
+            inputs: writer_inputs,
             depends_on: vec![metadata_step_id.clone(), remux_step_id.clone()],
             outputs: BTreeMap::from([
                 (
@@ -373,6 +385,13 @@ fn media_tagger_step_option_bool(step: &MediaStep, key: &str) -> bool {
     }
 }
 
+/// Returns true when the step requests deleting all per-stream tags/blocks.
+fn media_tagger_step_delete_stream_tags_all(step: &MediaStep) -> bool {
+    step_option_scalar(step, "delete_stream_tags")
+        .map(str::trim)
+        .is_some_and(|value| value.eq_ignore_ascii_case("all"))
+}
+
 /// Builds the remux step's input bindings for one variant flow.
 ///
 /// The remux step is a stream-preserving ffmpeg remux only: it copies streams
@@ -389,7 +408,7 @@ fn build_media_tagger_apply_inputs(
     // if any, reach the output.
     inputs.insert("vn".to_string(), "false".to_string());
 
-    let preserve_stream_tags = media_tagger_step_option_bool(step, "preserve_existing_stream_tags");
+    let delete_stream_tags_all = media_tagger_step_delete_stream_tags_all(step);
     let preserve_images = media_tagger_step_option_bool(step, "preserve_existing_images");
 
     let mut trailing_args = if preserve_images {
@@ -406,7 +425,7 @@ fn build_media_tagger_apply_inputs(
             "-0:t?".to_string(),
         ]
     };
-    if !preserve_stream_tags {
+    if delete_stream_tags_all {
         trailing_args.push("-map_metadata:s".to_string());
         trailing_args.push("-1".to_string());
     }
@@ -604,9 +623,8 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
         DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER,
         DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
         DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-        DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-        DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_CACHE, DEFAULT_USE_GENRES,
-        DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+        DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_CACHE,
+        DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
     };
 
     let mut defaults = BTreeMap::new();
@@ -639,8 +657,6 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
     insert("musicbrainz_endpoint", DEFAULT_MUSICBRAINZ_ENDPOINT.to_string());
     insert("only_my_genres", DEFAULT_ONLY_MY_GENRES.to_string());
     insert("preserve_existing_images", DEFAULT_PRESERVE_EXISTING_IMAGES.to_string());
-    insert("preserve_existing_stream_tags", DEFAULT_PRESERVE_EXISTING_STREAM_TAGS.to_string());
-    insert("preserve_existing_tags", DEFAULT_PRESERVE_EXISTING_TAGS.to_string());
     insert("release_ars", DEFAULT_RELEASE_ARS.to_string());
     insert("track_ars", DEFAULT_TRACK_ARS.to_string());
     insert("save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS.to_string());
@@ -702,8 +718,8 @@ pub(crate) fn build_media_tagger_spec(
         "only_my_genres",
         "output_container",
         "preserve_existing_images",
-        "preserve_existing_stream_tags",
-        "preserve_existing_tags",
+        "delete_stream_tags",
+        "delete_tags",
         "musicbrainz_recording_id",
         "musicbrainz_release_id",
         "musicbrainz_release_group_id",
@@ -856,8 +872,8 @@ mod tests {
             "use_cache default must be declared (R47)"
         );
         for key in [
-            "preserve_existing_tags",
-            "preserve_existing_stream_tags",
+            "delete_tags",
+            "delete_stream_tags",
             "preserve_existing_images",
             "ffmpeg_bin",
             "ffmpeg_version",
@@ -1092,8 +1108,8 @@ mod tests {
     fn no_ffmpeg_step_in_the_generated_workflow_receives_tag_values() {
         let mut options = BTreeMap::new();
         options.insert(
-            "preserve_existing_stream_tags".to_string(),
-            TransformInputValue::String("false".to_string()),
+            "delete_stream_tags".to_string(),
+            TransformInputValue::String("all".to_string()),
         );
         let step = MediaStep {
             tool: MediaStepTool::MediaTagger,
@@ -1122,13 +1138,13 @@ mod tests {
         );
     }
 
-    /// Stream-tag and image preservation flags control remux-step stripping.
+    /// Stream-tag deletion and image preservation flags control remux-step stripping.
     #[test]
     fn build_media_tagger_apply_inputs_respects_preservation_flags() {
         let mut options = BTreeMap::new();
         options.insert(
-            "preserve_existing_stream_tags".to_string(),
-            TransformInputValue::String("false".to_string()),
+            "delete_stream_tags".to_string(),
+            TransformInputValue::String("all".to_string()),
         );
         options.insert(
             "preserve_existing_images".to_string(),
@@ -1317,7 +1333,7 @@ mod tests {
         );
         assert!(
             streams.iter().all(|(_, _, lang)| lang != "eng" && lang != "jpn"),
-            "preserve_existing_stream_tags=false must strip source stream tags: {streams:?}"
+            "delete_stream_tags=all must strip source stream tags: {streams:?}"
         );
     }
 

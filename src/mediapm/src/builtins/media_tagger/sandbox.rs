@@ -17,9 +17,9 @@ use super::{
     DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
     DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
     DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-    DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
-    DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
-    DEFAULT_WRITE_TAGS, InternalMediaTaggerOptions, MetadataSelection, run_internal_media_tagger,
+    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
+    DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS, InternalMediaTaggerOptions, MetadataSelection,
+    run_internal_media_tagger,
 };
 const DEFAULT_INCLUDE_USER_GENRES: bool = true;
 const DEFAULT_INCLUDE_USER_RATINGS: bool = true;
@@ -29,10 +29,7 @@ const DEFAULT_INCLUDE_USER_TAGS: bool = true;
 const RETIRED_COMMAND_OPTIONS: [&str; 4] =
     ["option_args", "leading_args", "trailing_args", "enable_acoustid"];
 
-const RENAMED_TAGGER_OPTIONS: [(&str, &str); 2] = [
-    ("clear_existing_tags", "preserve_existing_tags"),
-    ("preserve_images", "preserve_existing_images"),
-];
+const RENAMED_TAGGER_OPTIONS: [(&str, &str); 1] = [("preserve_images", "preserve_existing_images")];
 
 pub(crate) async fn run_sandbox_media_tagger(
     args: &BTreeMap<String, String>,
@@ -145,16 +142,18 @@ pub(crate) fn options_from_args(
             "preserve_existing_images",
             DEFAULT_PRESERVE_EXISTING_IMAGES,
         )?,
-        preserve_existing_tags: flag(
-            args,
-            "preserve_existing_tags",
-            DEFAULT_PRESERVE_EXISTING_TAGS,
-        )?,
-        preserve_existing_stream_tags: flag(
-            args,
-            "preserve_existing_stream_tags",
-            DEFAULT_PRESERVE_EXISTING_STREAM_TAGS,
-        )?,
+        delete_tags: optional_text(args, "delete_tags")
+            .map(|value| crate::builtins::media_tag_edit::DeleteTags::parse(&value))
+            .transpose()
+            .map_err(|e| MediaPmError::Workflow(format!("media-tagger option 'delete_tags': {e}")))?
+            .unwrap_or_default(),
+        delete_stream_tags: optional_text(args, "delete_stream_tags")
+            .map(|value| crate::builtins::media_tag_edit::DeleteStreamTags::parse(&value))
+            .transpose()
+            .map_err(|e| {
+                MediaPmError::Workflow(format!("media-tagger option 'delete_stream_tags': {e}"))
+            })?
+            .unwrap_or_default(),
         enable_tag_saving: flag(args, "enable_tag_saving", DEFAULT_ENABLE_TAG_SAVING)?,
         enable_ratings: flag(args, "enable_ratings", DEFAULT_ENABLE_RATINGS)?,
         release_ars: flag(args, "release_ars", DEFAULT_RELEASE_ARS)?,
@@ -221,6 +220,21 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
     if let Some(value) = args.get("caa_image_types") {
         return Err(MediaPmError::Workflow(format!(
             "media-tagger option 'caa_image_types' is '{value}', but it was retired; use write_images (same all/-name grammar)"
+        )));
+    }
+    if let Some(value) = args.get("preserve_existing_tags") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'preserve_existing_tags' is '{value}', but it was retired; use delete_tags (all removes every global tag)"
+        )));
+    }
+    if let Some(value) = args.get("clear_existing_tags") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'clear_existing_tags' is '{value}', but it was retired; use delete_tags (all removes every global tag)"
+        )));
+    }
+    if let Some(value) = args.get("preserve_existing_stream_tags") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'preserve_existing_stream_tags' is '{value}', but it was retired; use delete_stream_tags (all removes every per-track block)"
         )));
     }
     for key in RETIRED_COMMAND_OPTIONS {
@@ -480,9 +494,9 @@ mod tests {
     }
 
     /// Proves the sandbox runner actually wires the input file into the tagger:
-    /// when identity is `none` and existing tags are preserved, the input's tags
-    /// must appear in the emitted ffmetadata. A dropped input would leave the
-    /// output without the probe tag.
+    /// when identity is `none` and existing global tags are preserved by default
+    /// (no delete_tags), the input's tags must appear in the emitted ffmetadata.
+    /// A dropped input would leave the output without the probe tag.
     #[tokio::test]
     async fn standalone_tagger_sandbox_proves_input_wiring() {
         let dir = mediapm_utils::temp::output_dir().expect("tempdir");
@@ -510,7 +524,7 @@ mod tests {
         args.insert(INPUT_CONTENT.to_string(), "in.wav".to_string());
         args.insert("output".to_string(), "out.ffmeta".to_string());
         args.insert("musicbrainz_identity".to_string(), "none".to_string());
-        args.insert("preserve_existing_tags".to_string(), "true".to_string());
+        // Default: no delete_tags => existing global tags are preserved.
         args.insert("use_cache".to_string(), "false".to_string());
 
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
@@ -552,6 +566,39 @@ mod tests {
         assert!(message.contains("write_images"), "message names replacement: {message}");
         assert!(
             message.contains("same all/-name grammar"),
+            "message gives replacement guidance: {message}"
+        );
+    }
+
+    #[test]
+    fn retired_preserve_existing_tags_is_rejected_with_replacement() {
+        let mut args = BTreeMap::new();
+        args.insert("preserve_existing_tags".to_string(), "true".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let message = format!("{error:#}");
+        assert!(message.contains("preserve_existing_tags"), "message names old option: {message}");
+        assert!(message.contains("delete_tags"), "message names replacement: {message}");
+        assert!(
+            message.contains("all removes every global tag"),
+            "message gives replacement guidance: {message}"
+        );
+    }
+
+    #[test]
+    fn retired_preserve_existing_stream_tags_is_rejected_with_replacement() {
+        let mut args = BTreeMap::new();
+        args.insert("preserve_existing_stream_tags".to_string(), "true".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("preserve_existing_stream_tags"),
+            "message names old option: {message}"
+        );
+        assert!(message.contains("delete_stream_tags"), "message names replacement: {message}");
+        assert!(
+            message.contains("all removes every per-track block"),
             "message gives replacement guidance: {message}"
         );
     }

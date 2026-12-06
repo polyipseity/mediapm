@@ -1051,8 +1051,22 @@ fn builtin_media_tagger_options(
         caa_image_size: args.caa_image_size,
         caa_approved_only: args.caa_approved_only,
         preserve_existing_images: args.preserve_existing_images,
-        preserve_existing_tags: args.preserve_existing_tags,
-        preserve_existing_stream_tags: args.preserve_existing_stream_tags,
+        delete_tags: args
+            .delete_tags
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(mediapm::builtins::media_tag_edit::DeleteTags::parse)
+            .transpose()?
+            .unwrap_or_default(),
+        delete_stream_tags: args
+            .delete_stream_tags
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(mediapm::builtins::media_tag_edit::DeleteStreamTags::parse)
+            .transpose()?
+            .unwrap_or_default(),
         enable_tag_saving: args.enable_tag_saving,
         enable_ratings: args.enable_ratings,
         release_ars: args.release_ars,
@@ -1115,6 +1129,22 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
         .tag_name_policy
         .parse::<media_tag_edit::TagNamePolicy>()
         .map_err(|error| anyhow::anyhow!("media-tag-edit {error}"))?;
+    let delete_tags = args
+        .delete_tags
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(media_tag_edit::DeleteTags::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let delete_stream_tags = args
+        .delete_stream_tags
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(media_tag_edit::DeleteStreamTags::parse)
+        .transpose()?
+        .unwrap_or_default();
     let input_str = args.input.as_deref().ok_or_else(|| anyhow::anyhow!("--input is required"))?;
     let input = PathBuf::from(input_str);
 
@@ -1176,6 +1206,8 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
                 payload: merged_payload,
                 cover_images: Vec::new(),
                 tag_name_policy,
+                delete_tags: delete_tags.clone(),
+                delete_stream_tags: delete_stream_tags.clone(),
             },
             &env_pairs,
         )
@@ -1210,6 +1242,8 @@ async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::R
             payload,
             cover_images: Vec::new(),
             tag_name_policy,
+            delete_tags,
+            delete_stream_tags,
         },
         &env_pairs,
     )
@@ -1948,12 +1982,12 @@ mod tests {
             "absent --preserve-existing-images must default to true"
         );
         assert!(
-            args.preserve_existing_tags,
-            "absent --preserve-existing-tags must default to true"
+            args.delete_tags.is_none(),
+            "absent --delete-tags must default to None (no deletion)"
         );
         assert!(
-            args.preserve_existing_stream_tags,
-            "absent --preserve-existing-stream-tags must default to true"
+            args.delete_stream_tags.is_none(),
+            "absent --delete-stream-tags must default to None (no deletion)"
         );
         assert!(
             args.enable_logged_in_features_musicbrainz,
