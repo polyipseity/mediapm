@@ -54,12 +54,12 @@ const TITLE_ID: u32 = 0x7BA9;
 /// EBML CRC-32 element ID; `super::ebml_crc32` maintains the value it holds.
 pub(super) const CRC32_ID: u32 = 0xBF;
 
-/// Default tag target type for per-track metadata (Matroska `TargetTypeValue` 30).
+/// Default Matroska target type for album-level metadata (`TargetTypeValue` 50).
 ///
-/// The media-tag-edit payload does not carry tag levels, so we emit track-level
-/// tags by default. This keeps emitted tags readable and matches per-track
-/// tagging use.
-const DEFAULT_TARGET_TYPE_VALUE: u64 = 30;
+/// Matroska defaults an absent `TargetTypeValue` to 50 (album). The payload carries
+/// no tag levels, so editing targets the album-level block and a new block is
+/// created at 50 when none exists.
+const DEFAULT_TARGET_TYPE_VALUE: u64 = 50;
 
 /// One parsed EBML element header, shared with the CRC-32 maintenance module.
 ///
@@ -195,6 +195,19 @@ impl TagElement {
     }
 }
 
+/// Returns the first block whose effective target is album level (50).
+///
+/// Matroska treats a missing `TargetTypeValue` as 50, so an untargeted block is
+/// an album-level block.
+fn album_level_tag_index(tags: &[TagElement]) -> anyhow::Result<Option<usize>> {
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.target_type_value()? == DEFAULT_TARGET_TYPE_VALUE {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
 fn normalize_assigned_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
@@ -232,10 +245,10 @@ pub fn write(path: &Path, payload: &TagPayload) -> anyhow::Result<TagEditReport>
 /// Writes a list-preserving tag payload to a Matroska container.
 ///
 /// Existing `SimpleTag` names present in `payload` are replaced only within the
-/// track-level `Tag` element (`TargetTypeValue` 30); other `Tag` elements,
-/// including same-named `SimpleTag`s at different target levels, and other
-/// `SimpleTag`s in the target element are left untouched. One `SimpleTag` is
-/// written per payload value.
+/// album-level `Tag` element (effective `TargetTypeValue` 50, the Matroska default
+/// when absent); other `Tag` elements, including same-named `SimpleTag`s at
+/// different target levels, and other `SimpleTag`s in the target element are left
+/// untouched. One `SimpleTag` is written per payload value.
 ///
 /// A payload `title` is also written to `Segment\Info\Title`, from the same
 /// value that becomes the `TITLE` `SimpleTag`, and the `Info` CRC-32 is
@@ -667,22 +680,18 @@ fn apply_payload(
     policy: super::TagNamePolicy,
     report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
-    let mut target_index = None;
-    for (index, tag) in tags.iter().enumerate() {
-        if tag.target_type_value()? == DEFAULT_TARGET_TYPE_VALUE {
-            target_index = Some(index);
-            break;
+    let target_index = match album_level_tag_index(tags)? {
+        Some(index) => index,
+        None => {
+            tags.push(TagElement {
+                targets: vec![Element::uint(TARGET_TYPE_VALUE_ID, DEFAULT_TARGET_TYPE_VALUE)],
+                simple_tags: Vec::new(),
+                other_children: Vec::new(),
+                crc_present: false,
+            });
+            tags.len() - 1
         }
-    }
-    let target_index = target_index.unwrap_or_else(|| {
-        tags.push(TagElement {
-            targets: vec![Element::uint(TARGET_TYPE_VALUE_ID, DEFAULT_TARGET_TYPE_VALUE)],
-            simple_tags: Vec::new(),
-            other_children: Vec::new(),
-            crc_present: false,
-        });
-        tags.len() - 1
-    });
+    };
 
     let payload_names: std::collections::BTreeSet<String> =
         payload.entries.iter().map(|entry| entry.name.to_ascii_lowercase()).collect();
@@ -1200,8 +1209,9 @@ fn find_top_level_element(
 // it does not know, while this module keeps them so a binary `SimpleTag`
 // survives a rewrite.
 //
-// Invariant: payload names are replaced only at `TargetTypeValue` 30; every
-// other level and SimpleTag is preserved verbatim.
+// Invariant: payload names are replaced only at effective `TargetTypeValue` 50
+// (album level, also the default for an absent target); every other level and
+// SimpleTag is preserved verbatim.
 
 fn parse_tags_element(
     data: &[u8],
@@ -1721,7 +1731,7 @@ mod tests {
         body
     }
 
-    /// Builds a `Tags` element carrying one track-level `Tag`.
+    /// Builds a `Tags` element carrying one album-level `Tag`.
     fn tags_with(pairs: &[(&str, &str)]) -> Vec<u8> {
         let simple_tags = pairs
             .iter()
@@ -2379,7 +2389,7 @@ mod tests {
     }
 
     #[test]
-    fn track_level_payload_write_preserves_same_named_album_level_simple_tag() {
+    fn album_level_payload_write_preserves_same_named_track_level_simple_tag() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("t.mkv");
         write_silent_mkv(&path);
@@ -2448,7 +2458,11 @@ mod tests {
             .filter(|simple| simple.name == "ARTIST")
             .map(|simple| simple.value.as_str())
             .collect();
-        assert_eq!(album_artists, vec!["Album Artist"]);
+        assert_eq!(
+            album_artists,
+            vec!["Track Artist"],
+            "album-level payload edits the album block"
+        );
 
         let track = parsed
             .iter()
@@ -2460,7 +2474,10 @@ mod tests {
             .filter(|simple| simple.name == "ARTIST")
             .map(|simple| simple.value.as_str())
             .collect();
-        assert_eq!(track_artists, vec!["Track Artist"]);
+        assert!(
+            track_artists.is_empty(),
+            "album-level payload must not leak into the track-level block"
+        );
         let track_titles: Vec<&str> = track
             .simple_tags
             .iter()
@@ -2800,7 +2817,7 @@ mod tests {
         let mut file_bytes = std::fs::read(&path).expect("read");
         let segment = matroska::find_segment(&file_bytes).expect("segment");
         let tags = vec![matroska::TagElement {
-            targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 30)],
+            targets: vec![matroska::Element::uint(matroska::TARGET_TYPE_VALUE_ID, 50)],
             simple_tags: Vec::new(),
             other_children: vec![binary_artist],
             crc_present: false,
@@ -2830,12 +2847,12 @@ mod tests {
             &mut Vec::new(),
         )
         .expect("parse");
-        let track = parsed
+        let album = parsed
             .iter()
-            .find(|tag| tag.target_type_value().expect("ttv") == 30)
-            .expect("track tag");
+            .find(|tag| tag.target_type_value().expect("ttv") == 50)
+            .expect("album tag");
 
-        let artist_values: Vec<&str> = track
+        let artist_values: Vec<&str> = album
             .simple_tags
             .iter()
             .filter(|simple| simple.name == "ARTIST")
@@ -2843,7 +2860,7 @@ mod tests {
             .collect();
         assert_eq!(artist_values, vec!["Track Artist"]);
 
-        let raw_artist_count = track
+        let raw_artist_count = album
             .other_children
             .iter()
             .filter(|child| {
@@ -3044,6 +3061,57 @@ mod tests {
             cursor = child.data_end;
         }
         None
+    }
+
+    #[test]
+    fn apply_payload_edits_an_untargeted_block_in_place() {
+        let mut tags = vec![super::TagElement {
+            targets: Vec::new(),
+            simple_tags: vec![super::SimpleTagElement {
+                name: "DATE".to_owned(),
+                value: "20091025".to_owned(),
+                language: None,
+                default_flag: None,
+                other_children: Vec::new(),
+            }],
+            other_children: Vec::new(),
+            crc_present: false,
+        }];
+        let payload = TagPayload::from_pairs(vec![("date".to_owned(), "1987-07-27".to_owned())]);
+        super::apply_payload(
+            &mut tags,
+            &payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &mut super::super::report::TagEditReport::default(),
+        )
+        .expect("apply");
+        assert_eq!(tags.len(), 1, "no second tag block may be appended");
+        assert_eq!(tags[0].simple_tags.len(), 1);
+        assert_eq!(tags[0].simple_tags[0].value, "1987-07-27");
+    }
+
+    #[test]
+    fn apply_payload_is_idempotent_for_the_same_payload() {
+        let mut tags = Vec::new();
+        let payload = TagPayload::from_pairs(vec![
+            ("date".to_owned(), "1987-07-27".to_owned()),
+            ("title".to_owned(), "Never Gonna Give You Up".to_owned()),
+        ]);
+        for _ in 0..2 {
+            super::apply_payload(
+                &mut tags,
+                &payload,
+                crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+                &mut super::super::report::TagEditReport::default(),
+            )
+            .expect("apply");
+        }
+        assert_eq!(tags.len(), 1, "same payload must not append a second block");
+        assert_eq!(
+            tags[0].simple_tags.len(),
+            2,
+            "same payload applied twice must not duplicate simple tags"
+        );
     }
 
     #[test]
