@@ -21,7 +21,11 @@ pub fn default_mediapm_document_version() -> u32 {
 
 /// Default max number of ffmpeg indexed input slots when `tools.ffmpeg`
 /// does not provide an explicit override.
-pub const DEFAULT_FFMPEG_MAX_INPUT_SLOTS: u32 = 16;
+///
+/// 64 accommodates wide fan-out (large multi-input filter graphs, per-stream
+/// remuxes) without forcing every document to raise the limit. A document that
+/// omits `max_input_slots` now means 64.
+pub const DEFAULT_FFMPEG_MAX_INPUT_SLOTS: u32 = 64;
 
 /// Serde default function for max ffmpeg input slots.
 #[must_use]
@@ -31,7 +35,11 @@ pub fn default_ffmpeg_max_input_slots() -> u32 {
 
 /// Default max number of ffmpeg indexed output slots when `tools.ffmpeg`
 /// does not provide an explicit override.
-pub const DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS: u32 = 4;
+///
+/// 64 matches the input-slot default so multi-output transcodes (chapter
+/// splits, format fan-out) are not capped below the input fan-out. A document
+/// that omits `max_output_slots` now means 64.
+pub const DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS: u32 = 64;
 
 /// Serde default function for max ffmpeg output slots.
 #[must_use]

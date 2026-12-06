@@ -886,7 +886,19 @@ pub(super) const MAX_FLATTENED_METADATA_ENTRIES: usize = 1_024;
 /// Maximum flattened metadata value length to avoid runaway tags.
 const MAX_FLATTENED_VALUE_LEN: usize = 4_096;
 /// Default number of cover-art attachment slots prepared per invocation.
-pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 16;
+///
+/// 64 matches the ffmpeg slot defaults so a release with many scans does not
+/// hit an artificial cap. A document that omits `cover_art_slot_count` now
+/// means 64; the hard failure when selected entries exceed the slot count
+/// remains (see `persist_cover_art_slot_artifacts`).
+pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 64;
+/// Managed default for the private tagger cache.
+///
+/// `true` keeps the on-disk cache enabled so repeated runs reuse AcoustID,
+/// MusicBrainz, and cover-art responses. `false` skips the store entirely and
+/// is the supported escape when a second instance would contend on the lock.
+pub const DEFAULT_USE_CACHE: bool = true;
+
 /// Managed default for embedding image payloads into output tags.
 ///
 /// Picard default: `save_images_to_tags = true`.
@@ -1976,6 +1988,7 @@ mod divergences {
         ("DEFAULT_ENABLE_TAG_SAVING", "mediapm-internal toggle"),
         ("DEFAULT_RELEASE_ARS", "matches Picard default true"),
         ("DEFAULT_CACHE_EXPIRY_SECONDS", "mediapm-internal cache policy"),
+        ("DEFAULT_USE_CACHE", "mediapm-internal cache policy (R47: default on)"),
         ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ", "mediapm auth default"),
         ("DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID", "mediapm auth default"),
         ("DEFAULT_USE_GENRES", "matches Picard default false"),

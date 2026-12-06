@@ -586,6 +586,74 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
     ])
 }
 
+/// Declared defaults for the media-tagger tool spec (R35/R36/R48).
+///
+/// Every wired option that has a constant default is declared here so the spec
+/// carries the default (identity material). Values are derived from the
+/// constants — no duplicated literals. `cache_dir` is intentionally absent: it
+/// is bound to `${env.MEDIAPM_TAGGER_CACHE_DIR}` at synthesis time (R48), never
+/// as a literal default, so moving the cache does not re-key a step.
+#[must_use]
+fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::InputBinding> {
+    use crate::builtins::media_tagger::{
+        DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
+        DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
+        DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT,
+        DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE, DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+        DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ, DEFAULT_ENABLE_RATINGS,
+        DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER,
+        DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
+        DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
+        DEFAULT_PRESERVE_EXISTING_STREAM_TAGS, DEFAULT_PRESERVE_EXISTING_TAGS, DEFAULT_RELEASE_ARS,
+        DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_CACHE, DEFAULT_USE_GENRES,
+        DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+    };
+
+    let mut defaults = BTreeMap::new();
+    let mut insert = |name: &str, value: String| {
+        defaults.insert(name.to_string(), mediapm_conductor::InputBinding::String(value));
+    };
+
+    insert("acoustid_endpoint", DEFAULT_ACOUSTID_ENDPOINT.to_string());
+    insert("cache_expiry_seconds", DEFAULT_CACHE_EXPIRY_SECONDS.to_string());
+    insert("caa_approved_only", DEFAULT_CAA_APPROVED_ONLY.to_string());
+    insert("caa_endpoint", DEFAULT_CAA_ENDPOINT.to_string());
+    insert("caa_image_size", DEFAULT_CAA_IMAGE_SIZE.to_string());
+    insert("ca_providers", DEFAULT_CA_PROVIDERS.to_string());
+    insert("cover_art_slot_count", DEFAULT_COVER_ART_SLOT_COUNT.to_string());
+    insert("embed_only_one_front_image", DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE.to_string());
+    insert(
+        "enable_logged_in_features_acoustid",
+        DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID.to_string(),
+    );
+    insert(
+        "enable_logged_in_features_musicbrainz",
+        DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ.to_string(),
+    );
+    insert("enable_ratings", DEFAULT_ENABLE_RATINGS.to_string());
+    insert("enable_tag_saving", DEFAULT_ENABLE_TAG_SAVING.to_string());
+    insert("genres_filter", DEFAULT_GENRES_FILTER.to_string());
+    insert("join_genres", DEFAULT_JOIN_GENRES.to_string());
+    insert("max_genres", DEFAULT_MAX_GENRES.to_string());
+    insert("min_genre_usage", DEFAULT_MIN_GENRE_USAGE.to_string());
+    insert("musicbrainz_endpoint", DEFAULT_MUSICBRAINZ_ENDPOINT.to_string());
+    insert("only_my_genres", DEFAULT_ONLY_MY_GENRES.to_string());
+    insert("preserve_existing_images", DEFAULT_PRESERVE_EXISTING_IMAGES.to_string());
+    insert("preserve_existing_stream_tags", DEFAULT_PRESERVE_EXISTING_STREAM_TAGS.to_string());
+    insert("preserve_existing_tags", DEFAULT_PRESERVE_EXISTING_TAGS.to_string());
+    insert("release_ars", DEFAULT_RELEASE_ARS.to_string());
+    insert("track_ars", DEFAULT_TRACK_ARS.to_string());
+    insert("save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS.to_string());
+    insert("use_genres", DEFAULT_USE_GENRES.to_string());
+    insert("artists_genres", DEFAULT_ARTISTS_GENRES.to_string());
+    insert("folksonomy_tags", DEFAULT_FOLKSONOMY_TAGS.to_string());
+    insert("use_cache", DEFAULT_USE_CACHE.to_string());
+    insert("write_images", DEFAULT_WRITE_IMAGES.to_string());
+    insert("write_tags", DEFAULT_WRITE_TAGS.to_string());
+
+    defaults
+}
+
 /// Builds the tool definition the conductor dispatches `media-tagger` through.
 ///
 /// The tool is a builtin mediapm's host supplies for its own id: it declares no
@@ -691,14 +759,7 @@ pub(crate) fn build_media_tagger_spec(
         },
         name: MEDIA_TAGGER_BUILTIN_ID.to_string(),
         inputs,
-        default_inputs: BTreeMap::from([
-            ("use_cache".to_string(), mediapm_conductor::InputBinding::String("true".to_string())),
-            ("write_tags".to_string(), mediapm_conductor::InputBinding::String("all".to_string())),
-            (
-                "write_images".to_string(),
-                mediapm_conductor::InputBinding::String("all".to_string()),
-            ),
-        ]),
+        default_inputs: build_media_tagger_default_inputs(),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
             impure: true,
@@ -895,6 +956,73 @@ mod tests {
             inputs.get("cache_dir").map(String::as_str),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must remain the inherited env ref even when user sets option (R48)"
+        );
+    }
+
+    /// R35/R36/R48: the spec declares defaults from constants and never a
+    /// literal cache_dir. The cache path is bound at synthesis time as an env
+    /// ref so it travels as an inherited env value (not key material).
+    #[test]
+    fn media_tagger_spec_defaults_match_constants_and_omit_cache_dir_literal() {
+        use crate::builtins::media_tagger::{
+            DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_USE_CACHE, DEFAULT_USE_GENRES,
+            DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+        };
+
+        let spec =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_spec();
+
+        assert_eq!(
+            spec.default_inputs.get("write_tags"),
+            Some(&mediapm_conductor::InputBinding::String(DEFAULT_WRITE_TAGS.to_string())),
+            "write_tags default must come from the constant"
+        );
+        assert_eq!(
+            spec.default_inputs.get("write_images"),
+            Some(&mediapm_conductor::InputBinding::String(DEFAULT_WRITE_IMAGES.to_string())),
+            "write_images default must come from the constant"
+        );
+        assert_eq!(
+            spec.default_inputs.get("cover_art_slot_count"),
+            Some(&mediapm_conductor::InputBinding::String(
+                DEFAULT_COVER_ART_SLOT_COUNT.to_string()
+            )),
+            "cover_art_slot_count default must come from the constant (R35: 64)"
+        );
+        assert_eq!(
+            spec.default_inputs.get("use_genres"),
+            Some(&mediapm_conductor::InputBinding::String(DEFAULT_USE_GENRES.to_string())),
+            "use_genres default must come from the constant"
+        );
+        assert_eq!(
+            spec.default_inputs.get("use_cache"),
+            Some(&mediapm_conductor::InputBinding::String(DEFAULT_USE_CACHE.to_string())),
+            "use_cache default must come from the constant"
+        );
+        assert!(
+            !spec.default_inputs.contains_key("cache_dir"),
+            "cache_dir has no literal default; synthesis binds ${{env.MEDIAPM_TAGGER_CACHE_DIR}} (R48)"
+        );
+
+        // Generated-config/doc path proof (R48): synthesis binds the env ref.
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "ffmpeg",
+            "/workspace/cache/media_tagger",
+            MusicBrainzIdentityMode::AcoustId,
+            &MediaIdentifiers::default(),
+        );
+        assert_eq!(
+            inputs.get("cache_dir").map(String::as_str),
+            Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
+            "generated step input must bind cache_dir as the env ref, not a literal path"
         );
     }
 
