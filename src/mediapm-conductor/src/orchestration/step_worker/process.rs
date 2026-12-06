@@ -247,8 +247,13 @@ pub(super) async fn run_executable_process(
 
     #[cfg(windows)]
     let child_job = {
-        use std::os::windows::io::AsRawHandle as _;
-        let handle = child.as_raw_handle();
+        let handle = child.raw_handle().ok_or_else(|| {
+            ConductorError::io(
+                "read child process handle for job assignment",
+                command,
+                std::io::Error::other("child process handle unavailable"),
+            )
+        })?;
         Some(windows_job::ChildJob::attach(handle).map_err(|source| {
             ConductorError::io("assign executable process to job object", command, source)
         })?)
