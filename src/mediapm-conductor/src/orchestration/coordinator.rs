@@ -720,6 +720,12 @@ where
             let mut cached_steps = 0usize;
             let mut failed_steps = 0usize;
             let mut failed_step_details = Vec::new();
+            let mut blocked_steps = 0usize;
+            let mut blocked_step_details: Vec<crate::api::BlockedStepDetail> = Vec::new();
+            // Step ids that reached a terminal failure in this run. Used to
+            // block transitive dependents before dispatch so they never run
+            // against missing outputs.
+            let mut failed: BTreeSet<String> = BTreeSet::new();
             let mut retried_steps = 0usize;
             // Retries waiting in `ready`, not attempts that have already
             // settled. A re-dispatch removes one from this count.
@@ -840,10 +846,57 @@ where
             // out of `ready` so a saturated tool never blocks unrelated steps.
             let mut parked: Vec<(String, u32, Option<usize>)> = Vec::new();
 
+            // Release a settled step's dependents and count the settlement.
+            // Shared by normal completions and blocked steps so the two paths
+            // cannot drift.
+            let release_dependents = |step_id: &str,
+                                      settled_steps: &mut usize,
+                                      in_degree: &mut BTreeMap<String, usize>,
+                                      ready: &mut VecDeque<(String, u32, Option<usize>)>,
+                                      dependents: &BTreeMap<String, Vec<String>>| {
+                *settled_steps += 1;
+                if let Some(deps) = dependents.get(step_id) {
+                    for dependent in deps {
+                        if let Some(deg) = in_degree.get_mut(dependent) {
+                            *deg -= 1;
+                            if *deg == 0 {
+                                ready.push_back((dependent.clone(), 1, None));
+                            }
+                        }
+                    }
+                }
+            };
+
             while settled_steps < total_steps {
                 // Dispatch every ready step onto a free worker; when no
                 // worker is free, park the step and wait for a completion.
                 'dispatch: while let Some((step_id, attempt, retry_origin)) = ready.pop_front() {
+                    // A dependent of a failed step is blocked: it never
+                    // dispatches, it is reported as blocked (not failed), and
+                    // it still releases its own dependents so the graph drains.
+                    if let Some(blocked_by) = ancestor_closures
+                        .get(&step_id)
+                        .and_then(|ancestors| ancestors.iter().find(|a| failed.contains(*a)).cloned())
+                    {
+                        blocked_steps += 1;
+                        blocked_step_details.push(crate::api::BlockedStepDetail {
+                            step_id: step_id.clone(),
+                            blocked_by,
+                        });
+                        #[cfg(feature = "progress")]
+                        if let Some(ref ob) = overall_bar {
+                            ob.advance(1);
+                        }
+                        release_dependents(
+                            &step_id,
+                            &mut settled_steps,
+                            &mut in_degree,
+                            &mut ready,
+                            &dependency_graph.dependents,
+                        );
+                        continue;
+                    }
+
                     let Some(worker_idx) = free_workers.pop_front() else {
                         ready.push_back((step_id, attempt, retry_origin));
                         break 'dispatch;
@@ -1318,6 +1371,7 @@ where
                             ready.push_back((step_id.clone(), attempt + 1, Some(worker_idx)));
                         } else {
                             failed_steps += 1;
+                            failed.insert(step_id.clone());
                             failed_step_details.push(detail.clone());
                             tracing::error!("{kind_label}: {detail}");
                             #[cfg(feature = "progress")]
@@ -1389,21 +1443,16 @@ where
                 }
                 parked = still_parked;
                 if settled {
-                    settled_steps += 1;
-                    // Release the dependents: on any settlement — including a
-                    // terminal failure, whose outputs simply never appear —
-                    // decrement each dependent's in-degree and enqueue those
-                    // that reach zero.
-                    if let Some(deps) = dependency_graph.dependents.get(&step_id) {
-                        for dependent in deps {
-                            if let Some(deg) = in_degree.get_mut(dependent) {
-                                *deg -= 1;
-                                if *deg == 0 {
-                                    ready.push_back((dependent.clone(), 1, None));
-                                }
-                            }
-                        }
-                    }
+                    // A dependent of a failed step is blocked, and a blocked
+                    // step still releases its own dependents so the graph
+                    // drains.
+                    release_dependents(
+                        &step_id,
+                        &mut settled_steps,
+                        &mut in_degree,
+                        &mut ready,
+                        &dependency_graph.dependents,
+                    );
                 }
             }
 
@@ -1481,8 +1530,10 @@ where
                 executed_steps,
                 cached_steps,
                 failed_steps,
+                blocked_steps,
                 retried_steps,
                 failed_step_details,
+                blocked_step_details,
             })
         }
         .await;

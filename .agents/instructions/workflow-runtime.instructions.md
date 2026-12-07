@@ -37,3 +37,8 @@ One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, rend
 - Extraction helpers take only `local_cb: Option<&dyn Fn(u64)>` (local compressed/read position); outer loop owns budget, maps via `set_pos`/`advance`.
 - Fetch fires after every `reqwest::Response::bytes_stream()` chunk, daemon ticker consolidates. Resolve/Fetch/Process use `ProviderPhase`, `ProviderProgressSnapshot { phase, items: (completed,total), bytes: (completed,total) }` (`src/mediapm-conductor/src/tools/provider/mod.rs`).
 - Process: 2 items for archives (decompress + compress), 1 binary/CAS import; `CountingReader` Cell-based, single-threaded, `SUB_ENTRY_CHUNK=65536`; 64 KB sub-entry chunk for ZIP/tar.gz/tar.xz/pack. Monotone, `pos <= total`, eventual completion; ZIP proportional, tar.gz/xz compressed bytes; `ByteBudget` legacy outside provider pipeline.
+
+## Failure semantics
+
+- A terminal step failure blocks every transitive dependent before dispatch: blocked steps never run, are not failed, and are reported as `blocked_step_details` naming the failed ancestor.
+- A blocked step still releases its own dependents so the graph drains; independent branches continue. Run summary invariant: `total_steps == executed_steps + cached_steps + failed_steps + blocked_steps`.

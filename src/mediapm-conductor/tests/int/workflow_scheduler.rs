@@ -1151,3 +1151,97 @@ async fn tool_cap_park_does_not_livelock() {
     );
     tc.shutdown().await;
 }
+
+/// A terminal step failure blocks its transitive dependents instead of
+/// dispatching them into a cascade of missing-output/template errors.
+/// Independent branches still run to completion, and the summary reports
+/// the failure and the blocked steps separately.
+#[tokio::test]
+async fn regression_failed_step_blocks_transitive_dependents() {
+    fix_worker_pool_size();
+    let tc = TestConductor::new();
+    let log = tc.path().join("events.log");
+    tc.write_config(doc_with_workflows(
+        BTreeMap::from([
+            ("flaky@v1".into(), crate::flaky_tool("flaky@v1")),
+            ("slow@v1".into(), slow_tool("slow@v1")),
+        ]),
+        vec![WorkflowSpec {
+            name: "default".into(),
+            display_name: None,
+            description: None,
+            impure: false,
+            steps: vec![
+                // a fails terminally (1 failure, 0 retries).
+                WorkflowStepSpec {
+                    id: "a".into(),
+                    tool: "flaky@v1".into(),
+                    inputs: BTreeMap::from([
+                        ("failures".into(), "1".to_string()),
+                        (
+                            "key".into(),
+                            "regression_failed_step_blocks_transitive_dependents_a".into(),
+                        ),
+                    ]),
+                    outputs: BTreeMap::new(),
+                    runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
+                    depends_on: Vec::new(),
+                },
+                // b depends on a -> must be blocked, never dispatched.
+                slow_step("b", &log, "b", None, &["a"]),
+                // c depends on b -> transitive dependent of failed a, must be blocked.
+                slow_step("c", &log, "c", None, &["b"]),
+                // d is independent -> must execute despite a's failure.
+                slow_step("d", &log, "d", None, &[]),
+            ],
+        }],
+    ));
+
+    let summary = tc
+        .conductor()
+        .run_workflow("default", RunWorkflowOptions::default())
+        .await
+        .expect("workflow should complete with a summary, not abort");
+
+    assert_eq!(summary.total_steps, 4);
+    assert_eq!(summary.executed_steps, 1, "only independent d executed: {summary:?}");
+    assert_eq!(summary.cached_steps, 0, "no cache hits: {summary:?}");
+    assert_eq!(summary.failed_steps, 1, "only a failed: {summary:?}");
+    assert_eq!(summary.blocked_steps, 2, "b and c were blocked: {summary:?}");
+    assert_eq!(
+        summary.total_steps,
+        summary.executed_steps
+            + summary.cached_steps
+            + summary.failed_steps
+            + summary.blocked_steps,
+        "summary invariant must hold: {summary:?}"
+    );
+    assert_eq!(summary.failed_step_details.len(), 1, "one failure detail: {summary:?}");
+    assert_eq!(summary.failed_step_details[0].step_id, "a");
+    assert_eq!(summary.failed_step_details[0].workflow_name, "default");
+
+    let mut blocked: Vec<(String, String)> = summary
+        .blocked_step_details
+        .iter()
+        .map(|detail| (detail.step_id.clone(), detail.blocked_by.clone()))
+        .collect();
+    blocked.sort();
+    assert_eq!(
+        blocked,
+        vec![("b".to_string(), "a".to_string()), ("c".to_string(), "a".to_string())],
+        "blocked details must name the failed ancestor: {summary:?}"
+    );
+
+    let events = read_event_log(&log);
+    assert!(events.iter().any(|event| event == "start d"), "independent d must run: {events:?}");
+    assert!(
+        !events.iter().any(|event| event == "start b"),
+        "blocked b must never be dispatched: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| event == "start c"),
+        "blocked c must never be dispatched: {events:?}"
+    );
+
+    tc.shutdown().await;
+}

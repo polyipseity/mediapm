@@ -164,6 +164,25 @@ impl std::fmt::Display for FailedStepDetail {
     }
 }
 
+/// One step that never ran because an ancestor failed.
+///
+/// A blocked step is not a failure and not a choice to skip: it was ready in
+/// dependency order terms only until its ancestor's terminal failure made
+/// dispatch impossible. `blocked_by` names the failed ancestor that blocked it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedStepDetail {
+    /// Id of the step that was blocked.
+    pub step_id: String,
+    /// Id of the failed ancestor that caused the block.
+    pub blocked_by: String,
+}
+
+impl std::fmt::Display for BlockedStepDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "step '{}' blocked: ancestor '{}' failed", self.step_id, self.blocked_by)
+    }
+}
+
 /// Aggregated counters for one workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunSummary {
@@ -175,10 +194,16 @@ pub struct RunSummary {
     pub cached_steps: usize,
     /// Number of steps that failed.
     pub failed_steps: usize,
+    /// Number of steps that were blocked because an ancestor failed.
+    #[serde(default)]
+    pub blocked_steps: usize,
     /// Number of steps that succeeded only after one or more retries.
     pub retried_steps: usize,
     /// Terminal failures, one per step that exhausted its attempts.
     pub failed_step_details: Vec<FailedStepDetail>,
+    /// Steps that never ran because an ancestor failed.
+    #[serde(default)]
+    pub blocked_step_details: Vec<BlockedStepDetail>,
 }
 
 /// Counts of recorded instances one marker request touched.
