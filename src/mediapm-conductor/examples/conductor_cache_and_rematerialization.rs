@@ -38,7 +38,7 @@ fn build_document() -> NickelDocument {
                 steps: vec![
                     WorkflowStepSpec {
                         id: "shared_a".to_string(),
-                        tool: "echo".to_string(),
+                        tool: "echo@v1".to_string(),
                         inputs: BTreeMap::from([("text".to_string(), "hello".to_string())]),
                         // Declares nothing, so its instance records no output
                         // and cannot serve a caller that requires one.
@@ -50,7 +50,7 @@ fn build_document() -> NickelDocument {
                     },
                     WorkflowStepSpec {
                         id: "consumer_a".to_string(),
-                        tool: "echo".to_string(),
+                        tool: "echo@v1".to_string(),
                         // A literal input: there is no recorded output to bind,
                         // and a `${step_output.shared_a...}` reference would
                         // fail to resolve on every run.
@@ -74,7 +74,7 @@ fn build_document() -> NickelDocument {
                 steps: vec![
                     WorkflowStepSpec {
                         id: "shared_b".to_string(),
-                        tool: "echo".to_string(),
+                        tool: "echo@v1".to_string(),
                         inputs: BTreeMap::from([("text".to_string(), "hello".to_string())]),
                         outputs: BTreeMap::from([(
                             "result".to_string(),
@@ -92,7 +92,7 @@ fn build_document() -> NickelDocument {
                     },
                     WorkflowStepSpec {
                         id: "consumer_b".to_string(),
-                        tool: "echo".to_string(),
+                        tool: "echo@v1".to_string(),
                         inputs: BTreeMap::from([(
                             "text".to_string(),
                             "${step_output.shared_b.result}".to_string(),
