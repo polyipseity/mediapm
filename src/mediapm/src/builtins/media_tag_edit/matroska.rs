@@ -3215,14 +3215,62 @@ mod tests {
 
     #[test]
     fn apply_payload_replaces_repeated_simple_tags_once() {
+        // Precondition (Task 3): a tag block that already contains repeated
+        // SimpleTags is the problematic state the idempotent re-apply must fix.
+        let mut duplicated = vec![super::TagElement {
+            targets: vec![super::Element::uint(
+                super::TARGET_TYPE_VALUE_ID,
+                super::DEFAULT_TARGET_TYPE_VALUE,
+            )],
+            simple_tags: vec![
+                super::SimpleTagElement {
+                    name: "ARTIST".to_owned(),
+                    value: "Rick Astley".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                },
+                super::SimpleTagElement {
+                    name: "ARTIST".to_owned(),
+                    value: "Rick Astley".to_owned(),
+                    language: None,
+                    default_flag: None,
+                    other_children: Vec::new(),
+                },
+            ],
+            other_children: Vec::new(),
+            crc_present: false,
+        }];
+        let artist_payload =
+            TagPayload::from_pairs(vec![("ARTIST".to_owned(), "Rick Astley".to_owned())]);
+        let pre_artist_count =
+            duplicated[0].simple_tags.iter().filter(|tag| tag.name == "ARTIST").count();
+        assert_eq!(
+            pre_artist_count, 2,
+            "precondition: repeated ARTIST SimpleTags exist before the re-apply"
+        );
+        super::apply_payload_with_deletions(
+            &mut duplicated,
+            &artist_payload,
+            crate::builtins::media_tag_edit::TagNamePolicy::Strict,
+            &crate::builtins::media_tag_edit::DeleteTags::default(),
+            &crate::builtins::media_tag_edit::DeleteStreamTags::default(),
+            &mut super::super::report::TagEditReport::default(),
+        )
+        .expect("apply collapses duplicated precondition");
+        let collapsed_artist_count =
+            duplicated[0].simple_tags.iter().filter(|tag| tag.name == "ARTIST").count();
+        assert_eq!(
+            collapsed_artist_count, 1,
+            "idempotent re-apply must collapse a pre-existing duplicate to one"
+        );
+
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("demo.mkv");
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/media/demo.mkv");
         std::fs::copy(&fixture, &path).expect("copy fixture");
 
-        let artist_payload =
-            TagPayload::from_pairs(vec![("ARTIST".to_owned(), "Rick Astley".to_owned())]);
         matroska::write(&path, &artist_payload).expect("write artist");
         matroska::write(&path, &artist_payload).expect("write artist again");
 

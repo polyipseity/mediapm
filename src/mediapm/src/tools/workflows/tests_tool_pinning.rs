@@ -10,7 +10,7 @@ use mediapm_conductor::{NickelDocument, ToolRuntime, ToolSpec, WorkflowSpec, Wor
 use super::{
     ReuseEvidence, StepPinning, apply_step_tool_pinning, cleanup_legacy_tool_entries, pin_step_tool,
 };
-use crate::conductor_bridge::sync::{ToolDeployments, managed_tool_key};
+use crate::conductor_bridge::sync::managed_tool_key;
 
 fn tool_spec(name: &str, content_map_entries: &[(&str, &str)]) -> ToolSpec {
     ToolSpec {
@@ -103,7 +103,7 @@ fn reuse_keeps_the_old_tool_and_a_changed_step_takes_the_active_one() {
             std::iter::empty::<String>(),
         ),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
         current.steps[0].tool, old,
@@ -132,7 +132,7 @@ fn repin_sets_every_step_to_the_active_deployment() {
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::default(),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(current.steps[0].tool, active);
 }
@@ -157,7 +157,7 @@ fn repin_rewrites_a_legacy_id_step_to_the_prefixed_active_id() {
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::default(),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(current.steps[0].tool, active);
 }
@@ -217,7 +217,7 @@ fn invalidated_step_is_not_kept_on_old_tool() {
         )]),
         reuse_evidence: ReuseEvidence::default(),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
         current.steps[0].tool, active,
@@ -248,7 +248,7 @@ fn unchanged_non_invalidated_step_without_reuse_evidence_takes_active() {
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::default(),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
 
     assert_eq!(
         current.steps[0].tool, active,
@@ -296,7 +296,7 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
             std::iter::empty::<String>(),
         ),
     };
-    apply_step_tool_pinning(&mut current, &doc, &ToolDeployments::empty(), &pinning);
+    apply_step_tool_pinning(&mut current, &doc, &pinning);
     assert_eq!(current.steps[0].tool, legacy, "reusable step must keep legacy id on first sync");
     doc.workflows = vec![current.clone()];
     cleanup_legacy_tool_entries(&mut doc);
@@ -317,7 +317,7 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
             std::iter::empty::<String>(),
         ),
     };
-    apply_step_tool_pinning(&mut current2, &doc, &ToolDeployments::empty(), &pinning2);
+    apply_step_tool_pinning(&mut current2, &doc, &pinning2);
     assert_eq!(current2.steps[0].tool, legacy, "reusable step must keep legacy id on second sync");
     doc.workflows = vec![current2];
     cleanup_legacy_tool_entries(&mut doc);

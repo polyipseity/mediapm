@@ -1841,3 +1841,9 @@ Test names below come from the task reports for this slice. A by-design row name
 | Dead structural rules with no live equivalent, none needed: a zero-step media source, a chain that starts from a seeded `variant_hashes` variant instead of an ingest step, an ingest step after the first, and an empty `media_folder.variants` (declared to mean every available variant) | Live planner contract at `tools/workflows/mod.rs` (`steps.len().checked_sub(1)`) and `config/hierarchy_types.rs:728-733`; `media_document` in `tools/workflows/tests_media_tagger_apply.rs` starts a chain from a seed | [by-design]: the deleted rules contradicted the live design, so removing them lost no gate |
 | The `tools/workflows/spec.rs` TODO is deleted; the step-synthesis helpers are used | `sd.rs:140`, `ffmpeg.rs:500,704`, `rsgain.rs:565,679`, `yt_dlp.rs:421,602`, `deno.rs:147` | [by-design]: the call sites are the evidence, and the compiler fails if they disappear |
 | The three tool-specific constraints the deleted TODO listed: ffmpeg slot counts are live (row above); yt-dlp output kinds are a closed serde enum (`YtDlpOutputKind`, `config/output_types.rs:148`) under `deny_unknown_fields`; media-tagger has no variant slots at all, because its writer step's output is the fixed `OUTPUT_CONTENT` | `YtDlpOutputVariantConfig` deserialization; `synthesize_media_tagger_step` (`tools/workflows/media_tagger.rs`) | [by-design]: two constraints are enforced at their live boundary; the third named a mechanism the design does not have |
+
+## Controller process (2026-12-07, R26)
+
+| Spec item | Test(s) | Status |
+| --- | --- | --- |
+| R26: controller closes every open item without asking per item; reports the push command each round (owner pushes) | No runtime test (process rule, no runtime code path). Evidence: plan decision `~/.pi/agent/memory/session/plan-2026-12-06T041634-ci-green-tag-block-target-and-metadata-parity.md:78` (R26) + owner-push process rule | [by-design] |

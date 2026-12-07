@@ -1786,10 +1786,10 @@ impl MediaPmService<FileSystemCas> {
                 workflow_pg.clone(),
                 workflow_overall.clone(),
             );
-            // `repin_tools` (R40) repins workflow step tool ids during synthesis so
-            // repinned steps derive new instance keys; it is not a blanket
-            // force-rerun. Per-step invalidation remains instance-level (R41).
-            let _ = repin_tools;
+            // `repin_tools` (R40) repins workflow step tool ids during
+            // reconciliation/pinning so repinned steps derive new instance keys;
+            // it is not a blanket re-execution of every step. Per-step
+            // invalidation remains instance-level (R41).
             let summary = self.conductor.run_workflow(&workflow_name, run_options).await?;
             // Counted from the run summary directly: a step's instance key is
             // content-derived, so a forced re-execution of unchanged material

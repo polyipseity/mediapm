@@ -969,7 +969,7 @@ fn synthesize_media_steps(
         }
     }
 
-    apply_step_tool_pinning(workflow, generated_doc, deployments, pinning);
+    apply_step_tool_pinning(workflow, generated_doc, pinning);
     Ok(())
 }
 
@@ -1312,7 +1312,6 @@ fn pin_step_tool(
 fn apply_step_tool_pinning(
     workflow: &mut WorkflowSpec,
     generated_doc: &NickelDocument,
-    _deployments: &ToolDeployments,
     pinning: &StepPinning,
 ) {
     let Some(previous_workflow) = pinning.previous_workflows.get(&workflow.name) else {
