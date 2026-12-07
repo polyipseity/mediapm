@@ -80,10 +80,10 @@ mod tests {
         );
     }
 
-    /// A no-payload tool resolves through the fallback, so a builtin registered
-    /// under a bare id is still live.
+    /// A builtin entry with no content map resolves through the fallback, so a
+    /// conductor builtin registered under a bare id is still live.
     #[test]
-    fn a_payload_free_tool_still_resolves() {
+    fn a_no_content_map_builtin_entry_still_resolves() {
         let mut doc = NickelDocument::default();
         doc.tools.insert("import".to_string(), spec("import", &[]));
 

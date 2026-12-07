@@ -10,9 +10,9 @@ use super::definition::ToolDefinition;
 
 /// Every managed tool's derived runtime must be exactly its spec's runtime.
 ///
-/// The five fetched-tool presets and the host builtin are both covered: they
-/// reached the document through different builders, and both are the kind of
-/// builder that used to patch two values.
+/// The five fetched-tool presets and the managed media-tagger tool are both
+/// covered: they reached the document through different builders, and both are
+/// the kind of builder that used to patch two values.
 #[test]
 fn every_managed_tool_derives_one_runtime() {
     let os_exec_paths = std::collections::BTreeMap::new();

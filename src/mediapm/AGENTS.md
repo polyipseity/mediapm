@@ -52,13 +52,13 @@ The `save` policy lives in `mediapm-architecture.instructions.md`; materialized 
 
 ## Managed tool provisioning
 
-- Tools `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `sd` (presets), `media-tagger` (host builtin, no payload), `import` (builtin provider, no preset); details in `tool-provisioning.instructions.md`.
+- Tools `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `sd` (presets), `media-tagger` (managed payload tool, no fetched payload), `import` (conductor builtin, no fetched payload/preset); details in `tool-provisioning.instructions.md`.
 - Content-addressed all-platform provisioning. Conductor id distinct; cache keys use it; `canonical_version` includes direct SameStep segments.
 - Companion deps `deps/{mediapm_tool_id}/{os}/{filename}` use `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
 
-## Host builtin: media-tagger
+## Managed builtin: media-tagger
 
-Each run registers `MediaTaggerBuiltin` via `RunWorkflowOptions.host_builtins` for in-process dispatch. Bare `media-tagger`, empty content map, builtin kind; prune retains via `HOST_BUILTIN_IDS`. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
+`media-tagger` is a managed payload tool provisioned as the mediapm self-binary and executed as `mediapm builtin media-tagger --sandbox . ...`. It is not an in-process conductor builtin runner. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
 
 ## Cache, materialization, CAS integrity
 

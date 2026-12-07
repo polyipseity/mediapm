@@ -142,8 +142,8 @@ async fn sync_populates_resolved_fields_from_a_download_provider()
 /// `None` and whose `content_map_hash` is the one the first sync provisioned.
 /// The skip check compares that hash with the content map the generated document
 /// holds, so it fires on the two being equal — for this tool both sides are the
-/// empty map, because a host builtin has no payload — rather than on either side
-/// being non-empty. After re-sync the resolved fields are filled, but
+/// empty map, because the provider returns no fetch sources — rather than on
+/// either side being non-empty. After re-sync the resolved fields are filled, but
 /// `content_map_hash`, `deployed_at`, and `version` are untouched — proving no
 /// re-provision.
 #[tokio::test]

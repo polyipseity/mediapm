@@ -44,8 +44,8 @@
 //! no network, and the document shows both halves of the save policy — every
 //! linked variant keeps its bytes whole, the preview is declared unsaved and the
 //! conductor's GC reclaims it once the step's instance is superseded. Every tool
-//! the workflow runs is either managed (fetched) or a host builtin (in-process),
-//! so no `mediapm` CLI is needed.
+//! the workflow runs is managed (fetched tools and payload-tool builtins), so no
+//! separate `mediapm` CLI invocation is needed.
 //!
 //! # Expected post-sync hierarchy
 //!
@@ -1220,10 +1220,10 @@ fn all_platform_inherited_env_vars(extra: &[&str]) -> BTreeMap<String, Vec<Strin
 /// it declares, in declaration order.
 ///
 /// `musicbrainz_endpoint` is the tagging step's backend when the run must not
-/// reach the real one: the tagger is a host builtin, so its endpoint is a step
-/// option rather than a provider seam, and a stub-chain run passes the mock's
-/// loopback URL. `None` leaves the option out, which is what the real-upstream
-/// route does — the tagger's default endpoint then applies.
+/// reach the real one: the tagger's endpoint is a step option rather than a
+/// provider seam, and a stub-chain run passes the mock's loopback URL. `None`
+/// leaves the option out, which is what the real-upstream route does — the
+/// tagger's default endpoint then applies.
 #[expect(
     clippy::too_many_lines,
     reason = "this item intentionally keeps end-to-end control flow together so ordering invariants remain explicit during maintenance"
@@ -1331,7 +1331,7 @@ fn configure_document_for_online_demo(
     ]);
 
     // The tagging step's backend. Offline the option names the mock's loopback
-    // endpoint, which is the only way the in-process builtin reaches a local
+    // endpoint, which is the only way the tagger payload tool reaches a local
     // server; online the option is absent and the tagger's default endpoint
     // applies. Offline also deselects every login-only user field, so the run
     // needs no MusicBrainz credentials even though those fields default to on.
@@ -1893,7 +1893,7 @@ fn load_machine(path: &Path) -> ExampleResult<NickelDocument> {
 
 /// Resolves the command selector of every configured tool that has a payload.
 ///
-/// A builtin runs in-process, so it has no binary to resolve: its spec names a
+/// A builtin-kind entry has no executable payload to resolve: its spec names a
 /// builtin id and carries no content map, and the id it answers under is not a
 /// command. Checking that shape and skipping the entry keeps the map to the
 /// tools a caller can spawn, which is what the map is read for; the configured
@@ -6627,12 +6627,12 @@ mod tests {
     ///
     /// A fetched tool's entry is the one the sync's fetch arms write: a
     /// `name@<content-map-hash>` key, an `Executable` kind naming the provisioned
-    /// command, and a non-empty content map. `media-tagger`'s entry is the one
-    /// the payload-free arm writes for a host builtin
-    /// (`payload_free_tool_spec`): a bare-id key, a `Builtin` kind, and an empty
-    /// content map — no payload exists for an in-process step. The shape is
-    /// restated rather than synthesized because the crate that writes it exposes
-    /// neither the writer nor the host-builtin definition to an example.
+    /// command, and a non-empty content map. `media-tagger`'s entry is modeled
+    /// as a conductor builtin-kind entry (bare id, `Builtin` kind, empty content
+    /// map) to exercise the resolver's builtin-entry branch without a network
+    /// run. The shape is restated rather than synthesized because the crate that
+    /// writes it exposes neither the writer nor the builtin definition to an
+    /// example.
     fn generated_document_with_every_configured_tool() -> NickelDocument {
         let mut tools = BTreeMap::new();
         for logical_id in DEMO_CONFIGURED_TOOL_IDS {
@@ -6674,15 +6674,14 @@ mod tests {
     }
 
     /// The demo's binary resolver answers for the five executables and skips the
-    /// host builtin, while the configured id list it is handed stays at six.
+    /// builtin-kind entry, while the configured id list it is handed stays at six.
     ///
-    /// `media-tagger` became a host builtin: its step dispatches in-process, so
-    /// its generated entry has no command to spawn and the resolver must not
-    /// claim it has a binary — nor may it reject the run for that. The configured
-    /// ids stay whole: the demo records the tools it asked for, and only
-    /// `tool_binaries` narrows to what can be spawned.
+    /// A conductor builtin entry has no command to spawn, so the resolver must
+    /// not claim it has a binary — nor may it reject the run for that. The
+    /// configured ids stay whole: the demo records the tools it asked for, and
+    /// only `tool_binaries` narrows to what can be spawned.
     #[test]
-    fn resolve_tool_binaries_skips_a_payload_free_builtin() {
+    fn resolve_tool_binaries_skips_a_builtin_kind_entry() {
         let _isolated = IsolatedExampleRoots::with_cache();
         let configured_ids =
             super::configure_document_for_online_demo(&test_roots().workspace_root, None)
@@ -6695,7 +6694,7 @@ mod tests {
 
         let document = generated_document_with_every_configured_tool();
         let binaries = super::resolve_tool_binaries(&document, &configured_ids)
-            .expect("a payload-free builtin must not fail the run");
+            .expect("a builtin-kind entry must not fail the run");
 
         assert_eq!(
             binaries.keys().cloned().collect::<Vec<_>>(),
@@ -6706,11 +6705,11 @@ mod tests {
                 "sd".to_string(),
                 "yt-dlp".to_string(),
             ],
-            "every executable resolves to its command selector and the builtin has none"
+            "every executable resolves to its command selector and the builtin entry has none"
         );
         assert!(
             !binaries.contains_key("media-tagger"),
-            "a host builtin runs in-process, so it has no binary to record"
+            "a builtin-kind entry has no binary to record"
         );
         assert_eq!(
             configured_ids.len(),

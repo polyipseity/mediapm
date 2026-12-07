@@ -16,9 +16,10 @@ use super::*;
 /// caller's `TempDir` can be removed without a prune pass writing into it;
 /// the caller keeps the `TempDir` alive so the data persists.
 ///
-/// media-tagger is a host builtin mediapm runs in-process: its
-/// `resolve_tool_fetch` arm returns no sources, so no metadata or payload
-/// seeding is required and the pass creates no fetch or process bar for it.
+/// media-tagger is a managed tool whose provider resolves with no fetch
+/// sources: its `resolve_tool_fetch` arm returns no sources, so no metadata or
+/// payload seeding is required and the pass creates no fetch or process bar for
+/// it.
 async fn seed_two_tool_cache(cache_root: &std::path::Path) {
     let cache = Cache::open(
         cache_root,

@@ -1,6 +1,6 @@
 # `provider/` — Managed tool provider source descriptors
 
-Per-OS source URLs for 5 tools with presets (`ffmpeg`, `yt-dlp`, `deno`, `rsgain`, `sd`). `media_tagger.rs`/`import.rs` answer under their own tool id with an empty source list: both are in-process builtins with no payload or preset module. Each file defines platform URLs consumed by `provider::mod::resolve_tool_fetch()`.
+Per-OS source URLs for 5 tools with presets (`ffmpeg`, `yt-dlp`, `deno`, `rsgain`, `sd`). `import.rs` answers under its own tool id with an empty source list because `import` is a conductor builtin (no fetch sources, no preset module). `media_tagger.rs` answers under its own tool id with an empty source list because `media-tagger` is a managed self-binary payload tool provisioned by sync (no external fetch sources). Each file defines platform URLs consumed by `provider::mod::resolve_tool_fetch()`.
 
 ## `size_hint_bytes` policy
 

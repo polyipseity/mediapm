@@ -621,15 +621,8 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
-/// Every run mediapm starts carries the builtin runners this crate supplies, so
-/// a workflow step naming one runs in-process. The registry is the single place
-/// that assembly happens: a run started any other way would reach the run-start
-/// check without an implementation for a builtin its own workflow names.
-/// `runtime_storage` supplies the resolved platform-inherited environment
-/// variable map the run's host-side runtime children use. `auth_file` is the
-/// effective credential path: it is handed to the host builtins as-is, so a
-/// `auth.file` override reaches a workflow run rather than a
-/// path recomputed from the runtime root.
+/// The options carry only the progress wiring the run reports through.
+/// `_runtime_storage` and `_auth_file` are kept for call-site stability.
 pub(crate) fn conductor_run_workflow_options(
     _runtime_storage: &MediaRuntimeStorage,
     _auth_file: &Path,

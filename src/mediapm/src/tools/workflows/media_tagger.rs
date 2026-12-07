@@ -42,9 +42,9 @@ use super::{
 
 /// Fixed sandbox output file path for the ffmetadata artifact.
 ///
-/// The tagging step captures it as a `file:` output and the host builtin writes
-/// it at the same sandbox-relative path, so the capture and the write cannot
-/// disagree about where the document lands. This document is the stable
+/// The tagging step captures it as a `file:` output and the media-tagger tool
+/// writes it at the same sandbox-relative path, so the capture and the write
+/// cannot disagree about where the document lands. This document is the stable
 /// inter-step contract between the tagger and the media-tag-edit step.
 pub(crate) const MEDIA_TAGGER_OUTPUT_FILE: &str = "metadata/output.ffmeta";
 
@@ -302,8 +302,8 @@ pub(crate) fn synthesize_media_tagger_step(
 /// producer; `ffmpeg_bin_for_metadata` seeds the `ffmpeg_bin` option when the
 /// step does not override it. Synthesizer-owned options (`ffmpeg_version`,
 /// `output_container`) are dropped; nothing here renders a command, because the
-/// tagging step declares no command parts and the host builtin reads the
-/// inputs directly.
+/// tool spec owns the command template and the payload tool reads the rendered
+/// inputs inside the sandbox.
 fn build_media_tagger_metadata_inputs(
     step: &MediaStep,
     input_binding: &str,

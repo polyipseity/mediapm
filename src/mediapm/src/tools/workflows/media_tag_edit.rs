@@ -1,6 +1,6 @@
 //! Media-tag-edit workflow step synthesis.
 //!
-//! Produces the host-builtin tool spec and helpers for the `media-tag-edit`
+//! Produces the payload tool spec and helpers for the `media-tag-edit`
 //! step that applies ffmetadata to media containers.
 
 use std::collections::BTreeMap;

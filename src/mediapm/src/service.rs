@@ -2188,8 +2188,8 @@ mod tests {
     /// Builds the registry record a completed sync writes for one tool.
     ///
     /// The content-map hash is a parameter because that field is the whole
-    /// subject: a builtin's payload-free record and a fetched tool whose bytes
-    /// never landed differ in nothing else.
+    /// subject: a record with no content-map hash and a fetched tool whose
+    /// bytes never landed differ in nothing else.
     #[cfg(feature = "media-tagger")]
     fn recorded_tool(
         tool_id: &str,
@@ -2208,12 +2208,12 @@ mod tests {
         }
     }
 
-    /// A payload-free builtin recorded by a sync needs no second sync, while a
-    /// fetched tool with the same empty content map still does.
+    /// A managed tool record with an empty content-map hash still needs sync
+    /// when its payload is missing.
     ///
     /// Both records here carry the canonical version the provider resolves, so
     /// the version clause answers "unchanged" and the content-map clause decides
-    /// alone. `media-tagger` is now a payload tool (the self-binary payload is
+    /// alone. `media-tagger` is a payload tool (the self-binary payload is
     /// provisioned for it), so an empty content map means its payload is missing
     /// and a sync is owed, just like a fetched tool. `yt-dlp` is fetched, so the
     /// same empty map means its payload is missing and a sync is owed.

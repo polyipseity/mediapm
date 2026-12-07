@@ -23,8 +23,8 @@ impl ToolDeployments {
     ///
     /// For each tool id the newest record by `deployed_at` wins, and its
     /// content-map hash names the key: a non-empty hash gives `{tool_id}@{hash}`,
-    /// an empty hash gives the bare id. That is how a payload-free builtin
-    /// resolves without a special case.
+    /// an empty hash gives the bare id. That is how a tool with no content-map
+    /// hash resolves without a special case.
     #[must_use]
     pub fn from_records(records: &[ToolRegistryEntry]) -> Self {
         let mut newest: BTreeMap<&str, &ToolRegistryEntry> = BTreeMap::new();
@@ -98,8 +98,7 @@ mod tests {
         assert_eq!(deployments.active_key("yt-dlp"), None);
     }
 
-    /// A payload-free tool's record has no content-map hash, so its key is the
-    /// bare prefixed id.
+    /// A tool record with no content-map hash names the bare prefixed id.
     #[test]
     fn an_empty_content_map_names_the_bare_key() {
         let deployments = ToolDeployments::from_records(&[

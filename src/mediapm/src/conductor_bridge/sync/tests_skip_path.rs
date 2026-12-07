@@ -298,10 +298,10 @@ async fn regression_skip_path_registers_managed_tool() {
 
 /// Runs one `media-tagger` reconcile pass and hands back what it wrote.
 ///
-/// `media-tagger` is the fixture tool because it is a payload-free builtin: a
-/// resolve needs neither network nor a seeded download cache. A test that needs
-/// a recorded content map hands one in through `spec_content_map` instead of
-/// relying on a provider that produces one.
+/// `media-tagger` is the fixture tool because its provider resolves locally with
+/// no fetch sources: a resolve needs neither network nor a seeded download
+/// cache. A test that needs a recorded content map hands one in through
+/// `spec_content_map` instead of relying on a provider that produces one.
 ///
 /// The document is filed under `{name}@{hash}` the way a real pass files it, and
 /// `pinned_vcs_hash` is the field the user pins, because `vcs_hash` is what this
@@ -608,9 +608,9 @@ struct SkipPathFixture {
 }
 
 impl SkipPathFixture {
-    /// Creates a fixture for a payload-free builtin tool with a matching spec
-    /// and a pinned version spec so the first skip check can evaluate the
-    /// record.
+    /// Creates a fixture for a tool whose provider resolves with no fetch
+    /// sources, with a matching spec and a pinned version spec so the first
+    /// skip check can evaluate the record.
     fn new(tool_id: &str) -> Self {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");

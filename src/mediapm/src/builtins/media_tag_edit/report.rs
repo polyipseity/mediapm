@@ -2,8 +2,8 @@
 
 /// Describes how a tag write was adapted to the target container.
 ///
-/// The host builtin writes this report as a step output so a workflow can see
-/// what was joined, repeated, or dropped.
+/// The media-tag-edit tool writes this report as a step output so a workflow
+/// can see what was joined, repeated, or dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TagEditReport {

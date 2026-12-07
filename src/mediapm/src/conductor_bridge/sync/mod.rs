@@ -536,13 +536,12 @@ async fn provision_entry(
             // canonical version beside a content hash from a different build.
             //
             // The map comparison is an equality, not a non-emptiness test: a
-            // tool with no payload — a host builtin mediapm supplies a runner
-            // for — records the empty map and is filed in the document under
-            // its bare id, so both sides are empty and the two still describe
-            // one build. Requiring a non-empty map on either side made such a
-            // tool unskippable: every pass rewrote its record with a fresh
-            // `deployed_at`, so an unchanged library's state churned on each
-            // sync, which is the outcome a skip exists to prevent.
+            // tool recorded with an empty content map is filed in the document
+            // under its bare id, so both sides are empty and the two still
+            // describe one build. Requiring a non-empty map on either side made
+            // such a tool unskippable: every pass rewrote its record with a
+            // fresh `deployed_at`, so an unchanged library's state churned on
+            // each sync, which is the outcome a skip exists to prevent.
             //
             // Selecting the newest *composite-matching* record instead would
             // reach a different answer: when the newest deployment has moved on,
@@ -1692,8 +1691,8 @@ pub(crate) fn dep_segments_from_live_state(
 /// The deployment record decides, because key order cannot: `ffmpeg@<a>` and
 /// `ffmpeg@<b>` are the same bare id, so only state knows which one the last
 /// sync wrote. When state names a key the document holds, that entry is the
-/// answer — which is also how a payload-free builtin resolves, since its record
-/// has no content-map hash and therefore names the bare id.
+/// answer — which is also how a tool with no content-map hash resolves, since
+/// its record has no content-map hash and therefore names the bare id.
 ///
 /// The document-only rules remain as the fallback for a document with no
 /// deployment record (a document written before state tracked it) and for a
@@ -2301,33 +2300,20 @@ pub(crate) async fn reconcile_desired_tools(
     // The builtin set is the registry's production entries, the same set the
     // writer registers: a registration marked `test_only` is a test double, so
     // an entry an earlier build left behind in a generated document is pruned
-    // like any other entry this sync did not produce. The host builtins mediapm
-    // supplies join that set, because an entry naming one is payload-free by
-    // design: without them the content-map rule below would delete the entry on
-    // the pass after the one that wrote it, and a workflow row naming the tool
-    // would stop resolving.
+    // like any other entry this sync did not produce.
     let provisioned_names: HashSet<&str> =
         entries.iter().map(|entry| entry.tool_id.as_str()).collect();
     let builtin_names: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.name).collect();
     let builtin_ids: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.builtin_id).collect();
-    let host_builtin_names: HashSet<&str> = HashSet::new();
 
     // One rule, read by the progress bar's count and by the `retain` below, so
     // the bar cannot promise a prune the document does not perform.
-    //
-    // A host builtin's entry is the bare id: the runner is the payload, so a
-    // keyed entry (`{name}@...`) is what an earlier build wrote when the tool
-    // was a fetched one, and keeping it would leave a command shadowing the
-    // builtin the step now dispatches to.
     let keeps_entry = |key: &str, spec: &mediapm_conductor::ToolSpec| {
         let bare = managed_tool_logical_id(key);
         if builtin_names.contains(bare) || builtin_ids.contains(key) || builtin_ids.contains(bare) {
             return true;
-        }
-        if host_builtin_names.contains(bare) {
-            return key == bare;
         }
         if !provisioned_names.contains(bare) {
             return false;

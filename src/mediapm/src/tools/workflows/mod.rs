@@ -1473,7 +1473,7 @@ mod tests_tool_pinning;
 mod tests_media_tagger_apply;
 
 #[cfg(all(test, feature = "media-tagger"))]
-mod tests_media_tagger_host;
+mod tests_media_tagger_registration;
 
 #[cfg(test)]
 mod tests {

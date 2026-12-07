@@ -1081,11 +1081,13 @@ mod tests {
     use super::*;
     use crate::example_isolation::lock_process_env;
 
-    /// Whether `name` is a payload-free builtin arm of `resolve_tool_fetch`.
+    /// Whether `name` is a builtin provider arm that resolves with no fetch
+    /// sources.
     ///
-    /// The set mirrors the in-process builtins this build dispatches: a build
-    /// without `media-tag-edit` has no runner for that id.
-    fn is_payload_free_provider_tool(name: &str) -> bool {
+    /// The set mirrors the builtins this build provisions with no downloadable
+    /// payload sources: a build without `media-tag-edit` does not provision
+    /// that id.
+    fn is_builtin_without_fetch_sources(name: &str) -> bool {
         let builtin = name == "import" || name == "media-tagger";
         #[cfg(feature = "media-tag-edit")]
         let builtin =
@@ -1188,15 +1190,15 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let builtin = is_payload_free_provider_tool(name);
+            let builtin = is_builtin_without_fetch_sources(name);
             if builtin {
-                // A builtin: mediapm dispatches it in-process, so the provider
-                // has nothing to fetch. The identity it reports is what the sync
-                // records and what makes an unchanged library skippable on the
-                // next pass.
+                // A builtin: the provider resolves its identity but has no
+                // downloadable payload to fetch. The identity it reports is what
+                // the sync records and what makes an unchanged library skippable
+                // on the next pass.
                 assert!(
                     fetch.sources.is_empty(),
-                    "tool {name}: a builtin has no payload, got {:?}",
+                    "tool {name}: a builtin has no fetch sources, got {:?}",
                     fetch.sources
                 );
             } else {
@@ -2392,8 +2394,8 @@ mod tests {
             }
         }
 
-        // host builtins have no payload to fetch, so the
-        // provider answers with no source at all.
+        // Builtins with no downloadable payload have no sources to fetch, so
+        // the provider answers with no source at all.
         {
             let (fetch, _metadata) = resolve_tool_fetch(
                 "media-tagger",
@@ -2405,7 +2407,7 @@ mod tests {
             .unwrap();
             assert!(
                 fetch.sources.is_empty(),
-                "a host builtin declares no source, got {:?}",
+                "a builtin with no fetch sources declares no source, got {:?}",
                 fetch.sources
             );
         }
