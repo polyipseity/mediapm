@@ -1837,6 +1837,10 @@ fn insert_relation_tags(
 ///
 /// Also descends into work relations so artist-work relation tags (e.g. writer,
 /// composer, lyricist) are emitted when work-level relation data is present.
+#[expect(
+    clippy::too_many_lines,
+    reason = "work tag mapping is a linear field-by-field translation"
+)]
 fn insert_work_tags(
     entries: &mut Vec<(String, String)>,
     payload: &MusicBrainzPayload,

@@ -1048,9 +1048,9 @@ mod tests {
         );
     }
 
-    /// Step 4b (R48): the inherited env ref for cache_dir is not key material.
-    /// Same inputs but different resolved MEDIAPM_TAGGER_CACHE_DIR values keep
-    /// the same instance key; changing a declared work input (use_cache) changes it.
+    /// Step 4b (R48): the inherited env ref for `cache_dir` is not key material.
+    /// Same inputs but different resolved `MEDIAPM_TAGGER_CACHE_DIR` values keep
+    /// the same instance key; changing a declared work input (`use_cache`) changes it.
     #[test]
     fn media_tagger_cache_dir_env_binding_does_not_key_but_use_cache_does() {
         use mediapm_conductor::instance_key::{derive_instance_key, key_material_for_tool};
