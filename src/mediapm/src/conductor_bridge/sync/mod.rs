@@ -21,7 +21,7 @@ use live_tools::live_tool_specs;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::cache::Cache;
@@ -210,16 +210,27 @@ fn is_mediapm_self_binary_tool(tool_id: &str) -> bool {
     tool_id.eq_ignore_ascii_case("media-tag-edit") || tool_id.eq_ignore_ascii_case("media-tagger")
 }
 
+/// Logical ids of managed tools whose declared runtime can be built by the
+/// preset dispatcher.
+///
+/// Single source of truth for the managed-tool runtime stub path within this
+/// module; adding a managed tool requires updating this list (and the preset
+/// dispatcher).
+const KNOWN_MANAGED_TOOL_IDS: &[&str] =
+    &["deno", "ffmpeg", "media-tag-edit", "media-tagger", "rsgain", "sd", "yt-dlp"];
+
+/// Returns whether `tool_id` is a known managed tool id (case-insensitive).
+fn is_known_managed_tool_id(tool_id: &str) -> bool {
+    let lower = tool_id.to_ascii_lowercase();
+    KNOWN_MANAGED_TOOL_IDS.contains(&lower.as_str())
+}
+
 /// Declared runtime for a known managed tool, or the default for an unknown id.
 ///
 /// The no-payload stub path uses this so a stub never contradicts the tool's
 /// real runtime policy (for example an impure tool stays impure).
 fn known_managed_tool_runtime(tool_id: &str) -> ToolRuntime {
-    let known = matches!(
-        tool_id.to_ascii_lowercase().as_str(),
-        "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tag-edit" | "media-tagger"
-    );
-    if known {
+    if is_known_managed_tool_id(tool_id) {
         let limits = resolve_ffmpeg_slot_limits(
             crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
             crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
@@ -799,6 +810,15 @@ pub(crate) fn managed_tool_key(tool_id: &str, content_map_hash: &str) -> String 
     }
 }
 
+/// Cached set of conductor builtin ids (e.g. `import@v1`).
+///
+/// `registered_builtin_ids()` builds a fresh `HashSet<String>` per call; this
+/// computes it once so logical-id parsing does not allocate on every invocation.
+fn registered_builtin_ids_cached() -> &'static HashSet<String> {
+    static IDS: OnceLock<HashSet<String>> = OnceLock::new();
+    IDS.get_or_init(mediapm_conductor::tools::registered_builtin_ids)
+}
+
 /// Returns the logical mediapm tool id from a conductor tool id.
 ///
 /// Accepts the new prefixed form (`mediapm.tools.ffmpeg@<hash>` or
@@ -817,9 +837,7 @@ pub(crate) fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
     // collapsed to their base name.
     let without_hash = if let Some((bare, _hash)) = conductor_tool_id.split_once('@') {
         let is_managed_ns = conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE);
-        if is_managed_ns
-            || !mediapm_conductor::tools::registered_builtin_ids().contains(conductor_tool_id)
-        {
+        if is_managed_ns || !registered_builtin_ids_cached().contains(conductor_tool_id) {
             bare
         } else {
             conductor_tool_id
