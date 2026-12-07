@@ -64,11 +64,13 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
   | Setting | mediapm | Picard | Rationale |
   |---|---|---|---|
   | `embed_only_one_front_image` | false | true | keep all images |
-  | `caa_image_types` | broad excl. noisy | front | keep more types |
+  | `write_images` | all (18 types) | front | keep more types |
   | `caa_image_size` | full | 500 | full resolution |
-  | `write_all_tags` | true | false | keep alias tags |
+  | `write_tags` | all | selected | keep alias tags |
   | ratings | enabled | gated off | keep ratings |
   | `use_genres` | true | false | write genres by default |
+  | `max_genres` | 100 | 5 | keep more genres |
+  | `min_genre_usage` | 0 | 90 | do not drop by usage |
   | `~`/user tags | emitted | private | keep data |
 
 - D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.
