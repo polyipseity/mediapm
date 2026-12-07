@@ -504,23 +504,26 @@ mod tests {
     async fn standalone_tagger_sandbox_proves_input_wiring() {
         let dir = mediapm_utils::temp::output_dir().expect("tempdir");
         let input = dir.path().join("in.wav");
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=8000:cl=mono",
-                "-t",
-                "0.1",
-                "-metadata",
-                "title=ProbeTitle",
-            ])
-            .arg(&input)
-            .status()
-            .expect("spawn ffmpeg");
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=8000:cl=mono",
+            "-t",
+            "0.1",
+            "-metadata",
+            "title=ProbeTitle",
+        ])
+        .arg(&input);
+        crate::child_env::apply_std(
+            &mut cmd,
+            &crate::child_env::default_host_inherited_env_pairs(),
+        );
+        let status = cmd.status().expect("spawn ffmpeg");
         assert!(status.success(), "ffmpeg must create the fixture input");
 
         let mut args = BTreeMap::new();

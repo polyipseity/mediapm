@@ -1354,15 +1354,18 @@ mod tests {
 
         // Hold the inter-process flock from a separate process (R46: contention is
         // tested across processes, not by double-open in one process).
-        let mut child = std::process::Command::new("python3")
-            .args([
+        let mut cmd = std::process::Command::new("python3");
+        cmd.args([
                 "-c",
                 "import fcntl,sys,time; f=open(sys.argv[1],'a+'); fcntl.flock(f.fileno(), fcntl.LOCK_EX); print('locked', flush=True); time.sleep(30)",
                 lock_path.to_str().expect("utf8"),
             ])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn python3 flock holder");
+            .stdout(std::process::Stdio::piped());
+        crate::child_env::apply_std(
+            &mut cmd,
+            &crate::child_env::default_host_inherited_env_pairs(),
+        );
+        let mut child = cmd.spawn().expect("spawn python3 flock holder");
         let mut stdout = child.stdout.take().expect("stdout");
         let mut ready = [0_u8; 6];
         std::io::Read::read_exact(&mut stdout, &mut ready).expect("lock holder ready");
