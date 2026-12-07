@@ -1211,6 +1211,18 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         terminal: &ProgressTerminal,
         repin_tools: bool,
     ) -> Result<(ToolsSyncSummary, Vec<ProvisionedTool>), MediaPmError> {
+        // R48: the media-tagger tool binds cache_dir via ${env.MEDIAPM_TAGGER_CACHE_DIR}
+        // (inherited, never key material). The conductor resolves ${env.*} from the host
+        // process environment, so export the workspace cache dir before conductor load.
+        // SAFETY: single deterministic process-global value; callers needing isolation
+        // hold the process-env lock.
+        unsafe {
+            std::env::set_var(
+                "MEDIAPM_TAGGER_CACHE_DIR",
+                effective_paths.workspace_media_tagger_cache_dir(),
+            );
+        }
+
         // Build the desired tools map from runtime storage.
         let desired_tools: BTreeMap<String, serde_json::Value> = runtime_storage
             .tools
@@ -1675,6 +1687,18 @@ impl MediaPmService<FileSystemCas> {
 
         let effective_paths = self.resolve_effective_paths()?;
         let merged = self.resolve_effective_runtime_storage()?;
+        // R48: the media-tagger tool binds cache_dir via ${env.MEDIAPM_TAGGER_CACHE_DIR}
+        // (inherited, never key material). The conductor resolves ${env.*} from the host
+        // process environment, so export the workspace cache dir before any conductor
+        // load or run.
+        // SAFETY: single deterministic process-global value; callers needing isolation
+        // hold the process-env lock.
+        unsafe {
+            std::env::set_var(
+                "MEDIAPM_TAGGER_CACHE_DIR",
+                effective_paths.workspace_media_tagger_cache_dir(),
+            );
+        }
 
         let mut warnings: Vec<String> = Vec::new();
 

@@ -238,13 +238,48 @@ fn mediapm_self_binary_name() -> &'static str {
     if cfg!(windows) { "mediapm.exe" } else { "mediapm" }
 }
 
-async fn provision_self_binary_payload(
-    workspace_cas: &FileSystemCas,
-) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+/// Resolves the mediapm executable to ship as a self-binary tool payload.
+///
+/// The real `mediapm` CLI binary is the payload (it handles `mediapm builtin <id>`).
+/// When running as that binary, `current_exe()` is it. When running as a
+/// different binary (an example or test harness), the built `mediapm` binary
+/// sits in the target profile directory (the ancestor that contains the
+/// `mediapm` executable), above `examples/`, `deps/`, or `build/.../out/`.
+fn resolve_mediapm_self_binary_path() -> Result<std::path::PathBuf, ProvisionFailure> {
     let exe = std::env::current_exe().map_err(|error| ProvisionFailure {
         phase: ProvisionPhase::Fetch,
         source: MediaPmError::Workflow(format!("resolving mediapm binary path: {error}")),
     })?;
+    let expected = mediapm_self_binary_name();
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name == expected {
+        return Ok(exe);
+    }
+    // Walk up from the test/example binary to the target profile dir.
+    let mut dir = exe.parent();
+    for _ in 0..8 {
+        let Some(current) = dir else {
+            break;
+        };
+        let candidate = current.join(expected);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        dir = current.parent();
+    }
+    Err(ProvisionFailure {
+        phase: ProvisionPhase::Fetch,
+        source: MediaPmError::Workflow(format!(
+            "cannot locate mediapm binary for self-binary tool provisioning: current executable '{}' is not '{expected}' and no '{expected}' was found in an ancestor directory",
+            exe.display()
+        )),
+    })
+}
+
+async fn provision_self_binary_payload(
+    workspace_cas: &FileSystemCas,
+) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+    let exe = resolve_mediapm_self_binary_path()?;
     let bytes = std::fs::read(&exe).map_err(|error| ProvisionFailure {
         phase: ProvisionPhase::Fetch,
         source: MediaPmError::Workflow(format!(
@@ -258,7 +293,10 @@ async fn provision_self_binary_payload(
     })?;
     let os = mediapm_self_binary_os().to_string();
     let bin_name = mediapm_self_binary_name().to_string();
-    let content_map = BTreeMap::from([(bin_name.clone(), hash.to_string())]);
+    // The flat os_exec_paths selector prepends the OS label (`macos/mediapm`),
+    // so the content map key must be OS-prefixed to match.
+    let content_map_key = format!("{os}/{bin_name}");
+    let content_map = BTreeMap::from([(content_map_key.clone(), hash.to_string())]);
     let os_exec_paths = BTreeMap::from([(os, bin_name)]);
     let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
     let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);

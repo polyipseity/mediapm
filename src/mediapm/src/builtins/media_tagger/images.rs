@@ -164,6 +164,7 @@ impl WriteImages {
         let mut include_all = false;
         let mut include = BTreeSet::new();
         let mut exclude = BTreeSet::new();
+        let mut explicit_none = false;
 
         for token in raw.split(',').map(str::trim).filter(|token| !token.is_empty()) {
             let (is_exclusion, name) = if let Some(rest) = token.strip_prefix('-') {
@@ -184,6 +185,13 @@ impl WriteImages {
                 include_all = true;
                 continue;
             }
+            if matches!(normalized.as_str(), "none" | "no" | "off") {
+                if is_exclusion {
+                    bail!("write_images: excluding 'none' is not supported");
+                }
+                explicit_none = true;
+                continue;
+            }
             let image_type = ImageType::from_token(&normalized).with_context(|| {
                 let supported = ImageType::ALL
                     .iter()
@@ -199,6 +207,13 @@ impl WriteImages {
             } else {
                 include.insert(image_type);
             }
+        }
+
+        if explicit_none && (include_all || !include.is_empty() || !exclude.is_empty()) {
+            bail!("write_images: 'none' cannot be combined with other selections");
+        }
+        if explicit_none {
+            return Ok(Self { include_all: false, include, exclude });
         }
 
         // Exclusion-only (e.g. "-front") means "all minus exclusions", matching
@@ -238,6 +253,9 @@ impl fmt::Display for WriteImages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.include_all && self.include.is_empty() && self.exclude.is_empty() {
             return f.write_str("all");
+        }
+        if !self.include_all && self.include.is_empty() && self.exclude.is_empty() {
+            return f.write_str("none");
         }
         let mut parts: Vec<String> = Vec::new();
         if self.include_all {

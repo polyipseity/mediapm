@@ -314,6 +314,7 @@ fn guess_image_mime(data: &[u8]) -> &'static str {
     }
 }
 
+#[cfg(feature = "media-tag-edit")]
 async fn prepare_output(input: &Path, output: &Path) -> anyhow::Result<()> {
     if let Some(parent) = output.parent() {
         tokio::fs::create_dir_all(parent)
@@ -335,6 +336,11 @@ async fn prepare_output(input: &Path, output: &Path) -> anyhow::Result<()> {
 ///
 /// Returns an error when sandbox argument decoding fails or the underlying
 /// media-tagger run fails.
+#[cfg(feature = "media-tagger")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear argument-to-string-map plumbing; each option is one mapping"
+)]
 pub async fn run_media_tagger_sandbox(
     args: &mediapm_cli::InternalMediaTaggerArgs,
     paths: &crate::MediaPmPaths,
@@ -386,6 +392,20 @@ pub async fn run_media_tagger_sandbox(
     set(&mut map, "join_genres", args.join_genres.clone());
     set(&mut map, "genres_filter", args.genres_filter.clone());
     set_bool(&mut map, "only_my_genres", args.only_my_genres);
+    set_bool(
+        &mut map,
+        "enable_logged_in_features_musicbrainz",
+        args.enable_logged_in_features_musicbrainz,
+    );
+    set_bool(
+        &mut map,
+        "enable_logged_in_features_acoustid",
+        args.enable_logged_in_features_acoustid,
+    );
+    set_bool(&mut map, "include_user_genres", args.include_user_genres);
+    set_bool(&mut map, "include_user_ratings", args.include_user_ratings);
+    set_bool(&mut map, "include_user_collections", args.include_user_collections);
+    set_bool(&mut map, "include_user_tags", args.include_user_tags);
     set_bool(&mut map, "enable_ratings", args.enable_ratings);
     set(&mut map, "musicbrainz_identity", args.musicbrainz_identity.clone());
     if let Some(v) = &args.musicbrainz_recording_id {
@@ -411,6 +431,15 @@ pub async fn run_media_tagger_sandbox(
     }
     set_bool(&mut map, "release_ars", args.release_ars);
     set_bool(&mut map, "track_ars", args.track_ars);
+    if let Some(v) = &args.ffmpeg_bin {
+        set(&mut map, "ffmpeg_bin", v.clone());
+    }
+    if let Some(v) = &args.ffmpeg_version {
+        set(&mut map, "ffmpeg_version", v.clone());
+    }
+    if let Some(v) = &args.output_container {
+        set(&mut map, "output_container", v.clone());
+    }
     if !args.input.is_empty() {
         set(&mut map, crate::conductor_bridge::constants::INPUT_CONTENT, args.input.clone());
     }

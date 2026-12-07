@@ -1335,6 +1335,9 @@ fn configure_document_for_online_demo(
     // server; online the option is absent and the tagger's default endpoint
     // applies. Offline also deselects every login-only user field, so the run
     // needs no MusicBrainz credentials even though those fields default to on.
+    // Offline also skips cover-art fetching: there is no mock Cover Art Archive
+    // endpoint, and the real CAA would make the hermetic test depend on network.
+    // The online path keeps the default and reaches the real service.
     let mut media_tagger_options = BTreeMap::from([
         ("musicbrainz_identity".to_string(), TransformInputValue::String("explicit".to_string())),
         (
@@ -1345,7 +1348,7 @@ fn configure_document_for_online_demo(
             "musicbrainz_release_id".to_string(),
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RELEASE_MBID.to_string()),
         ),
-        ("write_images".to_string(), TransformInputValue::String("false".to_string())),
+        ("write_images".to_string(), TransformInputValue::String("none".to_string())),
         ("write_tags".to_string(), TransformInputValue::String("all".to_string())),
         ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
     ]);
@@ -1363,6 +1366,10 @@ fn configure_document_for_online_demo(
             media_tagger_options
                 .insert(name.to_string(), TransformInputValue::String("false".to_string()));
         }
+        media_tagger_options.insert(
+            "save_images_to_tags".to_string(),
+            TransformInputValue::String("false".to_string()),
+        );
     }
 
     let steps = vec![
@@ -2028,7 +2035,7 @@ fn assert_yt_dlp_retry_policy(
     let yt_dlp_steps = workflow
         .steps
         .iter()
-        .filter(|step| step.tool.eq_ignore_ascii_case("yt-dlp"))
+        .filter(|step| step.tool.eq_ignore_ascii_case(yt_dlp_tool_id))
         .collect::<Vec<_>>();
     let download_step_has_override = yt_dlp_steps
         .iter()
@@ -4418,14 +4425,14 @@ async fn run_online_demo(
 fn logical_name_from_managed_tool_id(tool_id: &str) -> Option<&str> {
     if let Some((selector, _)) = tool_id.split_once('@') {
         if let Some(stripped) = selector.strip_prefix("mediapm.tools.") {
-            let (logical_name, _) = stripped.split_once('+')?;
+            let logical_name = stripped.split_once('+').map_or(stripped, |(name, _)| name);
             return (!logical_name.is_empty()).then_some(logical_name);
         }
         return (!selector.is_empty()).then_some(selector);
     }
 
     if let Some(stripped) = tool_id.strip_prefix("mediapm.tools.") {
-        let (logical_name, _) = stripped.split_once('+')?;
+        let logical_name = stripped.split_once('+').map_or(stripped, |(name, _)| name);
         return (!logical_name.is_empty()).then_some(logical_name);
     }
 
