@@ -152,8 +152,8 @@ fn staged_input_records(staged_inputs: StagedInputs) -> BTreeMap<String, Hash> {
 struct PreparedStep<'a> {
     /// The logical tool-call identifier used for instance key derivation.
     ///
-    /// This is the step's tool name, not the versioned catalog map key, so a
-    /// tool payload update does not change instance identity.
+    /// This is the step's exact catalogue key; identity changes when mediapm
+    /// repins the step to a different key.
     tool_call_id: String,
     /// The resolved tool specification.
     tool_spec: &'a UnifiedToolSpec,
