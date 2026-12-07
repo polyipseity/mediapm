@@ -136,7 +136,7 @@ impl fmt::Display for ImageType {
 ///
 /// Grammar (same as `write_tags`):
 /// - `all` or `*` means every image type
-/// - `all,-name` means every image type except `name`
+/// - `all,-name` or `-name` means every image type except `name`
 /// - `name,name2` means only those image types
 /// - unknown tokens are rejected
 /// - an empty resolution is rejected
@@ -199,6 +199,12 @@ impl WriteImages {
             } else {
                 include.insert(image_type);
             }
+        }
+
+        // Exclusion-only (e.g. "-front") means "all minus exclusions", matching
+        // the old caa_image_types grammar and the `all,-name` form.
+        if !include_all && include.is_empty() && !exclude.is_empty() {
+            include_all = true;
         }
 
         if !include_all && include.is_empty() && exclude.is_empty() {
@@ -266,6 +272,41 @@ mod tests {
         let error = WriteImages::parse("all,-nope").expect_err("unknown token");
         assert!(error.to_string().contains("nope"));
         assert!(WriteImages::parse("all,-all").is_err(), "an empty resolution is rejected");
+    }
+
+    #[test]
+    fn write_images_exclusion_only_means_all_except_excluded() {
+        let only_exclusion = WriteImages::parse("-front").expect("-front");
+        assert!(!only_exclusion.writes(ImageType::Front));
+        for kind in ImageType::ALL {
+            if *kind == ImageType::Front {
+                continue;
+            }
+            assert!(only_exclusion.writes(*kind), "-front must still write {}", kind.as_str());
+        }
+
+        let multi = WriteImages::parse("-front,-matrix/runout").expect("multi exclusion");
+        assert!(!multi.writes(ImageType::Front));
+        assert!(!multi.writes(ImageType::MatrixRunout));
+        assert!(multi.writes(ImageType::Back));
+        assert!(multi.writes(ImageType::Booklet));
+
+        let slashed = WriteImages::parse("-matrix/runout").expect("slashed exclusion");
+        assert!(!slashed.writes(ImageType::MatrixRunout));
+        assert!(slashed.writes(ImageType::Front));
+
+        let bang = WriteImages::parse("!front").expect("!front");
+        assert!(!bang.writes(ImageType::Front));
+        assert!(bang.writes(ImageType::Back));
+    }
+
+    #[test]
+    fn write_images_exclusion_only_all_types_excluded_is_rejected() {
+        let error = WriteImages::parse(
+            "-front,-back,-booklet,-medium,-tray,-obi,-spine,-track,-liner,-sticker,-poster,-watermark,-raw/unedited,-matrix/runout,-top,-bottom,-panel,-other",
+        )
+        .expect_err("all types excluded");
+        assert!(error.to_string().contains("empty"), "error mentions empty: {error}");
     }
 
     #[test]

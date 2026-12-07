@@ -1223,8 +1223,9 @@ pub(super) async fn persist_cover_art_slot_artifacts(
 
     if downloaded.len() > slot_count {
         bail!(
-            "downloaded {} cover-art entries but only {slot_count} slot(s) are available",
-            downloaded.len()
+            "downloaded {} cover-art entries but only {slot_count} slot(s) are available (cover_art_slot_count); reduce the write_images selection or increase cover_art_slot_count/tools.ffmpeg.max_input_slots to at least {}",
+            downloaded.len(),
+            downloaded.len() + 1,
         );
     }
 
