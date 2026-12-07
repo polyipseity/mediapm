@@ -84,14 +84,18 @@ fn tool_requirement_for(logical_tool_name: &str) -> ToolRequirement {
         _ => BTreeMap::new(),
     };
 
-    ToolRequirement {
+    let mut requirement = ToolRequirement {
         version_spec: ConfigVersionSpec::Latest,
         dependencies,
         recheck_seconds: mediapm::config::ToolRecheck::Always,
-        max_input_slots: 16,
-        max_output_slots: 4,
         payload_staging: ConfigPayloadStaging::Inherit,
+        ..ToolRequirement::default()
+    };
+    if logical_tool_name == "ffmpeg" {
+        requirement.max_input_slots = 16;
+        requirement.max_output_slots = 4;
     }
+    requirement
 }
 
 /// Populates the managed-tool requirements this example documents.

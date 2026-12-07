@@ -1250,9 +1250,8 @@ fn configure_document_for_online_demo(
                     ("deno".to_string(), ConfigVersionSpec::Inherit),
                 ]),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1261,9 +1260,8 @@ fn configure_document_for_online_demo(
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::new(),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1286,9 +1284,8 @@ fn configure_document_for_online_demo(
                     ("sd".to_string(), ConfigVersionSpec::Inherit),
                 ]),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1297,9 +1294,8 @@ fn configure_document_for_online_demo(
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::new(),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1308,9 +1304,8 @@ fn configure_document_for_online_demo(
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Inherit)]),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1319,9 +1314,8 @@ fn configure_document_for_online_demo(
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::new(),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (
@@ -1330,9 +1324,8 @@ fn configure_document_for_online_demo(
                 version_spec: ConfigVersionSpec::Latest,
                 dependencies: BTreeMap::new(),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
-                max_input_slots: 16,
-                max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
     ]);
@@ -1352,7 +1345,7 @@ fn configure_document_for_online_demo(
             "musicbrainz_release_id".to_string(),
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RELEASE_MBID.to_string()),
         ),
-        ("write_all_images".to_string(), TransformInputValue::String("false".to_string())),
+        ("write_images".to_string(), TransformInputValue::String("false".to_string())),
         ("write_tags".to_string(), TransformInputValue::String("all".to_string())),
         ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
     ]);

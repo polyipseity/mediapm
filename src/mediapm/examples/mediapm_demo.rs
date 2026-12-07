@@ -715,9 +715,8 @@ fn local_demo_tool_requirements() -> BTreeMap<String, ToolRequirement> {
             version_spec: ConfigVersionSpec::Latest,
             dependencies: BTreeMap::new(),
             recheck_seconds: mediapm::config::ToolRecheck::Always,
-            max_input_slots: 16,
-            max_output_slots: 4,
             payload_staging: ConfigPayloadStaging::Inherit,
+            ..ToolRequirement::default()
         },
     )])
 }
