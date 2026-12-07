@@ -222,7 +222,7 @@ fn remux_document(
 ) -> NickelDocument {
     let mut doc = NickelDocument {
         tools: BTreeMap::from([(
-            "ffmpeg@stub".to_string(),
+            "ffmpeg".to_string(),
             stub_tool(
                 "ffmpeg",
                 stub,
