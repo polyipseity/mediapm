@@ -255,10 +255,12 @@ pub(super) struct MusicBrainzFetchShape {
     pub(super) use_genres: bool,
     /// Whether to only use the authenticated user's own genres/tags.
     pub(super) only_my_genres: bool,
-    /// Whether cover-art metadata (`cover-art-archive` inc) should be requested.
+    /// Whether cover art is selected for this fetch shape.
     ///
-    /// Conditional on image writing being selected so cover-art metadata requests
-    /// are not widened unconditionally.
+    /// Conditional on image writing being selected so the fetch/cache shape is
+    /// not widened unconditionally. This is not a MusicBrainz release `inc=`
+    /// token: MusicBrainz rejects `cover-art-archive` as a release inc parameter
+    /// (400 Bad Request).
     pub(super) include_cover_art_archive: bool,
     /// Whether work-detail tags are selected (`work-rels`/work-level data).
     ///
@@ -403,11 +405,10 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.track_ars {
         includes.push("work-level-rels");
     }
-    // Cover-art metadata (cover-art-archive release field) only when image writing
-    // is selected (do not widen unconditionally).
-    if shape.include_cover_art_archive {
-        includes.push("cover-art-archive");
-    }
+    // `cover-art-archive` is intentionally not requested as a MusicBrainz release
+    // inc: MusicBrainz ws/2 rejects it as an invalid inc parameter for the
+    // release resource (400 Bad Request). Cover-art selection is tracked on
+    // `MusicBrainzFetchShape` for cache-key shape only.
     // Work-detail tags need work relation data; conditional on selected tag set.
     // (work-rels, recording-level-rels, work-level-rels requested only when the
     // corresponding tag set is selected; do not widen unconditionally.)
@@ -3828,9 +3829,11 @@ mod tests {
         );
     }
 
-    /// Task 12 (R24): cover-art-archive inc must be conditional on image selection.
+    /// MusicBrainz ws/2 rejects `cover-art-archive` as a release inc parameter
+    /// (400 Bad Request), so it must never be requested as a release inc even
+    /// when cover art is selected.
     #[test]
-    fn release_includes_cover_art_archive_only_when_selected() {
+    fn release_includes_never_requests_cover_art_archive_inc() {
         let base = MusicBrainzFetchShape {
             include_extended_tags: false,
             release_ars: false,
@@ -3848,16 +3851,14 @@ mod tests {
         let without = release_includes(&base);
         assert!(
             !without.contains(&"cover-art-archive"),
-            "cover-art-archive must not be requested unconditionally; got {without:?}"
+            "cover-art-archive must not be requested as a release inc; got {without:?}"
         );
 
-        let with = release_includes(&MusicBrainzFetchShape {
-            include_cover_art_archive: true,
-            ..base.clone()
-        });
+        let with =
+            release_includes(&MusicBrainzFetchShape { include_cover_art_archive: true, ..base });
         assert!(
-            with.contains(&"cover-art-archive"),
-            "cover-art-archive must be requested when selected; got {with:?}"
+            !with.contains(&"cover-art-archive"),
+            "cover-art-archive is not a valid MusicBrainz release inc (MB returns 400); got {with:?}"
         );
     }
 
