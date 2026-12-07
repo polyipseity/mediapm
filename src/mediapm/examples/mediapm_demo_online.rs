@@ -1335,9 +1335,14 @@ fn configure_document_for_online_demo(
     // server; online the option is absent and the tagger's default endpoint
     // applies. Offline also deselects every login-only user field, so the run
     // needs no MusicBrainz credentials even though those fields default to on.
-    // Offline also skips cover-art fetching: there is no mock Cover Art Archive
-    // endpoint, and the real CAA would make the hermetic test depend on network.
-    // The online path keeps the default and reaches the real service.
+    //
+    // Both routes pin `write_images="none"`: this demo's contract is text
+    // metadata and materialization, not embedded cover art, and image writing is
+    // covered by the tagger/tag-edit suites. The offline route also pins
+    // `save_images_to_tags="false"` because there is no mock Cover Art Archive
+    // and the hermetic path must not fetch the real CAA (`save_images_to_tags`
+    // gates CAA fetch/embedding; see media_tagger options). The online route
+    // leaves `save_images_to_tags` at the tagger default.
     let mut media_tagger_options = BTreeMap::from([
         ("musicbrainz_identity".to_string(), TransformInputValue::String("explicit".to_string())),
         (
@@ -4422,21 +4427,13 @@ async fn run_online_demo(
     Ok(paths)
 }
 
+/// Returns the logical tool id from a managed conductor tool id.
+///
+/// Delegates to [`mediapm::managed_tool_logical_id`] so demo parsing stays
+/// identical to the canonical sync/tool-pinning contract.
 fn logical_name_from_managed_tool_id(tool_id: &str) -> Option<&str> {
-    if let Some((selector, _)) = tool_id.split_once('@') {
-        if let Some(stripped) = selector.strip_prefix("mediapm.tools.") {
-            let logical_name = stripped.split_once('+').map_or(stripped, |(name, _)| name);
-            return (!logical_name.is_empty()).then_some(logical_name);
-        }
-        return (!selector.is_empty()).then_some(selector);
-    }
-
-    if let Some(stripped) = tool_id.strip_prefix("mediapm.tools.") {
-        let logical_name = stripped.split_once('+').map_or(stripped, |(name, _)| name);
-        return (!logical_name.is_empty()).then_some(logical_name);
-    }
-
-    (!tool_id.is_empty()).then_some(tool_id)
+    let logical = mediapm::managed_tool_logical_id(tool_id);
+    (!logical.is_empty()).then_some(logical)
 }
 
 /// Find the active managed tool spec for a logical tool id.
@@ -5823,6 +5820,109 @@ mod tests {
             "the offline route must pin the mocked MusicBrainz endpoint",
         );
         Ok(())
+    }
+
+    /// Pins the demo's image/tag-save choices so they don't drift silently.
+    ///
+    /// Both routes keep `write_images="none"`: this demo's contract is text
+    /// metadata/materialization, not embedded cover art (image writing is
+    /// covered by the tagger/tag-edit suites). The hermetic offline/mock route
+    /// must also force `save_images_to_tags="false"` because there is no mock
+    /// Cover Art Archive and `save_images_to_tags` gates CAA fetch/embedding;
+    /// the real upstream route leaves `save_images_to_tags` at the tagger
+    /// default.
+    #[test]
+    fn demo_tagger_options_pin_write_images_none_and_offline_caa_fetch_off()
+    -> super::ExampleResult<()> {
+        let offline = mediapm::example_isolation::IsolatedExampleRoots::with_cache();
+        super::configure_document_for_online_demo(
+            offline.output_root_path(),
+            Some("http://127.0.0.1:1"),
+        )?;
+        let offline_doc =
+            super::load_mediapm_document(&offline.output_root_path().join("mediapm.ncl"))?;
+        let offline_step = offline_doc
+            .media
+            .get(super::DEMO_MEDIA_ID)
+            .expect("the demo configures its own media id")
+            .steps
+            .iter()
+            .find(|step| step.tool == super::MediaStepTool::MediaTagger)
+            .expect("the demo configures a media-tagger step");
+        assert!(
+            matches!(
+                offline_step.options.get("write_images"),
+                Some(super::TransformInputValue::String(value)) if value == "none"
+            ),
+            "offline/mock route must pin write_images=\"none\" (metadata-only demo; no mock CAA): {:?}",
+            offline_step.options.get("write_images")
+        );
+        assert!(
+            matches!(
+                offline_step.options.get("save_images_to_tags"),
+                Some(super::TransformInputValue::String(value)) if value == "false"
+            ),
+            "offline/mock route must force save_images_to_tags=\"false\" so the hermetic path does not fetch real CAA: {:?}",
+            offline_step.options.get("save_images_to_tags")
+        );
+
+        let online = mediapm::example_isolation::IsolatedExampleRoots::with_cache();
+        super::configure_document_for_online_demo(online.output_root_path(), None)?;
+        let online_doc =
+            super::load_mediapm_document(&online.output_root_path().join("mediapm.ncl"))?;
+        let online_step = online_doc
+            .media
+            .get(super::DEMO_MEDIA_ID)
+            .expect("the demo configures its own media id")
+            .steps
+            .iter()
+            .find(|step| step.tool == super::MediaStepTool::MediaTagger)
+            .expect("the demo configures a media-tagger step");
+        assert!(
+            matches!(
+                online_step.options.get("write_images"),
+                Some(super::TransformInputValue::String(value)) if value == "none"
+            ),
+            "online/default route must also pin write_images=\"none\" (metadata-only demo contract): {:?}",
+            online_step.options.get("write_images")
+        );
+        assert!(
+            !online_step.options.contains_key("save_images_to_tags"),
+            "online/default route must not force save_images_to_tags=false; it should inherit the tagger default: {:?}",
+            online_step.options.get("save_images_to_tags")
+        );
+        Ok(())
+    }
+
+    /// The demo's managed-tool id parser must not drift from canonical sync semantics.
+    #[test]
+    fn logical_name_from_managed_tool_id_matches_canonical_contract() {
+        let cases = [
+            ("mediapm.tools.ffmpeg@blake3:deadbeef", Some("ffmpeg")),
+            ("ffmpeg@blake3:deadbeef", Some("ffmpeg")),
+            ("mediapm.tools.ffmpeg", Some("ffmpeg")),
+            ("ffmpeg", Some("ffmpeg")),
+            // Conductor builtin ids keep their own @version; the demo must not
+            // collapse them to a bare name.
+            ("import@v1", Some("import@v1")),
+        ];
+        for (tool_id, expected) in cases {
+            assert_eq!(
+                super::logical_name_from_managed_tool_id(tool_id),
+                expected,
+                "tool id {tool_id:?} must parse per mediapm::managed_tool_logical_id"
+            );
+            // Pin the demo helper to the canonical resolver, not a local reimplementation.
+            let canonical = mediapm::managed_tool_logical_id(tool_id);
+            let canonical = (!canonical.is_empty()).then_some(canonical);
+            assert_eq!(
+                super::logical_name_from_managed_tool_id(tool_id),
+                canonical,
+                "tool id {tool_id:?} diverged from mediapm::managed_tool_logical_id"
+            );
+        }
+
+        assert_eq!(super::logical_name_from_managed_tool_id(""), None);
     }
 
     /// The online demo writes inherited env vars for every platform so a

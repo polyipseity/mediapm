@@ -830,7 +830,7 @@ fn registered_builtin_ids_cached() -> &'static HashSet<String> {
 /// and are returned unchanged (except namespace stripping, which does not
 /// apply to them).
 #[must_use]
-pub(crate) fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
+pub fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
     // Strip a `@...` suffix for mediapm-managed keys (namespaced, or a
     // blake3 content-map hash, or any legacy mediapm key). Conductor builtin
     // ids like `import@v1` use `@` for their own versioning and must not be
