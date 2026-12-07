@@ -672,11 +672,11 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
 
 /// Builds the tool definition the conductor dispatches `media-tagger` through.
 ///
-/// The tool is a builtin mediapm's host supplies for its own id: it declares no
-/// command and carries no payload, so a step naming it runs the host runner
-/// in-process instead of spawning a binary. The declared outputs are the
-/// captures every run records — the ffmetadata document and the cover-art
-/// folder — and each step says which of them it saves.
+/// The tool is a self-binary payload tool: the sync provisions the mediapm
+/// executable as its content map and the command runs
+/// `mediapm builtin media-tagger ...` inside the sandbox. The declared outputs
+/// are the captures every run records — the ffmetadata document and the
+/// cover-art folder — and each step says which of them it saves.
 ///
 /// The declared inputs enumerate every option a `media-tagger` step may bind.
 /// The step's bindings remain the source of values: no default lives here, but

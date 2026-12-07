@@ -39,8 +39,6 @@ fn media_tagger_runs_as_a_standalone_sandbox_command() {
             "input.mkv",
             "--musicbrainz-identity",
             "none",
-            "--preserve-existing-tags",
-            "false",
             "--use-cache",
             "false",
         ])

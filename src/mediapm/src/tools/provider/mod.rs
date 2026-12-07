@@ -979,10 +979,9 @@ pub(crate) async fn resolve_tool_fetch(
                     canonical_version: canonical.clone(),
                     metadata_cached: false,
                     metadata_fetch_count: 0,
-                    // WHY: media-tagger is a host builtin shipped inside
-                    // mediapm — its tagging step dispatches in-process and its
-                    // entry carries the `Builtin` kind with no payload — so
-                    // there is no upstream tagged release to resolve.
+                    // WHY: media-tagger is a self-binary payload tool (the mediapm
+                    // executable is provisioned as its payload); there is no upstream
+                    // tagged release to resolve.
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     resolved_vcs_hash: Some(canonical),
@@ -1020,8 +1019,9 @@ pub(crate) async fn resolve_tool_fetch(
                     canonical_version: canonical.clone(),
                     metadata_cached: false,
                     metadata_fetch_count: 0,
-                    // WHY: media-tag-edit is a host builtin shipped inside mediapm;
-                    // its step dispatches in-process and has no upstream release.
+                    // WHY: media-tag-edit is a self-binary payload tool (the mediapm
+                    // executable is provisioned as its payload); there is no upstream
+                    // tagged release to resolve.
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     resolved_vcs_hash: Some(canonical),

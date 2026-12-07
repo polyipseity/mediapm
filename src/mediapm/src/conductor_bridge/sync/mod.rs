@@ -210,6 +210,26 @@ fn is_mediapm_self_binary_tool(tool_id: &str) -> bool {
     tool_id.eq_ignore_ascii_case("media-tag-edit") || tool_id.eq_ignore_ascii_case("media-tagger")
 }
 
+/// Declared runtime for a known managed tool, or the default for an unknown id.
+///
+/// The no-payload stub path uses this so a stub never contradicts the tool's
+/// real runtime policy (for example an impure tool stays impure).
+fn known_managed_tool_runtime(tool_id: &str) -> ToolRuntime {
+    let known = matches!(
+        tool_id.to_ascii_lowercase().as_str(),
+        "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tag-edit" | "media-tagger"
+    );
+    if known {
+        let limits = resolve_ffmpeg_slot_limits(
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+        );
+        build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime()
+    } else {
+        ToolRuntime::default()
+    }
+}
+
 fn mediapm_self_binary_os() -> &'static str {
     std::env::consts::OS
 }
@@ -753,12 +773,19 @@ pub(crate) fn managed_tool_key(tool_id: &str, content_map_hash: &str) -> String 
 /// apply to them).
 #[must_use]
 pub(crate) fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
-    // Only strip a `@...` suffix when it is a mediapm content-map hash
-    // (`blake3:...`) or the key is in the managed namespace. Conductor builtin
-    // ids like `import@v1` must not be collapsed to their base name.
-    let without_hash = if let Some((bare, hash)) = conductor_tool_id.split_once('@') {
+    // Strip a `@...` suffix for mediapm-managed keys (namespaced, or a
+    // blake3 content-map hash, or any legacy mediapm key). Conductor builtin
+    // ids like `import@v1` use `@` for their own versioning and must not be
+    // collapsed to their base name.
+    let without_hash = if let Some((bare, _hash)) = conductor_tool_id.split_once('@') {
         let is_managed_ns = conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE);
-        if is_managed_ns || hash.starts_with("blake3:") { bare } else { conductor_tool_id }
+        if is_managed_ns
+            || !mediapm_conductor::tools::registered_builtin_ids().contains(conductor_tool_id)
+        {
+            bare
+        } else {
+            conductor_tool_id
+        }
     } else {
         conductor_tool_id
     };
@@ -981,18 +1008,25 @@ fn apply_entry_outcome(
             // entry, so this branch never writes a spec for it.
             if !is_builtin_code {
                 let tool_key = managed_tool_key(&tool_id, "");
-                generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| ToolSpec {
-                    version: None,
-                    name: tool_key.clone(),
-                    kind: mediapm_conductor::ToolKindSpec::Executable {
-                        command: Vec::new(),
-                        env_vars: BTreeMap::new(),
-                        success_codes: vec![0],
-                    },
-                    inputs: BTreeMap::new(),
-                    default_inputs: BTreeMap::new(),
-                    outputs: BTreeMap::new(),
-                    runtime: ToolRuntime::default(),
+                generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| {
+                    // A no-payload stub has no runnable command, but its runtime
+                    // policy must still match the tool's declared definition (for
+                    // example an impure tool stays impure) so the generated
+                    // document never contradicts real tool behavior.
+                    let stub_runtime = known_managed_tool_runtime(&tool_id);
+                    ToolSpec {
+                        version: None,
+                        name: tool_key.clone(),
+                        kind: mediapm_conductor::ToolKindSpec::Executable {
+                            command: Vec::new(),
+                            env_vars: BTreeMap::new(),
+                            success_codes: vec![0],
+                        },
+                        inputs: BTreeMap::new(),
+                        default_inputs: BTreeMap::new(),
+                        outputs: BTreeMap::new(),
+                        runtime: stub_runtime,
+                    }
                 });
             }
             let record = ToolRegistryEntry {
