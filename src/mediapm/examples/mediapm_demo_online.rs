@@ -30,6 +30,14 @@
 //! reads the materialized file in process and asserts the committed fixture's
 //! codec, size and duration.
 //!
+//! The untagged and tagged tag assertions are split by source. The untagged
+//! artifact carries upstream (yt-dlp) facts and is asserted only for those
+//! facts; the tagged artifact carries MusicBrainz facts and is asserted for
+//! them. A YouTube upload date and a MusicBrainz release date are different
+//! facts (the same recording may be uploaded long after release), so the
+//! untagged assertion checks the upload-date shape rather than comparing it to
+//! the MusicBrainz release date.
+//!
 //! Workflow: `yt-dlp -> ffmpeg -> media-tagger -> rsgain` on `YouTube` URL, plus one
 //! further ffmpeg step that transcodes a `preview` the hierarchy never links.
 //! That preview is the demo's unsaved capture: ffmpeg is local, so the step costs
@@ -3133,17 +3141,21 @@ fn read_tag_payload_from_media(
 /// Asserts the tags the pre-tagging artifact must carry, which are the upstream download's own.
 ///
 /// `provider_title` is the live yt-dlp title read from `sidecars/info.json`, so the title check
-/// follows upstream's text instead of pinning a stand-in. The `MusicBrainz`-only tags are asserted
-/// absent: this artifact is produced before media-tagger runs, so any of them appearing here means
-/// a tagging step wrote into the wrong variant. Upstream's `DATE` and `GENRE` are deliberately not
-/// pinned — they are upstream's to change, and pinning them recreates the drift this split removes.
-/// `DESCRIPTION`/`SYNOPSIS` come from upstream sidecars when present; `MusicBrainz` supplies
-/// `COMMENT` and has no description/synopsis field, so they are never invented.
+/// follows upstream's text instead of pinning a stand-in. Only upstream facts are asserted here;
+/// MusicBrainz-owned tags are the tagged artifact's concern and are not checked or rejected.
 ///
-/// The `ARTIST` literal and the absence list describe what yt-dlp's own metadata mapping writes,
-/// which only the Level-3 online run exercises; the hermetic tests cover the assertion's logic
-/// against hand-written payloads. If the live run disagrees, make those fields tolerant rather
-/// than pinning upstream's mapping here.
+/// Upstream facts are asserted by shape, not by MusicBrainz value. A YouTube upload date and a
+/// MusicBrainz release date are different facts (the same recording may be uploaded long after
+/// release), so `DATE` is checked for the yt-dlp `upload_date` shape (YYYYMMDD, 8 digits) when
+/// present rather than compared to a MusicBrainz release date. `GENRE`, `DESCRIPTION`, and
+/// `SYNOPSIS` come from upstream sidecars when present and are asserted non-empty when present;
+/// `MusicBrainz` supplies `COMMENT` and has no description/synopsis field, so they are never
+/// invented. None of these checks warn or fail on a YouTube value differing from MusicBrainz.
+///
+/// The `ARTIST` literal describes what yt-dlp's own metadata mapping writes, which only the
+/// Level-3 online run exercises; the hermetic tests cover the assertion's logic against
+/// hand-written payloads. If the live run disagrees, make those fields tolerant rather than
+/// pinning upstream's mapping here.
 fn assert_untagged_format_tags(
     payload: &mediapm::builtins::media_tag_edit::payload::TagPayload,
     provider_title: &str,
@@ -3166,22 +3178,23 @@ fn assert_untagged_format_tags(
         )
         .into());
     }
-    for key in [
-        "ALBUM",
-        "LABEL",
-        "ISRC",
-        "MUSICBRAINZ_ARTISTID",
-        "MUSICBRAINZ_ALBUMARTISTID",
-        "MUSICBRAINZ_ALBUMID",
-        "MUSICBRAINZ_RECORDINGID",
-        "REPLAYGAIN_TRACK_GAIN",
-        "REPLAYGAIN_REFERENCE_LOUDNESS",
-    ] {
-        if tag_has_name(payload, key) {
+    if let Some(values) = payload.get_canonical("DATE")
+        && let Some(date) = values.first()
+    {
+        let is_yyyymmdd = date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit());
+        if !is_yyyymmdd {
             return Err(format!(
-                "[tags] tag '{key}' must be absent from the untagged artifact: media-tagger and rsgain write it"
+                "[tags] tag 'DATE' expected 8 digits (YYYYMMDD yt-dlp upload_date) when present, got '{date}'"
             )
             .into());
+        }
+    }
+    for key in ["GENRE", "DESCRIPTION", "SYNOPSIS"] {
+        if let Some(values) = payload.get_canonical(key)
+            && let Some(value) = values.first()
+            && value.is_empty()
+        {
+            return Err(format!("[tags] tag '{key}' must be non-empty when present").into());
         }
     }
     Ok(())
@@ -3226,6 +3239,7 @@ fn format_tag_drift_warnings(
         ("ARTIST", DEMO_METADATA_ARTIST, recording_url.as_deref()),
         ("ALBUM", "Never Gonna Give You Up", release_url.as_deref()),
         ("DATE", "1987-07-27", release_url.as_deref()),
+        ("ORIGINALDATE", "1987-07-27", release_url.as_deref()),
     ] {
         let actual = tag_first_value(payload, key);
         if !actual.is_empty()
@@ -3313,6 +3327,7 @@ fn assert_format_tags_structural(
         "ARTIST",
         "ALBUM",
         "DATE",
+        "ORIGINALDATE",
         "LABEL",
         "GENRE",
         "ISRC",
@@ -5160,6 +5175,7 @@ mod tests {
             ("ARTIST".into(), "Rick Astley".into()),
             ("ALBUM".into(), "Whenever You Need Somebody".into()),
             ("DATE".into(), "1987-11-12".into()),
+            ("ORIGINALDATE".into(), "1987-07-27".into()),
             ("LABEL".into(), "RCA".into()),
             ("GENRE".into(), "Dance-pop; Blue-eyed soul".into()),
             (
@@ -5191,7 +5207,9 @@ mod tests {
         super::assert_untagged_format_tags(&untagged, UPSTREAM_TITLE)
             .expect("untagged lowercase tags accepted");
 
-        let untagged_leak =
+        // The untagged assertion ignores MusicBrainz-owned fields (the split is by source),
+        // but it still applies upstream-shape checks case-insensitively.
+        let untagged_bad_date =
             mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
                 ("title".into(), UPSTREAM_TITLE.into()),
                 ("ARTIST".into(), "Rick Astley".into()),
@@ -5202,17 +5220,18 @@ mod tests {
                         super::ONLINE_DEMO_YT_DLP_VIDEO_ID
                     ),
                 ),
-                ("album".into(), "leaked".into()),
+                ("date".into(), "1987-07-27".into()), // MusicBrainz shape, not YYYYMMDD
             ]);
-        let err = super::assert_untagged_format_tags(&untagged_leak, UPSTREAM_TITLE)
-            .expect_err("lowercase album leak must fail");
-        assert!(err.to_string().contains("ALBUM"), "{err}");
+        let err = super::assert_untagged_format_tags(&untagged_bad_date, UPSTREAM_TITLE)
+            .expect_err("lowercase non-8-digit date must fail");
+        assert!(err.to_string().contains("DATE"), "{err}");
 
         let tagged = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
             ("title".into(), "Never Gonna Give You Up".into()),
             ("artist".into(), "Rick Astley".into()),
             ("album".into(), "Whenever You Need Somebody".into()),
             ("date".into(), "1987-11-12".into()),
+            ("originaldate".into(), "1987-07-27".into()),
             ("label".into(), "RCA".into()),
             ("genre".into(), "Dance-pop; Blue-eyed soul".into()),
             (
@@ -5301,24 +5320,105 @@ mod tests {
             .expect("the upstream download's own tags must satisfy the untagged assertion");
     }
 
-    /// Ensures the pre-tagging artifact's tag assertion rejects a tag a later step writes.
+    /// Proves the untagged/tagged split for YouTube upload facts vs MusicBrainz release facts.
     ///
-    /// `ISRC` is written by media-tagger and `REPLAYGAIN_TRACK_GAIN` by rsgain, so either one
-    /// appearing on the untagged artifact means a tagging step wrote into the wrong variant.
+    /// A YouTube upload date and a MusicBrainz release date are different facts (the same
+    /// recording may be uploaded long after release), and YouTube's genre vocabulary is not
+    /// MusicBrainz's. The untagged assertion checks upstream facts only, so a YouTube-shaped
+    /// DATE/GENRE yields no error and no drift warning from the untagged assertion even when
+    /// MusicBrainz-owned fields (for example ALBUM) are present in the payload.
     #[test]
-    fn untagged_format_tags_reject_tags_a_later_step_writes() {
-        // Every tag a later step writes, so the production list cannot silently lose one.
-        for key in [
-            "ALBUM",
-            "LABEL",
-            "ISRC",
-            "MUSICBRAINZ_ARTISTID",
-            "MUSICBRAINZ_ALBUMARTISTID",
-            "MUSICBRAINZ_ALBUMID",
-            "MUSICBRAINZ_RECORDINGID",
-            "REPLAYGAIN_TRACK_GAIN",
-            "REPLAYGAIN_REFERENCE_LOUDNESS",
-        ] {
+    fn assert_untagged_accepts_youtube_upload_date_and_genre_without_musicbrainz_drift() {
+        let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), UPSTREAM_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("DATE".to_string(), "20091025".to_string()), // YouTube upload date (YYYYMMDD)
+            ("GENRE".to_string(), "Music".to_string()),   // YouTube genre
+            ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()), // MusicBrainz-owned field
+            ("DESCRIPTION".to_string(), "Official music video".to_string()),
+            ("SYNOPSIS".to_string(), "Official music video".to_string()),
+        ]);
+
+        // The untagged assertion returns only Result (no drift-warning sink), so "no drift
+        // warning" is structural: it cannot emit MusicBrainz drift warnings at all.
+        super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE).expect(
+            "untagged assertion must not error on YouTube DATE/GENRE or a MusicBrainz ALBUM",
+        );
+
+        // The same YouTube DATE/GENRE are drift when compared against MusicBrainz, proving the
+        // comparison belongs to the tagged assertion only.
+        let tagged = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), super::DEMO_EXPECTED_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
+            ("DATE".to_string(), "20091025".to_string()), // YouTube upload date, not MusicBrainz
+            ("ORIGINALDATE".to_string(), "1987-07-27".to_string()),
+            ("LABEL".to_string(), "RCA Victor".to_string()),
+            ("GENRE".to_string(), "Music".to_string()), // YouTube genre, not MusicBrainz
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("ISRC".to_string(), "GB5KW2103369".to_string()),
+            (
+                "MUSICBRAINZ_ARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            (
+                "MUSICBRAINZ_ALBUMARTISTID".to_string(),
+                "db92a151-1ac2-438b-bc43-b82e149ddd50".to_string(),
+            ),
+            ("MUSICBRAINZ_ALBUMID".to_string(), "7171f94c-7307-4ca7-a2db-a5e4be09cdac".to_string()),
+            (
+                "MUSICBRAINZ_RECORDINGID".to_string(),
+                "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".to_string(),
+            ),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS".to_string(), "89.0 dB".to_string()),
+        ]);
+        let warnings = super::format_tag_drift_warnings(&tagged);
+        assert!(
+            warnings.iter().any(|warning| warning.contains("DATE") && warning.contains("20091025")),
+            "tagged drift warning must flag a YouTube upload DATE as MusicBrainz drift: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning.contains("GENRE") && warning.contains("Music")),
+            "tagged drift warning must flag a YouTube GENRE as MusicBrainz drift: {warnings:?}"
+        );
+    }
+
+    /// Ensures the untagged assertion checks upstream fact shape, not MusicBrainz values.
+    #[test]
+    fn assert_untagged_rejects_malformed_upstream_date_and_empty_optional_fields() {
+        let base = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), UPSTREAM_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("DATE".to_string(), "20091025".to_string()),
+        ]);
+        super::assert_untagged_format_tags(&base, UPSTREAM_TITLE)
+            .expect("well-formed upstream payload must pass");
+
+        let bad_date = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
+            ("title".to_string(), UPSTREAM_TITLE.to_string()),
+            ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
+            (
+                "COMMENT".to_string(),
+                format!("https://www.youtube.com/watch?v={}", super::ONLINE_DEMO_YT_DLP_VIDEO_ID),
+            ),
+            ("DATE".to_string(), "1987-07-27".to_string()), // MusicBrainz shape, not upload_date
+        ]);
+        let error = super::assert_untagged_format_tags(&bad_date, UPSTREAM_TITLE)
+            .expect_err("a non-8-digit DATE must not satisfy the untagged upstream assertion");
+        assert!(error.to_string().contains("DATE"), "{error}");
+
+        for key in ["GENRE", "DESCRIPTION", "SYNOPSIS"] {
             let payload = mediapm::builtins::media_tag_edit::payload::TagPayload::from_pairs(vec![
                 ("title".to_string(), UPSTREAM_TITLE.to_string()),
                 ("ARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
@@ -5329,11 +5429,10 @@ mod tests {
                         super::ONLINE_DEMO_YT_DLP_VIDEO_ID
                     ),
                 ),
-                (key.to_string(), "present".to_string()),
+                (key.to_string(), String::new()),
             ]);
-
             let error = super::assert_untagged_format_tags(&payload, UPSTREAM_TITLE)
-                .expect_err("a later step's tag must not appear on the untagged artifact");
+                .expect_err("an empty optional upstream tag must be rejected");
             assert!(error.to_string().contains(key), "the rejection must name '{key}': {error}");
         }
     }
@@ -5391,6 +5490,7 @@ mod tests {
             ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
             ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
             ("DATE".to_string(), "1987-07-27".to_string()),
+            ("ORIGINALDATE".to_string(), "1987-07-27".to_string()),
             ("LABEL".to_string(), "RCA Victor".to_string()),
             ("GENRE".to_string(), "blue-eyed soul".to_string()),
             ("GENRE".to_string(), "dance".to_string()),
@@ -5464,6 +5564,7 @@ mod tests {
             ("ALBUM".to_string(), "Never Gonna Give You Up".to_string()),
             ("ALBUMARTIST".to_string(), super::DEMO_METADATA_ARTIST.to_string()),
             ("DATE".to_string(), "1987-07-27".to_string()),
+            ("ORIGINALDATE".to_string(), "1987-07-27".to_string()),
             ("LABEL".to_string(), "RCA Victor".to_string()),
             ("GENRE".to_string(), "dance".to_string()),
             ("GENRE".to_string(), "synth-pop".to_string()),
