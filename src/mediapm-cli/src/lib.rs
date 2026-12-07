@@ -66,7 +66,7 @@ mod defaults {
     /// Whether track-level relationships are processed.
     pub const DEFAULT_TRACK_ARS: bool = true;
     /// How many cover-art slots are written.
-    pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 16;
+    pub const DEFAULT_COVER_ART_SLOT_COUNT: usize = 64;
     /// Managed default for allowing `MusicBrainz` login-gated features.
     pub const DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ: bool = true;
     /// Managed default for allowing `AcoustID` login-gated features.
