@@ -282,6 +282,7 @@ fn decode_tool_requirements_aborts_naming_a_malformed_requirement() {
     );
 }
 
+#[cfg(all(feature = "media-tag-edit", feature = "media-tagger"))]
 #[test]
 fn media_builtins_are_self_binary_payload_tools() {
     assert!(super::is_mediapm_self_binary_tool("media-tag-edit"));

@@ -75,6 +75,7 @@ pub(crate) fn known_dependency_type_for_tool(
 ) -> Option<BTreeMap<&'static str, DependencyTypes>> {
     match tool_id {
         "yt-dlp" => Some(super::preset::yt_dlp::dependency_types()),
+        #[cfg(feature = "media-tagger")]
         "media-tagger" => Some(super::preset::media_tagger::dependency_types()),
         "rsgain" => Some(super::preset::rsgain::dependency_types()),
         _ => None,

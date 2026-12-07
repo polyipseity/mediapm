@@ -1,14 +1,13 @@
 //! Managed-tool preset dispatcher.
 //!
 //! Routes tool names to the appropriate per-tool spec builder, delegating
-//! to [`crate::tools::workflows`] for the actual spec construction. A tool
-//! mediapm's host runs as a builtin is not here: it has no fetched payload to
-//! build a spec from, so its definition comes from
-//! [`crate::builtins::host_builtin_tool_spec`] instead.
+//! to [`crate::tools::workflows`] for the actual spec construction.
 
 pub(crate) mod deno;
 pub(crate) mod ffmpeg;
+#[cfg(feature = "media-tag-edit")]
 pub(crate) mod media_tag_edit;
+#[cfg(feature = "media-tagger")]
 pub(crate) mod media_tagger;
 pub(crate) mod rsgain;
 pub(crate) mod sd;
@@ -39,9 +38,11 @@ pub(crate) fn apply_preset(
         n if n.eq_ignore_ascii_case("deno") => deno::apply(content_map, os_exec_paths),
         n if n.eq_ignore_ascii_case("rsgain") => rsgain::apply(content_map, os_exec_paths),
         n if n.eq_ignore_ascii_case("sd") => sd::apply(content_map, os_exec_paths),
+        #[cfg(feature = "media-tag-edit")]
         n if n.eq_ignore_ascii_case("media-tag-edit") => {
             media_tag_edit::apply(content_map, os_exec_paths)
         }
+        #[cfg(feature = "media-tagger")]
         n if n.eq_ignore_ascii_case("media-tagger") => {
             media_tagger::apply(content_map, os_exec_paths)
         }

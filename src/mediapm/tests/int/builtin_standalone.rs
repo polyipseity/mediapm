@@ -3,7 +3,7 @@
 #[cfg(feature = "media-tag-edit")]
 #[test]
 fn media_tag_edit_runs_as_a_standalone_command() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = mediapm_utils::temp::output_dir().expect("tempdir");
     let fixture =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/demo.mkv");
     let input = dir.path().join("input.mkv");
@@ -22,7 +22,7 @@ fn media_tag_edit_runs_as_a_standalone_command() {
 #[cfg(feature = "media-tagger")]
 #[test]
 fn media_tagger_runs_as_a_standalone_sandbox_command() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = mediapm_utils::temp::output_dir().expect("tempdir");
     let fixture =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/demo.mkv");
     let input = dir.path().join("input.mkv");

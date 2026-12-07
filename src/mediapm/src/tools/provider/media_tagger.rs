@@ -1,9 +1,8 @@
 //! Provider source definitions for `media-tagger`.
 //!
-//! `media-tagger` is a builtin mediapm's host runs in-process, so it has no
-//! payload to fetch: [`sources`] is empty, and the sync records the tool's
-//! provenance and writes its tool entry as a builtin definition (see
-//! [`crate::builtins::host_builtin_tool_spec`]) instead of installing anything.
+//! `media-tagger` is a self-binary payload tool: sync provisions the mediapm
+//! executable as its payload, so there are no external sources to fetch and
+//! [`sources`] is empty.
 //!
 //! Canonical version: mediapm build-time git hash (VCS hash kind, fixed at
 //! code-writing time).
@@ -17,10 +16,8 @@ use mediapm_conductor::tools::provider::ResolvedToolFetch;
 
 /// Returns the source descriptors for `media-tagger`: none.
 ///
-/// A host builtin's implementation is the runner mediapm registers on every
-/// run, so there are no bytes, no per-OS slots and no launcher script. The
-/// provider still answers, because the tool keeps a version identity and a
-/// registry record: what it no longer has is a payload.
+/// The mediapm binary is provisioned by sync as a self-binary payload, so this
+/// tool has no external fetch sources.
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
     ResolvedToolFetch { tool_id: "media-tagger".to_string(), sources: Vec::new() }

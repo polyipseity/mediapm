@@ -66,11 +66,15 @@ fn active_tool_spec<'a>(doc: &'a NickelDocument, tool_id: &str) -> &'a ToolSpec 
                     || key.starts_with(&managed_prefix)
                     || key.starts_with(&legacy_prefix))
         })
-        .map(|(_, spec)| spec)
-        .unwrap_or_else(|| {
-            let names: Vec<String> = doc.tools.keys().cloned().collect();
-            panic!("tool {tool_id}: no generated spec carries a payload (document holds {names:?})")
-        })
+        .map_or_else(
+            || {
+                let names: Vec<String> = doc.tools.keys().cloned().collect();
+                panic!(
+                    "tool {tool_id}: no generated spec carries a payload (document holds {names:?})"
+                )
+            },
+            |(_, spec)| spec,
+        )
 }
 
 /// Asserts every downloaded managed tool provisioned a payload for every OS slot.

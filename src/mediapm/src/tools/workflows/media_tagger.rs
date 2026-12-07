@@ -2,12 +2,9 @@
 //!
 //! Produces the conductor workflow steps for one `media-tagger` metadata step.
 //!
-//! The tagging step names a builtin instead of a program: it declares no command
-//! parts, and the tool definition [`build_media_tagger_spec`] builds carries the
-//! `media-tagger` builtin id, so the conductor dispatches it to the runner
-//! mediapm registers for that id (see
-//! [`MediaTaggerBuiltin`](crate::builtins::media_tagger::host::MediaTaggerBuiltin))
-//! rather than spawning a launcher.
+//! The tagging step uses the managed `media-tagger` tool definition
+//! ([`build_media_tagger_spec`]), a self-binary payload tool provisioned by
+//! sync that runs `mediapm builtin media-tagger --sandbox .` inside the sandbox.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -51,10 +48,9 @@ use super::{
 /// inter-step contract between the tagger and the media-tag-edit step.
 pub(crate) const MEDIA_TAGGER_OUTPUT_FILE: &str = "metadata/output.ffmeta";
 
-/// The builtin id `media-tagger` is dispatched by.
+/// The logical tool id for `media-tagger`.
 ///
-/// One spelling for the tool definition, the host runner that answers for it
-/// and the generated document's retention set.
+/// One spelling for the tool definition and the generated document's retention set.
 pub(crate) const MEDIA_TAGGER_BUILTIN_ID: &str = "media-tagger";
 
 /// Regex matching the apply step's single ffmpeg output file (slot 0).
@@ -772,7 +768,7 @@ pub(crate) fn build_media_tagger_spec(
         command.push(format!("${{*inputs.{name} ? {flag} | ''}}"));
         command.push(format!("${{*inputs.{name} ? inputs.{name} | ''}}"));
     }
-    ToolDefinition::new(ToolSpec {
+    let mut spec = ToolSpec {
         version: None,
         kind: ToolKindSpec::Executable {
             command,
@@ -789,7 +785,13 @@ pub(crate) fn build_media_tagger_spec(
             content_map,
             ..ToolRuntime::default()
         },
-    })
+    };
+    // R48: cache_dir travels as an inherited env value (never instance-key
+    // material). The step input binds to ${env.MEDIAPM_TAGGER_CACHE_DIR} and
+    // the runner falls back to the same variable when the binding is absent,
+    // so the tool must inherit it from the host.
+    spec.runtime.inherited_env_vars.push("MEDIAPM_TAGGER_CACHE_DIR".to_string());
+    ToolDefinition::new(spec)
 }
 
 #[cfg(test)]
