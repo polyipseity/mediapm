@@ -1927,22 +1927,22 @@ fn insert_work_tags(
                 }
             }
         }
-        if write_tags.writes(TagKey::Iswc) {
-            if let Some(iswcs) = work.iswcs.as_ref() {
-                for iswc in iswcs {
-                    let trimmed = iswc.trim();
-                    if !trimmed.is_empty() {
-                        push_unique(entries, TagKey::Iswc.as_str(), trimmed);
-                    }
+        if write_tags.writes(TagKey::Iswc)
+            && let Some(iswcs) = work.iswcs.as_ref()
+        {
+            for iswc in iswcs {
+                let trimmed = iswc.trim();
+                if !trimmed.is_empty() {
+                    push_unique(entries, TagKey::Iswc.as_str(), trimmed);
                 }
             }
         }
-        if write_tags.writes(TagKey::WorkComment) {
-            if let Some(comment) = work.disambiguation.as_ref() {
-                let trimmed = comment.trim();
-                if !trimmed.is_empty() {
-                    push_unique(entries, TagKey::WorkComment.as_str(), trimmed);
-                }
+        if write_tags.writes(TagKey::WorkComment)
+            && let Some(comment) = work.disambiguation.as_ref()
+        {
+            let trimmed = comment.trim();
+            if !trimmed.is_empty() {
+                push_unique(entries, TagKey::WorkComment.as_str(), trimmed);
             }
         }
 

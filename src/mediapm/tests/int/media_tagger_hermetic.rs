@@ -77,8 +77,8 @@ fn hermetic_options(
         caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
         caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-        delete_tags: Default::default(),
-        delete_stream_tags: Default::default(),
+        delete_tags: mediapm::builtins::media_tag_edit::DeleteTags::default(),
+        delete_stream_tags: mediapm::builtins::media_tag_edit::DeleteStreamTags::default(),
         enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
         enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
@@ -623,8 +623,8 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
         caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-        delete_tags: Default::default(),
-        delete_stream_tags: Default::default(),
+        delete_tags: mediapm::builtins::media_tag_edit::DeleteTags::default(),
+        delete_stream_tags: mediapm::builtins::media_tag_edit::DeleteStreamTags::default(),
         enable_tag_saving: false,
         enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
@@ -688,9 +688,9 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
         delete_tags: mediapm::builtins::media_tag_edit::DeleteTags {
             all: true,
-            names: Default::default(),
+            names: std::collections::BTreeSet::default(),
         },
-        delete_stream_tags: Default::default(),
+        delete_stream_tags: mediapm::builtins::media_tag_edit::DeleteStreamTags::default(),
         enable_tag_saving: false,
         enable_ratings: DEFAULT_ENABLE_RATINGS,
         release_ars: DEFAULT_RELEASE_ARS,
@@ -741,7 +741,7 @@ async fn a_successful_tag_run_merges_existing_global_tags_with_tagger_values_win
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input);
-    options.delete_tags = Default::default();
+    options.delete_tags = mediapm::builtins::media_tag_edit::DeleteTags::default();
     let output_path = options.output_path.clone();
 
     run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())
@@ -776,8 +776,10 @@ async fn a_successful_tag_run_drops_existing_global_tags_when_not_preserved() {
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
     let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input);
-    options.delete_tags =
-        mediapm::builtins::media_tag_edit::DeleteTags { all: true, names: Default::default() };
+    options.delete_tags = mediapm::builtins::media_tag_edit::DeleteTags {
+        all: true,
+        names: std::collections::BTreeSet::default(),
+    };
     let output_path = options.output_path.clone();
 
     run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())

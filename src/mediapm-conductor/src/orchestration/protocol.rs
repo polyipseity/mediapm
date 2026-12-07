@@ -22,11 +22,10 @@ use crate::derived_hash::DerivedHash;
 use crate::instance_key_secret::ResolvedSecretMode;
 pub(super) use crate::state::{ConductorState, ToolCallInstance};
 
-/// Tool resolution is by exact catalogue key only.
-///
-/// A step's `tool` reference is the exact catalogue map key. Name-based
-/// scanning is deliberately absent: a bare logical id does not resolve, and a
-/// missing key is a hard error at every site.
+// Tool resolution is by exact catalogue key only.
+// A step's `tool` reference is the exact catalogue map key. Name-based
+// scanning is deliberately absent: a bare logical id does not resolve, and a
+// missing key is a hard error at every site.
 
 /// Collected output hash slots keyed by producing step id and declared output name.
 pub(super) type StepOutputs = BTreeMap<String, BTreeMap<String, Hash>>;
@@ -285,9 +284,9 @@ mod tests {
     #[test]
     fn tool_resolution_is_exact_catalog_key_only() {
         let tools = managed_tools_map();
-        assert!(tools.get("yt-dlp").is_none(), "a bare logical id must not resolve");
+        assert!(!tools.contains_key("yt-dlp"), "a bare logical id must not resolve");
         assert!(
-            tools.get("mediapm.tools.yt-dlp").is_none(),
+            !tools.contains_key("mediapm.tools.yt-dlp"),
             "a prefix without the deployment hash must not resolve"
         );
         let resolved = tools

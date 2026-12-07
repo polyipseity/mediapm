@@ -45,6 +45,10 @@ pub(crate) const OUTPUT_REPORT: &str = "report";
 /// The tool runs the mediapm binary as a normal command (`mediapm builtin
 /// media-tag-edit ...`) with declared file inputs staged into the sandbox.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative tool spec builder; the single literal keeps inputs, outputs, and command in one auditable place"
+)]
 pub(crate) fn build_media_tag_edit_spec(
     content_map: BTreeMap<String, String>,
     os_exec_paths: &BTreeMap<String, String>,

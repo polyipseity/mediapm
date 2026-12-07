@@ -1756,7 +1756,7 @@ impl MediaPmService<FileSystemCas> {
                 &effective_paths.auth_file,
                 workflow_pg.clone(),
                 workflow_overall.clone(),
-            )?;
+            );
             // `repin_tools` (R40) repins workflow step tool ids during synthesis so
             // repinned steps derive new instance keys; it is not a blanket
             // force-rerun. Per-step invalidation remains instance-level (R41).

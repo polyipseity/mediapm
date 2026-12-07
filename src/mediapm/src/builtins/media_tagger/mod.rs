@@ -92,8 +92,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                delete_tags: Default::default(),
-                delete_stream_tags: Default::default(),
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -165,8 +165,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                delete_tags: Default::default(),
-                delete_stream_tags: Default::default(),
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -247,8 +247,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                delete_tags: Default::default(),
-                delete_stream_tags: Default::default(),
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -312,8 +312,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                delete_tags: Default::default(),
-                delete_stream_tags: Default::default(),
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -385,8 +385,8 @@ mod tests {
                 caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
                 caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
                 preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
-                delete_tags: Default::default(),
-                delete_stream_tags: Default::default(),
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
                 enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
                 enable_ratings: DEFAULT_ENABLE_RATINGS,
                 release_ars: DEFAULT_RELEASE_ARS,
@@ -2118,13 +2118,13 @@ mod divergences {
 
     #[test]
     fn divergences_allow_list_rejects_undocumented_change() {
-        assert!(DEFAULT_MAX_GENRES == 100);
-        assert!(DEFAULT_MIN_GENRE_USAGE == 0);
+        const { assert!(DEFAULT_MAX_GENRES == 100) };
+        const { assert!(DEFAULT_MIN_GENRE_USAGE == 0) };
         assert_eq!(DEFAULT_WRITE_TAGS, "all");
-        assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE);
-        assert!(DEFAULT_ENABLE_RATINGS);
-        assert!(DEFAULT_TRACK_ARS);
-        assert!(DEFAULT_ARTISTS_GENRES);
-        assert!(DEFAULT_FOLKSONOMY_TAGS);
+        const { assert!(!DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE) };
+        const { assert!(DEFAULT_ENABLE_RATINGS) };
+        const { assert!(DEFAULT_TRACK_ARS) };
+        const { assert!(DEFAULT_ARTISTS_GENRES) };
+        const { assert!(DEFAULT_FOLKSONOMY_TAGS) };
     }
 }

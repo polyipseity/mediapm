@@ -310,7 +310,9 @@ mod tests {
     ) -> (mediapm_utils::temp::ManagedTempDir, MediaTaggerHttpCache, wiremock::MockServer) {
         let server = wiremock::MockServer::start().await;
         let root = mediapm_utils::temp::cache_dir().expect("cache directory");
-        let cache = MediaTaggerHttpCache::new(Some(root.path().to_path_buf()), expiry);
+        let cache = MediaTaggerHttpCache::new(Some(root.path().to_path_buf()), expiry, true)
+            .await
+            .expect("cache");
         (root, cache, server)
     }
 

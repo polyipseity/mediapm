@@ -16,7 +16,7 @@ fn media_tag_edit_runs_as_a_standalone_command() {
         .status()
         .expect("run the builtin");
     assert!(status.success(), "a builtin must run without a conductor or a store");
-    assert!(!std::fs::read(&input).expect("read back").is_empty());
+    assert_ne!(std::fs::read(&input).expect("read back"), Vec::<u8>::new());
 }
 
 #[cfg(feature = "media-tagger")]

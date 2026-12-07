@@ -48,8 +48,7 @@ pub(crate) async fn run_sandbox_media_tagger(
         .map(String::as_str)
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(|v| sandbox_dir.join(v))
-        .unwrap_or_else(|| sandbox_dir.join(MEDIA_TAGGER_OUTPUT_FILE));
+        .map_or_else(|| sandbox_dir.join(MEDIA_TAGGER_OUTPUT_FILE), |v| sandbox_dir.join(v));
     let options = options_from_args(args, input_path, output_path, auth_file)?;
     run_internal_media_tagger(options, env_pairs)
         .await
@@ -67,6 +66,10 @@ pub(crate) async fn run_sandbox_media_tagger(
 /// runner has no field for because the retired command mapping used to consume
 /// it ([`RETIRED_COMMAND_OPTIONS`]), when a boolean is neither `true` nor
 /// `false`, or when a number does not parse.
+#[expect(
+    clippy::too_many_lines,
+    reason = "flat field-by-field sandbox arg to typed options mapping; splitting would obscure the 1:1 field correspondence"
+)]
 pub(crate) fn options_from_args(
     args: &BTreeMap<String, String>,
     input_path: Option<PathBuf>,

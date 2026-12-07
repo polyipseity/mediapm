@@ -628,24 +628,18 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 /// effective credential path: it is handed to the host builtins as-is, so a
 /// `auth.file` override reaches a workflow run rather than a
 /// path recomputed from the runtime root.
-///
-/// # Errors
-///
-/// Returns [`MediaPmError::Workflow`] when the registry refuses its entry list
-/// (a duplicate id). The list is fixed at compile time, so this reports a wiring
-/// bug in this crate rather than a condition a run can recover from.
 pub(crate) fn conductor_run_workflow_options(
     _runtime_storage: &MediaRuntimeStorage,
     _auth_file: &Path,
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
-) -> Result<mediapm_conductor::RunWorkflowOptions, MediaPmError> {
-    Ok(mediapm_conductor::RunWorkflowOptions {
+) -> mediapm_conductor::RunWorkflowOptions {
+    mediapm_conductor::RunWorkflowOptions {
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),
         ..mediapm_conductor::RunWorkflowOptions::default()
-    })
+    }
 }
 
 /// Builds default managed transform chain for one local-source CAS hash.

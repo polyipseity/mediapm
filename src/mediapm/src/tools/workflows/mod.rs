@@ -1381,10 +1381,8 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
             !prefixed_hash.is_empty() && prefixed_hash == legacy_hash
         });
         // Empty the map only when it describes the same deployment as a prefixed one.
-        if has_prefixed_same_deployment {
-            if let Some(spec) = generated_doc.tools.get_mut(key) {
-                spec.runtime.content_map.clear();
-            }
+        if has_prefixed_same_deployment && let Some(spec) = generated_doc.tools.get_mut(key) {
+            spec.runtime.content_map.clear();
         }
         // Keep an unprefixed entry (empty map) whenever a step still references it;
         // drop unprefixed entries no step references.
@@ -1408,6 +1406,10 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
 /// Returns `MediaPmError` when a workflow cannot be synthesized (invalid
 /// variant flow, missing hash, unresolvable tool) or the generated document
 /// fails to persist.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "orchestration entry point requires distinct document, deployment, and pinning inputs; grouping would add indirection without reducing coupling"
+)]
 pub(crate) fn reconcile_media_workflows(
     paths: &MediaPmPaths,
     document: &MediaPmDocument,

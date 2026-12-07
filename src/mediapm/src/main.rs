@@ -711,7 +711,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 run_builtin_media_tagger(*args, &paths).await
             }
             #[cfg(feature = "media-tag-edit")]
-            BuiltinCommand::MediaTagEdit(args) => run_builtin_media_tag_edit(args).await,
+            BuiltinCommand::MediaTagEdit(args) => run_builtin_media_tag_edit(*args).await,
         },
         Command::Cas(args) => {
             let effective_store = MediaPmPaths::from_root(&cli.root).runtime_root.join("store");
@@ -1116,6 +1116,10 @@ async fn run_builtin_media_tagger(
 
 /// Executes builtin media-tag-edit command invocation via `run_media_tag_edit`.
 #[cfg(feature = "media-tag-edit")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "CLI dispatch handles export, ffmetadata-apply, and payload-apply modes in one linear flow; splitting would fragment argument handling"
+)]
 async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
     use std::path::PathBuf;
 

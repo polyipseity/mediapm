@@ -1189,7 +1189,7 @@ fn superseded_prefixed_entry_survives_two_syncs_map_cleared_entry_resolvable() {
         "superseded entry map must remain cleared"
     );
     // resolvable by exact key (present in map)
-    assert!(doc.tools.get("mediapm.tools.ffmpeg@old").is_some());
+    assert!(doc.tools.contains_key("mediapm.tools.ffmpeg@old"));
     // active preserved
     assert_eq!(
         doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),

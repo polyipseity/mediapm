@@ -20,11 +20,11 @@ pub enum TagKey {
     MusicbrainzRecordingId,
     Artist,
     /// Picard `artists` (multi-value): individual track artist names from recording artist credits.
-    /// (mbjson.py artist_credit_to_metadata: m['artists'].append(artist['name']))
+    /// (`mbjson.py artist_credit_to_metadata: m['artists'].append(artist['name'])`)
     Artists,
     OriginalDate,
     /// Picard `originalyear`: year component of originaldate.
-    /// (mbjson.py release_group_to_metadata: m['originalyear'] = m['originaldate'][:4])
+    /// (`mbjson.py release_group_to_metadata: m['originalyear'] = m['originaldate'][:4]`)
     OriginalYear,
     Isrc,
     Album,
@@ -172,6 +172,7 @@ impl TagKey {
     ];
 
     /// Parses a tag key token (case-insensitive where appropriate; we match the exact ffmetadata key strings).
+    #[must_use]
     pub fn from_token(token: &str) -> Option<TagKey> {
         match token {
             "title" => Some(TagKey::Title),
@@ -245,6 +246,7 @@ impl TagKey {
     }
 
     /// Returns the ffmetadata tag key string for this variant.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             TagKey::Title => "title",
@@ -321,8 +323,33 @@ impl TagKey {
     ///
     /// This match is exhaustive so a new variant cannot be added without deciding
     /// whether it needs extended fetches.
+    #[must_use]
     pub fn needs_extended_fetch_data(self) -> bool {
         match self {
+            TagKey::AlbumArtistSort
+            | TagKey::ArtistSort
+            | TagKey::ArtistCredit
+            | TagKey::AlbumArtistCredit
+            | TagKey::ReleaseStatus
+            | TagKey::ReleaseType
+            | TagKey::SecondaryReleaseType
+            | TagKey::PrimaryReleaseType
+            | TagKey::MusicbrainzArtistId
+            | TagKey::MusicbrainzAlbumArtistId
+            | TagKey::RecordingTitle
+            | TagKey::RecordingComment
+            | TagKey::ReleaseComment
+            | TagKey::ReleaseGroupComment
+            | TagKey::ReleaseLanguage
+            | TagKey::Script
+            | TagKey::ReleaseAnnotation
+            | TagKey::RecordingAnnotation
+            | TagKey::ReleaseDate
+            | TagKey::Media
+            | TagKey::Asin => true,
+            // Everything else does not need annotation/release-group-level extended fetch data.
+            // Work-detail tags are fetched via work-rels/work-level-rels.
+            // Relation tags are driven by track_ars/release_ars fetch shape, not this flag.
             TagKey::Title
             | TagKey::MusicbrainzRecordingId
             | TagKey::Artist
@@ -351,37 +378,13 @@ impl TagKey {
             | TagKey::Rating
             | TagKey::MusicbrainzCollectionId
             | TagKey::UserTags
-            | TagKey::Genre => false,
-            TagKey::AlbumArtistSort
-            | TagKey::ArtistSort
-            | TagKey::ArtistCredit
-            | TagKey::AlbumArtistCredit
-            | TagKey::ReleaseStatus
-            | TagKey::ReleaseType
-            | TagKey::SecondaryReleaseType
-            | TagKey::PrimaryReleaseType
-            | TagKey::MusicbrainzArtistId
-            | TagKey::MusicbrainzAlbumArtistId
-            | TagKey::RecordingTitle
-            | TagKey::RecordingComment
-            | TagKey::ReleaseComment
-            | TagKey::ReleaseGroupComment
-            | TagKey::ReleaseLanguage
-            | TagKey::Script
-            | TagKey::ReleaseAnnotation
-            | TagKey::RecordingAnnotation
-            | TagKey::ReleaseDate
-            | TagKey::Media
-            | TagKey::Asin => true,
-            // Work-detail tags are fetched via work-rels/work-level-rels (not the
-            // annotation/release-group-level extended fetch set).
-            TagKey::MusicbrainzWorkId
+            | TagKey::Genre
+            | TagKey::MusicbrainzWorkId
             | TagKey::Work
             | TagKey::Language
             | TagKey::Iswc
-            | TagKey::WorkComment => false,
-            // Relation tags are driven by track_ars/release_ars fetch shape, not this flag.
-            TagKey::Composer
+            | TagKey::WorkComment
+            | TagKey::Composer
             | TagKey::Lyricist
             | TagKey::Writer
             | TagKey::Arranger
@@ -401,6 +404,7 @@ impl TagKey {
     /// relation (Picard `mbjson.work_to_metadata`, scripts/picard-parity/vendored/
     /// picard/mbjson.py:872-889). This is exhaustive so a new variant cannot be
     /// added without deciding whether it needs work fetch data.
+    #[must_use]
     pub fn needs_work_fetch_data(self) -> bool {
         match self {
             TagKey::MusicbrainzWorkId
@@ -528,10 +532,8 @@ impl WriteTags {
         if include_all {
             // all except excluded; if excluded is ALL somehow? not possible, but check: if you exclude everything that's odd
             // But easier: compute
-        } else {
-            if include.is_empty() {
-                bail!("write_tags must include at least one tag or 'all'");
-            }
+        } else if include.is_empty() {
+            bail!("write_tags must include at least one tag or 'all'");
         }
         // Validate not empty resolution
         let mut any = false;
@@ -557,6 +559,7 @@ impl WriteTags {
     }
 
     /// Returns true if this selection includes all tags by default (possibly with excludes).
+    #[must_use]
     pub fn includes_all(&self) -> bool {
         self.include_all
     }
@@ -565,6 +568,7 @@ impl WriteTags {
     ///
     /// The match is exhaustive so adding a `TagKey` variant forces a conscious
     /// decision about write-tag filtering.
+    #[must_use]
     pub fn writes(&self, key: TagKey) -> bool {
         let selected = Self::writes_with(self.include_all, &self.include, &self.exclude, key);
         match key {
@@ -639,12 +643,14 @@ impl WriteTags {
 
     /// Returns true when any selected tag requires extended MusicBrainz fetch data
     /// (annotations / release-group-level relations) beyond the base payload.
+    #[must_use]
     pub fn needs_extended_fetch(&self) -> bool {
         TagKey::ALL.iter().copied().any(|key| key.needs_extended_fetch_data() && self.writes(key))
     }
 
     /// Returns true when any selected tag requires work relation/detail data
     /// (`work-rels` / work object fields) beyond the base payload.
+    #[must_use]
     pub fn needs_work_fetch(&self) -> bool {
         TagKey::ALL.iter().copied().any(|key| key.needs_work_fetch_data() && self.writes(key))
     }

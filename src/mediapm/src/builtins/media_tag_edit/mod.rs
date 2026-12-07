@@ -678,7 +678,7 @@ mod delete_tags_tests {
         assert!(err.to_string().contains("-date") || err.to_string().contains("exclusion"));
 
         let err = DeleteTags::parse("").expect_err("empty rejected");
-        assert!(!err.to_string().is_empty());
+        assert_ne!(err.to_string(), "");
     }
 
     #[test]

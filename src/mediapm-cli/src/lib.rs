@@ -544,7 +544,7 @@ pub enum BuiltinCommand {
     MediaTagger(Box<InternalMediaTaggerArgs>),
     /// Run internal media-tag-edit (container-aware tag application) by hand.
     #[cfg(feature = "media-tag-edit")]
-    MediaTagEdit(InternalMediaTagEditArgs),
+    MediaTagEdit(Box<InternalMediaTagEditArgs>),
 }
 
 /// Arguments for `builtin media-tagger`.

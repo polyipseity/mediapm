@@ -427,8 +427,7 @@ fn strip_progress_frames(stdout: &[u8], mut on_frame: impl FnMut(&str)) -> Vec<u
         let line_end = stdout[start..]
             .iter()
             .position(|&b| b == b'\n')
-            .map(|p| start + p + 1)
-            .unwrap_or(stdout.len());
+            .map_or(stdout.len(), |p| start + p + 1);
         let line_bytes = &stdout[start..line_end];
         let line_text =
             std::str::from_utf8(line_bytes).ok().map(|s| s.trim_end_matches(['\r', '\n']));

@@ -398,11 +398,11 @@ async fn stale_seed_drives_name_match_reprovision_and_prune_in_one_pass() {
     // the same deployment as a prefixed one; this is a different deployment, so
     // workflow reconciliation is responsible for dropping it when unreferenced.
     let after = load_conductor_generated_document(&paths).expect("load generated doc after sync");
-    let stale = after
+    let stale_spec = after
         .tools
         .get("media-tagger@blake3:stale")
         .expect("superseded key must be retained (R38/Step 6)");
-    assert_eq!(stale.name, "media-tagger");
+    assert_eq!(stale_spec.name, "media-tagger");
 
     let (active_key, active_spec) =
         find_active_tool_spec(&after, &ToolDeployments::empty(), "media-tagger")

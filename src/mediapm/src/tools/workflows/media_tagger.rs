@@ -923,7 +923,7 @@ mod tests {
         );
     }
 
-    /// R48: cache_dir is bound to an inherited env ref (never key material).
+    /// R48: `cache_dir` is bound to an inherited env ref (never key material).
     #[test]
     fn build_media_tagger_metadata_inputs_default_cache_dir() {
         let step = MediaStep {
@@ -948,7 +948,7 @@ mod tests {
         assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
     }
 
-    /// R48: a user-supplied cache_dir option does not override the env ref.
+    /// R48: a user-supplied `cache_dir` option does not override the env ref.
     #[test]
     fn build_media_tagger_metadata_inputs_step_cache_dir_wins() {
         let step = MediaStep {
@@ -976,7 +976,7 @@ mod tests {
     }
 
     /// R35/R36/R48: the spec declares defaults from constants and never a
-    /// literal cache_dir. The cache path is bound at synthesis time as an env
+    /// literal `cache_dir`. The cache path is bound at synthesis time as an env
     /// ref so it travels as an inherited env value (not key material).
     #[test]
     fn media_tagger_spec_defaults_match_constants_and_omit_cache_dir_literal() {

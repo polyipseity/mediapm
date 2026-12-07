@@ -211,12 +211,7 @@ fn is_mediapm_self_binary_tool(tool_id: &str) -> bool {
 }
 
 fn mediapm_self_binary_os() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "macos",
-        "linux" => "linux",
-        "windows" => "windows",
-        other => other,
-    }
+    std::env::consts::OS
 }
 
 fn mediapm_self_binary_name() -> &'static str {
@@ -792,7 +787,7 @@ fn ensure_prefixed_tool_alias(
         return;
     };
     let mut prefixed_spec = spec;
-    prefixed_spec.name = prefixed.clone();
+    prefixed_spec.name.clone_from(&prefixed);
     generated_doc.tools.insert(prefixed, prefixed_spec);
 }
 
@@ -854,6 +849,10 @@ fn stamp_preset_policy(
 #[expect(
     clippy::too_many_arguments,
     reason = "this is the ordered-merge half of the provisioning design, so it deliberately takes every shared collection the merge can touch rather than hiding the merge surface behind accessors"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "ordered merge of provision outcomes is a single cohesive state machine; splitting would scatter the invariants across helpers"
 )]
 fn apply_entry_outcome(
     entry: &ProvisionEntry,
@@ -935,7 +934,7 @@ fn apply_entry_outcome(
             // Every mediapm-provisioned tool is a non-builtin entry in the
             // reserved namespace; the spec name is the exact catalogue key so a
             // step can reference it by id.
-            spec.name = tool_key.clone();
+            spec.name.clone_from(&tool_key);
 
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
@@ -1713,12 +1712,12 @@ fn clear_superseded_content_maps(
             }
         }
         if let Some(spec) = generated_doc.tools.get_mut(key) {
-            if !spec.runtime.content_map.is_empty() {
-                spec.runtime.content_map.clear();
-                cleared += 1;
-            } else {
+            if spec.runtime.content_map.is_empty() {
                 // Keep the historical "stale sibling seen" count stable for
                 // already-empty superseded entries.
+                cleared += 1;
+            } else {
+                spec.runtime.content_map.clear();
                 cleared += 1;
             }
         }

@@ -42,6 +42,12 @@ async fn write_report(sandbox: &Path, report: &TagEditReport) -> anyhow::Result<
 }
 
 /// Runs `media-tag-edit` in sandbox mode.
+///
+/// # Errors
+///
+/// Returns an error when required sandbox arguments are missing, input files
+/// cannot be read, the ffmetadata payload is invalid, or the underlying
+/// media-tag-edit operation fails.
 #[cfg(feature = "media-tag-edit")]
 pub async fn run_media_tag_edit_sandbox(
     args: &mediapm_cli::InternalMediaTagEditArgs,
@@ -72,7 +78,6 @@ pub async fn run_media_tag_edit_sandbox(
         .map(media_tag_edit::DeleteStreamTags::parse)
         .transpose()?
         .unwrap_or_default();
-
     let input_rel = args
         .input_content
         .as_deref()
@@ -81,129 +86,162 @@ pub async fn run_media_tag_edit_sandbox(
 
     match action {
         "apply" => {
-            let ffmetadata_rel = args
-                .ffmetadata_content
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("--ffmetadata-content is required for apply"))?;
-            let ffmetadata_path =
-                resolve_sandbox_file(&sandbox, ffmetadata_rel, "ffmetadata_content")?;
-            let ffmetadata_text = tokio::fs::read_to_string(&ffmetadata_path)
-                .await
-                .with_context(|| format!("reading ffmetadata '{}'", ffmetadata_path.display()))?;
-            let payload = ffmetadata::parse_global_only(&ffmetadata_text)
-                .map(TagPayload::from_pairs)
-                .with_context(|| {
-                    format!("parsing ffmetadata payload '{}'", ffmetadata_path.display())
-                })?;
-
-            let cover_images =
-                read_cover_images(&sandbox, args.cover_art_content.as_deref()).await?;
-
-            let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
-            prepare_output(&input_path, &output_path).await?;
-
-            let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-            let report = media_tag_edit::run_media_tag_edit(
-                media_tag_edit::MediaTagEditOptions {
-                    input: output_path,
-                    payload,
-                    cover_images,
-                    tag_name_policy,
-                    delete_tags: delete_tags.clone(),
-                    delete_stream_tags: delete_stream_tags.clone(),
-                },
-                &env_pairs,
+            sandbox_apply(
+                &sandbox,
+                &input_path,
+                args,
+                tag_name_policy,
+                delete_tags,
+                delete_stream_tags,
             )
             .await
-            .context("media-tag-edit failed")?;
-            write_report(&sandbox, &report).await?;
-            Ok(())
         }
-        "export_ffmetadata" | "export" => {
-            let document =
-                tokio::task::spawn_blocking(move || media_tag_edit::export_ffmetadata(&input_path))
-                    .await
-                    .map_err(|error| {
-                        anyhow::anyhow!("media-tag-edit export task panicked: {error}")
-                    })??;
-            let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
-            if let Some(parent) = output_path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .with_context(|| format!("creating output directory '{}'", parent.display()))?;
-            }
-            tokio::fs::write(&output_path, document).await.with_context(|| {
-                format!("writing ffmetadata output '{}'", output_path.display())
-            })?;
-            write_report(&sandbox, &TagEditReport::default()).await?;
-            Ok(())
-        }
+        "export_ffmetadata" | "export" => sandbox_export_ffmetadata(&sandbox, input_path).await,
         "apply_ffmetadata" => {
-            let ffmetadata_text = match args.ffmetadata_content.as_deref() {
-                Some(raw) if !raw.trim().is_empty() => {
-                    let path = resolve_sandbox_file(&sandbox, raw, "ffmetadata_content")?;
-                    tokio::fs::read_to_string(&path)
-                        .await
-                        .with_context(|| format!("reading ffmetadata '{}'", path.display()))?
-                }
-                _ => String::new(),
-            };
-            let extra_metadata = args
-                .metadata
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or_default()
-                .to_owned();
-            let cover_images =
-                read_cover_images(&sandbox, args.cover_art_content.as_deref()).await?;
-            let input_for_read = input_path.clone();
-            let merged_payload = tokio::task::spawn_blocking(move || {
-                let existing_payload = media_tag_edit::read_tag_payload(&input_for_read)?;
-                let existing_pairs: Vec<(String, String)> = existing_payload
-                    .entries
-                    .iter()
-                    .flat_map(|entry| {
-                        entry.values.iter().map(move |value| (entry.name.clone(), value.clone()))
-                    })
-                    .collect();
-                let mut generated_pairs = ffmetadata::parse_global_only(&ffmetadata_text)?;
-                if !extra_metadata.trim().is_empty() {
-                    let extra_doc = format!(";FFMETADATA1\n{extra_metadata}\n");
-                    let extra_pairs = ffmetadata::parse_global_only(&extra_doc)?;
-                    generated_pairs.extend(extra_pairs);
-                }
-                let merged = ffmetadata::merge_maps(existing_pairs, generated_pairs);
-                Ok::<TagPayload, anyhow::Error>(TagPayload::from_pairs(merged))
-            })
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("media-tag-edit apply_ffmetadata task panicked: {error}")
-            })??;
-
-            let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
-            prepare_output(&input_path, &output_path).await?;
-            let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-            let report = media_tag_edit::run_media_tag_edit(
-                media_tag_edit::MediaTagEditOptions {
-                    input: output_path,
-                    payload: merged_payload,
-                    cover_images,
-                    tag_name_policy,
-                    delete_tags,
-                    delete_stream_tags,
-                },
-                &env_pairs,
+            sandbox_apply_ffmetadata(
+                &sandbox,
+                &input_path,
+                args,
+                tag_name_policy,
+                delete_tags,
+                delete_stream_tags,
             )
             .await
-            .context("media-tag-edit failed")?;
-            write_report(&sandbox, &report).await?;
-            Ok(())
         }
         other => bail!(
             "media-tag-edit unknown action '{other}' (expected apply, export_ffmetadata, or apply_ffmetadata)"
         ),
     }
+}
+
+#[cfg(feature = "media-tag-edit")]
+async fn sandbox_apply(
+    sandbox: &Path,
+    input_path: &Path,
+    args: &mediapm_cli::InternalMediaTagEditArgs,
+    tag_name_policy: media_tag_edit::TagNamePolicy,
+    delete_tags: media_tag_edit::DeleteTags,
+    delete_stream_tags: media_tag_edit::DeleteStreamTags,
+) -> anyhow::Result<()> {
+    let ffmetadata_rel = args
+        .ffmetadata_content
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("--ffmetadata-content is required for apply"))?;
+    let ffmetadata_path = resolve_sandbox_file(sandbox, ffmetadata_rel, "ffmetadata_content")?;
+    let ffmetadata_text = tokio::fs::read_to_string(&ffmetadata_path)
+        .await
+        .with_context(|| format!("reading ffmetadata '{}'", ffmetadata_path.display()))?;
+    let payload = ffmetadata::parse_global_only(&ffmetadata_text)
+        .map(TagPayload::from_pairs)
+        .with_context(|| format!("parsing ffmetadata payload '{}'", ffmetadata_path.display()))?;
+
+    let cover_images = read_cover_images(sandbox, args.cover_art_content.as_deref()).await?;
+    let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    prepare_output(input_path, &output_path).await?;
+
+    let env_pairs = crate::child_env::default_host_inherited_env_pairs();
+    let report = media_tag_edit::run_media_tag_edit(
+        media_tag_edit::MediaTagEditOptions {
+            input: output_path,
+            payload,
+            cover_images,
+            tag_name_policy,
+            delete_tags,
+            delete_stream_tags,
+        },
+        &env_pairs,
+    )
+    .await
+    .context("media-tag-edit failed")?;
+    write_report(sandbox, &report).await?;
+    Ok(())
+}
+
+#[cfg(feature = "media-tag-edit")]
+async fn sandbox_export_ffmetadata(sandbox: &Path, input_path: PathBuf) -> anyhow::Result<()> {
+    let document =
+        tokio::task::spawn_blocking(move || media_tag_edit::export_ffmetadata(&input_path))
+            .await
+            .map_err(|error| anyhow::anyhow!("media-tag-edit export task panicked: {error}"))??;
+    let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("creating output directory '{}'", parent.display()))?;
+    }
+    tokio::fs::write(&output_path, document)
+        .await
+        .with_context(|| format!("writing ffmetadata output '{}'", output_path.display()))?;
+    write_report(sandbox, &TagEditReport::default()).await?;
+    Ok(())
+}
+
+#[cfg(feature = "media-tag-edit")]
+async fn sandbox_apply_ffmetadata(
+    sandbox: &Path,
+    input_path: &Path,
+    args: &mediapm_cli::InternalMediaTagEditArgs,
+    tag_name_policy: media_tag_edit::TagNamePolicy,
+    delete_tags: media_tag_edit::DeleteTags,
+    delete_stream_tags: media_tag_edit::DeleteStreamTags,
+) -> anyhow::Result<()> {
+    let ffmetadata_text = match args.ffmetadata_content.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let path = resolve_sandbox_file(sandbox, raw, "ffmetadata_content")?;
+            tokio::fs::read_to_string(&path)
+                .await
+                .with_context(|| format!("reading ffmetadata '{}'", path.display()))?
+        }
+        _ => String::new(),
+    };
+    let extra_metadata = args
+        .metadata
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+    let cover_images = read_cover_images(sandbox, args.cover_art_content.as_deref()).await?;
+    let input_for_read = input_path.to_path_buf();
+    let merged_payload = tokio::task::spawn_blocking(move || {
+        let existing_payload = media_tag_edit::read_tag_payload(&input_for_read)?;
+        let existing_pairs: Vec<(String, String)> = existing_payload
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry.values.iter().map(move |value| (entry.name.clone(), value.clone()))
+            })
+            .collect();
+        let mut generated_pairs = ffmetadata::parse_global_only(&ffmetadata_text)?;
+        if !extra_metadata.trim().is_empty() {
+            let extra_doc = format!(";FFMETADATA1\n{extra_metadata}\n");
+            let extra_pairs = ffmetadata::parse_global_only(&extra_doc)?;
+            generated_pairs.extend(extra_pairs);
+        }
+        let merged = ffmetadata::merge_maps(existing_pairs, generated_pairs);
+        Ok::<TagPayload, anyhow::Error>(TagPayload::from_pairs(merged))
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("media-tag-edit apply_ffmetadata task panicked: {error}"))??;
+
+    let output_path = sandbox.join(MEDIA_TAG_EDIT_OUTPUT_FILE);
+    prepare_output(input_path, &output_path).await?;
+    let env_pairs = crate::child_env::default_host_inherited_env_pairs();
+    let report = media_tag_edit::run_media_tag_edit(
+        media_tag_edit::MediaTagEditOptions {
+            input: output_path,
+            payload: merged_payload,
+            cover_images,
+            tag_name_policy,
+            delete_tags,
+            delete_stream_tags,
+        },
+        &env_pairs,
+    )
+    .await
+    .context("media-tag-edit failed")?;
+    write_report(sandbox, &report).await?;
+    Ok(())
 }
 
 #[cfg(feature = "media-tag-edit")]
@@ -291,27 +329,12 @@ async fn prepare_output(input: &Path, output: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn builtin_runners_do_not_take_conductor_cas() {
-        // R44: sandbox runners receive file paths, not a conductor CAS handle.
-        let cli = include_str!("cli.rs");
-        let forbidden = ["HostBuiltin".to_owned() + "Cas", "Cas".to_owned() + "Api"];
-        for needle in &forbidden {
-            assert!(!cli.contains(needle.as_str()), "sandbox CLI must not reference {needle}");
-        }
-        let tagger_sandbox = include_str!("media_tagger/sandbox.rs");
-        for needle in &forbidden {
-            assert!(
-                !tagger_sandbox.contains(needle.as_str()),
-                "media-tagger sandbox must not reference {needle}"
-            );
-        }
-    }
-}
-
 /// Runs the `media-tagger` payload-tool sandbox command.
+///
+/// # Errors
+///
+/// Returns an error when sandbox argument decoding fails or the underlying
+/// media-tagger run fails.
 pub async fn run_media_tagger_sandbox(
     args: &mediapm_cli::InternalMediaTaggerArgs,
     paths: &crate::MediaPmPaths,
@@ -404,4 +427,24 @@ pub async fn run_media_tagger_sandbox(
     )
     .await
     .map_err(anyhow::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn builtin_runners_do_not_take_conductor_cas() {
+        // R44: sandbox runners receive file paths, not a conductor CAS handle.
+        let cli = include_str!("cli.rs");
+        let forbidden = ["HostBuiltin".to_owned() + "Cas", "Cas".to_owned() + "Api"];
+        for needle in &forbidden {
+            assert!(!cli.contains(needle.as_str()), "sandbox CLI must not reference {needle}");
+        }
+        let tagger_sandbox = include_str!("media_tagger/sandbox.rs");
+        for needle in &forbidden {
+            assert!(
+                !tagger_sandbox.contains(needle.as_str()),
+                "media-tagger sandbox must not reference {needle}"
+            );
+        }
+    }
 }

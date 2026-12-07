@@ -310,8 +310,7 @@ async fn run_tagging_step() -> String {
         &workspace.path().join(".mediapm/auth.json"),
         None,
         None,
-    )
-    .expect("the host builtins must register");
+    );
     assert!(
         options.host_builtins.get("media-tagger").is_some(),
         "every run must carry the media-tagger runner, or a library that tags cannot sync",
@@ -369,8 +368,7 @@ fn workflow_options_carry_the_effective_auth_file_into_host_builtins() {
     let auth_file = workspace.path().join("credentials").join("custom.auth.json");
 
     let options =
-        conductor_run_workflow_options(&MediaRuntimeStorage::default(), &auth_file, None, None)
-            .expect("the host builtins must register");
+        conductor_run_workflow_options(&MediaRuntimeStorage::default(), &auth_file, None, None);
 
     let builtin = options
         .host_builtins

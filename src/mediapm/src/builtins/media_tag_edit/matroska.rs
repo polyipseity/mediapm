@@ -731,38 +731,37 @@ fn apply_payload_with_deletions(
     }
 
     // Global (album-level) deletion.
-    if !delete_tags.is_empty() {
-        if let Some(index) = album_level_tag_index(tags)? {
-            if delete_tags.all {
-                tags[index].simple_tags.clear();
-                tags[index].other_children.retain(|child| child.id != SIMPLE_TAG_ID);
-            } else {
-                tags[index].simple_tags.retain(|simple| !delete_tags.matches(&simple.name));
-                tags[index].other_children.retain(|child| {
-                    if child.id != SIMPLE_TAG_ID {
-                        return true;
-                    }
-                    let Some(name) = raw_simple_tag_name(&child.data) else {
-                        return true;
-                    };
-                    !delete_tags.matches(&name)
-                });
-            }
+    if !delete_tags.is_empty()
+        && let Some(index) = album_level_tag_index(tags)?
+    {
+        if delete_tags.all {
+            tags[index].simple_tags.clear();
+            tags[index].other_children.retain(|child| child.id != SIMPLE_TAG_ID);
+        } else {
+            tags[index].simple_tags.retain(|simple| !delete_tags.matches(&simple.name));
+            tags[index].other_children.retain(|child| {
+                if child.id != SIMPLE_TAG_ID {
+                    return true;
+                }
+                let Some(name) = raw_simple_tag_name(&child.data) else {
+                    return true;
+                };
+                !delete_tags.matches(&name)
+            });
         }
         // If no album-level tag exists, there is nothing to delete.
     }
 
-    let target_index = match album_level_tag_index(tags)? {
-        Some(index) => index,
-        None => {
-            tags.push(TagElement {
-                targets: vec![Element::uint(TARGET_TYPE_VALUE_ID, DEFAULT_TARGET_TYPE_VALUE)],
-                simple_tags: Vec::new(),
-                other_children: Vec::new(),
-                crc_present: false,
-            });
-            tags.len() - 1
-        }
+    let target_index = if let Some(index) = album_level_tag_index(tags)? {
+        index
+    } else {
+        tags.push(TagElement {
+            targets: vec![Element::uint(TARGET_TYPE_VALUE_ID, DEFAULT_TARGET_TYPE_VALUE)],
+            simple_tags: Vec::new(),
+            other_children: Vec::new(),
+            crc_present: false,
+        });
+        tags.len() - 1
     };
 
     let payload_names: std::collections::BTreeSet<String> =

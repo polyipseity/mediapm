@@ -32,11 +32,11 @@
 //!
 //! The untagged and tagged tag assertions are split by source. The untagged
 //! artifact carries upstream (yt-dlp) facts and is asserted only for those
-//! facts; the tagged artifact carries MusicBrainz facts and is asserted for
-//! them. A YouTube upload date and a MusicBrainz release date are different
+//! facts; the tagged artifact carries `MusicBrainz` facts and is asserted for
+//! them. A `YouTube` upload date and a `MusicBrainz` release date are different
 //! facts (the same recording may be uploaded long after release), so the
 //! untagged assertion checks the upload-date shape rather than comparing it to
-//! the MusicBrainz release date.
+//! the `MusicBrainz` release date.
 //!
 //! Workflow: `yt-dlp -> ffmpeg -> media-tagger -> rsgain` on `YouTube` URL, plus one
 //! further ffmpeg step that transcodes a `preview` the hierarchy never links.
@@ -3144,13 +3144,13 @@ fn read_tag_payload_from_media(
 /// follows upstream's text instead of pinning a stand-in. Only upstream facts are asserted here;
 /// MusicBrainz-owned tags are the tagged artifact's concern and are not checked or rejected.
 ///
-/// Upstream facts are asserted by shape, not by MusicBrainz value. A YouTube upload date and a
-/// MusicBrainz release date are different facts (the same recording may be uploaded long after
+/// Upstream facts are asserted by shape, not by `MusicBrainz` value. A `YouTube` upload date and a
+/// `MusicBrainz` release date are different facts (the same recording may be uploaded long after
 /// release), so `DATE` is checked for the yt-dlp `upload_date` shape (YYYYMMDD, 8 digits) when
-/// present rather than compared to a MusicBrainz release date. `GENRE`, `DESCRIPTION`, and
+/// present rather than compared to a `MusicBrainz` release date. `GENRE`, `DESCRIPTION`, and
 /// `SYNOPSIS` come from upstream sidecars when present and are asserted non-empty when present;
 /// `MusicBrainz` supplies `COMMENT` and has no description/synopsis field, so they are never
-/// invented. None of these checks warn or fail on a YouTube value differing from MusicBrainz.
+/// invented. None of these checks warn or fail on a `YouTube` value differing from `MusicBrainz`.
 ///
 /// The `ARTIST` literal describes what yt-dlp's own metadata mapping writes, which only the
 /// Level-3 online run exercises; the hermetic tests cover the assertion's logic against

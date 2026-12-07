@@ -387,7 +387,7 @@ impl MediaTaggerHttpCache {
         }?;
 
         let hash = entry.hash.parse::<Hash>().ok()?;
-        let cas = self.open_cache_cas().await.ok().flatten()?;
+        let cas = self.open_cache_cas()?;
         let Ok(bytes) = cas.get(hash).await else {
             self.remove_index_entry(&cache_key);
             return None;
@@ -421,7 +421,7 @@ impl MediaTaggerHttpCache {
         }?;
 
         let hash = entry.hash.parse::<Hash>().ok()?;
-        let cas = self.open_cache_cas().await.ok().flatten()?;
+        let cas = self.open_cache_cas()?;
         let Ok(bytes) = cas.get(hash).await else {
             self.remove_index_entry(&cache_key);
             return None;
@@ -443,7 +443,7 @@ impl MediaTaggerHttpCache {
         key: &str,
         payload: &T,
     ) -> anyhow::Result<()> {
-        let Some(cas) = self.open_cache_cas().await? else {
+        let Some(cas) = self.open_cache_cas() else {
             return Ok(());
         };
 
@@ -463,7 +463,7 @@ impl MediaTaggerHttpCache {
         key: &str,
         payload: &[u8],
     ) -> anyhow::Result<()> {
-        let Some(cas) = self.open_cache_cas().await? else {
+        let Some(cas) = self.open_cache_cas() else {
             return Ok(());
         };
 
@@ -475,8 +475,8 @@ impl MediaTaggerHttpCache {
     }
 
     /// Returns the run-scoped cache CAS handle (opened once at construction).
-    pub(super) async fn open_cache_cas(&self) -> anyhow::Result<Option<Arc<FileSystemCas>>> {
-        Ok(self.cas.clone())
+    pub(super) fn open_cache_cas(&self) -> Option<Arc<FileSystemCas>> {
+        self.cas.clone()
     }
 
     /// Upserts one cache metadata row and persists updated index JSON.
@@ -591,7 +591,7 @@ impl MediaTaggerHttpCache {
             dropped
         };
 
-        let Some(cas) = self.open_cache_cas().await? else {
+        let Some(cas) = self.open_cache_cas() else {
             return Ok(dropped);
         };
         // Small puts are WAL-committed but may not yet be materialized into the
@@ -2342,7 +2342,7 @@ mod tests {
             .expect("live row");
         assert!(live.is_fresh, "the long-lived image row stays fresh and readable");
 
-        let cas = cache.open_cache_cas().await.expect("cas").expect("store enabled");
+        let cas = cache.open_cache_cas().expect("store enabled");
         assert!(
             matches!(cas.stat(expired_hash).await, Err(CasError::NotFound(_))),
             "the expired row's blob must be reclaimed"
@@ -2368,7 +2368,7 @@ mod tests {
             .await
             .expect("seed row");
         let blob = index_row_hash(&cache, "caa-entries", endpoint);
-        let cas = cache.open_cache_cas().await.expect("cas").expect("store enabled");
+        let cas = cache.open_cache_cas().expect("store enabled");
         cas.delete(blob).await.expect("delete blob behind the index's back");
         drop(cas);
 
