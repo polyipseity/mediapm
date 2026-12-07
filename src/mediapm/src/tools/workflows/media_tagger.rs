@@ -612,6 +612,12 @@ fn build_media_tagger_outputs() -> BTreeMap<String, OutputCaptureSpec> {
 /// constants — no duplicated literals. `cache_dir` is intentionally absent: it
 /// is bound to `${env.MEDIAPM_TAGGER_CACHE_DIR}` at synthesis time (R48), never
 /// as a literal default, so moving the cache does not re-key a step.
+///
+/// Identity: declared defaults are work identity (a change re-runs). A rebuilt
+/// binary with unchanged declarations is a tool upgrade and keeps identity
+/// (`src/mediapm/AGENTS.md:51`); invalidation is explicit (`media invalidate`,
+/// `sync --repin-tools`). Documents that omitted `max_input_slots`/`max_output_slots`
+/// now mean 64.
 #[must_use]
 fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::InputBinding> {
     use crate::builtins::media_tagger::{
@@ -1040,6 +1046,60 @@ mod tests {
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "generated step input must bind cache_dir as the env ref, not a literal path"
         );
+    }
+
+    /// Step 4b (R48): the inherited env ref for cache_dir is not key material.
+    /// Same inputs but different resolved MEDIAPM_TAGGER_CACHE_DIR values keep
+    /// the same instance key; changing a declared work input (use_cache) changes it.
+    #[test]
+    fn media_tagger_cache_dir_env_binding_does_not_key_but_use_cache_does() {
+        use mediapm_conductor::instance_key::{derive_instance_key, key_material_for_tool};
+        use mediapm_conductor::instance_key_secret::ResolvedSecretMode;
+
+        let (spec, _runtime) =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+        let ToolKindSpec::Executable { command, .. } = spec.kind else {
+            panic!("expected executable tool kind");
+        };
+
+        // cache_dir is bound to an inherited env ref (R48); other inputs are stable.
+        let mut raw_bindings = BTreeMap::new();
+        raw_bindings.insert("cache_dir".to_string(), "${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string());
+        raw_bindings.insert("use_cache".to_string(), "true".to_string());
+        raw_bindings
+            .insert("input_content".to_string(), "${step_output.upstream.content}".to_string());
+
+        let mut input_values_a = BTreeMap::new();
+        input_values_a.insert("cache_dir".to_string(), b"/cache/a".to_vec());
+        input_values_a.insert("use_cache".to_string(), b"true".to_vec());
+        input_values_a.insert("input_content".to_string(), b"hash-a".to_vec());
+
+        let mut input_values_b = input_values_a.clone();
+        input_values_b.insert("cache_dir".to_string(), b"/cache/b".to_vec());
+
+        let literal_env = BTreeMap::new(); // MEDIAPM_TAGGER_CACHE_DIR is inherited, not a literal
+        let mode = ResolvedSecretMode::Unkeyed;
+
+        let material_a =
+            key_material_for_tool(&command, &input_values_a, &raw_bindings, &literal_env, &mode);
+        let material_b =
+            key_material_for_tool(&command, &input_values_b, &raw_bindings, &literal_env, &mode);
+        let key_a = derive_instance_key("media-tagger", &material_a, mode.clone());
+        let key_b = derive_instance_key("media-tagger", &material_b, mode.clone());
+        assert_eq!(
+            key_a, key_b,
+            "different resolved MEDIAPM_TAGGER_CACHE_DIR values must not change the instance key (R48)"
+        );
+
+        // Changing a real work input (use_cache) must change the key.
+        let mut raw_bindings_c = raw_bindings.clone();
+        raw_bindings_c.insert("use_cache".to_string(), "false".to_string());
+        let mut input_values_c = input_values_a.clone();
+        input_values_c.insert("use_cache".to_string(), b"false".to_vec());
+        let material_c =
+            key_material_for_tool(&command, &input_values_c, &raw_bindings_c, &literal_env, &mode);
+        let key_c = derive_instance_key("media-tagger", &material_c, mode);
+        assert_ne!(key_a, key_c, "changing use_cache must change the instance key");
     }
 
     /// Builds a media-tagger step with the given `output_container` option.
