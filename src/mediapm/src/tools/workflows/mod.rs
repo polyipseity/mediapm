@@ -181,7 +181,8 @@ pub(crate) fn resolve_step_tool_id(
 /// Resolves the managed conductor tool id for a dependency tool.
 ///
 /// `tool_name` is the dependency's bare logical tool id (for example
-/// `"ffmpeg"`); see [`resolve_step_tool_id`] for the name-not-key contract.
+/// `"ffmpeg"`). The returned id is the generated-document map key, the same
+/// exact-key contract (R37) as [`resolve_step_tool_id`].
 ///
 /// # Errors
 ///
@@ -195,13 +196,13 @@ pub(crate) fn resolve_selected_dependency_tool_id(
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
 ) -> Result<String, MediaPmError> {
-    let (_, spec) =
+    let (key, _spec) =
         find_active_tool_spec(generated_doc, deployments, tool_name).ok_or_else(|| {
             MediaPmError::Workflow(format!(
                 "dependency tool '{tool_name}' is required but not active; add it under mediapm.ncl tools and run tool sync"
             ))
         })?;
-    Ok(spec.name.clone())
+    Ok(key.clone())
 }
 
 /// Builds a step-output capture spec from one decoded variant config.
@@ -1494,6 +1495,45 @@ mod tests {
         assert_eq!(step_index_of("step-0-ffmpeg"), Some(0));
         assert_eq!(step_index_of("step-3-ffmpeg"), Some(3));
         assert_eq!(step_index_of("step-12-1-import-primary-to-media"), Some(12));
+    }
+
+    /// The dependency resolver returns the generated-document map key (R37),
+    /// not the spec name, so the conductor resolves the exact catalogue entry.
+    #[cfg(feature = "media-tag-edit")]
+    #[test]
+    fn resolve_selected_dependency_tool_id_returns_catalogue_key() {
+        let key = crate::conductor_bridge::sync::managed_tool_key("ffmpeg", "abc123");
+        let spec = ToolSpec {
+            kind: ToolKindSpec::Executable {
+                command: vec!["ffmpeg".to_string()],
+                env_vars: BTreeMap::new(),
+                success_codes: vec![0],
+            },
+            name: "ffmpeg".to_string(),
+            version: None,
+            inputs: BTreeMap::new(),
+            default_inputs: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            runtime: mediapm_conductor::ToolRuntime::default(),
+        };
+        let doc = mediapm_conductor::NickelDocument {
+            tools: BTreeMap::from([(key.clone(), spec)]),
+            ..mediapm_conductor::NickelDocument::default()
+        };
+        let deployments = ToolDeployments::from_records(&[crate::config::ToolRegistryEntry {
+            tool_id: "ffmpeg".to_string(),
+            version: String::new(),
+            canonical_version: String::new(),
+            content_map_hash: "abc123".to_string(),
+            deployed_at: mediapm_utils::Timestamp::from_unix_nanos(1),
+            resolved_tag: None,
+            resolved_version: None,
+            resolved_vcs_hash: None,
+        }]);
+
+        let resolved = resolve_selected_dependency_tool_id("ffmpeg", &doc, &deployments)
+            .expect("active dependency resolves");
+        assert_eq!(resolved, key);
     }
 
     /// A generic folder-shaped kind with no override defaults to a folder
