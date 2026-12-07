@@ -26,24 +26,11 @@ use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolSpec};
 /// Order is fixed so the failure message names the slots in a stable order.
 const MANAGED_OS_SLOTS: [&str; 3] = ["linux", "macos", "windows"];
 
-/// The managed tools a full sync has to provision a payload for.
-///
-/// These are the tools `mediapm.ncl` can declare whose bytes come from an
-/// upstream; the builtins the sync registers (echo, fs, import, export, archive)
-/// carry no payload and are deliberately absent, and so is `media-tagger`, which
-/// is a host builtin mediapm runs in-process —
-/// [`assert_host_builtin_has_no_payload`] is what covers it.
-///
-/// `tools::provider::resolve_tool_fetch`'s dispatch is the source of truth for
-/// this set, and this list has to be updated whenever that dispatch changes: a
-/// seventh fetched tool added there would otherwise leave the assertion below
-/// covering nothing about it while the test kept passing. Deriving the list from
-/// a shared provider constant would remove that coupling entirely, and the
-/// coverage matrix in `.agents/coverage-matrix.md` needs the same pointer.
-const MANAGED_TOOLS: [&str; 5] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd"];
+/// Upstream-downloaded managed tools that must carry a payload for every OS slot.
+const DOWNLOADED_TOOLS: [&str; 5] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd"];
 
-/// The managed tool a run dispatches to a runner mediapm supplies.
-const HOST_BUILTIN_TOOL: &str = "media-tagger";
+/// Mediabuiltins provisioned as self-binary payload tools (R43).
+const SELF_PAYLOAD_TOOLS: [&str; 2] = ["media-tagger", "media-tag-edit"];
 
 /// Content-map key prefix marking an inlined same-step dependency payload.
 ///
@@ -52,75 +39,43 @@ const HOST_BUILTIN_TOOL: &str = "media-tagger";
 const INLINED_DEP_PREFIX: &str = "deps/";
 
 /// Declares every managed tool at `latest`.
-///
-/// `MediaRuntimeStorage::default()` declares no tools at all, so a sync over it
-/// provisions only the builtins and every managed-tool assertion below would
-/// pass vacuously. The whole set is declared explicitly for that reason.
 fn all_managed_tools_storage() -> MediaRuntimeStorage {
     let mut storage = MediaRuntimeStorage::default();
-    for tool_id in MANAGED_TOOLS.into_iter().chain([HOST_BUILTIN_TOOL]) {
+    for tool_id in DOWNLOADED_TOOLS.into_iter().chain(SELF_PAYLOAD_TOOLS) {
         storage.tools.insert(tool_id.to_string(), tool_requirement());
     }
     storage
 }
 
 /// Builds one `latest` tool requirement with the schema's own defaults.
-///
-/// Going through serde rather than listing the fields keeps the fixture from
-/// drifting from the schema: a new field with a serde default arrives filled
-/// in, and a new required field fails here instead of silently taking a
-/// hand-written value.
 fn tool_requirement() -> mediapm::ToolRequirement {
     serde_json::from_value(serde_json::json!({}))
         .expect("a bare tool requirement resolves from schema defaults")
 }
 
 /// Finds the active spec for one managed tool.
-///
-/// The generated document keys each tool by `{name}@{content_map_hash}`, and a
-/// pruned earlier generation keeps the same bare `name` with an emptied
-/// content map, so the first spec that both names the tool and carries a
-/// payload is the one the sync just wrote.
 fn active_tool_spec<'a>(doc: &'a NickelDocument, tool_id: &str) -> &'a ToolSpec {
+    let managed_prefix = format!("mediapm.tools.{tool_id}@");
+    let legacy_prefix = format!("{tool_id}@");
     doc.tools
-        .values()
-        .find(|spec| spec.name == tool_id && !spec.runtime.content_map.is_empty())
+        .iter()
+        .find(|(key, spec)| {
+            !spec.runtime.content_map.is_empty()
+                && (spec.name == tool_id
+                    || key.as_str() == tool_id
+                    || key.starts_with(&managed_prefix)
+                    || key.starts_with(&legacy_prefix))
+        })
+        .map(|(_, spec)| spec)
         .unwrap_or_else(|| {
-            let names: Vec<&str> = doc.tools.values().map(|spec| spec.name.as_str()).collect();
+            let names: Vec<String> = doc.tools.keys().cloned().collect();
             panic!("tool {tool_id}: no generated spec carries a payload (document holds {names:?})")
         })
 }
 
-/// Asserts every managed tool provisioned a payload for every OS slot.
-///
-/// For each managed tool the generated document must hold
-///
-/// - a spec carrying a non-empty content map, and
-/// - at least one content-map entry under each of [`MANAGED_OS_SLOTS`], and
-/// - for a tool whose payloads are downloads, no two OS slots sharing a
-///   payload, so a slot cannot be filled by another slot's bytes, and
-/// - an executable command whose first element names every one of those slots.
-///
-/// The command check is what makes the content-map check load-bearing: the
-/// selector is built from the per-OS executable paths, so a document can only
-/// name all three platforms if all three slots resolved.
-///
-/// Two limits here are deliberate, and both are easy to mistake for stronger
-/// guarantees than they are. The distinctness check holds for the hermetic path
-/// only: the mock gives every slot its own bytes by construction, and real
-/// upstream builds are not known to differ across slots. And the per-OS check
-/// is slot-level rather than arch-level: for a dual-arch `macos/` slot a
-/// host-arch key alone satisfies the prefix test, so a dropped non-host-arch
-/// payload is not caught here. That case is covered by
-/// `dual_arch_slot_keys_carry_arch_and_exec_path_resolves_host_arch` in
-/// mediapm-conductor and by `resolve_tool_fetch_each_fetched_tool_covers_three_oses`.
-///
-/// # Panics
-///
-/// Panics with the tool id and the offending keys or command when any of the
-/// four invariants fails.
-fn assert_every_managed_tool_covers_every_os(doc: &NickelDocument) {
-    for tool_id in MANAGED_TOOLS {
+/// Asserts every downloaded managed tool provisioned a payload for every OS slot.
+fn assert_every_downloaded_tool_covers_every_os(doc: &NickelDocument) {
+    for tool_id in DOWNLOADED_TOOLS {
         let spec = active_tool_spec(doc, tool_id);
         let content_map = &spec.runtime.content_map;
 
@@ -165,43 +120,23 @@ fn assert_every_managed_tool_covers_every_os(doc: &NickelDocument) {
     }
 }
 
-/// Asserts the host builtin's entry in the same document carries no payload.
-///
-/// `media-tagger` is a runner mediapm supplies to the conductor, so there is
-/// nothing to download and nothing to install: the entry is a bare id whose kind
-/// names the builtin, its content map is empty, and its command is empty. A
-/// command here would make the conductor dispatch the step as a program again,
-/// which is the courier this shape replaced.
-///
-/// # Panics
-///
-/// Panics when no entry names the tool, or when the entry carries a payload, a
-/// command or another kind.
-fn assert_host_builtin_has_no_payload(doc: &NickelDocument) {
-    let spec = doc
-        .tools
-        .values()
-        .find(|spec| spec.name == HOST_BUILTIN_TOOL)
-        .unwrap_or_else(|| panic!("no generated spec names {HOST_BUILTIN_TOOL}"));
-    assert!(
-        spec.runtime.content_map.is_empty(),
-        "{HOST_BUILTIN_TOOL} holds no payload, got {:?}",
-        spec.runtime.content_map
-    );
-    assert_eq!(
-        spec.kind,
-        ToolKindSpec::Builtin { builtin_id: HOST_BUILTIN_TOOL.to_string() },
-        "{HOST_BUILTIN_TOOL} must name the builtin a run dispatches to, not a command",
-    );
+/// Asserts self-payload mediapm builtins are provisioned as executable payload tools.
+fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
+    for tool_id in SELF_PAYLOAD_TOOLS {
+        let spec = active_tool_spec(doc, tool_id);
+        assert!(
+            !spec.runtime.content_map.is_empty(),
+            "tool {tool_id}: self payload must not be empty"
+        );
+        let ToolKindSpec::Executable { command, .. } = &spec.kind else {
+            panic!("tool {tool_id}: self payload tool must be executable");
+        };
+        assert!(!command.is_empty(), "tool {tool_id}: command must not be empty");
+    }
 }
 
-/// A full sync against mocked upstream hosts provisions every payload-bearing
-/// managed tool's payload for every OS slot, and registers `media-tagger` as the
-/// payload-free builtin a run dispatches to.
-///
-/// This is the test that makes the all-platform contract checkable: it declares
-/// every managed tool, answers their metadata and payload traffic locally, and
-/// asserts the document the sync wrote.
+/// A full sync provisions downloaded tools for every OS slot and provisions
+/// self-payload mediapm builtins as executable payload tools.
 #[tokio::test]
 async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
 -> Result<(), mediapm::MediaPmError> {
@@ -211,8 +146,8 @@ async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
     let doc = read_generated_doc(&service);
-    assert_every_managed_tool_covers_every_os(&doc);
-    assert_host_builtin_has_no_payload(&doc);
+    assert_every_downloaded_tool_covers_every_os(&doc);
+    assert_self_payload_tools_have_payload(&doc);
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
