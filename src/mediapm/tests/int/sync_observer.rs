@@ -437,45 +437,11 @@ mod tests {
         (service, root, cache)
     }
 
-    /// A failed step reaches the summary with its workflow, step id and error.
-    ///
-    /// The old warning named only the workflow and the count. The source below
-    /// fails its one import step with a hash the store cannot answer for, so a
-    /// summary that drops either the step id or the error fails this assertion.
+    /// A failed workflow aborts sync before materialization and reports the
+    /// root failure. The observer still gets the workflow phase, but no
+    /// materialization phase is recorded and no target path is written.
     #[tokio::test]
-    async fn failed_steps_are_reported_with_workflow_step_and_error() {
-        let (mut service, _root, _cache) = service_with_failed_import().await;
-
-        let summary = sync_library_with_test_terminal(&mut service, false)
-            .await
-            .expect("a sync over a workspace with one failing import step");
-
-        assert_eq!(summary.workflow_failed_steps, 1, "summary: {summary:?}");
-        assert_eq!(summary.warnings.len(), 1, "warnings: {:?}", summary.warnings);
-        let media_id = media_id_from_uri(
-            &Url::parse("local:failed-step-diagnostics").expect("a local media uri"),
-        );
-        let prefix = format!(
-            "workflow 'mediapm.media.{media_id}' step \
-             'step-0-0-import-primary-to-primary' failed: "
-        );
-        let warning = &summary.warnings[0];
-        assert!(
-            warning.starts_with(&prefix),
-            "the warning must carry the workflow and step that failed: {warning}"
-        );
-        assert!(
-            warning[prefix.len()..].contains('x'),
-            "the warning must carry the error from the failed attempt: {warning}"
-        );
-        service.shutdown().await.expect("service shutdown");
-    }
-
-    /// The workflow phase carries the same failed-step detail the final
-    /// summary prints, so its printer can show the step and error when the
-    /// phase ends rather than only at the end of the run.
-    #[tokio::test]
-    async fn workflow_phase_carries_failed_step_details() {
+    async fn regression_failed_steps_abort_sync_before_materialization() {
         let (mut service, _root, _cache) = service_with_failed_import().await;
         let reports = Arc::new(Mutex::new(Vec::new()));
         let options = SyncLibraryOptions {
@@ -485,29 +451,99 @@ mod tests {
         let overrides =
             SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false };
 
-        let summary = service
+        let hierarchy_root = service.paths().hierarchy_root_dir.clone();
+        let mut before: Vec<String> = if hierarchy_root.exists() {
+            std::fs::read_dir(&hierarchy_root)
+                .expect("read hierarchy root")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        before.sort();
+
+        let err = service
             .sync_library_with_progress_overrides(options, overrides)
             .await
-            .expect("a sync over a workspace with one failing import step");
+            .expect_err("a failed workflow must abort sync before materialization");
 
-        let phase_errors = {
-            let collected = reports.lock().unwrap();
-            let workflow = collected
-                .iter()
-                .find_map(|report| match report {
-                    SyncPhaseReport::Workflow(s) => Some(s),
-                    _ => None,
-                })
-                .expect("the sync must report its workflow phase");
-            assert_eq!(workflow.errors.len(), 1, "phase: {workflow:?}");
-            assert!(
-                workflow.errors[0].contains("step 'step-0-0-import-primary-to-primary' failed:"),
-                "the phase error must name the step: {:?}",
-                workflow.errors
-            );
-            workflow.errors.clone()
+        let message = err.to_string();
+        assert!(
+            message.contains("step-0-0-import-primary-to-primary"),
+            "the error must name the failing step id: {message}"
+        );
+        assert!(message.contains('x'), "the error must carry the underlying error: {message}");
+
+        let collected = reports.lock().unwrap();
+        assert!(
+            !collected.iter().any(|r| matches!(r, SyncPhaseReport::Materialization(_))),
+            "no Materialization phase report must be recorded: {collected:?}"
+        );
+        drop(collected);
+
+        let mut after: Vec<String> = if hierarchy_root.exists() {
+            std::fs::read_dir(&hierarchy_root)
+                .expect("read hierarchy root")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect()
+        } else {
+            Vec::new()
         };
-        assert_eq!(summary.warnings, phase_errors, "the final summary keeps the detail lines");
+        after.sort();
+        let mut new_entries: Vec<String> =
+            after.iter().filter(|entry| !before.contains(entry)).cloned().collect();
+        // Sync may write/rewrite the generated conductor config before the
+        // workflow-failure abort; that is not a materialized target path.
+        new_entries.retain(|name| name != "mediapm.conductor.generated.ncl");
+        assert!(
+            new_entries.is_empty(),
+            "no target path must be written when the workflow failed: {}: new entries {new_entries:?}",
+            hierarchy_root.display()
+        );
+
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// The workflow phase report still reaches the observer before the failed
+    /// workflow aborts sync.
+    #[tokio::test]
+    async fn regression_failed_steps_reach_the_observer_phase() {
+        let (mut service, _root, _cache) = service_with_failed_import().await;
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let options = SyncLibraryOptions {
+            observer: Some(Arc::new(RecordingObserver::new(reports.clone()))),
+            ..SyncLibraryOptions::default()
+        };
+        let overrides =
+            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false };
+
+        let err = service
+            .sync_library_with_progress_overrides(options, overrides)
+            .await
+            .expect_err("a failed workflow must abort sync");
+
+        let message = err.to_string();
+        assert!(
+            message.contains("step-0-0-import-primary-to-primary"),
+            "the error must name the failing step: {message}"
+        );
+
+        let collected = reports.lock().unwrap();
+        let workflow = collected
+            .iter()
+            .find_map(|report| match report {
+                SyncPhaseReport::Workflow(s) => Some(s),
+                _ => None,
+            })
+            .expect("the workflow phase report must reach the observer before the abort");
+        assert_eq!(workflow.failed_steps, 1, "phase: {workflow:?}");
+        assert_eq!(workflow.errors.len(), 1, "phase: {workflow:?}");
+        assert!(
+            workflow.errors[0].contains("step-0-0-import-primary-to-primary' failed:"),
+            "the phase error must name the step: {:?}",
+            workflow.errors
+        );
+
         service.shutdown().await.expect("service shutdown");
     }
 

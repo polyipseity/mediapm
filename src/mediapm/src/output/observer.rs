@@ -90,16 +90,15 @@ impl SyncPhaseObserver for CliSyncObserver {
                 );
             }
             SyncPhaseReport::Workflow(s) => {
-                print_result(
-                    workflow_icon(&s),
-                    "workflow",
-                    &[
-                        ("executed", &s.executed_steps as &dyn std::fmt::Display),
-                        ("cached", &s.cached_steps),
-                        ("failed", &s.failed_steps),
-                    ],
-                    None,
-                );
+                let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![
+                    ("executed", &s.executed_steps as &dyn std::fmt::Display),
+                    ("cached", &s.cached_steps),
+                    ("failed", &s.failed_steps),
+                ];
+                if s.blocked_steps > 0 {
+                    fields.push(("blocked", &s.blocked_steps));
+                }
+                print_result(workflow_icon(&s), "workflow", &fields, None);
                 print_summary_diagnostics(&s.warnings, &s.errors);
             }
             SyncPhaseReport::Materialization(s) => {

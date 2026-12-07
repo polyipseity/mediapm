@@ -179,6 +179,8 @@ pub struct WorkflowSyncSummary {
     pub cached_steps: usize,
     /// Steps that failed after exhausting retries across all workflows.
     pub failed_steps: usize,
+    /// Steps that never ran because an ancestor failed.
+    pub blocked_steps: usize,
     /// Non-fatal workflow findings, one `Δ` line each at the phase printer.
     pub warnings: Vec<String>,
     /// Terminal step failures, one `✗` line each at the phase printer. A

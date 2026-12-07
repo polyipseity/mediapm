@@ -1761,6 +1761,7 @@ impl MediaPmService<FileSystemCas> {
         let mut executed_steps: usize = 0;
         let mut cached_steps: usize = 0;
         let mut workflow_failed_steps: usize = 0;
+        let mut workflow_blocked_steps: usize = 0;
         // Loaded *after* tool sync because that phase rewrites the managed-tool
         // registry and saves it. Loading earlier would leave this handle with a
         // `managed_tools` list that predates the run, and a later save would
@@ -1788,6 +1789,8 @@ impl MediaPmService<FileSystemCas> {
             Some(Arc::new(workflow_overall_handle));
         let mut workflow_warnings = Vec::new();
         let mut workflow_errors = Vec::new();
+        let mut workflow_failed_step_details = Vec::new();
+        let mut workflow_blocked_step_details = Vec::new();
         for workflow_name in workflow_names {
             let run_options =
                 conductor_run_workflow_options(workflow_pg.clone(), workflow_overall.clone());
@@ -1803,8 +1806,11 @@ impl MediaPmService<FileSystemCas> {
             // ran this run; cached = steps served from the instance cache.
             executed_steps += summary.executed_steps;
             cached_steps += summary.cached_steps;
+            workflow_blocked_steps += summary.blocked_steps;
+            workflow_blocked_step_details.extend(summary.blocked_step_details.iter().cloned());
             if summary.failed_steps > 0 {
                 workflow_failed_steps += summary.failed_steps;
+                workflow_failed_step_details.extend(summary.failed_step_details.iter().cloned());
                 if summary.failed_step_details.is_empty() {
                     let warning = format!(
                         "workflow '{workflow_name}' had {} failed step(s)",
@@ -1834,18 +1840,54 @@ impl MediaPmService<FileSystemCas> {
                 executed_steps,
                 cached_steps,
                 failed_steps: workflow_failed_steps,
-                warnings: workflow_warnings,
-                errors: workflow_errors,
+                blocked_steps: workflow_blocked_steps,
+                warnings: workflow_warnings.clone(),
+                errors: workflow_errors.clone(),
             }));
         }
 
-        // 4. Load mediapm document and state.
+        // 4. Run the tool-sync hint and, when the workflow failed, abort before
+        // any materialization load. The hint and state save must still happen on
+        // the abort path (R53 / plan Task 7), but neither may mask the workflow
+        // failure; secondary errors are appended to the workflow error instead.
+        // Materialization-only loads stay after the abort so they cannot hide the
+        // root cause.
+        let tool_sync_hint_result = self.append_tool_sync_hint_warning(&mut warnings, &state).await;
+
+        if workflow_failed_steps > 0 {
+            let save_result =
+                save_mediapm_state_document(&effective_paths.mediapm_state_json, &state);
+            let mut message = format!(
+                "workflow failed before materialization: {workflow_failed_steps} failed step(s), {workflow_blocked_steps} blocked step(s)"
+            );
+            if workflow_failed_step_details.is_empty() {
+                message.push_str(&format!(
+                    "\n- {workflow_failed_steps} workflow step(s) failed (no step details reported)"
+                ));
+            } else {
+                for detail in &workflow_failed_step_details {
+                    message.push_str(&format!("\n- {detail}"));
+                }
+            }
+            for detail in &workflow_blocked_step_details {
+                message.push_str(&format!("\n- {detail}"));
+            }
+            if let Err(err) = &tool_sync_hint_result {
+                message
+                    .push_str(&format!("\n- tool-sync hint failed after workflow failure: {err}"));
+            }
+            if let Err(err) = save_result {
+                message.push_str(&format!(
+                    "\n- failed to save mediapm state after workflow failure: {err}"
+                ));
+            }
+            return Err(MediaPmError::Workflow(message));
+        }
+        tool_sync_hint_result?;
+
         let mut document = load_mediapm_document(&effective_paths.mediapm_ncl)?;
         let generated_doc = load_conductor_generated_document(&effective_paths)?;
         let conductor_state = self.conductor.get_state()?;
-
-        // 5. Check if any tools require sync.
-        self.append_tool_sync_hint_warning(&mut warnings, &state).await?;
 
         let deployments = ToolDeployments::from_records(&state.managed_tools);
         materializer::backfill_source_variant_hashes_from_workflow_outputs(

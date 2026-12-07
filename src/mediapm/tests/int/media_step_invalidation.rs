@@ -306,10 +306,13 @@ async fn a_failed_run_leaves_the_marker_set() -> Result<(), MediaPmError> {
         true,
     )?;
 
-    let failed = sync_library_with_test_terminal(&mut service, false).await?;
+    let failed = sync_library_with_test_terminal(&mut service, false)
+        .await
+        .expect_err("the run must fail on the payload the store cannot resolve");
+    let message = failed.to_string();
     assert!(
-        failed.workflow_failed_steps >= 1,
-        "the run must fail on the payload the store cannot resolve: {failed:?}"
+        message.contains("step-0-0-import-primary-to-primary"),
+        "the error must name the failing step: {message}"
     );
 
     let state = conductor_state_on_disk(&service.paths().clone());

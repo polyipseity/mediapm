@@ -42,3 +42,4 @@ One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, rend
 
 - A terminal step failure blocks every transitive dependent before dispatch: blocked steps never run, are not failed, and are reported as `blocked_step_details` naming the failed ancestor.
 - A blocked step still releases its own dependents so the graph drains; independent branches continue. Run summary invariant: `total_steps == executed_steps + cached_steps + failed_steps + blocked_steps`.
+- `mediapm` sync aborts before materialization when any managed workflow step fails: the workflow phase report reaches the observer first, the tool-sync hint and mediapm state save are attempted before the abort (a secondary hint/save error is reported with, not instead of, the workflow failure), and the returned workflow error names the failed and blocked step details. No materialization phase/screen runs on this path.
