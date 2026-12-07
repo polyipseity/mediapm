@@ -18,7 +18,10 @@
 //!   `--auth-file <path>`, then `MEDIAPM_AUTH_FILE`, then the repo-local
 //!   `<repo>/.mediapm/auth.json` written by `mediapm auth login musicbrainz` and
 //!   `mediapm auth login acoustid` from the repo root. It exits with the missing
-//!   login commands rather than starting the workflow. `--skip-auth-preflight`
+//!   login commands rather than starting the workflow. The resolved path is
+//!   exported to the managed tagger payload as `MEDIAPM_AUTH_FILE` and passed
+//!   as `--auth-file`, so the sandboxed tagger reads the same host credential
+//!   file. `--skip-auth-preflight`
 //!   skips only that startup check — it never supplies credentials, and the
 //!   tagger gates still read the same file. The offline route has no logins to
 //!   check and needs neither flag.

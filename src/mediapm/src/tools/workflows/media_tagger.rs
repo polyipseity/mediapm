@@ -363,9 +363,12 @@ fn build_media_tagger_metadata_inputs(
         }
     }
     inputs.entry("ffmpeg_bin".to_string()).or_insert_with(|| ffmpeg_bin_for_metadata.to_string());
-    // R48: cache_dir travels as an inherited env ref (never instance-key material).
+    // R48/R51: cache_dir and auth_file travel as inherited env refs (never
+    // instance-key material). The service exports both; the step binds the
+    // environment references rather than literal host paths.
     let _ = cache_dir;
     inputs.insert("cache_dir".to_string(), "${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string());
+    inputs.insert("auth_file".to_string(), "${env.MEDIAPM_AUTH_FILE}".to_string());
     inputs
 }
 
@@ -752,8 +755,14 @@ pub(crate) fn build_media_tagger_spec(
         INPUT_CONTENT.to_string(),
         mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
     );
+    inputs.insert(
+        "auth_file".to_string(),
+        mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
+    );
     let mut command = vec![
         command_path,
+        "${*inputs.auth_file ? --auth-file | ''}".to_string(),
+        "${*inputs.auth_file ? inputs.auth_file | ''}".to_string(),
         "builtin".to_string(),
         "media-tagger".to_string(),
         "--sandbox".to_string(),
@@ -786,11 +795,12 @@ pub(crate) fn build_media_tagger_spec(
             ..ToolRuntime::default()
         },
     };
-    // R48: cache_dir travels as an inherited env value (never instance-key
-    // material). The step input binds to ${env.MEDIAPM_TAGGER_CACHE_DIR} and
-    // the runner falls back to the same variable when the binding is absent,
-    // so the tool must inherit it from the host.
+    // R48/R51: cache_dir and auth_file travel as environment references (never
+    // instance-key material). The step inputs bind to ${env.MEDIAPM_TAGGER_CACHE_DIR}
+    // and ${env.MEDIAPM_AUTH_FILE}; the runner also falls back to the inherited env
+    // vars when the binding is absent, so both env vars are inherited by the tool.
     spec.runtime.inherited_env_vars.push("MEDIAPM_TAGGER_CACHE_DIR".to_string());
+    spec.runtime.inherited_env_vars.push("MEDIAPM_AUTH_FILE".to_string());
     ToolDefinition::new(spec)
 }
 
@@ -931,6 +941,39 @@ mod tests {
         );
     }
 
+    /// R51: the spec declares auth_file and passes it before `builtin` so the
+    /// payload receives the host credential path as an explicit step input.
+    #[test]
+    fn the_spec_declares_auth_file_input_and_passes_it_before_builtin() {
+        let (spec, _runtime) =
+            build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
+        assert!(
+            spec.inputs.contains_key("auth_file"),
+            "media-tagger spec must declare auth_file input"
+        );
+        assert!(
+            spec.runtime.inherited_env_vars.iter().any(|name| name == "MEDIAPM_AUTH_FILE"),
+            "media-tagger spec must inherit MEDIAPM_AUTH_FILE (R51, mirrors R48): {:?}",
+            spec.runtime.inherited_env_vars
+        );
+        let ToolKindSpec::Executable { command, .. } = spec.kind else {
+            panic!("expected executable tool kind");
+        };
+        assert!(
+            command.len() >= 4,
+            "command must start with executable + auth-file pair + builtin: {command:?}"
+        );
+        assert_eq!(
+            command[1], "${*inputs.auth_file ? --auth-file | ''}",
+            "command[1] must be the --auth-file flag conditional"
+        );
+        assert_eq!(
+            command[2], "${*inputs.auth_file ? inputs.auth_file | ''}",
+            "command[2] must be the auth_file value conditional"
+        );
+        assert_eq!(command[3], "builtin", "command[3] must be builtin");
+    }
+
     /// R48: `cache_dir` is bound to an inherited env ref (never key material).
     #[test]
     fn build_media_tagger_metadata_inputs_default_cache_dir() {
@@ -954,6 +997,34 @@ mod tests {
             "cache_dir must be the inherited env ref (R48)"
         );
         assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
+    }
+
+    /// R51: auth_file travels as an inherited env ref (never key material), like cache_dir.
+    #[test]
+    fn build_media_tagger_metadata_inputs_binds_auth_file_env_ref() {
+        let step = MediaStep {
+            tool: MediaStepTool::MediaTagger,
+            input_variants: vec![],
+            output_variants: BTreeMap::new(),
+            options: BTreeMap::new(),
+        };
+        let inputs = build_media_tagger_metadata_inputs(
+            &step,
+            "input",
+            "ffmpeg",
+            "/workspace/cache/media_tagger",
+            MusicBrainzIdentityMode::AcoustId,
+            &MediaIdentifiers::default(),
+        );
+        assert_eq!(
+            inputs.get("auth_file").map(String::as_str),
+            Some("${env.MEDIAPM_AUTH_FILE}"),
+            "auth_file must be the inherited env ref (R51), not a literal path"
+        );
+        assert!(
+            inputs.get("auth_file").is_some_and(|v| v.starts_with("${env.")),
+            "auth_file must be an environment reference, not a literal path"
+        );
     }
 
     /// R48: a user-supplied `cache_dir` option does not override the env ref.

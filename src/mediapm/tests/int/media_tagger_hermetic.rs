@@ -1091,3 +1091,292 @@ async fn an_unreadable_auth_file_is_reported_at_the_acoustid_gate() {
         "the auth-file decode error must be reported, not silently logged out: {captured}"
     );
 }
+
+/// The payload tagger resolves credentials from the host-resolved auth-file path,
+/// not from a sandbox-cwd default. This pins the production path: the top-level
+/// `--auth-file` is resolved by main into `paths.auth_file` (consumed before the
+/// `builtin` subcommand, so the subcommand arg is absent) and the runner must use
+/// that resolved host path even when `MEDIAPM_AUTH_FILE` is not present in the
+/// environment.
+#[tokio::test]
+async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
+    struct RestoreEnv {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: process-env lock is held for the test duration.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    let host = mediapm_utils::temp::output_dir().expect("host workspace");
+    let sandbox = mediapm_utils::temp::output_dir().expect("sandbox");
+
+    // Host auth file holds a usable MusicBrainz token (outside the sandbox).
+    let host_auth_file = host.path().join(".mediapm").join("auth.json");
+    std::fs::create_dir_all(host_auth_file.parent().expect("parent")).expect("mkdir");
+    save_auth_file(
+        &host_auth_file,
+        &AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(mediapm::auth::store::MusicBrainzCredential {
+                    client_id: "client-id".to_owned(),
+                    client_secret: "client-secret".to_owned(),
+                    session: Some(mediapm::auth::store::MusicBrainzSession {
+                        token: mediapm::auth::store::MusicBrainzToken {
+                            access_token: "host-token".to_owned(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_owned(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        },
+    )
+    .expect("save host auth");
+
+    let musicbrainz = wiremock::MockServer::start().await;
+    let mut recording = recording_json();
+    recording["user-tags"] = serde_json::json!([{"name": "favorite", "count": 1}]);
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/ws/2/recording/{RECORDING_MBID}")))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(recording))
+        .mount(&musicbrainz)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/ws/2/release/{RELEASE_MBID}")))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(release_json()))
+        .mount(&musicbrainz)
+        .await;
+
+    let args = mediapm_cli::InternalMediaTaggerArgs {
+        input: String::new(),
+        output: "out.ffmeta".to_string(),
+        sandbox: Some(sandbox.path().display().to_string()),
+        acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
+        musicbrainz_endpoint: format!("{}/ws/2", musicbrainz.uri()),
+        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        cache_dir: Some(sandbox.path().join("cache").display().to_string()),
+        auth_file: None,
+        cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS as u64,
+        use_cache: true,
+        write_tags: "all".to_string(),
+        write_images: "all".to_string(),
+        save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
+        embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+        ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
+        caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
+        caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
+        preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
+        delete_tags: None,
+        delete_stream_tags: None,
+        enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+        enable_ratings: DEFAULT_ENABLE_RATINGS,
+        release_ars: DEFAULT_RELEASE_ARS,
+        track_ars: DEFAULT_TRACK_ARS,
+        use_genres: false,
+        only_my_genres: false,
+        artists_genres: DEFAULT_ARTISTS_GENRES,
+        folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+        max_genres: 5,
+        min_genre_usage: 90,
+        genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
+        join_genres: String::new(),
+        enable_logged_in_features_musicbrainz: true,
+        enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+        include_user_genres: false,
+        include_user_ratings: false,
+        include_user_collections: false,
+        include_user_tags: true,
+        cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
+        musicbrainz_identity: "explicit".to_string(),
+        musicbrainz_recording_id: Some(RECORDING_MBID.to_string()),
+        musicbrainz_release_id: None,
+        musicbrainz_release_group_id: None,
+        musicbrainz_track_id: None,
+        isrc: None,
+        discid: None,
+        iswc: None,
+        ffmpeg_bin: None,
+        ffmpeg_version: None,
+        output_container: None,
+    };
+
+    // Production path: the top-level --auth-file is resolved by main into
+    // paths.auth_file (host path). The subcommand arg is None and the env is
+    // absent, so the runner must use the resolved host path.
+    let mut paths = mediapm::MediaPmPaths::from_root(sandbox.path());
+    paths.auth_file = host_auth_file.clone();
+    let _env_lock = mediapm::example_isolation::lock_process_env();
+    let _restore =
+        RestoreEnv { name: "MEDIAPM_AUTH_FILE", previous: std::env::var_os("MEDIAPM_AUTH_FILE") };
+    // SAFETY: process-env lock is held for the test duration.
+    unsafe {
+        std::env::remove_var("MEDIAPM_AUTH_FILE");
+    }
+
+    mediapm::builtins::cli::run_media_tagger_sandbox(&args, &paths)
+        .await
+        .expect("payload tagger should use the host-resolved auth-file path");
+
+    let output = std::fs::read_to_string(sandbox.path().join("out.ffmeta")).expect("output");
+    let metadata = parse_ffmetadata(&output);
+    assert_eq!(metadata.get("title").map(String::as_str), Some("Test Recording"));
+
+    // Proves logged-in features were actually used (the token was read).
+    let requests = musicbrainz.received_requests().await.expect("requests");
+    assert!(
+        requests.iter().any(|request| request.headers.get("authorization").is_some()),
+        "the host auth token must be used for logged-in MusicBrainz requests"
+    );
+}
+
+/// The inherited `MEDIAPM_AUTH_FILE` env is also accepted (R48/R51 mirror): when
+/// the subcommand arg is absent and the resolved host path is not the right one,
+/// the runner falls back to the exported env var.
+#[tokio::test]
+async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
+    struct RestoreEnv {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: process-env lock is held for the test duration.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    let host = mediapm_utils::temp::output_dir().expect("host workspace");
+    let sandbox = mediapm_utils::temp::output_dir().expect("sandbox");
+
+    let host_auth_file = host.path().join(".mediapm").join("auth.json");
+    std::fs::create_dir_all(host_auth_file.parent().expect("parent")).expect("mkdir");
+    save_auth_file(
+        &host_auth_file,
+        &AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(mediapm::auth::store::MusicBrainzCredential {
+                    client_id: "client-id".to_owned(),
+                    client_secret: "client-secret".to_owned(),
+                    session: Some(mediapm::auth::store::MusicBrainzSession {
+                        token: mediapm::auth::store::MusicBrainzToken {
+                            access_token: "host-token".to_owned(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_owned(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        },
+    )
+    .expect("save host auth");
+
+    let musicbrainz = wiremock::MockServer::start().await;
+    let mut recording = recording_json();
+    recording["user-tags"] = serde_json::json!([{"name": "favorite", "count": 1}]);
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/ws/2/recording/{RECORDING_MBID}")))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(recording))
+        .mount(&musicbrainz)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/ws/2/release/{RELEASE_MBID}")))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(release_json()))
+        .mount(&musicbrainz)
+        .await;
+
+    let args = mediapm_cli::InternalMediaTaggerArgs {
+        input: String::new(),
+        output: "out.ffmeta".to_string(),
+        sandbox: Some(sandbox.path().display().to_string()),
+        acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
+        musicbrainz_endpoint: format!("{}/ws/2", musicbrainz.uri()),
+        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        cache_dir: Some(sandbox.path().join("cache").display().to_string()),
+        auth_file: None,
+        cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS as u64,
+        use_cache: true,
+        write_tags: "all".to_string(),
+        write_images: "all".to_string(),
+        save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
+        embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+        ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
+        caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
+        caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
+        preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
+        delete_tags: None,
+        delete_stream_tags: None,
+        enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+        enable_ratings: DEFAULT_ENABLE_RATINGS,
+        release_ars: DEFAULT_RELEASE_ARS,
+        track_ars: DEFAULT_TRACK_ARS,
+        use_genres: false,
+        only_my_genres: false,
+        artists_genres: DEFAULT_ARTISTS_GENRES,
+        folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+        max_genres: 5,
+        min_genre_usage: 90,
+        genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
+        join_genres: String::new(),
+        enable_logged_in_features_musicbrainz: true,
+        enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+        include_user_genres: false,
+        include_user_ratings: false,
+        include_user_collections: false,
+        include_user_tags: true,
+        cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
+        musicbrainz_identity: "explicit".to_string(),
+        musicbrainz_recording_id: Some(RECORDING_MBID.to_string()),
+        musicbrainz_release_id: None,
+        musicbrainz_release_group_id: None,
+        musicbrainz_track_id: None,
+        isrc: None,
+        discid: None,
+        iswc: None,
+        ffmpeg_bin: None,
+        ffmpeg_version: None,
+        output_container: None,
+    };
+
+    // Env is present (mirrors inherited env); the resolved host path is wrong.
+    let mut paths = mediapm::MediaPmPaths::from_root(sandbox.path());
+    paths.auth_file = sandbox.path().join(".mediapm").join("auth.json");
+    let _env_lock = mediapm::example_isolation::lock_process_env();
+    let _restore =
+        RestoreEnv { name: "MEDIAPM_AUTH_FILE", previous: std::env::var_os("MEDIAPM_AUTH_FILE") };
+    // SAFETY: process-env lock is held for the test duration.
+    unsafe {
+        std::env::set_var("MEDIAPM_AUTH_FILE", &host_auth_file);
+    }
+
+    mediapm::builtins::cli::run_media_tagger_sandbox(&args, &paths)
+        .await
+        .expect("payload tagger should use the inherited MEDIAPM_AUTH_FILE env");
+
+    let requests = musicbrainz.received_requests().await.expect("requests");
+    assert!(
+        requests.iter().any(|request| request.headers.get("authorization").is_some()),
+        "the host auth token must be used for logged-in MusicBrainz requests"
+    );
+}

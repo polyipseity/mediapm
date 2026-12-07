@@ -161,6 +161,32 @@ async fn persist_boot_verifier<C: CasApi>(
     })
 }
 
+/// Exports process env consumed by payload-tool step inputs.
+///
+/// `MEDIAPM_TAGGER_CACHE_DIR` and `MEDIAPM_AUTH_FILE` are bound in synthesis as
+/// `${env.*}` references (never instance-key material). The conductor resolves
+/// `${env.*}` from the host process environment, so export both before any
+/// conductor load or run. The auth path is absolutized so a `--root .` run
+/// still hands the payload an unambiguous host path (R51).
+fn export_payload_env(effective_paths: &MediaPmPaths) -> Result<(), MediaPmError> {
+    let auth_file =
+        std::path::absolute(&effective_paths.auth_file).map_err(|source| MediaPmError::Io {
+            operation: "absolutizing the auth-file path for payload env export".to_string(),
+            path: effective_paths.auth_file.clone(),
+            source,
+        })?;
+    // SAFETY: single deterministic process-global values; callers needing
+    // isolation hold the process-env lock.
+    unsafe {
+        std::env::set_var(
+            "MEDIAPM_TAGGER_CACHE_DIR",
+            effective_paths.workspace_media_tagger_cache_dir(),
+        );
+        std::env::set_var("MEDIAPM_AUTH_FILE", auth_file);
+    }
+    Ok(())
+}
+
 /// Resolves the workspace CAS store used for tool payload import and materialization.
 pub(crate) trait WorkspaceProvisioningCas:
     CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + Sized + 'static
@@ -1211,17 +1237,9 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         terminal: &ProgressTerminal,
         repin_tools: bool,
     ) -> Result<(ToolsSyncSummary, Vec<ProvisionedTool>), MediaPmError> {
-        // R48: the media-tagger tool binds cache_dir via ${env.MEDIAPM_TAGGER_CACHE_DIR}
-        // (inherited, never key material). The conductor resolves ${env.*} from the host
-        // process environment, so export the workspace cache dir before conductor load.
-        // SAFETY: single deterministic process-global value; callers needing isolation
-        // hold the process-env lock.
-        unsafe {
-            std::env::set_var(
-                "MEDIAPM_TAGGER_CACHE_DIR",
-                effective_paths.workspace_media_tagger_cache_dir(),
-            );
-        }
+        // R48/R51: export payload-tool env (cache dir + host auth path) before
+        // conductor load so ${env.*} step-input references resolve.
+        export_payload_env(effective_paths)?;
 
         // Build the desired tools map from runtime storage.
         let desired_tools: BTreeMap<String, serde_json::Value> = runtime_storage
@@ -1687,18 +1705,9 @@ impl MediaPmService<FileSystemCas> {
 
         let effective_paths = self.resolve_effective_paths()?;
         let merged = self.resolve_effective_runtime_storage()?;
-        // R48: the media-tagger tool binds cache_dir via ${env.MEDIAPM_TAGGER_CACHE_DIR}
-        // (inherited, never key material). The conductor resolves ${env.*} from the host
-        // process environment, so export the workspace cache dir before any conductor
-        // load or run.
-        // SAFETY: single deterministic process-global value; callers needing isolation
-        // hold the process-env lock.
-        unsafe {
-            std::env::set_var(
-                "MEDIAPM_TAGGER_CACHE_DIR",
-                effective_paths.workspace_media_tagger_cache_dir(),
-            );
-        }
+        // R48/R51: export payload-tool env (cache dir + host auth path) before
+        // any conductor load or run so ${env.*} step-input references resolve.
+        export_payload_env(&effective_paths)?;
 
         let mut warnings: Vec<String> = Vec::new();
 
@@ -1780,12 +1789,8 @@ impl MediaPmService<FileSystemCas> {
         let mut workflow_warnings = Vec::new();
         let mut workflow_errors = Vec::new();
         for workflow_name in workflow_names {
-            let run_options = conductor_run_workflow_options(
-                &merged,
-                &effective_paths.auth_file,
-                workflow_pg.clone(),
-                workflow_overall.clone(),
-            );
+            let run_options =
+                conductor_run_workflow_options(workflow_pg.clone(), workflow_overall.clone());
             // `repin_tools` (R40) repins workflow step tool ids during
             // reconciliation/pinning so repinned steps derive new instance keys;
             // it is not a blanket re-execution of every step. Per-step

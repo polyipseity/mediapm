@@ -447,7 +447,27 @@ pub async fn run_media_tagger_sandbox(
         set(&mut map, "output", args.output.clone());
     }
     let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-    let auth_file = Some(paths.auth_file.clone());
+    // R51: the host credential path comes from the step input / exported env,
+    // or the top-level-resolved host path main passes through `paths.auth_file`.
+    // Never invent a sandbox-cwd default.
+    let auth_file = args
+        .auth_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("MEDIAPM_AUTH_FILE").and_then(|value| {
+                let value = std::path::PathBuf::from(value);
+                let text = value.to_string_lossy();
+                (!text.trim().is_empty()).then_some(value)
+            })
+        })
+        .or_else(|| {
+            let value = paths.auth_file.as_path();
+            let text = value.to_string_lossy();
+            (!text.trim().is_empty()).then(|| value.to_path_buf())
+        });
     crate::builtins::media_tagger::sandbox::run_sandbox_media_tagger(
         &map,
         sandbox_dir,

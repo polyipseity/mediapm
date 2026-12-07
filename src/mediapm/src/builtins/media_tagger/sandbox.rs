@@ -31,6 +31,10 @@ const RETIRED_COMMAND_OPTIONS: [&str; 4] =
 
 const RENAMED_TAGGER_OPTIONS: [(&str, &str); 1] = [("preserve_images", "preserve_existing_images")];
 
+/// Runs the `media-tagger` payload tool inside an already-materialized sandbox.
+///
+/// `auth_file` is the host credential path supplied by the step input
+/// (`--auth-file`), not a sandbox-cwd default.
 pub(crate) async fn run_sandbox_media_tagger(
     args: &BTreeMap<String, String>,
     sandbox_dir: &Path,

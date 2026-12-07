@@ -573,6 +573,9 @@ pub struct InternalMediaTaggerArgs {
     /// Cache directory path.
     #[arg(long)]
     pub cache_dir: Option<String>,
+    /// Path to the auth.json credential store.
+    #[arg(long)]
+    pub auth_file: Option<String>,
     /// Cache expiry in seconds.
     #[arg(long, default_value_t = DEFAULT_CACHE_EXPIRY_SECONDS as u64)]
     pub cache_expiry_seconds: u64,
