@@ -157,7 +157,10 @@ async fn sync_accepts_slot_field_on_ffmpeg() -> Result<(), mediapm::MediaPmError
     let content_map = &doc
         .tools
         .values()
-        .find(|spec| spec.name == "ffmpeg" && !spec.runtime.content_map.is_empty())
+        .find(|spec| {
+            (spec.name == "ffmpeg" || spec.name.starts_with("mediapm.tools.ffmpeg@"))
+                && !spec.runtime.content_map.is_empty()
+        })
         .expect("ffmpeg must carry an active spec after an accepted sync")
         .runtime
         .content_map;

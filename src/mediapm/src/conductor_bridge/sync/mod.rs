@@ -744,13 +744,24 @@ pub(crate) fn managed_tool_key(tool_id: &str, content_map_hash: &str) -> String 
 /// Returns the logical mediapm tool id from a conductor tool id.
 ///
 /// Accepts the new prefixed form (`mediapm.tools.ffmpeg@<hash>` or
-/// `mediapm.tools.ffmpeg`), the legacy hashed form (`ffmpeg@<hash>`), and a
-/// bare logical id (`ffmpeg`). The result is the logical id used by preset and
-/// policy lookup.
+/// `mediapm.tools.ffmpeg`), the legacy hashed form (`ffmpeg@blake3:<hash>`),
+/// and a bare logical id (`ffmpeg`). The result is the logical id used by
+/// preset and policy lookup.
+///
+/// Conductor builtin ids such as `import@v1` use `@` for their own versioning
+/// and are returned unchanged (except namespace stripping, which does not
+/// apply to them).
 #[must_use]
 pub(crate) fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
-    let without_hash =
-        conductor_tool_id.split_once('@').map_or(conductor_tool_id, |(bare, _hash)| bare);
+    // Only strip a `@...` suffix when it is a mediapm content-map hash
+    // (`blake3:...`) or the key is in the managed namespace. Conductor builtin
+    // ids like `import@v1` must not be collapsed to their base name.
+    let without_hash = if let Some((bare, hash)) = conductor_tool_id.split_once('@') {
+        let is_managed_ns = conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE);
+        if is_managed_ns || hash.starts_with("blake3:") { bare } else { conductor_tool_id }
+    } else {
+        conductor_tool_id
+    };
     without_hash
         .strip_prefix(MEDIAPM_TOOL_NAMESPACE)
         .and_then(|rest| rest.strip_prefix('.'))
@@ -1605,7 +1616,8 @@ pub fn find_active_tool_spec<'a>(
     tool_name: &str,
 ) -> Option<(&'a String, &'a ToolSpec)> {
     let matches_tool = |spec: &ToolSpec, key: &str| -> bool {
-        spec.name == tool_name
+        key == tool_name
+            || spec.name == tool_name
             || managed_tool_logical_id(&spec.name) == tool_name
             || managed_tool_logical_id(key) == tool_name
     };
@@ -2208,6 +2220,8 @@ pub(crate) async fn reconcile_desired_tools(
         entries.iter().map(|entry| entry.tool_id.as_str()).collect();
     let builtin_names: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.name).collect();
+    let builtin_ids: HashSet<&str> =
+        mediapm_conductor::tools::production_builtins().map(|builtin| builtin.builtin_id).collect();
     let host_builtin_names: HashSet<&str> = HashSet::new();
 
     // One rule, read by the progress bar's count and by the `retain` below, so
@@ -2219,7 +2233,7 @@ pub(crate) async fn reconcile_desired_tools(
     // builtin the step now dispatches to.
     let keeps_entry = |key: &str, spec: &mediapm_conductor::ToolSpec| {
         let bare = managed_tool_logical_id(key);
-        if builtin_names.contains(bare) {
+        if builtin_names.contains(bare) || builtin_ids.contains(key) || builtin_ids.contains(bare) {
             return true;
         }
         if host_builtin_names.contains(bare) {
@@ -2288,6 +2302,14 @@ pub(crate) async fn reconcile_desired_tools(
             .or_insert(ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved });
     }
     generated_doc.external_data = rebuilt;
+
+    // Refresh deployments after apply so live resolution/stamping/materialization
+    // sees newly active keys, not pre-sync ones.
+    let deployments = {
+        let records: Vec<ToolRegistryEntry> =
+            live_state.values().flat_map(|records| records.iter().cloned()).collect();
+        ToolDeployments::from_records(&records)
+    };
 
     // The run's own record of what it provisioned, resolved through the
     // document. Derived rather than carried: a second map holding the same

@@ -164,14 +164,14 @@ pub(crate) fn resolve_step_tool_id(
 ) -> Result<String, MediaPmError> {
     let tool_name = tool.as_str();
     let (key, _spec) = find_active_tool_spec(generated_doc, deployments, tool_name).ok_or_else(|| {
+        let available: Vec<String> = generated_doc.tools.keys().cloned().collect();
         if tool == MediaStepTool::Import {
-            MediaPmError::Workflow(
-                "builtin tool 'import@v1' is required but not registered in conductor machine config"
-                    .to_string(),
-            )
+            MediaPmError::Workflow(format!(
+                "builtin tool 'import@v1' is required but not registered in conductor machine config; available={available:?}"
+            ))
         } else {
             MediaPmError::Workflow(format!(
-                "logical tool '{tool_name}' is required but not active; add it under mediapm.ncl tools and run tool sync"
+                "logical tool '{tool_name}' is required but not active; add it under mediapm.ncl tools and run tool sync; available={available:?}"
             ))
         }
     })?;

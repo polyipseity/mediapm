@@ -120,8 +120,8 @@ fn fetched_none_registers_a_spec_without_a_version() {
 
     let spec = generated_doc
         .tools
-        .get("media-tagger")
-        .expect("the no-payload arm registers the tool under its bare id");
+        .get("mediapm.tools.media-tagger")
+        .expect("the no-payload arm registers the tool under its namespaced bare id");
     assert_eq!(
         spec.version, None,
         "no payload was fetched, so nothing claimed a release for this tool"
@@ -129,7 +129,7 @@ fn fetched_none_registers_a_spec_without_a_version() {
 
     assert!(
         !generated_doc.tools.keys().any(|key| key.contains('@')),
-        "an empty content map yields the bare tool id as the document key: {keys:?}",
+        "an empty content map yields the namespaced tool id without a content hash: {keys:?}",
         keys = generated_doc.tools.keys().collect::<Vec<_>>()
     );
 
@@ -182,7 +182,8 @@ fn fetched_none_stamps_the_runtime_its_entry_declares() {
         &progress,
     );
 
-    let spec = generated_doc.tools.get("media-tagger").expect("the arm writes the entry");
+    let spec =
+        generated_doc.tools.get("mediapm.tools.media-tagger").expect("the arm writes the entry");
     assert!(
         spec.runtime.impure,
         "the tagger reaches the network, so the definition it is written from is impure",

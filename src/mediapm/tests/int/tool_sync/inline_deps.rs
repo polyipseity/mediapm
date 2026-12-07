@@ -75,7 +75,7 @@ async fn sync_skip_preserves_inlined_deps() -> Result<(), mediapm::MediaPmError>
     let spec = doc
         .tools
         .values()
-        .find(|s| s.name == "yt-dlp")
+        .find(|s| s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
         .expect("yt-dlp entry must survive the skip path");
     let content_map = &spec.runtime.content_map;
     assert!(
@@ -252,12 +252,18 @@ async fn sync_inlines_same_step_deps_into_content_map() -> Result<(), mediapm::M
     let yt_dlp_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "yt-dlp" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active yt-dlp spec");
     let deno_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "deno" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active deno spec");
 
     // deno's own map: exactly the three `{os}/` dir keys.
@@ -428,12 +434,18 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
     let yt_dlp_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "yt-dlp" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active yt-dlp spec");
     let deno_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "deno" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active deno spec");
 
     // The seeded placeholders are gone: the spec was rebuilt from the
@@ -519,12 +531,18 @@ async fn sync_level_ordering_applies_deps_before_requesters() -> Result<(), medi
     let deno_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "deno" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "deno" || s.name.starts_with("mediapm.tools.deno@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active deno spec");
     let yt_dlp_spec = doc
         .tools
         .values()
-        .find(|s| s.name == "yt-dlp" && !s.runtime.content_map.is_empty())
+        .find(|s| {
+            (s.name == "yt-dlp" || s.name.starts_with("mediapm.tools.yt-dlp@"))
+                && !s.runtime.content_map.is_empty()
+        })
         .expect("active yt-dlp spec");
 
     // Property 1: dep's own content map has no deps/ keys (non-transitive).

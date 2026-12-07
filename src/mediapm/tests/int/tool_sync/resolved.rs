@@ -339,8 +339,8 @@ async fn sync_exact_version_spec_skips_when_stored_fields_match()
 
 /// Env payload paths in `.env.generated` are keyed by the **mediapm
 /// conductor tool id** (the generated doc `tools` map key,
-/// `{name}@{content_map_hash}`), matching the `ProvisionCache` deployment
-/// layout (`tools_dir/<sanitize_tool_id(conductor_tool_id)>/payload/`).
+/// `mediapm.tools.{name}@{content_map_hash}`), matching the `ProvisionCache`
+/// deployment layout (`tools_dir/<sanitize_tool_id(conductor_tool_id)>/payload/`).
 /// The bare mediapm tool id (`ffmpeg`) must never appear as the path
 /// segment.
 ///
@@ -375,6 +375,7 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
         ("linux/".to_string(), "provisioned".to_string()),
     ]);
     let recorded_hash = mediapm::content_map_hash(&content_map);
+    let conductor_key = format!("mediapm.tools.ffmpeg@{recorded_hash}");
 
     // Seed state.json with a matching ffmpeg entry (exact version "7.1").
     let state_path = service.paths().mediapm_state_json.clone();
@@ -394,15 +395,15 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
     std::fs::write(&state_path, serde_json::to_vec(&state).expect("state serializes"))
         .expect("write seeded state");
 
-    // Seed the generated doc with a conductor-keyed ffmpeg entry. Content
-    // map values are non-hash placeholders (external_data invariant skips
-    // values that do not parse as `Hash`).
+    // Seed the generated doc with a namespaced conductor-keyed ffmpeg entry.
+    // Content map values are non-hash placeholders (external_data invariant
+    // skips values that do not parse as `Hash`).
     let mut doc = NickelDocument::default();
     doc.tools.insert(
-        format!("ffmpeg@{recorded_hash}"),
+        conductor_key.clone(),
         ToolSpec {
             version: None,
-            name: "ffmpeg".to_string(),
+            name: conductor_key.clone(),
             kind: ToolKindSpec::default(),
             runtime: ToolRuntime {
                 content_map,
@@ -430,8 +431,9 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
     let sanitized = recorded_hash.replace(':', "_");
     let normalized_binary_line = binary_line.replace("\\\\", "/").replace('\\', "/");
     assert!(
-        normalized_binary_line.contains(&format!("/ffmpeg@{sanitized}/payload/linux/ffmpeg")),
-        "binary env path must use the sanitized conductor tool id: {binary_line}"
+        normalized_binary_line
+            .contains(&format!("/mediapm.tools.ffmpeg@{sanitized}/payload/linux/ffmpeg")),
+        "binary env path must use the sanitized namespaced conductor tool id: {binary_line}"
     );
 
     // Dir entry: payload dir path keyed by the sanitized conductor id.
@@ -441,8 +443,8 @@ async fn sync_env_paths_use_conductor_tool_id() -> Result<(), mediapm::MediaPmEr
         .unwrap_or_else(|| panic!("missing MEDIAPM_FFMPEG_LINUX_DIR in env file:\n{content}"));
     let normalized_dir_line = dir_line.replace("\\\\", "/").replace('\\', "/");
     assert!(
-        normalized_dir_line.contains(&format!("/ffmpeg@{sanitized}/payload/linux/")),
-        "dir env path must use the sanitized conductor tool id: {dir_line}"
+        normalized_dir_line.contains(&format!("/mediapm.tools.ffmpeg@{sanitized}/payload/linux/")),
+        "dir env path must use the sanitized namespaced conductor tool id: {dir_line}"
     );
 
     // Regression: the bare mediapm tool id must never be the path segment.

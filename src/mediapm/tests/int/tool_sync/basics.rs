@@ -425,7 +425,10 @@ async fn sync_provisions_downloaded_payload() -> Result<(), mediapm::MediaPmErro
     let specs: Vec<&ToolSpec> = doc
         .tools
         .values()
-        .filter(|spec| spec.name == "yt-dlp" && !spec.runtime.content_map.is_empty())
+        .filter(|spec| {
+            (spec.name == "yt-dlp" || spec.name.starts_with("mediapm.tools.yt-dlp@"))
+                && !spec.runtime.content_map.is_empty()
+        })
         .collect();
     assert_eq!(specs.len(), 1, "the generated doc must hold exactly one active yt-dlp spec");
     let content_map = &specs[0].runtime.content_map;

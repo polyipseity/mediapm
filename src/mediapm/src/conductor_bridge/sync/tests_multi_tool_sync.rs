@@ -116,13 +116,13 @@ fn assert_overall_position_reaches_total(
 /// **sorted multiset** of `(tool_id, phase)` pairs extracted from every
 /// `AddBar` label — order-free by construction.
 ///
-/// Two tools: yt-dlp (seeded metadata + payloads) and media-tagger (a host
-/// builtin with no payload). Both take the `Resolved` path (empty
-/// `MediaPmState` defeats both skip checks), so yt-dlp produces three bars —
-/// `[res]`, `[fch]`, `[pro]` — and media-tagger produces only `[res]`: the two
-/// later phases exist only where there is something to fetch and process, and
-/// a host builtin's bytes are the runner mediapm already runs. The overall bar
-/// adds 1.
+/// Two tools: yt-dlp (seeded metadata + payloads) and media-tagger (a
+/// self-binary payload tool). Both take the provisioning path (empty
+/// `MediaPmState` defeats both skip checks). yt-dlp goes through the normal
+/// provider pipeline and produces three bars — `[res]`, `[fch]`, `[pro]`.
+/// media-tagger is provisioned via the self-binary shortcut (its bytes are the
+/// running mediapm binary) which does not emit per-phase provider bars. The
+/// overall bar adds 1.
 #[tokio::test]
 async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let _env = lock_process_env();
@@ -183,9 +183,9 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         ops.iter().filter(|op| matches!(op, ProgressOp::AddBar { .. })).collect();
     assert_eq!(
         add_bars.len(),
-        1 + 3 + 1,
-        "expected 1 overall + 3 bars for yt-dlp (res/fch/pro) + 1 for the payload-free \
-         media-tagger (res) = 5, got {}",
+        1 + 3,
+        "expected 1 overall + 3 bars for yt-dlp (res/fch/pro); the self-binary \
+         media-tagger emits no provider phase bars = 4, got {}",
         add_bars.len()
     );
 
@@ -216,7 +216,6 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         ("yt-dlp".to_string(), "res".to_string()),
         ("yt-dlp".to_string(), "fch".to_string()),
         ("yt-dlp".to_string(), "pro".to_string()),
-        ("media-tagger".to_string(), "res".to_string()),
     ];
     expected.sort();
 
@@ -226,8 +225,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     );
 
     // --- bar totals: [fch] = 3, [pro] = 3 for the one fetched tool ---
-    // media-tagger draws no fetch or process bar at all, so a bar with a
-    // wrong total here can only be yt-dlp's.
+    // Only the provider-pipeline tool (yt-dlp) draws fetch/process bars.
     for op in &add_bars {
         if let ProgressOp::AddBar { label, total } = op
             && (label.ends_with("[fch]") || label.ends_with("[pro]"))
@@ -260,12 +258,12 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
 /// which is why this asserts the two segments on either side of it rather
 /// than a fixed three-part label.
 ///
-/// The fixture is the same two tools the order-independence test seeds:
-/// yt-dlp resolves a tag out of the seeded metadata, and media-tagger resolves
-/// the payload-free identity its builtin provider reports. Both take the
-/// `Resolved` path; yt-dlp draws a `[res]`, a `[fch]` and a `[pro]`, and
-/// media-tagger draws the `[res]` alone because there is nothing to fetch or
-/// process for a tool whose bytes are the runner mediapm runs.
+/// The fixture is the same two tools the order-independence test seeds.
+/// yt-dlp resolves a tag out of the seeded metadata and takes the normal
+/// provider path, so it draws a `[res]`, a `[fch]` and a `[pro]`. media-tagger
+/// is a self-binary payload tool (its bytes are the running mediapm binary)
+/// and is provisioned via the self-binary shortcut, which does not emit the
+/// provider per-phase bars.
 #[tokio::test]
 async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() {
     let _env = lock_process_env();
@@ -324,8 +322,8 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         .collect();
     assert_eq!(
         phase_labels.len(),
-        4,
-        "yt-dlp at three phases plus the payload-free media-tagger's resolve: {phase_labels:?}"
+        3,
+        "yt-dlp draws three provider phase bars; the self-binary media-tagger emits none: {phase_labels:?}"
     );
 
     // yt-dlp's provider resolves a tag from the seeded metadata, so its
@@ -362,13 +360,13 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         seen.entry(tool).or_default().insert(tag);
     }
 
-    assert_eq!(seen.len(), 2, "both tools drew their own phase bars: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        1,
+        "only the provider-pipeline tool draws phase bars; the self-binary media-tagger emits none: {seen:?}"
+    );
     for (tool, phases) in &seen {
-        let expected: BTreeSet<&str> = if *tool == "media-tagger" {
-            ["res"].into_iter().collect()
-        } else {
-            ["fch", "pro", "res"].into_iter().collect()
-        };
+        let expected: BTreeSet<&str> = ["fch", "pro", "res"].into_iter().collect();
         assert_eq!(phases, &expected, "{tool} drew the bars its payload admits: {phases:?}");
     }
 }

@@ -111,10 +111,14 @@ fn tool_record(report: &ToolSyncReport, tool_id: &str) -> ToolRegistryEntry {
 
 /// Returns the content map of the document's active (non-empty) spec for `name`.
 fn active_content_map(document: &NickelDocument, name: &str) -> BTreeMap<String, String> {
+    let prefixed = format!("mediapm.tools.{name}@");
     document
         .tools
         .values()
-        .find(|spec| spec.name == name && !spec.runtime.content_map.is_empty())
+        .find(|spec| {
+            (spec.name == name || spec.name.starts_with(&prefixed))
+                && !spec.runtime.content_map.is_empty()
+        })
         .unwrap_or_else(|| panic!("the generated document must hold an active {name} spec"))
         .runtime
         .content_map

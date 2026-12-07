@@ -93,20 +93,37 @@ fn the_deployment_record_beats_a_first_key_with_a_live_map() {
 #[test]
 fn a_stale_sibling_key_is_cleared_but_the_live_one_is_kept() {
     let mut doc = doc_with_tools(vec![
+        // Prefixed stale sibling: always cleared.
+        ("mediapm.tools.ffmpeg@old", spec("ffmpeg", &[("bin/ffmpeg", "old")])),
+        // Live prefixed key.
+        ("mediapm.tools.ffmpeg@new", spec("ffmpeg", &[("bin/ffmpeg", "new")])),
+        // Legacy twin of the prefixed stale sibling: cleared because a
+        // prefixed same-deployment entry exists.
         ("ffmpeg@old", spec("ffmpeg", &[("bin/ffmpeg", "old")])),
-        ("ffmpeg@new", spec("ffmpeg", &[("bin/ffmpeg", "new")])),
+        // Legacy-only deployment (no prefixed twin): kept as sole representative.
         ("ffmpeg", spec("ffmpeg", &[("bin/ffmpeg", "bare")])),
-        ("deno@keep", spec("deno", &[("bin/deno", "d")])),
+        // Different tool: untouched.
+        ("mediapm.tools.deno@keep", spec("deno", &[("bin/deno", "d")])),
     ]);
-    let cleared = clear_superseded_content_maps(&mut doc, "ffmpeg", "ffmpeg@new");
+    let cleared = clear_superseded_content_maps(&mut doc, "ffmpeg", "mediapm.tools.ffmpeg@new");
+    // Prefixed stale + legacy twin of that same deployment = 2 cleared.
+    // The legacy-only bare key is kept (no prefixed same-deployment).
     assert_eq!(cleared, 2);
+    assert!(doc.tools["mediapm.tools.ffmpeg@old"].runtime.content_map.is_empty());
     assert!(doc.tools["ffmpeg@old"].runtime.content_map.is_empty());
-    assert!(doc.tools["ffmpeg"].runtime.content_map.is_empty());
+    // Legacy-only deployment keeps its content map.
     assert_eq!(
-        doc.tools["ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
+        doc.tools["ffmpeg"].runtime.content_map.get("bin/ffmpeg"),
+        Some(&"bare".to_string())
+    );
+    assert_eq!(
+        doc.tools["mediapm.tools.ffmpeg@new"].runtime.content_map.get("bin/ffmpeg"),
         Some(&"new".to_string())
     );
-    assert_eq!(doc.tools["deno@keep"].runtime.content_map.get("bin/deno"), Some(&"d".to_string()));
+    assert_eq!(
+        doc.tools["mediapm.tools.deno@keep"].runtime.content_map.get("bin/deno"),
+        Some(&"d".to_string())
+    );
 }
 
 #[test]

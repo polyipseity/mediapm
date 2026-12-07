@@ -2184,15 +2184,13 @@ mod tests {
     ///
     /// Both records here carry the canonical version the provider resolves, so
     /// the version clause answers "unchanged" and the content-map clause decides
-    /// alone. `media-tagger` is a host builtin: its step dispatches in-process,
-    /// the sync writes no payload for it, and its record's empty content map is
-    /// final — asking for a sync there reported a warning after every pass and
-    /// rewrote the record forever. `yt-dlp` is fetched, so the same empty map
-    /// means its payload is missing and a sync is owed: the exemption must cover
-    /// the builtin without letting the fetched tool through.
+    /// alone. `media-tagger` is now a payload tool (the self-binary payload is
+    /// provisioned for it), so an empty content map means its payload is missing
+    /// and a sync is owed, just like a fetched tool. `yt-dlp` is fetched, so the
+    /// same empty map means its payload is missing and a sync is owed.
     #[cfg(feature = "media-tagger")]
     #[tokio::test]
-    async fn payload_free_builtin_needs_no_sync_but_fetched_tool_without_payload_does() {
+    async fn payload_tool_builtin_needs_sync_when_payload_is_missing() {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         seed_yt_dlp_latest_metadata(cache_root.path()).await;
@@ -2216,12 +2214,12 @@ mod tests {
         state.managed_tools.push(recorded_tool("yt-dlp", YT_DLP_SEEDED_COMMIT, ""));
 
         assert!(
-            !service
+            service
                 .logical_tool_requires_sync(builtin_id, &state)
                 .await
-                .expect("builtin sync check"),
-            "a recorded payload-free builtin needs no sync: its empty content map is the shape a \
-             sync writes, not a payload that failed to land"
+                .expect("media-tagger sync check"),
+            "a recorded media-tagger payload tool with an empty content map needs sync: \
+             the self-binary payload must be provisioned"
         );
         assert!(
             service
