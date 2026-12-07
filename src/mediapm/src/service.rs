@@ -1293,6 +1293,11 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let document = ensure_and_load_mediapm_document(effective_paths)?;
         let deployments = ToolDeployments::from_records(&state.managed_tools);
         let (invalidated_steps, reuse_evidence) = {
+            // The conductor keeps state in memory; a freshly constructed service
+            // may not have loaded the persisted state file yet. Load it before
+            // building reuse evidence so sync-time pinning sees existing
+            // instances (R39 keeps old tool id when reuse is provable).
+            self.conductor.ensure_persisted_state_loaded().await?;
             let conductor_state = self.conductor.get_state()?;
             let invalidated_steps = conductor_state
                 .tool_call_instances
