@@ -1378,6 +1378,34 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
     names
 }
 
+/// Returns the combined length of all tracks on the medium containing `recording_mbid`, in milliseconds.
+///
+/// Returns `None` when the recording is not found on any medium or when any track
+/// on that medium is missing a length. Track length comes from `track.length`
+/// (milliseconds), the same field used by duration matching in
+/// `resolve.rs` (`track.length` / `abs_diff(duration_ms)`). Picard 3.0.4
+/// vendored mbjson.py sets per-track `m.length` / `~length` (mbjson.py:824,869)
+/// and does not define a `combinedlength` key; the plan (R24/Task 12) names this
+/// key `combinedlength`.
+fn combined_medium_length_ms(release: &Release, recording_mbid: &str) -> Option<u32> {
+    let medias = release.media.as_ref()?;
+    for media in medias {
+        let tracks = media.tracks.as_ref()?;
+        let contains = tracks.iter().any(|track| {
+            track.recording.as_ref().is_some_and(|recording| recording.id == recording_mbid)
+        });
+        if !contains {
+            continue;
+        }
+        let mut total: u32 = 0;
+        for track in tracks {
+            total = total.checked_add(track.length?)?;
+        }
+        return Some(total);
+    }
+    None
+}
+
 /// Converts MusicBrainz payload into FFmetadata key/value map.
 #[expect(
     clippy::too_many_lines,
@@ -1608,6 +1636,16 @@ pub(super) fn build_ffmetadata_map(
                 &mut tags,
                 write_tags,
                 TagKey::MusicbrainzTrackId,
+                track_info.track_id.clone(),
+            );
+            // Picard 3.0.4 names the release-track MBID `musicbrainz_trackid`
+            // (mbjson.py:814: `m.add_unique('musicbrainz_trackid', node['id'])`).
+            // Plan R24/Task 10 also names this key as `musicbrainz_releasetrackid`;
+            // emit the same track.id value under that name when selected.
+            insert_selected_tag(
+                &mut tags,
+                write_tags,
+                TagKey::MusicbrainzReleaseTrackId,
                 track_info.track_id,
             );
             insert_selected_tag(
@@ -1657,6 +1695,16 @@ pub(super) fn build_ffmetadata_map(
                     write_tags,
                     TagKey::TotalDiscs,
                     total_discs.to_string(),
+                );
+            }
+            if let Some(combined_length_ms) =
+                combined_medium_length_ms(release, &payload.recording.id)
+            {
+                insert_selected_tag(
+                    &mut tags,
+                    write_tags,
+                    TagKey::CombinedLength,
+                    combined_length_ms.to_string(),
                 );
             }
         }
@@ -2914,10 +2962,22 @@ mod tests {
                                     "id": "44444444-4444-4444-4444-444444444444",
                                     "number": "3",
                                     "position": 3,
+                                    "length": 210000,
                                     "title": "Song",
                                     "recording": {
                                         "id": "11111111-1111-1111-1111-111111111111",
                                         "title": "Song"
+                                    }
+                                },
+                                {
+                                    "id": "66666666-6666-6666-6666-666666666666",
+                                    "number": "4",
+                                    "position": 4,
+                                    "length": 180000,
+                                    "title": "Other",
+                                    "recording": {
+                                        "id": "77777777-7777-7777-7777-777777777777",
+                                        "title": "Other"
                                     }
                                 }
                             ]
@@ -2955,6 +3015,23 @@ mod tests {
         assert_eq!(value("disctotal"), Some("2"));
         assert_eq!(value("totaltracks"), Some("10"));
         assert_eq!(value("tracktotal"), Some("10"));
+
+        // Picard 3.0.4 emits the release-track MBID as `musicbrainz_trackid`
+        // (mbjson.py:814: `m.add_unique('musicbrainz_trackid', node['id'])`).
+        // Plan R24/Task 10 also names this key as `musicbrainz_releasetrackid`;
+        // both carry the same track.id value.
+        assert_eq!(value("musicbrainz_trackid"), Some("44444444-4444-4444-4444-444444444444"));
+        assert_eq!(
+            value("musicbrainz_releasetrackid"),
+            Some("44444444-4444-4444-4444-444444444444")
+        );
+
+        // Plan R24/Task 12 names `combinedlength`. Picard 3.0.4 vendored
+        // mbjson.py defines per-track `m.length`/`~length` (mbjson.py:824,869)
+        // but no `combinedlength` key. This code emits the sum of track lengths
+        // on the matched medium (milliseconds), using the same `track.length`
+        // field used by resolve.rs duration matching.
+        assert_eq!(value("combinedlength"), Some("390000"));
     }
 
     /// Task 11: extended alias path must not drop keys that the payload carries.
