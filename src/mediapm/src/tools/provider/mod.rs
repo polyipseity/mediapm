@@ -1081,18 +1081,16 @@ mod tests {
     use super::*;
     use crate::example_isolation::lock_process_env;
 
-    /// Whether `name` is a builtin provider arm that resolves with no fetch
-    /// sources.
+    /// Whether a tool id resolves with no external fetch sources.
     ///
-    /// The set mirrors the builtins this build provisions with no downloadable
-    /// payload sources: a build without `media-tag-edit` does not provision
-    /// that id.
-    fn is_builtin_without_fetch_sources(name: &str) -> bool {
-        let builtin = name == "import" || name == "media-tagger";
-        #[cfg(feature = "media-tag-edit")]
-        let builtin =
-            builtin || name == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
-        builtin
+    /// Conductor builtins have no payload at all; mediapm self-binary tools
+    /// have a payload but no downloadable fetch sources.
+    fn has_no_fetch_sources(name: &str) -> bool {
+        matches!(
+            crate::tools::preset::payload_source_for_tool_id(name),
+            crate::tools::preset::PayloadSource::SelfBinary
+                | crate::tools::preset::PayloadSource::NoPayload
+        )
     }
 
     #[tokio::test]
@@ -1190,15 +1188,13 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let builtin = is_builtin_without_fetch_sources(name);
-            if builtin {
-                // A builtin: the provider resolves its identity but has no
-                // downloadable payload to fetch. The identity it reports is what
-                // the sync records and what makes an unchanged library skippable
-                // on the next pass.
+            if has_no_fetch_sources(name) {
+                // No downloadable payload to fetch: conductor builtins have no
+                // payload at all, and mediapm self-binary tools provision the
+                // local binary instead of fetching.
                 assert!(
                     fetch.sources.is_empty(),
-                    "tool {name}: a builtin has no fetch sources, got {:?}",
+                    "tool {name}: expected no fetch sources, got {:?}",
                     fetch.sources
                 );
             } else {
@@ -1710,16 +1706,31 @@ mod tests {
 
         seed_jellyfin_metadata(&cache, "default").await;
 
-        // media-tagger is an internal builtin — no external sources.
+        // No-fetch-source media tools (conductor builtins / self-binary)
+        // have no external OS payload sources to assert here.
         let expected_oses = ["windows", "linux", "macos"];
-        let expected_canonicals: [(&str, &str); 5] = [
+        let expected_canonicals: std::collections::BTreeMap<&str, &str> = [
             ("ffmpeg", "autobuild-2025-07-15-12-00+1759500000_N-127260-g7bc3576910"),
             ("yt-dlp", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
             ("deno", "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"),
             ("rsgain", "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2"),
             ("sd", "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"),
-        ];
-        for name in &["ffmpeg", "yt-dlp", "deno", "rsgain", "sd"] {
+        ]
+        .into_iter()
+        .collect();
+        let mut checked = 0usize;
+        for name in crate::tools::preset::media_tool_ids() {
+            if !matches!(
+                crate::tools::preset::payload_source_for_tool_id(name),
+                crate::tools::preset::PayloadSource::Fetch
+            ) {
+                continue;
+            }
+            let expected_canonical = expected_canonicals.get(name).unwrap_or_else(|| {
+                panic!(
+                    "fetch-source media tool {name} missing canonical/OS expectation in this test"
+                )
+            });
             let (fetch, metadata) = resolve_tool_fetch(
                 name,
                 &VersionSpec::Latest,
@@ -1728,13 +1739,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let canonical = metadata.canonical_version;
-            let expected_canonical = expected_canonicals
-                .iter()
-                .find(|(n, _)| *n == *name)
-                .map(|(_, c)| *c)
-                .expect("canonical mapping exists");
-            assert_eq!(canonical, expected_canonical, "tool {name}: canonical version mismatch");
+            assert_eq!(
+                metadata.canonical_version, *expected_canonical,
+                "tool {name}: canonical version mismatch"
+            );
             let oses: Vec<&str> = fetch.sources.iter().map(|s| s.os.as_str()).collect();
             for expected_os in &expected_oses {
                 assert!(
@@ -1742,7 +1750,13 @@ mod tests {
                     "tool {name}: missing source for OS {expected_os}; found OSes: {oses:?}"
                 );
             }
+            checked += 1;
         }
+        assert_eq!(
+            checked,
+            expected_canonicals.len(),
+            "expected to check every seeded fetch-source media tool canonical"
+        );
         cache.shutdown().await;
     }
 
@@ -2718,7 +2732,7 @@ mod tests {
             std::env::set_var(GITHUB_DOWNLOAD_BASE_ENV, seam);
         }
 
-        for name in ["ffmpeg", "yt-dlp", "deno", "rsgain", "sd", "import"] {
+        for name in crate::tools::preset::media_tool_ids() {
             let (fetch, _) = resolve_tool_fetch(
                 name,
                 &VersionSpec::Latest,
@@ -2741,8 +2755,11 @@ mod tests {
                     );
                 }
             }
-            if name == "import" {
-                assert_eq!(payload_urls, 0, "tool {name}: a builtin fetches no payload");
+            if has_no_fetch_sources(name) {
+                assert_eq!(
+                    payload_urls, 0,
+                    "tool {name}: no-fetch-source tool should fetch no payload"
+                );
             } else {
                 assert!(
                     payload_urls > 0,

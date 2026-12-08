@@ -62,24 +62,25 @@ mod tests {
     use super::*;
     use crate::conductor_bridge::constants::OUTPUT_SANDBOX_ARTIFACTS;
 
-    /// Every managed tool name resolves to a spec through one of the two doors
-    /// the sync uses: a fetched tool through the preset dispatcher, a host
-    /// builtin through the definition the crate supplying its runner writes.
-    ///
-    /// Every managed tool name resolves through the preset dispatcher.
+    /// Every executable media tool resolves to a spec through the preset
+    /// dispatcher (the only door for executable media tools).
     #[test]
-    fn build_tool_spec_resolves_all_managed_tools() {
+    fn build_tool_spec_resolves_all_executable_media_tools() {
         let content_map = BTreeMap::new();
         let limits = FfmpegSlotLimits::default();
 
-        for tool_name in
-            &["deno", "yt-dlp", "ffmpeg", "rsgain", "sd", "media-tag-edit", "media-tagger"]
-        {
-            let os_exec_paths = BTreeMap::from([("linux".into(), (*tool_name).to_string())]);
+        for tool_name in crate::tools::preset::media_tool_ids() {
+            if !matches!(
+                crate::tools::preset::conductor_kind(tool_name),
+                crate::tools::preset::ConductorKind::Executable
+            ) {
+                continue;
+            }
+            let os_exec_paths = BTreeMap::from([("linux".into(), tool_name.to_string())]);
             let (spec, runtime) =
                 build_tool_spec(tool_name, content_map.clone(), &os_exec_paths, limits)
                     .into_parts();
-            assert_eq!(spec.name, *tool_name);
+            assert_eq!(spec.name, tool_name);
             assert_eq!(runtime.content_map, content_map);
             assert!(matches!(spec.kind, mediapm_conductor::ToolKindSpec::Executable { .. }));
         }

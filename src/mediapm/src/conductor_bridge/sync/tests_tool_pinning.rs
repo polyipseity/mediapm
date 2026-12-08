@@ -173,25 +173,30 @@ fn generated_doc_files_every_mediapm_tool_under_the_reserved_namespace() {
 }
 
 #[test]
-fn known_managed_tool_runtime_covers_every_managed_tool_id() {
-    // The preset registry is the single source of truth for managed tool ids.
+fn known_media_tool_runtime_covers_every_media_tool_id() {
+    // The preset registry is the single source of truth for media tool ids.
     let limits = crate::conductor_bridge::tool_runtime::resolve_ffmpeg_slot_limits(
         crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
         crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
     );
-    for tool_id in crate::tools::preset::known_tool_ids() {
+    for tool_id in crate::tools::preset::media_tool_ids() {
         assert!(
             crate::tools::preset::is_known_tool_id(tool_id),
-            "managed tool id {tool_id} must be recognized"
+            "media tool id {tool_id} must be recognized"
         );
-        // A known tool id must build a runtime through the preset dispatcher.
-        let _runtime = crate::conductor_bridge::tool_runtime::build_tool_spec(
-            tool_id,
-            BTreeMap::new(),
-            &BTreeMap::new(),
-            limits,
-        )
-        .runtime();
+        // Only executable media tools have a preset runtime.
+        if matches!(
+            crate::tools::preset::conductor_kind(tool_id),
+            crate::tools::preset::ConductorKind::Executable
+        ) {
+            let _runtime = crate::conductor_bridge::tool_runtime::build_tool_spec(
+                tool_id,
+                BTreeMap::new(),
+                &BTreeMap::new(),
+                limits,
+            )
+            .runtime();
+        }
     }
 
     // An unknown tool id is not in the registry.

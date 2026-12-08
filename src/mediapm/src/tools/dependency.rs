@@ -141,6 +141,42 @@ pub(crate) fn validate_dependency_keys(
     tool_id: &str,
     dependencies: &BTreeMap<String, ConfigVersionSpec>,
 ) -> Result<(), MediaPmError> {
+    // A media tool entry that configures a conductor builtin has no payload and
+    // accepts no dependencies. Reject explicitly instead of relying on the
+    // accidental "no known dependency types" path.
+    if crate::tools::preset::is_known_tool_id(tool_id)
+        && let crate::tools::preset::ConductorKind::Builtin(builtin_id) =
+            crate::tools::preset::conductor_kind(tool_id)
+    {
+        let registered = mediapm_conductor::tools::production_builtins()
+            .any(|entry| entry.builtin_id == builtin_id);
+        if !registered {
+            return Err(MediaPmError::ConfigValidation {
+                code: "MPM-E001",
+                context: format!(
+                    "tool \"{tool_id}\" configures the conductor tool \"{builtin_id}\""
+                ),
+                detail: format!("\"{builtin_id}\" is not a registered conductor builtin"),
+                suggestion: "use a registered conductor builtin id".to_string(),
+            });
+        }
+        if !dependencies.is_empty() {
+            return Err(MediaPmError::ConfigValidation {
+                code: "MPM-E001",
+                context: format!(
+                    "tool \"{tool_id}\" configures the conductor tool \"{builtin_id}\""
+                ),
+                detail: format!(
+                    "\"{tool_id}\" configures the conductor tool \"{builtin_id}\"; it has no payload and accepts no dependencies"
+                ),
+                suggestion:
+                    "remove the dependencies entry; this conductor builtin is configured but not payload-provisioned"
+                        .to_string(),
+            });
+        }
+        return Ok(());
+    }
+
     let valid = collect_valid_dep_keys(tool_id);
     for dep_key in dependencies.keys() {
         if valid.contains(dep_key.as_str()) {
@@ -395,5 +431,41 @@ mod tests {
         let requirement = serde_json::json!({ "max_input_slots": 8, "max_output_slots": 2 });
         validate_tool_requirement_fields("ffmpeg", &requirement)
             .expect("ffmpeg is the tool slot fields apply to");
+    }
+
+    #[test]
+    fn regression_conductor_tool_without_payload_is_not_a_mediapm_builtin() {
+        use crate::tools::preset::conductor_tool_has_no_payload;
+        assert!(conductor_tool_has_no_payload("import@v1"));
+        assert!(!conductor_tool_has_no_payload("media-tagger"));
+        assert!(!conductor_tool_has_no_payload("media-tag-edit"));
+    }
+
+    #[test]
+    fn regression_builtin_media_tool_rejects_dependencies_explicitly() {
+        let mut deps = BTreeMap::new();
+        deps.insert("ffmpeg".to_string(), ConfigVersionSpec::Latest);
+        let err = validate_dependency_keys("import", &deps).unwrap_err();
+        match err {
+            MediaPmError::ConfigValidation { code, context, detail, suggestion } => {
+                assert_eq!(code, "MPM-E001");
+                let msg = format!("{context} {detail} {suggestion}");
+                assert!(msg.contains("import"), "{msg}");
+                assert!(msg.contains("import@v1"), "{msg}");
+                assert!(msg.contains("no payload"), "{msg}");
+                assert!(
+                    msg.contains("no dependencies") || msg.contains("accepts no dependencies"),
+                    "{msg}"
+                );
+            }
+            other => panic!("expected ConfigValidation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn regression_builtin_media_tool_accepts_empty_dependencies() {
+        validate_dependency_keys("import", &BTreeMap::new()).expect(
+            "import is a registered conductor builtin media tool entry with no dependencies",
+        );
     }
 }

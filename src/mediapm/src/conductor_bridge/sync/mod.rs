@@ -584,19 +584,16 @@ async fn provision_entry(
             provision_self_binary_payload(workspace_cas).await.map(Some)
         }
         crate::tools::preset::PayloadSource::Fetch => {
-            if is_builtin_code {
-                Ok(None)
-            } else {
-                fetch_and_import_tool_payload(
-                    workspace_cas,
-                    tool_id,
-                    cache,
-                    effective_group,
-                    pre_resolved,
-                )
-                .await
-            }
+            fetch_and_import_tool_payload(
+                workspace_cas,
+                tool_id,
+                cache,
+                effective_group,
+                pre_resolved,
+            )
+            .await
         }
+        crate::tools::preset::PayloadSource::NoPayload => Ok(None),
     };
 
     match payload_result {
@@ -807,24 +804,14 @@ fn registered_builtin_ids_cached() -> &'static HashSet<String> {
 /// apply to them).
 #[must_use]
 pub fn managed_tool_logical_id(conductor_tool_id: &str) -> &str {
-    // Strip a `@...` suffix for mediapm-managed keys (namespaced, or a
-    // blake3 content-map hash, or any legacy mediapm key). Conductor builtin
-    // ids like `import@v1` use `@` for their own versioning and must not be
-    // collapsed to their base name.
-    let without_hash = if let Some((bare, _hash)) = conductor_tool_id.split_once('@') {
-        let is_managed_ns = conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE);
-        if is_managed_ns || !registered_builtin_ids_cached().contains(conductor_tool_id) {
-            bare
-        } else {
-            conductor_tool_id
-        }
-    } else {
-        conductor_tool_id
-    };
-    without_hash
+    let bare = conductor_tool_id
         .strip_prefix(MEDIAPM_TOOL_NAMESPACE)
         .and_then(|rest| rest.strip_prefix('.'))
-        .unwrap_or(without_hash)
+        .unwrap_or(conductor_tool_id);
+    match bare.split_once('@') {
+        Some((id, _hash)) if !registered_builtin_ids_cached().contains(bare) => id,
+        _ => bare,
+    }
 }
 
 /// Returns the legacy (unprefixed) key for a prefixed managed tool key.
@@ -889,6 +876,14 @@ fn stamp_preset_policy(
             !conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE),
             "managed tool missing from preset registry: {conductor_tool_id} (logical id: {logical_id})"
         );
+        return;
+    }
+    // A media tool that resolves to a conductor builtin (for example `import`)
+    // has no executable preset/runtime to stamp.
+    if !matches!(
+        crate::tools::preset::conductor_kind(logical_id),
+        crate::tools::preset::ConductorKind::Executable
+    ) {
         return;
     }
     let limits = resolve_ffmpeg_slot_limits(max_input_slots, max_output_slots);

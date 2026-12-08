@@ -8,43 +8,35 @@
 
 use super::definition::ToolDefinition;
 
-/// Every managed tool's derived runtime must be exactly its spec's runtime.
+/// Every executable media tool's derived runtime must be exactly its spec's runtime.
 ///
-/// The five fetched-tool presets and the managed media-tagger tool are both
-/// covered: they reached the document through different builders, and both are
-/// the kind of builder that used to patch two values.
+/// Covered via the media tool registry (all executable kinds): this is the
+/// kind of builder that used to patch two values.
 #[test]
 fn every_managed_tool_derives_one_runtime() {
     let os_exec_paths = std::collections::BTreeMap::new();
     let content_map = std::collections::BTreeMap::new();
 
-    let definitions: Vec<(&str, ToolDefinition)> = {
-        #[cfg_attr(
-            not(feature = "media-tagger"),
-            expect(unused_mut, reason = "push is compiled only with media-tagger")
-        )]
-        let mut definitions: Vec<(&str, ToolDefinition)> =
-            ["ffmpeg", "yt-dlp", "deno", "rsgain", "sd"]
-                .into_iter()
-                .map(|tool| {
-                    (
-                        tool,
-                        crate::tools::preset::apply_preset(
-                            tool,
-                            content_map.clone(),
-                            &os_exec_paths,
-                            crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
-                        ),
-                    )
-                })
-                .collect();
-        #[cfg(feature = "media-tagger")]
-        definitions.push((
-            "media-tagger",
-            super::media_tagger::build_media_tagger_spec(content_map.clone(), &os_exec_paths),
-        ));
-        definitions
-    };
+    let definitions: Vec<(&str, ToolDefinition)> = crate::tools::preset::media_tool_ids()
+        .into_iter()
+        .filter(|tool| {
+            matches!(
+                crate::tools::preset::conductor_kind(tool),
+                crate::tools::preset::ConductorKind::Executable
+            )
+        })
+        .map(|tool| {
+            (
+                tool,
+                crate::tools::preset::apply_preset(
+                    tool,
+                    content_map.clone(),
+                    &os_exec_paths,
+                    crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
+                ),
+            )
+        })
+        .collect();
 
     assert!(!definitions.is_empty(), "at least one managed tool must be present");
     for (tool, definition) in definitions {

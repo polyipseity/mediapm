@@ -748,3 +748,28 @@ fn regression_synthesized_tagger_steps_reference_resolved_tool_keys() {
     assert!(saw_tagger, "tagger synthesis must produce a media-tagger step");
     assert!(saw_tag_edit, "tagger synthesis must produce a media-tag-edit step");
 }
+
+#[test]
+fn regression_media_tool_registry_is_the_only_id_list() {
+    use crate::tools::preset::{ConductorKind, conductor_kind, media_tool_ids};
+    for id in ["media-tagger", "media-tag-edit"] {
+        assert!(media_tool_ids().contains(&id));
+    }
+    assert_eq!(
+        conductor_kind("import"),
+        ConductorKind::Builtin("import@v1"),
+        "a mediapm conductor tool keeps its builtin identity"
+    );
+    assert_eq!(conductor_kind("media-tagger"), ConductorKind::Executable);
+    assert_eq!(conductor_kind("ffmpeg"), ConductorKind::Executable);
+}
+
+#[test]
+fn regression_managed_tool_logical_id_strips_managed_hash_but_keeps_builtin_versions() {
+    assert_eq!(
+        managed_tool_logical_id("mediapm.tools.media-tagger@blake3:deadbeef"),
+        "media-tagger"
+    );
+    assert_eq!(managed_tool_logical_id("media-tagger"), "media-tagger");
+    assert_eq!(managed_tool_logical_id("import@v1"), "import@v1");
+}

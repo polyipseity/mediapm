@@ -1247,11 +1247,7 @@ fn capture_previous_managed_workflows(
 
 fn managed_logical_tool_id_from_step_tool(tool_ref: &str) -> Option<&str> {
     let logical = crate::conductor_bridge::sync::managed_tool_logical_id(tool_ref);
-    matches!(
-        logical,
-        "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tagger" | "media-tag-edit"
-    )
-    .then_some(logical)
+    crate::tools::preset::media_tool_ids().contains(&logical).then_some(logical)
 }
 
 fn step_config_unchanged_except_tool(
@@ -1359,10 +1355,7 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
             continue;
         }
         let logical = crate::conductor_bridge::sync::managed_tool_logical_id(key);
-        if !matches!(
-            logical,
-            "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd" | "media-tagger" | "media-tag-edit"
-        ) {
+        if !crate::tools::preset::media_tool_ids().contains(&logical) {
             continue;
         }
         let legacy_hash = generated_doc
