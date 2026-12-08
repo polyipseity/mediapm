@@ -998,7 +998,7 @@ mod tests {
             &step,
             "input",
             "ffmpeg",
-            "/workspace/cache/media_tagger",
+            "/workspace/cache/media-tagger",
             MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
@@ -1023,7 +1023,7 @@ mod tests {
             &step,
             "input",
             "ffmpeg",
-            "/workspace/cache/media_tagger",
+            "/workspace/cache/media-tagger",
             MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
@@ -1054,7 +1054,7 @@ mod tests {
             &step,
             "input",
             "ffmpeg",
-            "/workspace/cache/media_tagger",
+            "/workspace/cache/media-tagger",
             MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
@@ -1121,7 +1121,7 @@ mod tests {
             &step,
             "input",
             "ffmpeg",
-            "/workspace/cache/media_tagger",
+            "/workspace/cache/media-tagger",
             MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
