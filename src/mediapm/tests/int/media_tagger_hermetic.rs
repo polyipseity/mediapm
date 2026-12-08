@@ -1098,6 +1098,10 @@ async fn an_unreadable_auth_file_is_reported_at_the_acoustid_gate() {
 /// `builtin` subcommand, so the subcommand arg is absent) and the runner must use
 /// that resolved host path even when `MEDIAPM_AUTH_FILE` is not present in the
 /// environment.
+#[expect(
+    clippy::too_many_lines,
+    reason = "hermetic regression keeps auth, wiremock, args, and env setup in one readable scenario"
+)]
 #[tokio::test]
 async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
     struct RestoreEnv {
@@ -1245,6 +1249,10 @@ async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
 /// The inherited `MEDIAPM_AUTH_FILE` env is also accepted (R48/R51 mirror): when
 /// the subcommand arg is absent and the resolved host path is not the right one,
 /// the runner falls back to the exported env var.
+#[expect(
+    clippy::too_many_lines,
+    reason = "hermetic regression keeps auth, wiremock, args, and env setup in one readable scenario"
+)]
 #[tokio::test]
 async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
     struct RestoreEnv {

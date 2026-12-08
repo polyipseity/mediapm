@@ -687,6 +687,10 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
 /// The step's bindings remain the source of values: no default lives here, but
 /// plan-build validation uses this set to reject unknown step options.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative spec builder enumerates the full media-tagger input and command surface in one place"
+)]
 pub(crate) fn build_media_tagger_spec(
     content_map: BTreeMap<String, String>,
     os_exec_paths: &BTreeMap<String, String>,
@@ -741,6 +745,7 @@ pub(crate) fn build_media_tagger_spec(
         "write_images",
         "write_tags",
         "use_cache",
+        "auth_file",
     ];
     let mut inputs: BTreeMap<String, mediapm_conductor::ToolInputSpec> = accepted_inputs
         .into_iter()
@@ -753,10 +758,6 @@ pub(crate) fn build_media_tagger_spec(
         .collect();
     inputs.insert(
         INPUT_CONTENT.to_string(),
-        mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
-    );
-    inputs.insert(
-        "auth_file".to_string(),
         mediapm_conductor::ToolInputSpec { kind: ToolInputKind::String, required: false },
     );
     let mut command = vec![
@@ -777,7 +778,8 @@ pub(crate) fn build_media_tagger_spec(
         command.push(format!("${{*inputs.{name} ? {flag} | ''}}"));
         command.push(format!("${{*inputs.{name} ? inputs.{name} | ''}}"));
     }
-    let mut spec = ToolSpec {
+    // R48/R51: cache_dir and auth_file travel as env refs (never key material); inherit for runner fallback.
+    let spec = ToolSpec {
         version: None,
         kind: ToolKindSpec::Executable {
             command,
@@ -792,15 +794,13 @@ pub(crate) fn build_media_tagger_spec(
             impure: true,
             max_concurrent_calls: Some(1),
             content_map,
+            inherited_env_vars: vec![
+                "MEDIAPM_TAGGER_CACHE_DIR".to_string(),
+                "MEDIAPM_AUTH_FILE".to_string(),
+            ],
             ..ToolRuntime::default()
         },
     };
-    // R48/R51: cache_dir and auth_file travel as environment references (never
-    // instance-key material). The step inputs bind to ${env.MEDIAPM_TAGGER_CACHE_DIR}
-    // and ${env.MEDIAPM_AUTH_FILE}; the runner also falls back to the inherited env
-    // vars when the binding is absent, so both env vars are inherited by the tool.
-    spec.runtime.inherited_env_vars.push("MEDIAPM_TAGGER_CACHE_DIR".to_string());
-    spec.runtime.inherited_env_vars.push("MEDIAPM_AUTH_FILE".to_string());
     ToolDefinition::new(spec)
 }
 
@@ -941,7 +941,7 @@ mod tests {
         );
     }
 
-    /// R51: the spec declares auth_file and passes it before `builtin` so the
+    /// R51: the spec declares `auth_file` and passes it before `builtin` so the
     /// payload receives the host credential path as an explicit step input.
     #[test]
     fn the_spec_declares_auth_file_input_and_passes_it_before_builtin() {
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
     }
 
-    /// R51: auth_file travels as an inherited env ref (never key material), like cache_dir.
+    /// R51: `auth_file` travels as an inherited env ref (never key material), like `cache_dir`.
     #[test]
     fn build_media_tagger_metadata_inputs_binds_auth_file_env_ref() {
         let step = MediaStep {

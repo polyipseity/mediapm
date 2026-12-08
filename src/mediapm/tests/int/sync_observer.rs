@@ -474,12 +474,16 @@ mod tests {
         );
         assert!(message.contains('x'), "the error must carry the underlying error: {message}");
 
-        let collected = reports.lock().unwrap();
+        let (has_materialization, collected_debug) = {
+            let collected = reports.lock().unwrap();
+            let has_materialization =
+                collected.iter().any(|r| matches!(r, SyncPhaseReport::Materialization(_)));
+            (has_materialization, format!("{collected:?}"))
+        };
         assert!(
-            !collected.iter().any(|r| matches!(r, SyncPhaseReport::Materialization(_))),
-            "no Materialization phase report must be recorded: {collected:?}"
+            !has_materialization,
+            "no Materialization phase report must be recorded: {collected_debug}"
         );
-        drop(collected);
 
         let mut after: Vec<String> = if hierarchy_root.exists() {
             std::fs::read_dir(&hierarchy_root)
@@ -528,14 +532,16 @@ mod tests {
             "the error must name the failing step: {message}"
         );
 
-        let collected = reports.lock().unwrap();
-        let workflow = collected
-            .iter()
-            .find_map(|report| match report {
-                SyncPhaseReport::Workflow(s) => Some(s),
-                _ => None,
-            })
-            .expect("the workflow phase report must reach the observer before the abort");
+        let workflow = {
+            let collected = reports.lock().unwrap();
+            collected
+                .iter()
+                .find_map(|report| match report {
+                    SyncPhaseReport::Workflow(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .expect("the workflow phase report must reach the observer before the abort")
+        };
         assert_eq!(workflow.failed_steps, 1, "phase: {workflow:?}");
         assert_eq!(workflow.errors.len(), 1, "phase: {workflow:?}");
         assert!(
