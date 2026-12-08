@@ -377,7 +377,9 @@ mod tests {
             tool: "ffmpeg".to_string(),
             inputs: BTreeMap::from([(
                 "source".to_string(),
-                "${step_output.step-0-probe.primary}".to_string(),
+                crate::config::InputBinding::String(
+                    "${step_output.step-0-probe.primary}".to_string(),
+                ),
             )]),
             outputs: BTreeMap::new(),
             runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
@@ -394,7 +396,11 @@ mod tests {
         step: &WorkflowStepSpec,
         source_hash: Hash,
     ) -> StepWorkMaterial {
-        let mut merged_bindings = step.inputs.clone();
+        let mut merged_bindings: BTreeMap<String, String> = step
+            .inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::instance_key::input_binding_to_string(v)))
+            .collect();
         for (name, binding) in &tool.default_inputs {
             merged_bindings
                 .entry(name.clone())

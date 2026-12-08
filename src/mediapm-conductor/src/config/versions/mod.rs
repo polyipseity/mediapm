@@ -48,6 +48,8 @@ pub(crate) const V4_NCL_SOURCE: &str = include_str!("v4.ncl");
 pub(crate) const V5_NCL_SOURCE: &str = include_str!("v5.ncl");
 /// Source of the v6 Nickel contract.
 pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
+/// Source of the v7 Nickel contract.
+pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -71,6 +73,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v4.ncl", V4_NCL_SOURCE),
         ("v5.ncl", V5_NCL_SOURCE),
         ("v6.ncl", V6_NCL_SOURCE),
+        ("v7.ncl", V7_NCL_SOURCE),
     ]
 }
 
@@ -80,7 +83,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -94,6 +97,7 @@ pub(super) fn resolve_version_contract(
         4 => Ok("v4.ncl"),
         5 => Ok("v5.ncl"),
         6 => Ok("v6.ncl"),
+        7 => Ok("v7.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -133,11 +137,11 @@ pub(super) fn resolve_version_contract(
 /// cannot know. Whether a run can dispatch an id is answered when the run
 /// starts, against this build's builtins plus the host's runners.
 pub(crate) fn from_boundary(source: &str) -> Result<crate::config::NickelDocument, ConductorError> {
-    let envelope: v_latest::NickelEnvelopeLatest =
-        evaluate_document_source(source, "configuration document")?;
+    let envelope = envelope_from_source(source)?;
     let doc = crate::config::NickelDocument::try_from(envelope)?;
     doc.validate_external_data_invariant()?;
     doc.validate_payload_staging_invariant()?;
+    doc.validate_step_input_bindings()?;
     Ok(doc)
 }
 
@@ -300,6 +304,83 @@ pub fn decode_document(bytes: &[u8]) -> Result<crate::config::NickelDocument, Co
     from_boundary(source)
 }
 
+/// Applies v6->v7 Rust-side migration normalization for v6 source documents.
+///
+/// - Refuses any binding named `option_args` (R73), naming `trailing_args`.
+/// - For bindings whose tool declares the input as `string_list`, parses a
+///   scalar string binding as a JSON string array and converts it to an array
+///   binding. Parse failures error naming the owning context, input, and
+///   offending text (R71).
+/// - Non-list bindings are left as strings.
+///
+/// Applied to both workflow step inputs and tool `default_inputs` so a v6
+/// list-kind string binding is migrated everywhere it can appear.
+fn apply_v6_to_v7_migration_pass(
+    envelope: &mut v_latest::NickelEnvelopeLatest,
+) -> Result<(), ConductorError> {
+    fn migrate_binding(
+        context: &str,
+        input_name: &str,
+        binding: &mut v_latest::InputBindingLatest,
+        declared_kind: Option<v_latest::ToolInputKindLatest>,
+    ) -> Result<(), ConductorError> {
+        if input_name == "option_args" {
+            return Err(ConductorError::Workflow(format!(
+                "{context} binds deprecated input 'option_args'; use 'trailing_args' instead"
+            )));
+        }
+
+        if matches!(declared_kind, Some(v_latest::ToolInputKindLatest::StringList)) {
+            if let v_latest::InputBindingLatest::String(text) = binding {
+                let parsed: Vec<String> = serde_json::from_str(text).map_err(|err| {
+                    ConductorError::Workflow(format!(
+                        "{context} input '{input_name}' is declared as string_list but \
+                         its v6 string binding is not a JSON string array: {err}; offending text: {text:?}"
+                    ))
+                })?;
+                *binding = v_latest::InputBindingLatest::Vec(parsed);
+            }
+        }
+        Ok(())
+    }
+
+    for (tool_name, tool) in &mut envelope.tools {
+        let input_specs = tool.inputs.clone();
+        for (input_name, binding) in &mut tool.default_inputs {
+            let declared_kind = input_specs.get(input_name).map(|spec| spec.kind);
+            let context = format!("tool '{tool_name}' default_inputs");
+            migrate_binding(&context, input_name, binding, declared_kind)?;
+        }
+    }
+
+    for workflow in &mut envelope.workflows {
+        for step in &mut workflow.steps {
+            let tool_spec = envelope.tools.get(&step.tool);
+            for (input_name, binding) in &mut step.inputs {
+                let declared_kind =
+                    tool_spec.and_then(|tool| tool.inputs.get(input_name)).map(|spec| spec.kind);
+                let context = format!("workflow '{}' step '{}'", workflow.name, step.id);
+                migrate_binding(&context, input_name, binding, declared_kind)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates a Nickel config source to the latest envelope and applies Rust-side
+/// migration post-passes for v6 source documents (R71/R73, v6->v7).
+fn envelope_from_source(source: &str) -> Result<v_latest::NickelEnvelopeLatest, ConductorError> {
+    let source_version = super::nickel_io::evaluate_source_version(source)?;
+    let mut envelope: v_latest::NickelEnvelopeLatest =
+        evaluate_document_source(source, "configuration document")?;
+    // Plan/contract scope is v6->v7 only; Nickel handles structural migration
+    // for older versions.
+    if source_version == 6 {
+        apply_v6_to_v7_migration_pass(&mut envelope)?;
+    }
+    Ok(envelope)
+}
+
 /// Decodes bytes through the embedded Nickel migration wrapper into the raw
 /// latest-schema wire envelope, WITHOUT applying boundary defaults.
 ///
@@ -319,7 +400,7 @@ pub(crate) fn decode_document_envelope(
     let source = std::str::from_utf8(bytes).map_err(|err| {
         ConductorError::Serialization(format!("document source is not valid UTF-8: {err}"))
     })?;
-    evaluate_document_source(source, "configuration document")
+    envelope_from_source(source)
 }
 
 /// Evaluates one Nickel document source to schema v1 through the embedded
@@ -862,5 +943,324 @@ mod tests {
             Some(0.0),
             "v6 unlimited (null) must become v5 unlimited (0)"
         );
+    }
+
+    #[test]
+    fn v7_array_binding_round_trips_through_load_serialize() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "echo" = {
+                    kind = "builtin",
+                    name = "echo",
+                    builtin_id = "echo@v1",
+                    inputs = { "text" = { kind = "string_list", required = true } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "echo", inputs = { "text" = ["hello", "world"] } },
+                    ],
+                },
+            ],
+        }"#;
+        let doc = decode_document(source.as_bytes()).expect("v7 array binding must load");
+        let binding = doc.workflows[0].steps[0].inputs.get("text").expect("text binding");
+        assert_eq!(
+            binding,
+            &crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()])
+        );
+
+        let encoded = encode_document(doc).expect("encode");
+        let decoded = decode_document(&encoded).expect("round trip decode");
+        assert_eq!(
+            decoded.workflows[0].steps[0].inputs.get("text"),
+            Some(&crate::config::InputBinding::Vec(vec!["hello".to_string(), "world".to_string()]))
+        );
+    }
+
+    #[test]
+    fn v7_scalar_bound_to_string_list_input_is_load_error() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "args" = { kind = "string_list", required = true } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "t", inputs = { "args" = "not-an-array" } },
+                    ],
+                },
+            ],
+        }"#;
+        let err =
+            decode_document(source.as_bytes()).expect_err("scalar into string_list must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("string_list"), "error should name the kind: {msg}");
+        assert!(msg.contains("args"), "error should name the input: {msg}");
+    }
+
+    #[test]
+    fn v7_array_bound_to_string_input_is_load_error() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "name" = { kind = "string", required = true } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "t", inputs = { "name" = ["a", "b"] } },
+                    ],
+                },
+            ],
+        }"#;
+        let err = decode_document(source.as_bytes()).expect_err("array into string must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("name"), "error should name the input: {msg}");
+        assert!(msg.contains("array"), "error should mention array: {msg}");
+    }
+
+    #[test]
+    fn v6_to_v7_migration_converts_only_list_kind_bindings() {
+        let source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = {
+                        "args" = { kind = "string_list", required = true },
+                        "label" = { kind = "string", required = true },
+                    },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        {
+                            id = "s1",
+                            tool = "t",
+                            inputs = {
+                                "args" = "[\"--flag\",\"value\"]",
+                                "label" = "[\"not\",\"a\",\"list\"]",
+                            },
+                        },
+                    ],
+                },
+            ],
+        }"#;
+        let doc = decode_document(source.as_bytes()).expect("v6 doc must migrate");
+        let step = &doc.workflows[0].steps[0];
+        assert_eq!(
+            step.inputs.get("args"),
+            Some(&crate::config::InputBinding::Vec(vec![
+                "--flag".to_string(),
+                "value".to_string()
+            ])),
+            "list-kind binding must become an array"
+        );
+        assert_eq!(
+            step.inputs.get("label"),
+            Some(&crate::config::InputBinding::String("[\"not\",\"a\",\"list\"]".to_string())),
+            "json-looking string bound to a plain string input must stay a string"
+        );
+    }
+
+    #[test]
+    fn v6_to_v7_migration_rejects_option_args() {
+        let source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "option_args" = { kind = "string", required = false } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        {
+                            id = "s1",
+                            tool = "t",
+                            inputs = { "option_args" = "--foo" },
+                        },
+                    ],
+                },
+            ],
+        }"#;
+        let err = decode_document(source.as_bytes()).expect_err("option_args must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("option_args"), "error must name option_args: {msg}");
+        assert!(msg.contains("trailing_args"), "error must name trailing_args: {msg}");
+    }
+
+    #[test]
+    fn v6_to_v7_migration_preserves_instance_key_bytes_for_list_input() {
+        let v6_source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["echo"],
+                    inputs = { "args" = { kind = "string_list", required = true } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        {
+                            id = "s1",
+                            tool = "t",
+                            inputs = { "args" = "[\"--flag\",\"value\"]" },
+                        },
+                    ],
+                },
+            ],
+        }"#;
+        let migrated = decode_document(v6_source.as_bytes()).expect("v6 doc must migrate");
+        let step = &migrated.workflows[0].steps[0];
+        let tool = migrated.tools.get(&step.tool).expect("tool");
+        let binding = step.inputs.get("args").expect("args");
+        assert!(
+            matches!(binding, crate::config::InputBinding::Vec(_)),
+            "migration should convert list-kind binding to array"
+        );
+
+        // Canonical normalized form is identical (R72).
+        let normalized = crate::instance_key::input_binding_to_string(binding);
+        assert_eq!(normalized, r#"["--flag","value"]"#);
+
+        // The merged input bindings used for instance-key material are identical.
+        let old_inputs = std::collections::BTreeMap::from([(
+            "args".to_string(),
+            crate::config::InputBinding::String(r#"["--flag","value"]"#.to_string()),
+        )]);
+        let new_inputs = step.inputs.clone();
+        let old_merged = crate::instance_key::merge_step_input_bindings(&old_inputs, tool);
+        let new_merged = crate::instance_key::merge_step_input_bindings(&new_inputs, tool);
+        assert_eq!(old_merged, new_merged, "instance-key input material must be unchanged");
+    }
+
+    /// P1: a v6 list-kind `default_input` encoded as a JSON string must be
+    /// migrated to an array binding (same kind-driven rule as step inputs).
+    #[test]
+    fn v6_to_v7_migration_converts_list_kind_default_input_string() {
+        let source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "args" = { kind = "string_list", required = false } },
+                    default_inputs = { "args" = "[\"--flag\",\"value\"]" },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [ { id = "s1", tool = "t" } ],
+                },
+            ],
+        }"#;
+        let doc = decode_document(source.as_bytes()).expect("v6 default_input must migrate");
+        let tool = doc.tools.get("t").expect("tool");
+        assert_eq!(
+            tool.default_inputs.get("args"),
+            Some(&crate::config::InputBinding::Vec(vec![
+                "--flag".to_string(),
+                "value".to_string()
+            ])),
+            "list-kind default_input string must become an array"
+        );
+    }
+
+    /// P1/R73: `option_args` in tool default_inputs is refused with guidance.
+    #[test]
+    fn v6_to_v7_migration_rejects_option_args_in_default_inputs() {
+        let source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "option_args" = { kind = "string", required = false } },
+                    default_inputs = { "option_args" = "--foo" },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [ { id = "s1", tool = "t" } ],
+                },
+            ],
+        }"#;
+        let err = decode_document(source.as_bytes())
+            .expect_err("option_args default_input must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("option_args"), "error must name option_args: {msg}");
+        assert!(msg.contains("trailing_args"), "error must name trailing_args: {msg}");
+        assert!(msg.contains("default_inputs"), "error must name default_inputs: {msg}");
+    }
+
+    /// P2/R71: a malformed JSON string for a list-kind binding is a migration
+    /// error naming workflow/step/input and the offending text.
+    #[test]
+    fn v6_to_v7_migration_rejects_malformed_list_kind_binding() {
+        let source = r#"{
+            version = 6,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["true"],
+                    inputs = { "args" = { kind = "string_list", required = true } },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        {
+                            id = "s1",
+                            tool = "t",
+                            inputs = { "args" = "not-json" },
+                        },
+                    ],
+                },
+            ],
+        }"#;
+        let err = decode_document(source.as_bytes())
+            .expect_err("malformed list-kind binding must fail migration");
+        let msg = err.to_string();
+        assert!(msg.contains("default"), "error must name workflow: {msg}");
+        assert!(msg.contains("s1"), "error must name step: {msg}");
+        assert!(msg.contains("args"), "error must name input: {msg}");
+        assert!(msg.contains("not-json"), "error must include offending text: {msg}");
+        assert!(msg.contains("string_list"), "error must name declared kind: {msg}");
     }
 }

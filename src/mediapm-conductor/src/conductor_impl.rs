@@ -2512,7 +2512,7 @@ mod tests {
                 tool: "echo@v1".to_string(),
                 inputs: std::collections::BTreeMap::from([(
                     "text".to_string(),
-                    "world".to_string(),
+                    crate::config::InputBinding::String("world".to_string()),
                 )]),
                 outputs: std::collections::BTreeMap::from([(
                     "out".to_string(),
@@ -2544,7 +2544,7 @@ mod tests {
                         tool: "echo@v1".to_string(),
                         inputs: std::collections::BTreeMap::from([(
                             "text".to_string(),
-                            "hello".to_string(),
+                            crate::config::InputBinding::String("hello".to_string()),
                         )]),
                         outputs: std::collections::BTreeMap::from([(
                             "out".to_string(),

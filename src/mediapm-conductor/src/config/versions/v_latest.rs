@@ -25,7 +25,7 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 6;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 7;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -802,9 +802,9 @@ pub(crate) struct WorkflowStepSpecLatest {
     pub(crate) id: String,
     /// Referenced tool name.
     pub(crate) tool: String,
-    /// Input values.
+    /// Input values (string or array of strings).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) inputs: BTreeMap<String, String>,
+    pub(crate) inputs: BTreeMap<String, InputBindingLatest>,
     /// Output capture specs keyed by output name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) outputs: BTreeMap<String, OutputCaptureSpecLatest>,
@@ -1233,7 +1233,7 @@ fn step_spec_from_latest(step: WorkflowStepSpecLatest) -> Result<WorkflowStepSpe
     Ok(WorkflowStepSpec {
         id: step.id,
         tool: step.tool,
-        inputs: step.inputs,
+        inputs: step.inputs.into_iter().map(|(k, v)| (k, v.into())).collect(),
         outputs,
         runtime: step.runtime.map(step_runtime_from_latest),
         depends_on: step.depends_on,
@@ -1244,7 +1244,7 @@ fn step_spec_to_latest(step: WorkflowStepSpec) -> WorkflowStepSpecLatest {
     WorkflowStepSpecLatest {
         id: step.id,
         tool: step.tool,
-        inputs: step.inputs,
+        inputs: step.inputs.into_iter().map(|(k, v)| (k, v.into())).collect(),
         outputs: step
             .outputs
             .into_iter()

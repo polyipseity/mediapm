@@ -198,7 +198,8 @@ fn prepare_step_execution<'a>(
     let tool_call_id = request.step.tool.clone();
 
     // Key material (argv/inputs) and current material for v9 lookup/derivation.
-    let mut raw_bindings = request.step.inputs.clone();
+    let mut raw_bindings: BTreeMap<String, String> =
+        request.step.inputs.iter().map(|(k, v)| (k.clone(), input_binding_to_string(v))).collect();
     for (key, binding) in &tool_spec.default_inputs {
         raw_bindings.entry(key.clone()).or_insert_with(|| input_binding_to_string(binding));
     }
@@ -680,7 +681,10 @@ mod tests {
             step: WorkflowStepSpec {
                 id: step_id.to_string(),
                 tool: tool_id.to_string(),
-                inputs: BTreeMap::from([("text".to_string(), "hi".to_string())]),
+                inputs: BTreeMap::from([(
+                    "text".to_string(),
+                    crate::config::InputBinding::String("hi".to_string()),
+                )]),
                 outputs: step_outputs,
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
                 depends_on: Vec::new(),
@@ -1684,7 +1688,10 @@ mod tests {
             step: WorkflowStepSpec {
                 id: "step-1".to_string(),
                 tool: "echo".to_string(), // bare logical id, not the exact key
-                inputs: BTreeMap::from([("text".to_string(), "hi".to_string())]),
+                inputs: BTreeMap::from([(
+                    "text".to_string(),
+                    crate::config::InputBinding::String("hi".to_string()),
+                )]),
                 outputs: BTreeMap::new(),
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
                 depends_on: Vec::new(),

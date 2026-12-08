@@ -168,6 +168,12 @@ impl From<String> for InputBinding {
     }
 }
 
+impl From<&str> for InputBinding {
+    fn from(s: &str) -> Self {
+        Self::String(s.to_owned())
+    }
+}
+
 impl From<Vec<String>> for InputBinding {
     fn from(v: Vec<String>) -> Self {
         Self::Vec(v)
@@ -1112,7 +1118,7 @@ pub struct WorkflowStepSpec {
     pub tool: String,
     /// Input values keyed by logical tool-input name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub inputs: BTreeMap<String, String>,
+    pub inputs: BTreeMap<String, InputBinding>,
     /// Capture specs keyed by output name.
     ///
     /// A name the tool declares takes the tool's selector and tolerance with

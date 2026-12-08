@@ -20,7 +20,7 @@ use std::path::Path;
 
 use mediapm_cas::FileSystemCas;
 use mediapm_conductor::{
-    Conductor, NickelDocument, RunWorkflowOptions, RuntimeStoragePaths, WorkflowSpec,
+    Conductor, InputBinding, NickelDocument, RunWorkflowOptions, RuntimeStoragePaths, WorkflowSpec,
     WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
 
@@ -39,7 +39,10 @@ fn build_document() -> NickelDocument {
                     WorkflowStepSpec {
                         id: "shared_a".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: BTreeMap::from([("text".to_string(), "hello".to_string())]),
+                        inputs: BTreeMap::from([(
+                            "text".to_string(),
+                            InputBinding::String("hello".to_string()),
+                        )]),
                         // Declares nothing, so its instance records no output
                         // and cannot serve a caller that requires one.
                         outputs: BTreeMap::new(),
@@ -56,7 +59,9 @@ fn build_document() -> NickelDocument {
                         // fail to resolve on every run.
                         inputs: BTreeMap::from([(
                             "text".to_string(),
-                            "consumer after a run that declared no outputs".to_string(),
+                            InputBinding::String(
+                                "consumer after a run that declared no outputs".to_string(),
+                            ),
                         )]),
                         outputs: BTreeMap::new(),
                         runtime: Some(mediapm_conductor::config::StepRuntime {
@@ -75,7 +80,10 @@ fn build_document() -> NickelDocument {
                     WorkflowStepSpec {
                         id: "shared_b".to_string(),
                         tool: "echo@v1".to_string(),
-                        inputs: BTreeMap::from([("text".to_string(), "hello".to_string())]),
+                        inputs: BTreeMap::from([(
+                            "text".to_string(),
+                            InputBinding::String("hello".to_string()),
+                        )]),
                         outputs: BTreeMap::from([(
                             "result".to_string(),
                             mediapm_conductor::OutputCaptureSpec {
@@ -95,7 +103,7 @@ fn build_document() -> NickelDocument {
                         tool: "echo@v1".to_string(),
                         inputs: BTreeMap::from([(
                             "text".to_string(),
-                            "${step_output.shared_b.result}".to_string(),
+                            InputBinding::String("${step_output.shared_b.result}".to_string()),
                         )]),
                         outputs: BTreeMap::new(),
                         runtime: Some(mediapm_conductor::config::StepRuntime {

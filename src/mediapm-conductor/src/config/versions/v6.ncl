@@ -549,6 +549,38 @@ let migrate_v5_to_v6_fn = fun data =>
   with_workflows & { version = 6 }
 in
 
+# ||| v7 → v6: step input array bindings are stringified.
+let migrate_v7_to_v6_fn = fun data =>
+  let without_version = drop_field "version" data in
+  let with_workflows =
+    if std.record.has_field "workflows" without_version then
+      (drop_field "workflows" without_version) & {
+        workflows = std.array.map (fun wf =>
+          if std.record.has_field "steps" wf then
+            (drop_field "steps" wf) & {
+              steps = std.array.map (fun step =>
+                if std.record.has_field "inputs" step then
+                  let inputs_v6 = step.inputs |> std.record.map (fun _k => fun v =>
+                    if std.is_array v then
+                      std.serialize 'Json v
+                    else
+                      v
+                  ) in
+                  (drop_field "inputs" step) & { inputs = inputs_v6 }
+                else
+                  step
+              ) wf.steps
+            }
+          else
+            wf
+        ) without_version.workflows
+      }
+    else
+      without_version
+  in
+  with_workflows & { version = 6 }
+in
+
 {
   # ||| Validates one Nickel value as schema v6.
   validate_document_v6 = fun data => data | NickelDocumentV6,
@@ -558,4 +590,6 @@ in
 
   # ||| Migrates a v5 document to schema v6.
   migrate_v5_to_v6 = migrate_v5_to_v6_fn,
+  # ||| Migrates a v7 document to schema v6.
+  migrate_v7_to_v6 = migrate_v7_to_v6_fn,
 }

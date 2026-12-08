@@ -37,6 +37,7 @@ use super::versions::V3_NCL_SOURCE;
 use super::versions::V4_NCL_SOURCE;
 use super::versions::V5_NCL_SOURCE;
 use super::versions::V6_NCL_SOURCE;
+use super::versions::V7_NCL_SOURCE;
 use super::versions::latest_version;
 use super::versions::resolve_version_contract;
 
@@ -178,6 +179,7 @@ where
     let v4_path = workspace.path().join("v4.ncl");
     let v5_path = workspace.path().join("v5.ncl");
     let v6_path = workspace.path().join("v6.ncl");
+    let v7_path = workspace.path().join("v7.ncl");
     let input_path = workspace.path().join("document_input.ncl");
     let wrapper_path = workspace.path().join("decode_document.ncl");
 
@@ -188,6 +190,7 @@ where
     write_nickel_file(&v4_path, V4_NCL_SOURCE, "writing temporary Nickel v4.ncl helper")?;
     write_nickel_file(&v5_path, V5_NCL_SOURCE, "writing temporary Nickel v5.ncl helper")?;
     write_nickel_file(&v6_path, V6_NCL_SOURCE, "writing temporary Nickel v6.ncl helper")?;
+    write_nickel_file(&v7_path, V7_NCL_SOURCE, "writing temporary Nickel v7.ncl helper")?;
     write_nickel_file(&input_path, source, "writing temporary Nickel input document")?;
 
     let wrapper_source = format!(
@@ -226,6 +229,28 @@ where
     T: DeserializeOwned + Serialize,
 {
     migrate_document_source_to_version(source, latest_version(), document_kind)
+}
+
+/// Reads the `version` field from a raw Nickel document source without migration.
+///
+/// Used to detect the original schema version so version-specific Rust-side
+/// migration post-passes can run before defaults/validation.
+pub(super) fn evaluate_source_version(source: &str) -> Result<u32, ConductorError> {
+    let workspace = scratch_workspace_dir().map_err(|source_err| ConductorError::Io {
+        operation: "creating Nickel workspace for version probe".to_string(),
+        path: std::env::temp_dir(),
+        source: source_err,
+    })?;
+
+    let input_path = workspace.path().join("document_input.ncl");
+    let wrapper_path = workspace.path().join("read_version.ncl");
+    write_nickel_file(&input_path, source, "writing temporary Nickel input document")?;
+    let wrapper_source = r#"
+let document = import "document_input.ncl" in
+document.version
+"#;
+    write_nickel_file(&wrapper_path, wrapper_source, "writing temporary Nickel version wrapper")?;
+    evaluate_main_file_as(&wrapper_path, "reading configuration document version")
 }
 
 #[cfg(test)]

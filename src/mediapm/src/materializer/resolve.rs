@@ -881,7 +881,7 @@ fn merge_step_inputs_with_tool_defaults(
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
     step_tool: &str,
-    step_inputs: &BTreeMap<String, String>,
+    step_inputs: &BTreeMap<String, mediapm_conductor::InputBinding>,
 ) -> Result<BTreeMap<String, String>, MediaPmError> {
     let (_, tool_spec) =
         find_active_tool_spec(generated_doc, deployments, step_tool).ok_or_else(|| {

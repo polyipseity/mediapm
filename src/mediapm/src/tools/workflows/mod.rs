@@ -755,8 +755,14 @@ fn synthesize_import_step(
         // The import builtin's `cas_hash` arm reads its payload under the
         // `hash` param (not `source_url`, which is the executable-side input
         // name used by the media tools).
-        inputs.insert(INPUT_IMPORT_HASH.to_string(), hash.clone());
-        inputs.insert(INPUT_IMPORT_KIND.to_string(), kind.clone());
+        inputs.insert(
+            INPUT_IMPORT_HASH.to_string(),
+            mediapm_conductor::InputBinding::String(hash.clone()),
+        );
+        inputs.insert(
+            INPUT_IMPORT_KIND.to_string(),
+            mediapm_conductor::InputBinding::String(kind.clone()),
+        );
 
         let outputs = import_step_output_capture(
             &step.output_variants,

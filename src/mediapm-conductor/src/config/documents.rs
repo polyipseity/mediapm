@@ -328,11 +328,28 @@ impl NickelDocument {
         for workflow in &self.workflows {
             for step in &workflow.steps {
                 for (key, value) in &step.inputs {
-                    self.collect_input_hash_gaps(
-                        &format!("workflow '{}' step '{}' input '{key}'", workflow.name, step.id),
-                        value,
-                        &mut missing,
-                    );
+                    match value {
+                        InputBinding::String(sv) => self.collect_input_hash_gaps(
+                            &format!(
+                                "workflow '{}' step '{}' input '{key}'",
+                                workflow.name, step.id
+                            ),
+                            sv,
+                            &mut missing,
+                        ),
+                        InputBinding::Vec(vs) => {
+                            for (index, sv) in vs.iter().enumerate() {
+                                self.collect_input_hash_gaps(
+                                    &format!(
+                                        "workflow '{}' step '{}' input '{key}[{index}]'",
+                                        workflow.name, step.id
+                                    ),
+                                    sv,
+                                    &mut missing,
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -448,6 +465,82 @@ impl NickelDocument {
         }
     }
 
+    /// Validates that step input bindings match the declared tool input kinds.
+    ///
+    /// A scalar bound to a `string_list`-declared input is an error; an array
+    /// bound to a non-`string_list` declared input is an error. Bindings for
+    /// inputs not declared by the tool are not constrained here.
+    pub(crate) fn validate_step_input_bindings(&self) -> Result<(), ConductorError> {
+        let mut errors: Vec<String> = Vec::new();
+
+        for workflow in &self.workflows {
+            for step in &workflow.steps {
+                if let Some(tool_spec) = self.tools.get(&step.tool) {
+                    for (input_name, binding) in &step.inputs {
+                        if let Some(input_spec) = tool_spec.inputs.get(input_name) {
+                            match (&input_spec.kind, binding) {
+                                (
+                                    crate::config::ToolInputKind::StringList,
+                                    InputBinding::String(_),
+                                ) => {
+                                    errors.push(format!(
+                                        "workflow '{}' step '{}' input '{}' is bound as a scalar string but the tool declares it as string_list",
+                                        workflow.name, step.id, input_name
+                                    ));
+                                }
+                                (kind, InputBinding::Vec(_))
+                                    if !matches!(
+                                        kind,
+                                        crate::config::ToolInputKind::StringList
+                                    ) =>
+                                {
+                                    errors.push(format!(
+                                        "workflow '{}' step '{}' input '{}' is bound as an array but the tool declares it as {:?}",
+                                        workflow.name, step.id, input_name, kind
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (tool_name, tool_spec) in &self.tools {
+            for (input_name, binding) in &tool_spec.default_inputs {
+                if let Some(input_spec) = tool_spec.inputs.get(input_name) {
+                    match (&input_spec.kind, binding) {
+                        (crate::config::ToolInputKind::StringList, InputBinding::String(_)) => {
+                            errors.push(format!(
+                                "tool '{}' default input '{}' is bound as a scalar string but the tool declares it as string_list",
+                                tool_name, input_name
+                            ));
+                        }
+                        (kind, InputBinding::Vec(_))
+                            if !matches!(kind, crate::config::ToolInputKind::StringList) =>
+                        {
+                            errors.push(format!(
+                                "tool '{}' default input '{}' is bound as an array but the tool declares it as {:?}",
+                                tool_name, input_name, kind
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ConductorError::Workflow(format!(
+                "step/tool input binding shape does not match declared input kind: {}",
+                errors.join("; ")
+            )))
+        }
+    }
+
     /// Records every hash one input value names that `external_data` omits.
     ///
     /// `location` names the place in the document that carries the value, so a
@@ -512,7 +605,9 @@ mod tests {
                 tool: "echo".to_string(),
                 inputs: inputs
                     .iter()
-                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .map(|(key, value)| {
+                        ((*key).to_string(), super::InputBinding::String((*value).to_string()))
+                    })
                     .collect(),
                 outputs: BTreeMap::new(),
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),

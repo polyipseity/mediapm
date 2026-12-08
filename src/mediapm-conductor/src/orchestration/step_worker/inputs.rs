@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mediapm_cas::{CasApi, Hash};
 
 use crate::error::ConductorError;
+use crate::instance_key::input_binding_to_string;
 use crate::orchestration::protocol::StepExecutionRequest;
 // Test-only: `StepOutputs` is referenced solely by the legacy
 // `resolve_step_output_refs` shim and its tests.
@@ -29,6 +30,8 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
     let mut resolved = Vec::new();
 
     // Build a TemplateContext from the request.
+    let step_inputs_str: BTreeMap<String, String> =
+        request.step.inputs.iter().map(|(k, v)| (k.clone(), input_binding_to_string(v))).collect();
     let ctx = TemplateContext::<C> {
         cas: None, // step-workers don't have direct CAS for template resolution
         step_outputs: &request.step_outputs,
@@ -36,7 +39,7 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
         tokens: &BTreeMap::new(),
         sandbox_dir: None,
         host_os: std::env::consts::OS,
-        inputs: &request.step.inputs,
+        inputs: &step_inputs_str,
         staged_inputs: None,
         runtime_gate: None,
     };
@@ -53,15 +56,8 @@ pub(super) async fn resolve_step_inputs<C: CasApi + Send + Sync>(
             .step
             .inputs
             .get(key)
-            .cloned()
-            .or_else(|| {
-                tool_spec.default_inputs.get(key).map(|binding| match binding {
-                    crate::config::InputBinding::String(s) => s.clone(),
-                    crate::config::InputBinding::Vec(v) => {
-                        serde_json::to_string(v).unwrap_or_default()
-                    }
-                })
-            })
+            .map(input_binding_to_string)
+            .or_else(|| tool_spec.default_inputs.get(key).map(input_binding_to_string))
             .unwrap_or_default();
 
         // Resolve all template references via the full engine.
@@ -191,22 +187,14 @@ mod tests {
     #[test]
     fn string_binding_resolves_as_plain_string() {
         let binding = crate::config::InputBinding::String("hello".to_string());
-        let resolved = match binding {
-            crate::config::InputBinding::String(s) => s,
-            crate::config::InputBinding::Vec(v) => serde_json::to_string(&v).unwrap_or_default(),
-        };
-        assert_eq!(resolved, "hello");
+        assert_eq!(super::input_binding_to_string(&binding), "hello");
     }
 
     /// Verifies that `InputBinding::Vec` resolves as a JSON-encoded array.
     #[test]
     fn vec_binding_resolves_as_json_array() {
         let binding = crate::config::InputBinding::Vec(vec!["a".to_string(), "b".to_string()]);
-        let resolved = match binding {
-            crate::config::InputBinding::String(s) => s,
-            crate::config::InputBinding::Vec(v) => serde_json::to_string(&v).unwrap_or_default(),
-        };
-        assert_eq!(resolved, r#"["a","b"]"#);
+        assert_eq!(super::input_binding_to_string(&binding), r#"["a","b"]"#);
     }
 
     /// A binding that reads the host OS resolves to the OS name, not to its
@@ -375,11 +363,7 @@ mod tests {
     #[test]
     fn empty_vec_binding_resolves_as_empty_json_array() {
         let binding = crate::config::InputBinding::Vec(vec![]);
-        let resolved = match binding {
-            crate::config::InputBinding::String(s) => s,
-            crate::config::InputBinding::Vec(v) => serde_json::to_string(&v).unwrap_or_default(),
-        };
-        assert_eq!(resolved, r"[]");
+        assert_eq!(super::input_binding_to_string(&binding), r"[]");
     }
 
     /// Verifies `resolve_step_output_refs` replaces a known step output reference.

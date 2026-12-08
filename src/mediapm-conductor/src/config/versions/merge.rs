@@ -350,6 +350,7 @@ impl MergeState {
         let doc = NickelDocument::try_from(self.merged)?;
         doc.validate_external_data_invariant()?;
         doc.validate_payload_staging_invariant()?;
+        doc.validate_step_input_bindings()?;
         Ok(doc)
     }
 }

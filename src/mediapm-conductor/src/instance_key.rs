@@ -1017,20 +1017,20 @@ mod binding_string_tests {
 /// conductor `resolve_step_inputs` key collection.
 #[must_use]
 pub fn merge_step_input_bindings(
-    step_inputs: &BTreeMap<String, String>,
+    step_inputs: &BTreeMap<String, InputBinding>,
     tool_spec: &ToolSpec,
 ) -> BTreeMap<String, String> {
     let mut merged = BTreeMap::new();
     for key in tool_spec.inputs.keys() {
         let value = step_inputs
             .get(key)
-            .cloned()
+            .map(input_binding_to_string)
             .or_else(|| tool_spec.default_inputs.get(key).map(input_binding_to_string))
             .unwrap_or_default();
         merged.insert(key.clone(), value);
     }
     for (key, value) in step_inputs {
-        merged.insert(key.clone(), value.clone());
+        merged.insert(key.clone(), input_binding_to_string(value));
     }
     merged
 }

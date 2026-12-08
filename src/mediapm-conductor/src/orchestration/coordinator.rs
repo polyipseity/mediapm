@@ -193,10 +193,16 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
 
     for step in steps {
         for value in step.inputs.values() {
-            for cap in re.captures_iter(value) {
-                let dep_step_id = cap[1].to_string();
-                let output_name = cap[2].to_string();
-                required.entry(dep_step_id).or_default().insert(output_name);
+            let strings_to_check: Vec<&str> = match value {
+                crate::config::InputBinding::String(s) => vec![s.as_str()],
+                crate::config::InputBinding::Vec(vs) => vs.iter().map(|s| s.as_str()).collect(),
+            };
+            for sv in strings_to_check {
+                for cap in re.captures_iter(sv) {
+                    let dep_step_id = cap[1].to_string();
+                    let output_name = cap[2].to_string();
+                    required.entry(dep_step_id).or_default().insert(output_name);
+                }
             }
         }
     }
@@ -1775,7 +1781,7 @@ mod tests {
                 tool: "echo".to_string(),
                 inputs: BTreeMap::from([(
                     "message".to_string(),
-                    "${step_output.step-1.result}".to_string(),
+                    crate::config::InputBinding::String("${step_output.step-1.result}".to_string()),
                 )]),
                 outputs: BTreeMap::new(),
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
