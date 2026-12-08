@@ -2066,17 +2066,17 @@ fn assert_yt_dlp_retry_policy(
 }
 
 fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String, usize)> {
-    fn tool_order_text(logical_tools: &[String]) -> String {
-        logical_tools.join(" -> ")
+    fn tool_order_text(media_tool_ids: &[String]) -> String {
+        media_tool_ids.join(" -> ")
     }
 
     fn find_next_tool_index(
         workflow_id: &str,
-        logical_tools: &[String],
+        media_tool_ids: &[String],
         expected_tool: &str,
         start_at: usize,
     ) -> ExampleResult<usize> {
-        logical_tools
+        media_tool_ids
             .iter()
             .enumerate()
             .skip(start_at)
@@ -2084,7 +2084,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
             .ok_or_else(|| {
                 format!(
                     "managed workflow '{workflow_id}' is missing required tool '{expected_tool}' at/after step #{start_at}; observed order: {}",
-                    tool_order_text(logical_tools)
+                    tool_order_text(media_tool_ids)
                 )
                 .into()
             })
@@ -2114,12 +2114,12 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
         .into());
     }
 
-    let logical_tools = workflow
+    let media_tool_ids = workflow
         .steps
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            logical_name_from_managed_tool_id(&step.tool).map(str::to_string).ok_or_else(|| {
+            media_tool_id_from_conductor_tool_id(&step.tool).map(str::to_string).ok_or_else(|| {
                 format!(
                     "managed workflow '{workflow_id}' step #{index} uses non-managed tool id '{}'",
                     step.tool
@@ -2129,12 +2129,12 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
         })
         .collect::<ExampleResult<Vec<_>>>()?;
 
-    let yt_dlp_steps = logical_tools.iter().filter(|tool| tool.as_str() == "yt-dlp").count();
+    let yt_dlp_steps = media_tool_ids.iter().filter(|tool| tool.as_str() == "yt-dlp").count();
     if yt_dlp_steps < DEMO_EXPECTED_YT_DLP_STEP_COUNT {
         return Err(format!(
             "managed workflow '{workflow_id}' must contain at least {} yt-dlp step(s) but observed {yt_dlp_steps}; order: {}",
             DEMO_EXPECTED_YT_DLP_STEP_COUNT,
-            tool_order_text(&logical_tools)
+            tool_order_text(&media_tool_ids)
         )
         .into());
     }
@@ -2146,7 +2146,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     let mut cursor = 0usize;
     for required_tool in required_order {
         let found_index =
-            find_next_tool_index(&workflow_id, &logical_tools, required_tool, cursor)?;
+            find_next_tool_index(&workflow_id, &media_tool_ids, required_tool, cursor)?;
         cursor = found_index + 1;
     }
 
@@ -4433,16 +4433,16 @@ async fn run_online_demo(
     Ok(paths)
 }
 
-/// Returns the logical tool id from a managed conductor tool id.
+/// Returns the media tool id from a managed conductor tool id.
 ///
 /// Delegates to [`mediapm::managed_tool_logical_id`] so demo parsing stays
 /// identical to the canonical sync/tool-pinning contract.
-fn logical_name_from_managed_tool_id(tool_id: &str) -> Option<&str> {
-    let logical = mediapm::managed_tool_logical_id(tool_id);
-    (!logical.is_empty()).then_some(logical)
+fn media_tool_id_from_conductor_tool_id(conductor_tool_id: &str) -> Option<&str> {
+    let media_tool_id = mediapm::managed_tool_logical_id(conductor_tool_id);
+    (!media_tool_id.is_empty()).then_some(media_tool_id)
 }
 
-/// Find the active managed tool spec for a logical tool id.
+/// Find the active managed tool spec for a media tool id.
 ///
 /// The generated doc may hold several specs with the same bare name: pruned
 /// stale versions keep the name with an emptied `content_map` while the active
@@ -4452,21 +4452,21 @@ fn logical_name_from_managed_tool_id(tool_id: &str) -> Option<&str> {
 /// map wins, any matching spec as fallback).
 fn find_managed_tool_spec<'a>(
     machine: &'a NickelDocument,
-    logical_name: &str,
+    media_tool_id: &str,
 ) -> ExampleResult<&'a ToolSpec> {
     let deployments = mediapm::ToolDeployments::empty();
-    mediapm::find_active_tool_spec(machine, &deployments, logical_name)
+    mediapm::find_active_tool_spec(machine, &deployments, media_tool_id)
         .map(|(_, spec)| spec)
         .ok_or_else(|| {
             format!(
-                "machine config is missing immutable managed tool id for logical tool '{logical_name}'"
+                "machine config is missing immutable managed tool id for media tool '{media_tool_id}'"
             )
             .into()
         })
 }
 
-fn resolve_managed_tool_id(machine: &NickelDocument, logical_name: &str) -> ExampleResult<String> {
-    Ok(find_managed_tool_spec(machine, logical_name)?.name.clone())
+fn resolve_managed_tool_id(machine: &NickelDocument, media_tool_id: &str) -> ExampleResult<String> {
+    Ok(find_managed_tool_spec(machine, media_tool_id)?.name.clone())
 }
 
 /// The controls the demo accepts on its command line.
@@ -4712,7 +4712,12 @@ async fn main() -> ExampleResult<()> {
     // (offline) route.
     let tokens: Vec<std::ffi::OsString> =
         if cfg!(test) { Vec::new() } else { std::env::args_os().skip(1).collect() };
+    run_demo(tokens).await
+}
 
+/// Runs the demo with an explicit argv, so tests can select a route without
+/// depending on the process-global harness argv.
+async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     // `auth` is the one subcommand of the demo entry point. Flags before it
     // select the auth file, so the shared auth command and the online route
     // resolve the same path. It is gated because the API it dispatches into
@@ -5902,7 +5907,7 @@ mod tests {
 
     /// The demo's managed-tool id parser must not drift from canonical sync semantics.
     #[test]
-    fn logical_name_from_managed_tool_id_matches_canonical_contract() {
+    fn media_tool_id_from_conductor_tool_id_matches_canonical_contract() {
         let cases = [
             ("mediapm.tools.ffmpeg@blake3:deadbeef", Some("ffmpeg")),
             ("ffmpeg@blake3:deadbeef", Some("ffmpeg")),
@@ -5912,23 +5917,23 @@ mod tests {
             // collapse them to a bare name.
             ("import@v1", Some("import@v1")),
         ];
-        for (tool_id, expected) in cases {
+        for (conductor_tool_id, expected) in cases {
             assert_eq!(
-                super::logical_name_from_managed_tool_id(tool_id),
+                super::media_tool_id_from_conductor_tool_id(conductor_tool_id),
                 expected,
-                "tool id {tool_id:?} must parse per mediapm::managed_tool_logical_id"
+                "conductor tool id {conductor_tool_id:?} must parse per mediapm::managed_tool_logical_id"
             );
             // Pin the demo helper to the canonical resolver, not a local reimplementation.
-            let canonical = mediapm::managed_tool_logical_id(tool_id);
+            let canonical = mediapm::managed_tool_logical_id(conductor_tool_id);
             let canonical = (!canonical.is_empty()).then_some(canonical);
             assert_eq!(
-                super::logical_name_from_managed_tool_id(tool_id),
+                super::media_tool_id_from_conductor_tool_id(conductor_tool_id),
                 canonical,
-                "tool id {tool_id:?} diverged from mediapm::managed_tool_logical_id"
+                "conductor tool id {conductor_tool_id:?} diverged from mediapm::managed_tool_logical_id"
             );
         }
 
-        assert_eq!(super::logical_name_from_managed_tool_id(""), None);
+        assert_eq!(super::media_tool_id_from_conductor_tool_id(""), None);
     }
 
     /// The online demo writes inherited env vars for every platform so a
@@ -6730,21 +6735,21 @@ mod tests {
         super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV,
     ];
 
-    /// The environment one `main()` call runs under, installed without holding the lock.
+    /// The environment one `main()` call runs under.
     ///
-    /// [`IsolatedExampleRoots`] holds the process env lock for its whole lifetime,
-    /// and `main`'s offline branch takes that same lock for the whole run, so a
-    /// test cannot keep a guard across the call: the mutex is not reentrant, and
-    /// the deadlock it would produce is indistinguishable from a timeout. This
-    /// installs the two example roots and the run's knobs under the lock, releases
-    /// it for the run, and restores every previous value on drop. The tempdirs
-    /// live as long as the value, so the run writes into roots that outlive it.
+    /// Holds the process env lock for the whole test (the mutex is reentrant, so
+    /// `main()`/`run_demo()` can still take it internally) to prevent parallel
+    /// example tests from racing on process-global env. Installs the two example
+    /// roots and run knobs, then restores every previous value on drop. The
+    /// tempdirs live as long as the value, so the run writes into roots that
+    /// outlive it.
     struct MainRunEnv {
         artifact: mediapm_utils::temp::ManagedTempDir,
         /// Kept alive because the run resolves its user-level cache through the
         /// env override this points at.
         _cache: mediapm_utils::temp::ManagedTempDir,
         previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _env_lock: parking_lot::ReentrantMutexGuard<'static, ()>,
     }
 
     impl MainRunEnv {
@@ -6754,19 +6759,23 @@ mod tests {
             let artifact = mediapm_utils::temp::output_dir().expect("create temp artifact root");
             let cache = mediapm_utils::temp::cache_dir().expect("create temp cache root");
             let env_lock = example_isolation::lock_process_env();
-            let previous = [example_isolation::OUTPUT_ROOT_ENV, example_isolation::CACHE_ROOT_ENV]
-                .into_iter()
-                .chain(MAIN_RUN_KNOBS)
-                .map(|name| (name, std::env::var_os(name)))
-                .collect();
+            let previous = [
+                example_isolation::OUTPUT_ROOT_ENV,
+                example_isolation::CACHE_ROOT_ENV,
+                mediapm_example_support::AUTH_FILE_ENV,
+            ]
+            .into_iter()
+            .chain(MAIN_RUN_KNOBS)
+            .map(|name| (name, std::env::var_os(name)))
+            .collect();
             // SAFETY: the process env lock is held for every write in this scope.
             unsafe {
                 std::env::set_var(example_isolation::OUTPUT_ROOT_ENV, artifact.path());
                 std::env::set_var(example_isolation::CACHE_ROOT_ENV, cache.path());
+                std::env::remove_var(mediapm_example_support::AUTH_FILE_ENV);
             }
             configure(&env_lock);
-            drop(env_lock);
-            Self { artifact, _cache: cache, previous }
+            Self { artifact, _cache: cache, previous, _env_lock: env_lock }
         }
 
         /// The artifact root the run writes into.
@@ -6813,9 +6822,10 @@ mod tests {
         const CALLER_EXECUTABLE_BUDGET: &str = "4321";
 
         let roots = MainRunEnv::install(|_env_lock| {
-            // SAFETY: the caller holds the process env lock for every write here and
-            // releases it before `main` takes it. The knobs are cleared so a value
-            // leaked by a sibling test cannot shadow the computation asserted below.
+            // SAFETY: the caller holds the process env lock for the lifetime of
+            // `roots`; `main()` re-enters the same reentrant lock internally. The
+            // knobs are cleared so a value leaked by a sibling test cannot shadow
+            // the computation asserted below.
             unsafe {
                 std::env::remove_var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV);
                 std::env::set_var(
@@ -6857,6 +6867,10 @@ mod tests {
             &std::fs::read(&manifest_path).expect("the offline run should write a manifest.json"),
         )
         .expect("manifest.json should be valid JSON");
+        assert!(
+            manifest.get("offline").is_some(),
+            "default main() must select the offline/stub-chain route (offline manifest evidence present)"
+        );
         assert!(
             manifest.get("run_mode").is_none(),
             "demo-online manifest no longer records run_mode"
@@ -6977,6 +6991,45 @@ mod tests {
             request_paths.contains(&recording_lookup),
             "the tagger must have asked the mocked backend for the recording the demo binds \
              ('{recording_lookup}'), recorded: {request_paths:?}"
+        );
+    }
+
+    /// The `--online` route is selected without a real network login: preflight
+    /// fails predictably on missing auth before any upstream sync work.
+    #[test]
+    fn main_selects_online_route_without_real_network_login() {
+        let roots = MainRunEnv::install(|_env_lock| {
+            // SAFETY: the caller holds the process env lock for the lifetime of
+            // `roots`; `run_demo()` re-enters the same reentrant lock internally.
+            unsafe {
+                std::env::remove_var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV);
+                std::env::remove_var(super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV);
+            }
+        });
+        let missing_auth = roots.output_root().join("no-auth.json");
+        let err = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(super::run_demo(vec![
+                std::ffi::OsString::from("--online"),
+                std::ffi::OsString::from("--auth-file"),
+                missing_auth.into_os_string(),
+            ]))
+            .expect_err("online route without auth must fail in preflight, not reach network sync");
+        let message = err.to_string();
+        assert!(
+            message.contains("online demo preflight failed"),
+            "the --online route must be selected and fail at auth preflight, got: {message}"
+        );
+        assert!(
+            message.contains("MusicBrainz login missing")
+                && message.contains("AcoustID login missing"),
+            "missing-auth failure must be predictable and name the missing logins, got: {message}"
+        );
+        assert!(
+            !roots.output_root().join("manifest.json").exists(),
+            "preflight must fail before the demo writes an offline manifest"
         );
     }
 

@@ -897,7 +897,8 @@ async fn fetch_cover_art_entries(
             COVER_ART_PHASE_BUDGET.as_secs()
         )
     })
-    .with_context(|| format!("fetching cover-art endpoint '{endpoint}'"))??;
+    .and_then(std::convert::identity)
+    .with_context(|| format!("fetching cover-art endpoint '{endpoint}'"))?;
 
     if status == reqwest::StatusCode::NOT_FOUND {
         let empty = CoverArtArchiveResponse::default();
@@ -1305,7 +1306,8 @@ pub(super) async fn download_cover_art_bytes(
             COVER_ART_PHASE_BUDGET.as_secs()
         )
     })
-    .with_context(|| format!("fetching cover-art payload '{url}'"))??;
+    .and_then(std::convert::identity)
+    .with_context(|| format!("fetching cover-art payload '{url}'"))?;
 
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -1734,9 +1736,14 @@ mod tests {
 
         let error =
             result.expect_err("a connection failure must fail the fetch, not serve stale data");
+        let rendered = format!("{error:#}");
         assert!(
-            format!("{error:#}").contains(endpoint),
-            "the error must name the endpoint that failed, got: {error:#}"
+            rendered.contains(endpoint),
+            "the error must name the endpoint that failed, got: {rendered}"
+        );
+        assert!(
+            rendered.contains("cover-art endpoint"),
+            "the error must name the cover-art operation, got: {rendered}"
         );
     }
 

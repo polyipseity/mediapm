@@ -79,7 +79,7 @@ fn online_demo_body(source: &str) -> &str {
     let start =
         source.find("async fn run_online_demo(").expect("the example defines run_online_demo");
     let end = source
-        .find("\nfn logical_name_from_managed_tool_id(")
+        .find("\nfn media_tool_id_from_conductor_tool_id(")
         .expect("the next top-level item follows run_online_demo");
     &source[start..end]
 }
