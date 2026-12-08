@@ -31,7 +31,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 - `PreResolveOutcome::Resolved`/`Skip`; `provision_entry` (`sync/mod.rs`) wraps `fetch_and_import_tool_payload` (`sync/provision.rs`) with pre-resolve, errors, progress; entries parallel via `buffer_unordered`.
 - Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (extract/repack/CAS import, os-conditional selector, per-source bars).
-- Bars from conductor callbacks, on demand, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve. Metadata TTL creation-anchored, never `touch()`.
+- Bars from conductor callbacks, on demand, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve.
 - Payload: content map, os exec paths, human/canonical version, provenance; provision cache keyed by conductor id.
 
 ## Provider dispatch
@@ -39,7 +39,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 - `resolve_tool_fetch(tool_id, metadata_cache)` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups; `resolve_latest_github_tag` cache-first, never touches TTL.
 - Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade on unreadable index/assets if shorter chain exists; fetch derivations match resolve (macOS leg probe/URL). Format from bytes (`xz`/`zip`/`gzip`), URL fallback only; unrecognized declared archive stays on extraction path, fails loudly.
 - Canonical version: GitHub releases resolved commit hash; ffmpeg `"{autobuild_tag}+{macos_leg_version}"` rewritten from served URL (`canonical_version_after_fetch`); media-tagger build-time git hash. Provenance `Option<String>` (`None` null, never `""`), informational only.
-- `None` WHY (also inline `// WHY:` in dispatch arm and module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` because mixed FFmpeg-Builds + martin-riedl + jellyfin sources have no single meaningful version/hash (build-script tag deref is not source); media-tagger `resolved_tag` because host builtin shipped inside mediapm has no tagged release/payload.
+- `None` WHY (inline `// WHY:` in dispatch arm + module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` because mixed FFmpeg-Builds + martin-riedl + jellyfin sources have no single meaningful version/hash; media-tagger `resolved_tag` because the host builtin has no tagged release/payload.
 - ffmpeg Windows/Linux FFmpeg-Builds autobuild assets + alias fallback; macOS martin-riedl -> jellyfin (dual arch, arch keys, GET+Range probe, URL-time labels, member from index/pointer files). GitHub assets skip checksum probe on github.com/objects.githubusercontent.com; others probed. media-tagger/import no payload.
 
 ## Preset dispatch and workflows
@@ -62,7 +62,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 ## Credentials and login gates
 
 - `resolve_gate` (`src/mediapm/src/builtins/media_tagger/gate.rs`) at point of need: `Need::None` or disabled `enable_logged_in_features_<service>` never reads auth state; wanted field under disabled flag dropped with info log; required need under disabled flag errors regardless of login; enabled + wanted/required need + no login errors. No startup precheck/unauthenticated fallback.
-- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid>` into `auth.json`; a bare `mediapm auth status` reports both services. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op/dotenv read. `--offline` skips validation/revocation; AcoustID logout has no revocation. MusicBrainz login callback: `--callback-port` or `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` (flag>env>default 49311), MusicBrainz-only. `MEDIAPM_ACOUSTID_BASE` debug-only probe, per-call, release-ignored; canonical endpoint in `auth::acoustid` builds without `media-tagger`.
+- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid>` into `auth.json`; bare `mediapm auth status` reports both. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op/dotenv read. `--offline` skips validation/revocation; AcoustID logout has no revocation. MusicBrainz callback: `--callback-port` or `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` (flag>env>default 49311), MusicBrainz-only. `MEDIAPM_ACOUSTID_BASE` debug-only probe, per-call, release-ignored; canonical endpoint in `auth::acoustid` builds without `media-tagger`.
 
 ## Conductor instance-key switches
 
@@ -70,4 +70,4 @@ Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_USE_INSTANCE
 
 ## Testing and pointers
 
-Hermetic tests: no real user cache; `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT` + temp dirs; cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm/src/conductor_bridge/sync/`, `src/mediapm/src/conductor_bridge/documents.rs`, `src/mediapm-conductor/src/provision/`, `src/mediapm/src/tools/{provider,preset,workflows}/`, `src/mediapm/src/tools/dependency.rs`, `src/mediapm/src/config/mod.rs`, `src/mediapm-conductor/src/http/`.
+Hermetic tests: no real user cache; `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT` + temp dirs; cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm-conductor/src/provision/`, `src/mediapm/src/tools/dependency.rs`.

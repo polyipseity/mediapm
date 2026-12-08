@@ -18,7 +18,7 @@ Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenC
 
 ## TOML
 
-`#` comments; bracketed multi-line arrays with trailing commas; `[section]` + indented keys. `Cargo.toml`: workspace inheritance (`version.workspace = true`, `edition.workspace = true`, `rust-version.workspace = true`, `license-file.workspace = true`, `publish.workspace = true`), dependency order `name.workspace = true`; `name = { workspace = true, features = [...] }`; `name = { path = "...", default-features = false }`; `name = { workspace = true, optional = true }`; `dep:name` optional features; `[lints] workspace = true` in every crate. `prek.toml`: `[[repos]]`, hooks `{ id = "...", ... }`, `exclude` regex, `stages` arrays. `.cargo/config.toml`: `[alias]` (`build-all`, `clippy-all`, `fmt-check`, `test-all`), `[build]` `target-dir`; `rust-toolchain.toml`: `[toolchain]` `channel`/`profile`/`components`; `.rumdl.toml` root `[global]` `include`/`disable`, overrides `extends = "../.rumdl.toml"` + `extend-disable`.
+`Cargo.toml`: workspace inheritance (`version/edition/rust-version/license-file/publish.workspace = true`), `[lints] workspace = true` in every crate; dep order `name.workspace = true`; `name = { workspace = true, features = [...] }`; `name = { path = "...", default-features = false }`; `name = { workspace = true, optional = true }`; `dep:name` optional features. `prek.toml`: `[[repos]]`, hooks `{ id = "...", ... }`, `exclude` regex, `stages` arrays. `.cargo/config.toml`: `[alias]` (`build-all`, `clippy-all`, `fmt-check`, `test-all`), `[build]` `target-dir`; `rust-toolchain.toml`: `[toolchain]` `channel`/`profile`/`components`; `.rumdl.toml` root `[global]` `include`/`disable`, overrides `extends = "../.rumdl.toml"` + `extend-disable`.
 
 ## Scripts and executable permissions
 
@@ -31,8 +31,8 @@ Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenC
 ## Stack and tooling detection
 
 - Order: `AGENTS.md`, manifests/lockfiles, build/test/lint configs, CI/scripts, source, editor config; prefer multiple signals, document ambiguity.
-- Detect languages, frameworks, build systems, package managers, test runners, linters, formatters, type checkers, doc generators, release tooling, boundaries; confirm commands via configs/scripts/CI/docs. Strong evidence: configs, lockfiles, scripts, workflow steps, source; weak: empty dirs/comments. No JS ecosystem: `package.json`/JS lockfile must be reported and removed.
-- Detected stack gets focused instruction file (narrow `applyTo`, commands/configs/tests/failure modes, canonical links); repo-wide discovery stays in `AGENTS.md`.
+- Detect stack from manifests/configs/scripts/CI/source (strong evidence), not empty dirs/comments (weak); confirm commands from configs/scripts/CI/docs. No JS ecosystem: `package.json`/JS lockfile must be reported and removed.
+- Detected stack gets a focused instruction file (narrow `applyTo`, commands/configs/tests/failure modes, canonical links); repo-wide discovery stays in `AGENTS.md`.
 
 ## Commit message policy
 

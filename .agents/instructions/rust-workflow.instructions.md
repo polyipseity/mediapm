@@ -18,7 +18,7 @@ Fast inner loop during edits; full/parity gates are checkpoints.
 - Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`; `test-doc-all` = doctests + rustdoc link gate. Pre-push: `cargo-check`, `clippy`, `test-runner test`, `test-runner doc`.
 - Disk: follow root `AGENTS.md` disk policy; janitor details in `temp-and-paths.instructions.md`.
 - `-D warnings` in CI and locally (`.cargo/config.toml` `[build] rustflags = ["-Dwarnings"]`); fix root cause, no bare suppression.
-- libtest args after `--`: `cargo test -p mediapm-utils --features progress -- --test-threads=8`.
+- libtest args after `--`.
 - Stale artifact: `passthrough_conductor_tool_run_help_is_routable` in `src/mediapm/src/main.rs`; `cargo clean -p mediapm -p mediapm-conductor`.
 - Before completion run `cargo run --package mediapm --example mediapm_demo` and `mediapm_demo_online`; full online runs for `src/mediapm/**` only at push/pre-push unless requested. Report source/config gaps.
 
@@ -26,7 +26,7 @@ Fast inner loop during edits; full/parity gates are checkpoints.
 
 - prek: pre-commit conflict/private-key/whitespace, `rumdl-fmt`, `fmt` on changed `.rs`; commit-msg `commitlint`; pre-push `cargo-check --workspace --all-targets --all-features`, `clippy --workspace --all-targets --all-features`, `test` (`test-runner test --all-features --locked`: nextest, unprefixed-tempdir, janitor), `test docs` (`test-runner doc --all-features --locked`: doctests, rustdoc links). No `rustdoc` hook id; use `SKIP=test-docs`.
 - Commitlint lints push range only; `.commitlintrc.mjs` single config passed by CI (`configFile: .commitlintrc.mjs`, `.github/workflows/commitlint.yml`), no shadow.
-- `.github/workflows/ci.yml` mirrors pre-push: `build` on `ubuntu-latest`/`windows-latest` (`fail-fast: false`), cheap checks, `test-all`, `test-doc-all`, `build-all`; `feature-matrix` and `build-all` CI-only. `release` builds `mediapm-cas`, `mediapm-conductor`, `mediapm` with `--release` + completion; `online` manual. `cargo platform` lints linux/darwin/windows-msvc x86_64 with explicit lists (`ring`/`blake3` C scripts block cross builds for five packages); targets in `rust-toolchain.toml`; run before pushing with `cargo clippy-all`. GitHub-side settings out of scope: never propose as work, owner action, or risk. Workflow change ends at the workflow file.
+- `.github/workflows/ci.yml` mirrors pre-push: `build` on `ubuntu-latest`/`windows-latest` (`fail-fast: false`), cheap checks, `test-all`, `test-doc-all`, `build-all`; `feature-matrix` and `build-all` CI-only. `release` builds `mediapm-cas`, `mediapm-conductor`, `mediapm` with `--release` + completion; `online` manual. `cargo platform` lints linux/darwin/windows-msvc x86_64 with explicit lists (`ring`/`blake3` C scripts block cross builds for five packages); targets in `rust-toolchain.toml`; run before pushing with `cargo clippy-all`. GitHub-side settings out of scope: never propose as work, owner action, or risk.
 - Hook recovery: `fmt`/`rumdl-fmt` auto-fix may fail commit; verify HEAD (`git rev-parse HEAD`), `git add` modified files, fresh `git commit`, never `--amend`; prek restores stashed changes.
 
 ## Nextest caveats

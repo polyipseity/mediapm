@@ -41,11 +41,11 @@ Every field: `unknown`/`not captured` if missing, never guess.
 | Steps | cheap 329.5 s, ffprobe 14.0 s, tests 353.4 s, doctests+rustdoc 34.9 s, build 47.6 s |
 | Evidence | <https://github.com/polyipseity/mediapm/actions/runs/44900229817>, `/tmp/ci-evidence/44900229817/` |
 
-Older runs (44865482029, 44880796368 flake, 43609375823, 43379058938, 44753912879, commitlint, D0-D7): git history before `91776606`.
+Older runs: git history before `91776606`.
 
 ## Warmed exact-key CI cache pair
 
-Before 44865482029 (`6847623b`, 2026-11-21T04:18:50Z, green 1) restored partial, saved exact; after 44900229817 (`9188a9dc`, 2026-11-21T11:40:35Z, green 1) restored exact. 44880796368 (`e9b75631`) excluded: scheduler flake.
+Before 44865482029 (`6847623b`, 2026-11-21) partial->saved exact; after 44900229817 (`9188a9dc`, 2026-11-21) exact. 44880796368 excluded (scheduler flake).
 
 | Job | Before | After | Before wall | After wall |
 | --- | --- | --- | --- | --- |
