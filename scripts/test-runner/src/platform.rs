@@ -58,6 +58,7 @@ pub fn targets() -> &'static [LintTarget] {
         "mediapm-example-support",
         "mediapm-tests",
         "mediapm-utils",
+        "mediapm-winjob",
         "test-runner",
     ];
     const UNIX_EXCLUDED: &[(&str, &str)] = &[
@@ -81,6 +82,7 @@ pub fn targets() -> &'static [LintTarget] {
         "mediapm-example-support",
         "mediapm-tests",
         "mediapm-utils",
+        "mediapm-winjob",
         "test-runner",
     ];
     const WINDOWS_EXCLUDED: &[(&str, &str)] = &[
