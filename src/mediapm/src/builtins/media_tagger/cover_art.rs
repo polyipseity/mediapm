@@ -1,4 +1,7 @@
 //! Cover art fetching, caching, and slot artifact helpers.
+//!
+//! A pre-rename `media_tagger/` cache directory is never read again and is
+//! reclaimed with the rest of the cache.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -189,7 +192,7 @@ impl Default for MediaTaggerCacheIndex {
     }
 }
 
-/// One media-tagger cache metadata row persisted inside `media-tagger.json`.
+/// One media-tagger cache metadata row persisted inside `index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MediaTaggerCacheIndexEntry {
     /// CAS hash text pointing at cached payload bytes under `store/`.
@@ -200,7 +203,7 @@ pub(super) struct MediaTaggerCacheIndexEntry {
 
 /// Persistent on-disk HTTP cache used by media-tagger metadata helpers.
 ///
-/// A JSON index (`media-tagger.json`) plus a CAS `store/` of payload bytes
+/// A JSON index (`index.json`) plus a CAS `store/` of payload bytes
 /// under one cache root; an empty root disables caching. Rows age by
 /// [`Self::expiry_for_namespace`]: a fresh row is used directly, a stale
 /// row is refetched (never served over a fetch failure), an undecodable
@@ -532,7 +535,7 @@ impl MediaTaggerHttpCache {
         // `mediapm_utils::fs::write_bytes_atomically` publishes through a sibling
         // temp file and a same-directory rename, so a reader sees the old or new
         // index, never an absent or partial file. Removing the destination
-        // beforehand would open a window in which `media-tagger.json` does not
+        // beforehand would open a window in which `index.json` does not
         // exist, and the file's only reader, `load_media_tagger_cache_index`
         // (reached solely from `MediaTaggerHttpCache::new`), maps a missing file
         // to an empty index. A cache constructed inside that window would start
@@ -1402,7 +1405,7 @@ mod tests {
     ///
     /// # Who reads the file
     ///
-    /// [`MediaTaggerHttpCache`] loads `media-tagger.json` exactly once, in
+    /// [`MediaTaggerHttpCache`] loads `index.json` exactly once, in
     /// [`MediaTaggerHttpCache::new`], through
     /// [`load_media_tagger_cache_index`], which maps both a missing and a
     /// malformed file to [`MediaTaggerCacheIndex::default`] — an index with
@@ -1424,7 +1427,7 @@ mod tests {
     ///
     /// # Reachability
     ///
-    /// The default `cache_dir` (`<runtime>/cache/media_tagger`) is covered by
+    /// The default `cache_dir` (`<runtime>/cache/media-tagger`) is covered by
     /// the workspace conductor CAS directory lock that `MediaPmService` holds
     /// for its whole lifetime, so a second `mediapm` process on the same
     /// workspace cannot reach a write. The step option `cache_dir` is

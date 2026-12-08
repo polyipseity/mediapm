@@ -128,10 +128,10 @@ impl MediaPmPaths {
         self.workspace_cache_dir().join("yt-dlp")
     }
 
-    /// Returns the managed media-tagger cache root (`<runtime>/cache/media_tagger`).
+    /// Returns the managed media-tagger cache root (`<runtime>/cache/media-tagger`).
     #[must_use]
     pub fn workspace_media_tagger_cache_dir(&self) -> PathBuf {
-        self.workspace_cache_dir().join("media_tagger")
+        self.workspace_cache_dir().join("media-tagger")
     }
 
     /// Returns the workspace cache root (`<runtime>/cache/mediapm`), which
@@ -283,7 +283,7 @@ mod tests {
         );
         assert_eq!(
             paths.workspace_media_tagger_cache_dir(),
-            root.path().join(".mediapm").join("cache").join("media_tagger")
+            root.path().join(".mediapm").join("cache").join("media-tagger")
         );
         assert_eq!(
             paths.workspace_mediapm_cache_dir(),

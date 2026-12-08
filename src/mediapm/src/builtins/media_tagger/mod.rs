@@ -650,7 +650,7 @@ mod tests {
     async fn media_tagger_http_cache_round_trips_cover_entries() {
         let root = mediapm_utils::temp::output_dir().expect("tempdir");
         let cache = MediaTaggerHttpCache::new(
-            Some(root.path().join("cache-store")),
+            Some(root.path().join("media-tagger")),
             CacheExpiryPolicy::from_seconds(60),
             true,
         )
@@ -673,9 +673,9 @@ mod tests {
         assert!(loaded.is_fresh);
         assert_eq!(loaded.payload, response);
 
-        assert!(root.path().join("cache-store").join("store").exists());
-        assert!(root.path().join("cache-store").join("media-tagger.json").exists());
-        assert!(!root.path().join("cache-store").join("store").join("media-tagger").exists());
+        assert!(root.path().join("media-tagger").join("store").exists());
+        assert!(root.path().join("media-tagger").join("index.json").exists());
+        assert!(!root.path().join("media-tagger").join("store").join("media-tagger").exists());
     }
 
     /// Protects metadata-cache persistence so MusicBrainz payload rows share
@@ -1005,7 +1005,7 @@ pub const DEFAULT_JOIN_GENRES: &str = "";
 /// Cache-index format marker for media-tagger JSON metadata rows.
 const MEDIA_TAGGER_CACHE_INDEX_VERSION: u32 = 1;
 /// Default media-tagger metadata index file name under cache root.
-const MEDIA_TAGGER_CACHE_INDEX_FILE_NAME: &str = "media-tagger.json";
+const MEDIA_TAGGER_CACHE_INDEX_FILE_NAME: &str = "index.json";
 /// Retry count for transient media-tagger HTTP request failures.
 const MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS: usize = 3;
 /// Initial retry backoff for transient media-tagger HTTP request failures.
@@ -1080,7 +1080,7 @@ pub struct InternalMediaTaggerOptions {
     /// When provided, endpoint and cover-art payload responses are cached
     /// through one shared cache layout:
     /// - `<cache_dir>/store/` CAS payload objects,
-    /// - `<cache_dir>/media-tagger.json` key-to-hash metadata index.
+    /// - `<cache_dir>/index.json` key-to-hash metadata index.
     ///
     /// This keeps media-tagger cache semantics aligned with the workspace/user
     /// managed cache model and avoids dedicated per-tool directories inside

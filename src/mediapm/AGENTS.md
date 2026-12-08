@@ -62,7 +62,7 @@ The `save` policy lives in `mediapm-architecture.instructions.md`; materialized 
 
 ## Cache, materialization, CAS integrity
 
-- `<runtime>/cache/`: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media_tagger/`; global `mediapm global tool-cache status|prune`.
+- `<runtime>/cache/`: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media-tagger/index.json`; global `mediapm global tool-cache status|prune`.
 - Materialization CAS -> target directly, no staging commit; skip compares recorded bytes and `zip_member` hash/length; remove read-only targets first; fallback order `hardlink, symlink, reflink, copy` is a notice.
 - CAS verify `VerifyTriggerStrategy` (`Always`, `Modified`, `Sample`, `Stale`); hash mismatch has no fallback. NFD rules live in `mediapm-architecture.instructions.md`.
 
