@@ -219,13 +219,6 @@ pub enum Command {
         #[command(subcommand)]
         command: GlobalCommand,
     },
-    /// Builtin command implementations exposed by the `mediapm` executable.
-    #[command(name = "builtin", visible_alias = "builtins")]
-    Builtin {
-        /// Builtin subcommand selector.
-        #[command(subcommand)]
-        command: Box<BuiltinCommand>,
-    },
     /// Passthrough to the `mediapm-cas` CLI.
     Cas(PassthroughArgs),
     /// Passthrough to the conductor CLI.
@@ -246,7 +239,7 @@ pub enum Command {
     },
 }
 
-/// Tool lifecycle commands.
+/// Tool lifecycle and bundled-tool commands.
 #[derive(Debug, Subcommand)]
 pub enum ToolCommand {
     /// Adds one tool requirement entry to `mediapm.ncl` by logical name.
@@ -295,6 +288,18 @@ pub enum ToolCommand {
     },
     /// Refreshes machine-managed runtime path defaults and dotenv scaffolding.
     RefreshRuntime,
+    /// Runs the `media-tagger` tool that ships inside the mediapm binary.
+    ///
+    /// A workflow step spawns exactly this argv as its payload process; there
+    /// is no in-process route.
+    #[cfg(feature = "media-tagger")]
+    MediaTagger(Box<InternalMediaTaggerArgs>),
+    /// Runs the `media-tag-edit` tool that ships inside the mediapm binary.
+    ///
+    /// A workflow step spawns exactly this argv as its payload process; there
+    /// is no in-process route.
+    #[cfg(feature = "media-tag-edit")]
+    MediaTagEdit(Box<InternalMediaTagEditArgs>),
 }
 
 /// Media-source registry commands.
@@ -529,25 +534,7 @@ pub enum AuthService {
     AcoustId,
 }
 
-/// Builtin command implementations exposed by the `mediapm` executable.
-///
-/// A manual entry point only: a workflow step that names one of these builtins
-/// is dispatched to the runner `mediapm` registers on every run, in-process, and
-/// never spawns `mediapm builtin …`.
-#[derive(Debug, Subcommand)]
-pub enum BuiltinCommand {
-    /// Run internal media-tagger (Picard-based tagging pipeline) by hand.
-    ///
-    /// A workflow's tagging step runs the same pipeline as a host builtin; this
-    /// subcommand is not the path that reaches it.
-    #[cfg(feature = "media-tagger")]
-    MediaTagger(Box<InternalMediaTaggerArgs>),
-    /// Run internal media-tag-edit (container-aware tag application) by hand.
-    #[cfg(feature = "media-tag-edit")]
-    MediaTagEdit(Box<InternalMediaTagEditArgs>),
-}
-
-/// Arguments for `builtin media-tagger`.
+/// Arguments for `tool media-tagger`.
 #[cfg(feature = "media-tagger")]
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "media-tagger has many option toggles")]
@@ -704,7 +691,7 @@ pub struct InternalMediaTaggerArgs {
     pub output_container: Option<String>,
 }
 
-/// Arguments for `builtin media-tag-edit`.
+/// Arguments for `tool media-tag-edit`.
 #[cfg(feature = "media-tag-edit")]
 #[derive(Debug, Args)]
 pub struct InternalMediaTagEditArgs {
@@ -1052,7 +1039,7 @@ mod auth_shape_tests {
     fn builtin_media_tag_edit_parses_tag_name_policy() {
         let cli = Cli::parse_from([
             "mediapm",
-            "builtin",
+            "tool",
             "media-tag-edit",
             "--input",
             "in.mkv",
@@ -1061,27 +1048,27 @@ mod auth_shape_tests {
             "--tag-name-policy",
             "preserve",
         ]);
-        let Command::Builtin { command } = cli.command else {
-            panic!("builtin subcommand expected");
+        let Command::Tool { command } = cli.command else {
+            panic!("tool subcommand expected");
         };
-        let crate::BuiltinCommand::MediaTagEdit(args) = *command else {
+        let crate::ToolCommand::MediaTagEdit(args) = command else {
             panic!("media-tag-edit subcommand expected");
         };
         assert_eq!(args.tag_name_policy, "preserve");
 
         let default = Cli::parse_from([
             "mediapm",
-            "builtin",
+            "tool",
             "media-tag-edit",
             "--input",
             "in.mkv",
             "--payload",
             "p.json",
         ]);
-        let Command::Builtin { command } = default.command else {
-            panic!("builtin subcommand expected");
+        let Command::Tool { command } = default.command else {
+            panic!("tool subcommand expected");
         };
-        let crate::BuiltinCommand::MediaTagEdit(args) = *command else {
+        let crate::ToolCommand::MediaTagEdit(args) = command else {
             panic!("media-tag-edit subcommand expected");
         };
         assert_eq!(args.tag_name_policy, "strict");

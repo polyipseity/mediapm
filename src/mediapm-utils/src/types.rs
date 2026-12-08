@@ -1,4 +1,4 @@
-//! Shared type aliases for mediapm builtin crates.
+//! Shared type aliases for media-tool payload/builtin implementations.
 
 use std::collections::BTreeMap;
 

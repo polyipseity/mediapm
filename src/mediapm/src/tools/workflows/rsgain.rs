@@ -39,7 +39,7 @@ use super::ffmpeg::{
 #[cfg(feature = "media-tag-edit")]
 use super::media_tag_edit::{
     INPUT_ACTION as INPUT_MEDIA_TAG_EDIT_ACTION, INPUT_FFMETADATA_CONTENT,
-    INPUT_METADATA as INPUT_MEDIA_TAG_EDIT_METADATA, MEDIA_TAG_EDIT_BUILTIN_ID,
+    INPUT_METADATA as INPUT_MEDIA_TAG_EDIT_METADATA, MEDIA_TAG_EDIT_TOOL_ID,
 };
 use super::spec::{TokenSpec, assemble_tool_spec, command_option_tokens_for_tool};
 #[cfg(feature = "media-tag-edit")]
@@ -94,7 +94,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
     let ffmpeg_tool_id = resolve_selected_dependency_tool_id("ffmpeg", generated_doc, deployments)?;
     let sd_tool_id = resolve_selected_dependency_tool_id("sd", generated_doc, deployments)?;
     let media_tag_edit_tool_id =
-        resolve_selected_dependency_tool_id(MEDIA_TAG_EDIT_BUILTIN_ID, generated_doc, deployments)?;
+        resolve_selected_dependency_tool_id(MEDIA_TAG_EDIT_TOOL_ID, generated_doc, deployments)?;
     let rsgain_tool_id = if tool_id.is_empty() {
         resolve_step_tool_id(MediaStepTool::Rsgain, generated_doc, deployments)?
     } else {

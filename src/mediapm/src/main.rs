@@ -32,8 +32,6 @@ use mediapm::{
     global_tool_cache_prune_expired, global_tool_cache_status, load_runtime_dotenv,
     media_id_from_uri, resolve_effective_paths_for_root,
 };
-#[cfg(all(feature = "cli", feature = "media-tag-edit"))]
-use mediapm_cli::BuiltinCommand;
 #[cfg(feature = "media-tag-edit")]
 use mediapm_cli::InternalMediaTagEditArgs;
 #[cfg(feature = "media-tagger")]
@@ -458,6 +456,15 @@ async fn main_cli() -> anyhow::Result<()> {
                     Ok(())
                 })
             }
+            #[cfg(feature = "media-tagger")]
+            ToolCommand::MediaTagger(args) => {
+                let root = &cli.root;
+                let paths = resolve_effective_paths_for_root(root, &rt);
+                load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
+                run_media_tool_media_tagger(*args, &paths).await
+            }
+            #[cfg(feature = "media-tag-edit")]
+            ToolCommand::MediaTagEdit(args) => run_media_tool_media_tag_edit(*args).await,
         },
         Command::Media { command } => {
             let root = &cli.root;
@@ -702,17 +709,6 @@ async fn main_cli() -> anyhow::Result<()> {
                 }
             },
         },
-        Command::Builtin { command } => match *command {
-            #[cfg(feature = "media-tagger")]
-            BuiltinCommand::MediaTagger(args) => {
-                let root = &cli.root;
-                let paths = resolve_effective_paths_for_root(root, &rt);
-                load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                run_builtin_media_tagger(*args, &paths).await
-            }
-            #[cfg(feature = "media-tag-edit")]
-            BuiltinCommand::MediaTagEdit(args) => run_builtin_media_tag_edit(*args).await,
-        },
         Command::Cas(args) => {
             let effective_store = MediaPmPaths::from_root(&cli.root).runtime_root.join("store");
             passthrough_cas(&args.args, &effective_store).await
@@ -952,7 +948,7 @@ fn default_yt_dlp_steps() -> Vec<MediaStep> {
     ]
 }
 
-/// Builds builtin tagger options from the CLI arguments and the resolved
+/// Builds media-tagger options from the CLI arguments and the resolved
 /// effective paths, so the direct route and its regression test share one
 /// auth-file wiring point.
 #[cfg(feature = "media-tagger")]
@@ -961,7 +957,7 @@ fn default_yt_dlp_steps() -> Vec<MediaStep> {
     reason = "u32 option values cast to i64; wrap is impossible for the bounded input domain"
 )]
 #[expect(clippy::too_many_lines, reason = "option mapping is linear and explicit")]
-fn builtin_media_tagger_options(
+fn media_tool_media_tagger_options(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<mediapm::builtins::media_tagger::InternalMediaTaggerOptions> {
@@ -1094,9 +1090,9 @@ fn builtin_media_tagger_options(
     })
 }
 
-/// Executes builtin media-tagger command invocation via `run_internal_media_tagger`.
+/// Executes the `tool media-tagger` command invocation via `run_internal_media_tagger`.
 #[cfg(feature = "media-tagger")]
-async fn run_builtin_media_tagger(
+async fn run_media_tool_media_tagger(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<()> {
@@ -1110,17 +1106,17 @@ async fn run_builtin_media_tagger(
         anyhow::bail!("--output is required");
     }
     let env_pairs = mediapm::child_env::default_host_inherited_env_pairs();
-    let options = builtin_media_tagger_options(args, paths)?;
+    let options = media_tool_media_tagger_options(args, paths)?;
     mediapm::builtins::media_tagger::run_internal_media_tagger(options, &env_pairs).await
 }
 
-/// Executes builtin media-tag-edit command invocation via `run_media_tag_edit`.
+/// Executes the `tool media-tag-edit` command invocation via `run_media_tag_edit`.
 #[cfg(feature = "media-tag-edit")]
 #[expect(
     clippy::too_many_lines,
     reason = "CLI dispatch handles export, ffmetadata-apply, and payload-apply modes in one linear flow; splitting would fragment argument handling"
 )]
-async fn run_builtin_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
+async fn run_media_tool_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow::Result<()> {
     use std::path::PathBuf;
 
     use mediapm::builtins::media_tag_edit::{self, ffmetadata, payload::TagPayload};
@@ -1871,40 +1867,34 @@ mod tests {
         assert!(old.is_err(), "the old --force-rerun spelling must be rejected");
     }
 
-    /// Extracts the parsed media-tagger arguments from a `builtin
-    /// media-tagger` CLI invocation.
+    /// Extracts the parsed media-tagger arguments from a
+    /// `mediapm tool media-tagger` CLI invocation.
     #[cfg(feature = "media-tagger")]
     fn parse_media_tagger_args(
         extra: &[&str],
     ) -> Result<super::InternalMediaTaggerArgs, clap::Error> {
-        let mut argv = vec![
-            "mediapm",
-            "builtin",
-            "media-tagger",
-            "--input",
-            "in.mkv",
-            "--output",
-            "out.ffmeta",
-        ];
+        let mut argv =
+            vec!["mediapm", "tool", "media-tagger", "--input", "in.mkv", "--output", "out.ffmeta"];
         argv.extend_from_slice(extra);
         let parsed = Cli::try_parse_from(argv)?;
         match parsed.command {
-            super::Command::Builtin { command } => match *command {
-                super::BuiltinCommand::MediaTagger(tagger_args) => Ok(*tagger_args),
+            super::Command::Tool { command } => match command {
+                mediapm_cli::ToolCommand::MediaTagger(tagger_args) => Ok(*tagger_args),
                 #[cfg(feature = "media-tag-edit")]
-                super::BuiltinCommand::MediaTagEdit(_) => {
+                mediapm_cli::ToolCommand::MediaTagEdit(_) => {
                     panic!("expected media-tagger route, got media-tag-edit")
                 }
+                other => panic!("expected media-tagger route, got {other:?}"),
             },
-            other => panic!("expected builtin route, got {other:?}"),
+            other => panic!("expected tool route, got {other:?}"),
         }
     }
 
-    /// A direct builtin run must carry the configured runtime-root/path
-    /// override into the builtin tagger's auth-file option.
+    /// A direct `tool media-tagger` run must carry the configured runtime-root/path
+    /// override into the tagger's auth-file option.
     #[cfg(feature = "media-tagger")]
     #[test]
-    fn builtin_media_tagger_auth_file_honors_config_overrides() {
+    fn tool_media_tagger_auth_file_honors_config_overrides() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
 
         let runtime_root_rt = super::MediaRuntimeStorage {
@@ -1915,7 +1905,7 @@ mod tests {
             ..Default::default()
         };
         let paths = super::resolve_effective_paths_for_root(dir.path(), &runtime_root_rt);
-        let options = super::builtin_media_tagger_options(
+        let options = super::media_tool_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &paths,
         )
@@ -1935,7 +1925,7 @@ mod tests {
             ..Default::default()
         };
         let explicit_paths = super::resolve_effective_paths_for_root(dir.path(), &explicit_rt);
-        let explicit_options = super::builtin_media_tagger_options(
+        let explicit_options = super::media_tool_media_tagger_options(
             parse_media_tagger_args(&[]).expect("baseline media-tagger args must parse"),
             &explicit_paths,
         )

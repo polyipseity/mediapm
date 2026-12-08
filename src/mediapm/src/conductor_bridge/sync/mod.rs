@@ -217,7 +217,7 @@ fn mediapm_self_binary_name() -> &'static str {
 
 /// Resolves the mediapm executable to ship as a self-binary tool payload.
 ///
-/// The real `mediapm` CLI binary is the payload (it handles `mediapm builtin <id>`).
+/// The real `mediapm` CLI binary is the payload (it handles `mediapm tool <id>`).
 /// When running as that binary, `current_exe()` is it. When running as a
 /// different binary (an example or test harness), the built `mediapm` binary
 /// sits in the target profile directory (the ancestor that contains the

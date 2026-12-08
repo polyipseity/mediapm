@@ -4,7 +4,7 @@
 //!
 //! The tagging step uses the managed `media-tagger` tool definition
 //! ([`build_media_tagger_spec`]), a self-binary payload tool provisioned by
-//! sync that runs `mediapm builtin media-tagger --sandbox .` inside the sandbox.
+//! sync that runs `mediapm tool media-tagger --sandbox .` inside the sandbox.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,8 +31,8 @@ use super::ffmpeg::{
     ffmpeg_output_path_input_name,
 };
 use super::media_tag_edit::{
-    INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, MEDIA_TAG_EDIT_BUILTIN_ID,
-    MEDIA_TAG_EDIT_OUTPUT_FILE, MEDIA_TAG_EDIT_REPORT_FILE, OUTPUT_REPORT,
+    INPUT_COVER_ART_CONTENT, INPUT_FFMETADATA_CONTENT, MEDIA_TAG_EDIT_OUTPUT_FILE,
+    MEDIA_TAG_EDIT_REPORT_FILE, MEDIA_TAG_EDIT_TOOL_ID, OUTPUT_REPORT,
 };
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
@@ -51,7 +51,7 @@ pub(crate) const MEDIA_TAGGER_OUTPUT_FILE: &str = "metadata/output.ffmeta";
 /// The logical tool id for `media-tagger`.
 ///
 /// One spelling for the tool definition and the generated document's retention set.
-pub(crate) const MEDIA_TAGGER_BUILTIN_ID: &str = "media-tagger";
+pub(crate) const MEDIA_TAGGER_TOOL_ID: &str = "media-tagger";
 
 /// Regex matching the apply step's single ffmpeg output file (slot 0).
 ///
@@ -105,7 +105,7 @@ pub(crate) fn synthesize_media_tagger_step(
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
     let writer_tool_id = super::resolve_selected_dependency_tool_id(
-        MEDIA_TAG_EDIT_BUILTIN_ID,
+        MEDIA_TAG_EDIT_TOOL_ID,
         generated_doc,
         deployments,
     )?;
@@ -679,7 +679,7 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
 ///
 /// The tool is a self-binary payload tool: the sync provisions the mediapm
 /// executable as its content map and the command runs
-/// `mediapm builtin media-tagger ...` inside the sandbox. The declared outputs
+/// `mediapm tool media-tagger ...` inside the sandbox. The declared outputs
 /// are the captures every run records — the ffmetadata document and the
 /// cover-art folder — and each step says which of them it saves.
 ///
@@ -764,7 +764,7 @@ pub(crate) fn build_media_tagger_spec(
         command_path,
         "${*inputs.auth_file ? --auth-file | ''}".to_string(),
         "${*inputs.auth_file ? inputs.auth_file | ''}".to_string(),
-        "builtin".to_string(),
+        "tool".to_string(),
         "media-tagger".to_string(),
         "--sandbox".to_string(),
         ".".to_string(),
@@ -786,7 +786,7 @@ pub(crate) fn build_media_tagger_spec(
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        name: MEDIA_TAGGER_BUILTIN_ID.to_string(),
+        name: MEDIA_TAGGER_TOOL_ID.to_string(),
         inputs,
         default_inputs: build_media_tagger_default_inputs(),
         outputs: build_media_tagger_outputs(),
@@ -876,7 +876,7 @@ mod tests {
             matches!(spec.kind, ToolKindSpec::Executable { .. }),
             "media-tagger must run as a payload command"
         );
-        assert_eq!(spec.name, MEDIA_TAGGER_BUILTIN_ID);
+        assert_eq!(spec.name, MEDIA_TAGGER_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
         assert!(runtime.impure, "tagging reaches the network, so the step is impure");
         assert_eq!(
@@ -908,8 +908,8 @@ mod tests {
         );
     }
 
-    /// The spec's command matches the sandbox CLI contract (R43): it invokes
-    /// `mediapm builtin media-tagger` with --sandbox/--output/--input.
+    /// The spec's command matches the sandbox CLI contract: it invokes
+    /// `mediapm tool media-tagger` with --sandbox/--output/--input.
     #[test]
     fn the_spec_command_matches_the_sandbox_cli_contract() {
         let (spec, _runtime) =
@@ -918,9 +918,19 @@ mod tests {
             panic!("expected executable tool kind");
         };
         let joined = command.join(" ");
-        assert!(joined.contains("builtin"), "command must invoke builtin subcommand: {joined}");
-        assert!(joined.contains("media-tagger"), "command must name media-tagger: {joined}");
-        assert!(joined.contains("--sandbox"), "command must pass --sandbox: {joined}");
+        let tool_pos = command
+            .iter()
+            .position(|token| token == "tool")
+            .expect("command must invoke tool subcommand");
+        assert_eq!(
+            &command[tool_pos..tool_pos + 4],
+            ["tool", "media-tagger", "--sandbox", "."],
+            "command must invoke `mediapm tool media-tagger --sandbox .`: {joined}"
+        );
+        assert!(
+            !command.iter().any(|token| token == "builtin"),
+            "command must not use the old builtin subcommand: {joined}"
+        );
         assert!(joined.contains("--output"), "command must pass --output: {joined}");
         assert!(
             joined.contains(MEDIA_TAGGER_OUTPUT_FILE),
@@ -941,10 +951,11 @@ mod tests {
         );
     }
 
-    /// R51: the spec declares `auth_file` and passes it before `builtin` so the
-    /// payload receives the host credential path as an explicit step input.
+    /// R51: the spec declares `auth_file` and passes it before the `tool`
+    /// subcommand so the payload receives the host credential path as an
+    /// explicit step input.
     #[test]
-    fn the_spec_declares_auth_file_input_and_passes_it_before_builtin() {
+    fn the_spec_declares_auth_file_input_and_passes_it_before_tool() {
         let (spec, _runtime) =
             build_media_tagger_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
         assert!(
@@ -960,8 +971,8 @@ mod tests {
             panic!("expected executable tool kind");
         };
         assert!(
-            command.len() >= 4,
-            "command must start with executable + auth-file pair + builtin: {command:?}"
+            command.len() >= 5,
+            "command must start with executable + auth-file pair + tool subcommand: {command:?}"
         );
         assert_eq!(
             command[1], "${*inputs.auth_file ? --auth-file | ''}",
@@ -971,7 +982,7 @@ mod tests {
             command[2], "${*inputs.auth_file ? inputs.auth_file | ''}",
             "command[2] must be the auth_file value conditional"
         );
-        assert_eq!(command[3], "builtin", "command[3] must be builtin");
+        assert_eq!(command[3], "tool", "command[3] must be the tool subcommand");
     }
 
     /// R48: `cache_dir` is bound to an inherited env ref (never key material).

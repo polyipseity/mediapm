@@ -2273,7 +2273,7 @@ mod tests {
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         seed_yt_dlp_latest_metadata(cache_root.path()).await;
 
-        let builtin_id = crate::tools::workflows::media_tagger::MEDIA_TAGGER_BUILTIN_ID;
+        let builtin_id = crate::tools::workflows::media_tagger::MEDIA_TAGGER_TOOL_ID;
         let runtime = MediaRuntimeStorage {
             cache_root_override: Some(cache_root.path().to_path_buf()),
             tools: BTreeMap::from([

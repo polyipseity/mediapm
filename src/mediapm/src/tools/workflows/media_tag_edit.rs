@@ -13,7 +13,7 @@ use crate::conductor_bridge::constants::{INPUT_CONTENT, OUTPUT_CONTENT};
 use super::definition::ToolDefinition;
 
 /// The builtin id `media-tag-edit` is dispatched by.
-pub(crate) const MEDIA_TAG_EDIT_BUILTIN_ID: &str = "media-tag-edit";
+pub(crate) const MEDIA_TAG_EDIT_TOOL_ID: &str = "media-tag-edit";
 
 /// Step input name carrying cover-art slot artifacts as a folder-capture zip.
 pub(crate) const INPUT_COVER_ART_CONTENT: &str = "cover_art_content";
@@ -42,7 +42,7 @@ pub(crate) const OUTPUT_REPORT: &str = "report";
 
 /// Builds the tool definition for the `media-tag-edit` payload tool.
 ///
-/// The tool runs the mediapm binary as a normal command (`mediapm builtin
+/// The tool runs the mediapm binary as a normal command (`mediapm tool
 /// media-tag-edit ...`) with declared file inputs staged into the sandbox.
 #[must_use]
 #[expect(
@@ -125,7 +125,7 @@ pub(crate) fn build_media_tag_edit_spec(
 
     let command = vec![
         command_path,
-        "builtin".to_string(),
+        "tool".to_string(),
         "media-tag-edit".to_string(),
         "--sandbox".to_string(),
         ".".to_string(),
@@ -156,7 +156,7 @@ pub(crate) fn build_media_tag_edit_spec(
             env_vars: BTreeMap::new(),
             success_codes: vec![0],
         },
-        name: MEDIA_TAG_EDIT_BUILTIN_ID.to_string(),
+        name: MEDIA_TAG_EDIT_TOOL_ID.to_string(),
         inputs,
         default_inputs,
         outputs,
@@ -190,7 +190,7 @@ mod tests {
         let (spec, runtime) =
             build_media_tag_edit_spec(sample_content_map(), &sample_os_exec_paths()).into_parts();
         assert!(matches!(spec.kind, ToolKindSpec::Executable { .. }));
-        assert_eq!(spec.name, MEDIA_TAG_EDIT_BUILTIN_ID);
+        assert_eq!(spec.name, MEDIA_TAG_EDIT_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4);
         assert!(!runtime.impure);
         assert!(spec.inputs[INPUT_CONTENT].required);

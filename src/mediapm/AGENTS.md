@@ -58,7 +58,7 @@ The `save` policy lives in `mediapm-architecture.instructions.md`; materialized 
 
 ## Managed builtin: media-tagger
 
-`media-tagger` is a managed payload tool provisioned as the mediapm self-binary and executed as `mediapm builtin media-tagger --sandbox . ...`. It is not an in-process conductor builtin runner. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
+`media-tagger` is a managed payload tool provisioned as the mediapm self-binary and executed as `mediapm tool media-tagger --sandbox . ...`. It is not an in-process conductor builtin runner. Retired `option_args`, `leading_args`, `trailing_args`, `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`).
 
 ## Cache, materialization, CAS integrity
 

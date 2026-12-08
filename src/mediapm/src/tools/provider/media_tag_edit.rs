@@ -8,7 +8,7 @@
 
 use mediapm_conductor::tools::provider::ResolvedToolFetch;
 
-use crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
+use crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID;
 
 /// Returns the source descriptors for `media-tag-edit`: none.
 ///
@@ -16,5 +16,5 @@ use crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID;
 /// tool has no external fetch sources.
 #[must_use]
 pub(crate) fn sources() -> ResolvedToolFetch {
-    ResolvedToolFetch { tool_id: MEDIA_TAG_EDIT_BUILTIN_ID.to_string(), sources: Vec::new() }
+    ResolvedToolFetch { tool_id: MEDIA_TAG_EDIT_TOOL_ID.to_string(), sources: Vec::new() }
 }

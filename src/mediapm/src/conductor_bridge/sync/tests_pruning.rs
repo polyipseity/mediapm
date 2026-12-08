@@ -649,7 +649,7 @@ async fn a_sync_writes_the_media_tagger_entry_as_a_payload_tool() {
     assert_eq!(spec.name, *key);
     assert!(
         !spec.runtime.content_map.is_empty(),
-        "mediapm builtin is provisioned as a payload tool (R43): {:?}",
+        "mediapm self-binary tool is provisioned as a payload tool (R43): {:?}",
         spec.runtime.content_map
     );
 }

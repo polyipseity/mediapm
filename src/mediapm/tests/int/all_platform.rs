@@ -29,7 +29,7 @@ const MANAGED_OS_SLOTS: [&str; 3] = ["linux", "macos", "windows"];
 /// Upstream-downloaded managed tools that must carry a payload for every OS slot.
 const DOWNLOADED_TOOLS: [&str; 5] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd"];
 
-/// Mediabuiltins provisioned as self-binary payload tools (R43).
+/// Media-tool builtins provisioned as self-binary payload tools (R43).
 const SELF_PAYLOAD_TOOLS: [&str; 2] = ["media-tagger", "media-tag-edit"];
 
 /// Content-map key prefix marking an inlined same-step dependency payload.
@@ -124,7 +124,7 @@ fn assert_every_downloaded_tool_covers_every_os(doc: &NickelDocument) {
     }
 }
 
-/// Asserts self-payload mediapm builtins are provisioned as executable payload tools.
+/// Asserts self-payload media-tool builtins are provisioned as executable payload tools.
 fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
     for tool_id in SELF_PAYLOAD_TOOLS {
         let spec = active_tool_spec(doc, tool_id);
@@ -140,7 +140,7 @@ fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
 }
 
 /// A full sync provisions downloaded tools for every OS slot and provisions
-/// self-payload mediapm builtins as executable payload tools.
+/// self-payload media-tool builtins as executable payload tools.
 #[tokio::test]
 async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
 -> Result<(), mediapm::MediaPmError> {

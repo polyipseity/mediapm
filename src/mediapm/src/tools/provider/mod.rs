@@ -1007,7 +1007,7 @@ pub(crate) async fn resolve_tool_fetch(
         }
         #[cfg(feature = "media-tag-edit")]
         n if n.eq_ignore_ascii_case(
-            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ) =>
         {
             let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
@@ -1127,7 +1127,7 @@ mod tests {
             "import",
             "sd",
             #[cfg(feature = "media-tag-edit")]
-            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ] {
             let result = resolve_tool_fetch(
                 name,
@@ -1181,9 +1181,7 @@ mod tests {
                 ),
                 "media-tagger" | "import" => assert_builtin(name, &metadata),
                 #[cfg(feature = "media-tag-edit")]
-                name if name
-                    == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID =>
-                {
+                name if name == crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID => {
                     assert_builtin(name, &metadata);
                 }
                 _ => unreachable!(),
@@ -2316,7 +2314,7 @@ mod tests {
             "sd",
             "media-tagger",
             #[cfg(feature = "media-tag-edit")]
-            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID,
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ] {
             let (_, metadata1) = resolve_tool_fetch(
                 tool,

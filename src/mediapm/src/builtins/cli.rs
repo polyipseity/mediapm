@@ -1,6 +1,6 @@
-//! Sandbox-mode entry point for `mediapm builtin <id>`.
+//! Sandbox-mode entry point for `mediapm tool <id>`.
 //!
-//! This is the command the conductor invokes when a builtin is provisioned as a
+//! This is the command the conductor invokes when a self-binary tool is provisioned as a
 //! payload tool. It reads declared inputs from files inside the sandbox and
 //! writes declared outputs into the sandbox. It does not load mediapm
 //! configuration, open a store, or touch a progress terminal.

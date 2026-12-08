@@ -70,7 +70,7 @@ mod tests {
         panic!("`--{long}` is not in the rendered help");
     }
 
-    /// The builtin's help renders the same defaults the runtime reads.
+    /// The tool's help renders the same defaults the runtime reads.
     ///
     /// The CLI crate carries literal copies of these values because a clap
     /// attribute is evaluated in the crate that declares the field, and that
@@ -78,15 +78,18 @@ mod tests {
     /// the copies honest, and it compares the rendering rather than the two
     /// constants, so a value that never reaches the help text fails here.
     #[test]
-    fn builtin_media_tagger_help_renders_the_runtime_defaults() {
+    fn tool_media_tagger_help_renders_the_runtime_defaults() {
         use crate::builtins::media_tagger as tagger;
 
         let command = command();
-        let builtin =
-            command.find_subcommand("builtin").expect("`builtin` must be a declared subcommand");
-        let media_tagger = builtin
+        assert!(
+            command.find_subcommand("builtin").is_none(),
+            "`builtin` must not be a declared subcommand"
+        );
+        let tool = command.find_subcommand("tool").expect("`tool` must be a declared subcommand");
+        let media_tagger = tool
             .find_subcommand("media-tagger")
-            .expect("`builtin media-tagger` must be a declared subcommand");
+            .expect("`tool media-tagger` must be a declared subcommand");
         let help = media_tagger.clone().render_long_help().to_string();
 
         let cases: [(&str, String); 14] = [

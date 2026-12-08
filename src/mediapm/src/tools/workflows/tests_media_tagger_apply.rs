@@ -101,11 +101,8 @@ fn generated_document() -> NickelDocument {
             ("media-tagger@stub".to_string(), resolvable_tool("media-tagger")),
             ("ffmpeg@stub".to_string(), resolvable_tool("ffmpeg")),
             (
-                format!(
-                    "{}@stub",
-                    crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID
-                ),
-                resolvable_tool(crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_BUILTIN_ID),
+                format!("{}@stub", crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID),
+                resolvable_tool(crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID),
             ),
         ]),
         ..NickelDocument::default()

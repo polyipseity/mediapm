@@ -1,6 +1,6 @@
 use crate::conductor_run_workflow_options;
 
-/// R43: media-tagger is a payload tool (`mediapm builtin media-tagger ...`),
+/// R43: media-tagger is a payload tool (`mediapm tool media-tagger ...`),
 /// not an in-process runner. Workflow options must not register it as a
 /// conductor runner.
 #[test]
