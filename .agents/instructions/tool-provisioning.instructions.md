@@ -6,22 +6,24 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 # Tool provisioning
 
-## Tool ids
+## Tool terms
 
-- MediaPM id: logical `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `media-tagger`, `sd`, `import` in `mediapm.ncl` keys, dependency keys, `ToolRegistryEntry.tool_id`, `step.tool`, env name stem (hash-free).
-- Conductor id: generated `tools` key `"{name}@{hash}"` when content map non-empty, else bare name; provision-cache key and root of `<tools_dir>/<sanitize_tool_id(conductor_tool_id)>/payload/` + `.env.generated` paths. Never key state by plain id.
+- **Media tool**: `mediapm.ncl` `tools` entry/config surface (`ffmpeg`,`yt-dlp`,`deno`,`rsgain`,`sd`,`import`,`media-tagger`,`media-tag-edit`).
+- **Conductor tool**: generated-doc entry. Builtin: `kind=builtin`, keyed by `builtin_id` (`import@v1`/`archive@v1`/`echo@v1`/`export@v1`/`fs@v1`), no payload. Executable: `kind=executable`, keyed `mediapm.tools.<media tool id>@blake3:<hash>`, CAS payload. Never key state by plain id.
+- **Mediapm builtin**: media tool whose payload is the mediapm binary (`media-tagger`,`media-tag-edit`); not a conductor builtin. Same as external except payload source.
+- **Mediapm conductor tool**: conductor-implemented tool (`import@v1` etc.); its media tool entry configures it, never executable.
 
 ## Coordinator flow
 
 - `reconcile_desired_tools()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune. See `conductor_bridge/sync/mod.rs`, `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
-- First `ProvisionFailure` aborts, cancels, writes nothing (no apply, `state.json`, `conductor.generated.ncl`); warnings non-fatal; `finish_overall_bar()` reflects them. Skip: newest record + hash match + workspace map, full `ToolRegistryEntry` in `report.tool_records` (`tool_records`), one Resolved/Skip entry per tool, `resolved_field_backfills` = provenance.
+- First `ProvisionFailure` aborts, cancels, writes nothing (no apply, `state.json`, `conductor.generated.ncl`); warnings non-fatal; `finish_overall_bar()` reflects them. Skip: newest record + hash match + workspace map, full `ToolRegistryEntry` in `report.tool_records`, one Resolved/Skip entry per tool, `resolved_field_backfills` = provenance.
 - `recheck_seconds`: `always` resolve; `never` reuse matching record without upstream (info notice if none); `N` until N s old; independent of metadata TTL, including payload-free builtins.
 - `find_active_tool_spec(doc, deployments, tool_name)` sole resolver; `ToolDeployments` from `state.json`: newest `deployed_at` wins, key from `content_map_hash`, non-empty-map preference fallback only without deployment record. Updates clear superseded siblings' maps: one non-empty map per tool; no inline name-match loops.
 - Live set from generated doc at each use (`live_tool_specs`, run's ids); prune stale `"{name}@{old_hash}"` keys/dirs via `retain_only_tool_dirs` on conductor ids. `logical_tool_requires_sync` uses sync's `runtime_storage_overrides.cache_root_override` + metadata handle.
 
 ## Identity and composite version
 
-- `content_map_hash(&content_map)` (`serde_json::to_string` -> blake3 hex) sole hash for keys and skip; key `"{name}@{hash}"` or bare name.
+- `content_map_hash(&content_map)` (`serde_json::to_string` -> blake3 hex) sole hash for keys and skip.
 - `content_map ⊆ external_data` enforced on NCL encode/decode; hashes in `generated_doc.external_data`.
 - `canonical_version` exact equality, persisted composite = version + SameStep segments (direct-only/non-transitive). `compute_composite_canonical_version()` (`sync/mod.rs`) sole compute/compare/store source (skip, resolved/no-payload, `logical_tool_requires_sync`).
 - Same-step deps inlined under `deps/<mediapm_tool_id>/...` before `content_map_hash`; inlined `deps/` skipped by generated dotenv vars.
@@ -39,8 +41,8 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 - `resolve_tool_fetch(tool_id, metadata_cache)` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups; `resolve_latest_github_tag` cache-first, never touches TTL.
 - Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade on unreadable index/assets if shorter chain exists; fetch derivations match resolve (macOS leg probe/URL). Format from bytes (`xz`/`zip`/`gzip`), URL fallback only; unrecognized declared archive stays on extraction path, fails loudly.
 - Canonical version: GitHub releases resolved commit hash; ffmpeg `"{autobuild_tag}+{macos_leg_version}"` rewritten from served URL (`canonical_version_after_fetch`); media-tagger build-time git hash. Provenance `Option<String>` (`None` null, never `""`), informational only.
-- `None` WHY (inline `// WHY:` in dispatch arm + module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` because mixed FFmpeg-Builds + martin-riedl + jellyfin sources have no single meaningful version/hash; media-tagger `resolved_tag` because the host builtin has no tagged release/payload.
-- ffmpeg Windows/Linux FFmpeg-Builds autobuild assets + alias fallback; macOS martin-riedl -> jellyfin (dual arch, arch keys, GET+Range probe, URL-time labels, member from index/pointer files). GitHub assets skip checksum probe on github.com/objects.githubusercontent.com; others probed. media-tagger/import no payload.
+- `None` WHY (inline `// WHY:` in dispatch arm + module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` because mixed FFmpeg-Builds + martin-riedl + jellyfin sources have no single meaningful version/hash; media-tagger/media-tag-edit `resolved_tag` is `None` (no upstream release to tag).
+- ffmpeg Windows/Linux FFmpeg-Builds autobuild assets + alias fallback; macOS martin-riedl -> jellyfin (dual arch, arch keys, GET+Range probe, URL-time labels, member from index/pointer files). GitHub assets skip checksum probe on github.com/objects.githubusercontent.com; others probed. media-tagger/media-tag-edit: self-binary CAS payload; `import` configures conductor builtin `import@v1` (no payload).
 
 ## Preset dispatch and workflows
 
@@ -66,7 +68,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Conductor instance-key switches
 
-Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT`, `MEDIAPM_CONDUCTOR_FORCE_GENERATE_INSTANCE_KEY_SECRET`, `MEDIAPM_CONDUCTOR_FORCE_DISABLE_INSTANCE_KEY_SECRET`. Use pair and config combine restrictively; key/secret semantics in `src/mediapm-conductor/AGENTS.md`.
+Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_` + `USE_INSTANCE_KEY_SECRET` / `NO_USE_INSTANCE_KEY_SECRET` / `REQUIRE_GENERATED_INSTANCE_KEY_SECRET_FORMAT` / `FORCE_GENERATE_INSTANCE_KEY_SECRET` / `FORCE_DISABLE_INSTANCE_KEY_SECRET`. Use pair + config combine restrictively; semantics in `src/mediapm-conductor/AGENTS.md`.
 
 ## Testing and pointers
 
