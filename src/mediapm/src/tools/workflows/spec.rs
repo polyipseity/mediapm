@@ -132,7 +132,7 @@ pub(crate) fn assemble_tool_spec(
         outputs,
         runtime: ToolRuntime {
             content_map,
-            impure,
+            impure: Some(impure),
             inherited_env_vars: Vec::new(),
             ..ToolRuntime::default()
         },

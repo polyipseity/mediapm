@@ -11,8 +11,8 @@ use std::path::Path;
 
 use mediapm_conductor::config::CaptureKind;
 use mediapm_conductor::{
-    NickelDocument, OutputCaptureSpec, SaveMode, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec,
-    WorkflowStepSpec,
+    InputBinding, NickelDocument, OutputCaptureSpec, SaveMode, ToolKindSpec, ToolRuntime, ToolSpec,
+    WorkflowSpec, WorkflowStepSpec,
 };
 
 use crate::conductor_bridge::constants::{
@@ -211,30 +211,38 @@ pub(crate) fn synthesize_media_tagger_step(
         });
 
         // Writer step: apply ffmetadata (and cover art) to the remuxed file.
-        let mut writer_inputs = BTreeMap::from([
+        let mut writer_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
-                format!("${{step_output.{remux_step_id}.{remux_output_name}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{remux_step_id}.{remux_output_name}}}"
+                )),
             ),
             (
                 INPUT_FFMETADATA_CONTENT.to_string(),
-                format!("${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"
+                )),
             ),
             (
                 INPUT_COVER_ART_CONTENT.to_string(),
-                format!("${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"
+                )),
             ),
         ]);
         if let Some(value) =
             step_option_scalar(step, "delete_tags").map(str::trim).filter(|value| !value.is_empty())
         {
-            writer_inputs.insert("delete_tags".to_string(), value.to_string());
+            writer_inputs
+                .insert("delete_tags".to_string(), InputBinding::String(value.to_string()));
         }
         if let Some(value) = step_option_scalar(step, "delete_stream_tags")
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            writer_inputs.insert("delete_stream_tags".to_string(), value.to_string());
+            writer_inputs
+                .insert("delete_stream_tags".to_string(), InputBinding::String(value.to_string()));
         }
         workflow.steps.push(WorkflowStepSpec {
             id: writer_step_id.clone(),
@@ -311,13 +319,21 @@ fn build_media_tagger_metadata_inputs(
     cache_dir: &str,
     musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     source_identifiers: &crate::config::MediaIdentifiers,
-) -> BTreeMap<String, String> {
-    let mut inputs = BTreeMap::from([(INPUT_CONTENT.to_string(), input_binding.to_string())]);
-    inputs.extend(step_option_input_bindings(step));
+) -> BTreeMap<String, InputBinding> {
+    let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::from([(
+        INPUT_CONTENT.to_string(),
+        InputBinding::String(input_binding.to_string()),
+    )]);
+    inputs.extend(
+        step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
+    );
     // Consumed by this synthesizer, never forwarded to media-tagger.
     inputs.remove("ffmpeg_version");
     inputs.remove("output_container");
-    inputs.insert("musicbrainz_identity".to_string(), musicbrainz_identity.as_str().to_string());
+    inputs.insert(
+        "musicbrainz_identity".to_string(),
+        InputBinding::String(musicbrainz_identity.as_str().to_string()),
+    );
     // Step overrides beat source identifiers, per key (D6). Step option
     // identifier keys were filtered out of step_option_input_bindings, so
     // insert overrides first, then fill from source identifiers.
@@ -331,7 +347,7 @@ fn build_media_tagger_metadata_inputs(
         "iswc",
     ] {
         if let Some(value) = step_option_scalar(step, key) {
-            inputs.insert(key.to_string(), value.to_string());
+            inputs.insert(key.to_string(), InputBinding::String(value.to_string()));
         }
     }
     let source_id_pairs = [
@@ -359,16 +375,24 @@ fn build_media_tagger_metadata_inputs(
         if !inputs.contains_key(key)
             && let Some(value) = value
         {
-            inputs.insert(key.to_string(), value);
+            inputs.insert(key.to_string(), InputBinding::String(value));
         }
     }
-    inputs.entry("ffmpeg_bin".to_string()).or_insert_with(|| ffmpeg_bin_for_metadata.to_string());
+    inputs
+        .entry("ffmpeg_bin".to_string())
+        .or_insert_with(|| InputBinding::String(ffmpeg_bin_for_metadata.to_string()));
     // R48/R51: cache_dir and auth_file travel as inherited env refs (never
     // instance-key material). The service exports both; the step binds the
     // environment references rather than literal host paths.
     let _ = cache_dir;
-    inputs.insert("cache_dir".to_string(), "${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string());
-    inputs.insert("auth_file".to_string(), "${env.MEDIAPM_AUTH_FILE}".to_string());
+    inputs.insert(
+        "cache_dir".to_string(),
+        InputBinding::String("${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string()),
+    );
+    inputs.insert(
+        "auth_file".to_string(),
+        InputBinding::String("${env.MEDIAPM_AUTH_FILE}".to_string()),
+    );
     inputs
 }
 
@@ -398,14 +422,18 @@ fn media_tagger_step_delete_stream_tags_all(step: &MediaStep) -> bool {
 fn build_media_tagger_apply_inputs(
     step: &MediaStep,
     input_binding: &str,
-) -> BTreeMap<String, String> {
-    let mut inputs = BTreeMap::from([(ffmpeg_input_content_name(0), input_binding.to_string())]);
-    inputs.insert(ffmpeg_output_path_input_name(0), ffmpeg_output_file_path(0));
-    inputs.insert(INPUT_LEADING_ARGS.to_string(), "[]".to_string());
-    inputs.insert("codec_copy".to_string(), "true".to_string());
+) -> BTreeMap<String, InputBinding> {
+    let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::from([(
+        ffmpeg_input_content_name(0),
+        InputBinding::String(input_binding.to_string()),
+    )]);
+    inputs
+        .insert(ffmpeg_output_path_input_name(0), InputBinding::String(ffmpeg_output_file_path(0)));
+    inputs.insert(INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string()));
+    inputs.insert("codec_copy".to_string(), InputBinding::String("true".to_string()));
     // No explicit `-vn`: the stream mapping below decides which video streams,
     // if any, reach the output.
-    inputs.insert("vn".to_string(), "false".to_string());
+    inputs.insert("vn".to_string(), InputBinding::String("false".to_string()));
 
     let delete_stream_tags_all = media_tagger_step_delete_stream_tags_all(step);
     let preserve_images = media_tagger_step_option_bool(step, "preserve_existing_images");
@@ -429,13 +457,13 @@ fn build_media_tagger_apply_inputs(
         trailing_args.push("-1".to_string());
     }
     let trailing_args = serde_json::to_string(&trailing_args).expect("serializable trailing args");
-    inputs.insert(INPUT_TRAILING_ARGS.to_string(), trailing_args);
+    inputs.insert(INPUT_TRAILING_ARGS.to_string(), InputBinding::String(trailing_args));
 
     if let Some(output_container) = step_option_scalar(step, "output_container")
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        inputs.insert("container".to_string(), output_container.to_string());
+        inputs.insert("container".to_string(), InputBinding::String(output_container.to_string()));
     }
 
     inputs
@@ -791,7 +819,7 @@ pub(crate) fn build_media_tagger_spec(
         default_inputs: build_media_tagger_default_inputs(),
         outputs: build_media_tagger_outputs(),
         runtime: ToolRuntime {
-            impure: true,
+            impure: Some(true),
             max_concurrent_calls: Some(1),
             content_map,
             inherited_env_vars: vec![

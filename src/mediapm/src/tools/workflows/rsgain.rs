@@ -163,19 +163,22 @@ pub(crate) fn synthesize_rsgain_step_chain(
             step.tool.is_impure(),
         );
 
-        let extract_inputs = BTreeMap::from([
-            (ffmpeg_input_content_name(0), input_binding.clone()),
+        let extract_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
+            (ffmpeg_input_content_name(0), InputBinding::String(input_binding.clone())),
             (
                 ffmpeg_output_path_input_name(0),
-                ffmpeg_sandbox_output_path(0, Some(&rsgain_input_extension)),
+                InputBinding::String(ffmpeg_sandbox_output_path(0, Some(&rsgain_input_extension))),
             ),
-            (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_TRAILING_ARGS.to_string(), r#"["-map","0:a?"]"#.to_string()),
-            ("codec_copy".to_string(), extract_codec_copy.to_string()),
-            ("vn".to_string(), "true".to_string()),
-            ("movflags".to_string(), String::new()),
-            ("map_metadata".to_string(), "-1".to_string()),
-            ("map_chapters".to_string(), "-1".to_string()),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (
+                INPUT_TRAILING_ARGS.to_string(),
+                InputBinding::String(r#"["-map","0:a?"]"#.to_string()),
+            ),
+            ("codec_copy".to_string(), InputBinding::String(extract_codec_copy.to_string())),
+            ("vn".to_string(), InputBinding::String("true".to_string())),
+            ("movflags".to_string(), InputBinding::String(String::new())),
+            ("map_metadata".to_string(), InputBinding::String("-1".to_string())),
+            ("map_chapters".to_string(), InputBinding::String("-1".to_string())),
         ]);
         let mut extract_depends_on = Vec::new();
         if let Some(step_dependency) = input_dependency.clone() {
@@ -194,25 +197,35 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
-        let mut rsgain_inputs = BTreeMap::from([
+        let mut rsgain_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
-                format!("${{step_output.{extract_step_id}.{apply_output_capture}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{extract_step_id}.{apply_output_capture}}}"
+                )),
             ),
             (
                 INPUT_LEADING_ARGS.to_string(),
-                step_option_json_list(step, INPUT_LEADING_ARGS).unwrap_or_else(|| "[]".to_string()),
+                InputBinding::String(
+                    step_option_json_list(step, INPUT_LEADING_ARGS)
+                        .unwrap_or_else(|| "[]".to_string()),
+                ),
             ),
             (
                 INPUT_TRAILING_ARGS.to_string(),
-                step_option_json_list(step, INPUT_TRAILING_ARGS)
-                    .unwrap_or_else(|| "[]".to_string()),
+                InputBinding::String(
+                    step_option_json_list(step, INPUT_TRAILING_ARGS)
+                        .unwrap_or_else(|| "[]".to_string()),
+                ),
             ),
-            (INPUT_RSGAIN_INPUT_EXTENSION.to_string(), rsgain_input_extension.clone()),
+            (
+                INPUT_RSGAIN_INPUT_EXTENSION.to_string(),
+                InputBinding::String(rsgain_input_extension.clone()),
+            ),
         ]);
         for (key, value) in step_option_input_bindings(step) {
             if key != INPUT_RSGAIN_INPUT_EXTENSION {
-                rsgain_inputs.insert(key, value);
+                rsgain_inputs.insert(key, InputBinding::String(value));
             }
         }
 
@@ -234,9 +247,15 @@ pub(crate) fn synthesize_rsgain_step_chain(
             inputs: BTreeMap::from([
                 (
                     INPUT_CONTENT.to_string(),
-                    format!("${{step_output.{rsgain_step_id}.{}}}", output_binding.output_name),
+                    InputBinding::String(format!(
+                        "${{step_output.{rsgain_step_id}.{}}}",
+                        output_binding.output_name
+                    )),
                 ),
-                (INPUT_MEDIA_TAG_EDIT_ACTION.to_string(), "export_ffmetadata".to_string()),
+                (
+                    INPUT_MEDIA_TAG_EDIT_ACTION.to_string(),
+                    InputBinding::String("export_ffmetadata".to_string()),
+                ),
             ]),
             depends_on: vec![rsgain_step_id.clone()],
             outputs: BTreeMap::from([(
@@ -255,15 +274,17 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
-        let metadata_rewrite_inputs = BTreeMap::from([
+        let metadata_rewrite_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
-                format!("${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"
+                )),
             ),
-            (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_TRAILING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_SD_PATTERN.to_string(), "(?i)REPLAYGAIN_".to_string()),
-            (INPUT_SD_REPLACEMENT.to_string(), "replaygain_".to_string()),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_TRAILING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)REPLAYGAIN_".to_string())),
+            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("replaygain_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {
@@ -275,15 +296,17 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
-        let metadata_r128_rewrite_inputs = BTreeMap::from([
+        let metadata_r128_rewrite_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
-                format!("${{step_output.{metadata_rewrite_step_id}.{OUTPUT_CONTENT}}}"),
+                InputBinding::String(format!(
+                    "${{step_output.{metadata_rewrite_step_id}.{OUTPUT_CONTENT}}}"
+                )),
             ),
-            (INPUT_LEADING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_TRAILING_ARGS.to_string(), "[]".to_string()),
-            (INPUT_SD_PATTERN.to_string(), "(?i)R128_".to_string()),
-            (INPUT_SD_REPLACEMENT.to_string(), "R128_".to_string()),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_TRAILING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)R128_".to_string())),
+            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("R128_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {
@@ -304,15 +327,20 @@ pub(crate) fn synthesize_rsgain_step_chain(
             id: apply_step_id.clone(),
             tool: media_tag_edit_tool_id.clone(),
             inputs: BTreeMap::from([
-                (INPUT_CONTENT.to_string(), input_binding),
+                (INPUT_CONTENT.to_string(), InputBinding::String(input_binding)),
                 (
                     INPUT_FFMETADATA_CONTENT.to_string(),
-                    format!("${{step_output.{metadata_r128_rewrite_step_id}.{OUTPUT_CONTENT}}}"),
+                    InputBinding::String(format!(
+                        "${{step_output.{metadata_r128_rewrite_step_id}.{OUTPUT_CONTENT}}}"
+                    )),
                 ),
-                (INPUT_MEDIA_TAG_EDIT_ACTION.to_string(), "apply_ffmetadata".to_string()),
+                (
+                    INPUT_MEDIA_TAG_EDIT_ACTION.to_string(),
+                    InputBinding::String("apply_ffmetadata".to_string()),
+                ),
                 (
                     INPUT_MEDIA_TAG_EDIT_METADATA.to_string(),
-                    "replaygain_reference_loudness=89.0 dB".to_string(),
+                    InputBinding::String("replaygain_reference_loudness=89.0 dB".to_string()),
                 ),
             ]),
             depends_on: apply_depends_on,

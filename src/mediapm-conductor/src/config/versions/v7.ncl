@@ -5,8 +5,11 @@
 # ||| sync with the Rust side.
 # |||
 # ||| Schema version 7 allows step input bindings to be strings or string arrays
-# ||| (matching `default_inputs`). Migration from v6 converts only list-kind
-# ||| bindings when the tool declares `string_list`.
+# ||| (matching `default_inputs`). Builtin tool specs no longer restate
+# ||| `inputs`/`default_inputs` (the builtin registry owns that contract);
+# ||| `runtime.impure` stays optional. Migration from v6 converts only list-kind
+# ||| bindings when the tool declares `string_list` and strips restated builtin
+# ||| input contract fields.
 
 # ||| Non-empty string contract.
 # ||| A non-empty string, with a diagnostic that survives migration.
@@ -224,6 +227,22 @@ let InputBindingV6 =
   ]
 in
 
+# ||| Rejects a builtin tool spec field that restates the input contract.
+# |||
+# ||| Builtin input names, kinds, and requiredness are owned by the builtin
+# ||| registry in Rust (`tools/mod.rs`), not by the document. Stating them here
+# ||| would fork the contract from the registry.
+let BuiltinOwnedInputContractV7 =
+  std.contract.from_validator (fun _value =>
+    'Error {
+      message = "builtin tool input contract is owned by the builtin registry; do not declare this field on a builtin tool spec",
+      notes = [
+        "Remove `inputs` and `default_inputs` from builtin tool specs. The builtin registry declares the input contract.",
+      ],
+    }
+  )
+in
+
 # ||| Builtin tool kind: identity is builtin_id (e.g. "echo@v1").
 let BuiltinToolSpecV6 = {
   kind | std.contract.from_predicate (fun value => value == "builtin"),
@@ -232,8 +251,8 @@ let BuiltinToolSpecV6 = {
   # ||| document makes no version claim, so nothing is rendered.
   version | NonEmptyStringV6 | optional,
   builtin_id | NonEmptyStringV6,
-  inputs | { _ : ToolInputSpecV6 } | optional,
-  default_inputs | { _ : InputBindingV6 } | optional,
+  inputs | BuiltinOwnedInputContractV7 | optional,
+  default_inputs | BuiltinOwnedInputContractV7 | optional,
   outputs | { _ : OutputCaptureSpecV6 } | optional,
   runtime | ToolRuntimeV6 | optional,
 }
@@ -480,13 +499,34 @@ let migrate_tool_spec_v5_to_v6 = fun spec =>
     spec
 in
 
-# ||| v6 → v7: step inputs may be string or array (InputBinding).
+# ||| Removes restated builtin input contract fields from a tool spec.
 # |||
-# ||| This is a structural bump in Nickel; detailed conversions of string_list
-# ||| bindings are handled in Rust during load/migration per the T2 requirements.
+# ||| Builtin input names/kinds/defaults are owned by the builtin registry; v7
+# ||| documents must not restate them. Executable tool specs keep their fields.
+let strip_builtin_input_contract_v6_to_v7 = fun spec =>
+  if std.is_record spec && std.record.has_field "kind" spec && spec.kind == "builtin" then
+    drop_field "default_inputs" (drop_field "inputs" spec)
+  else
+    spec
+in
+
+# ||| v6 → v7: step inputs may be string or array (InputBinding), and builtin
+# ||| tool specs drop restated `inputs`/`default_inputs` (owned by the registry).
+# |||
+# ||| Detailed conversions of string_list bindings are handled in Rust during
+# ||| load/migration per the T2 requirements.
 let migrate_v6_to_v7_fn = fun data =>
-  let without_version = drop_field "version" data in
-  without_version & { version = 7 }
+  let tools_v7 =
+    if std.record.has_field "tools" data then
+      data.tools |> std.record.map (fun _key => fun spec => strip_builtin_input_contract_v6_to_v7 spec)
+    else
+      {}
+  in
+  let base = drop_field "tools" (drop_field "version" data) in
+  let with_tools =
+    if std.record.has_field "tools" data then base & { tools = tools_v7 } else base
+  in
+  with_tools & { version = 7 }
 in
 
 let NickelDocumentV7 = NickelDocumentV6 in

@@ -141,6 +141,7 @@ pub(crate) fn from_boundary(source: &str) -> Result<crate::config::NickelDocumen
     let doc = crate::config::NickelDocument::try_from(envelope)?;
     doc.validate_external_data_invariant()?;
     doc.validate_payload_staging_invariant()?;
+    doc.validate_builtin_tool_contracts()?;
     doc.validate_step_input_bindings()?;
     Ok(doc)
 }
@@ -950,10 +951,10 @@ mod tests {
         let source = r#"{
             version = 7,
             tools = {
-                "echo" = {
-                    kind = "builtin",
-                    name = "echo",
-                    builtin_id = "echo@v1",
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["echo"],
                     inputs = { "text" = { kind = "string_list", required = true } },
                 },
             },
@@ -961,7 +962,7 @@ mod tests {
                 {
                     name = "default",
                     steps = [
-                        { id = "s1", tool = "echo", inputs = { "text" = ["hello", "world"] } },
+                        { id = "s1", tool = "t", inputs = { "text" = ["hello", "world"] } },
                     ],
                 },
             ],
@@ -1262,5 +1263,265 @@ mod tests {
         assert!(msg.contains("args"), "error must name input: {msg}");
         assert!(msg.contains("not-json"), "error must include offending text: {msg}");
         assert!(msg.contains("string_list"), "error must name declared kind: {msg}");
+    }
+
+    #[test]
+    fn v7_builtin_inputs_are_rejected_naming_registry() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                    inputs = { "kind" = { kind = "string", required = false } },
+                },
+            },
+            workflows = [],
+        }"#;
+        let err = decode_document(source.as_bytes()).expect_err("builtin inputs must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.to_ascii_lowercase().contains("registry"),
+            "error must name the registry: {msg}"
+        );
+    }
+
+    #[test]
+    fn v7_builtin_default_inputs_are_rejected_naming_registry() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                    default_inputs = { "kind" = "file" },
+                },
+            },
+            workflows = [],
+        }"#;
+        let err = decode_document(source.as_bytes())
+            .expect_err("builtin default_inputs must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.to_ascii_lowercase().contains("registry"),
+            "error must name the registry: {msg}"
+        );
+    }
+
+    #[test]
+    fn import_builtin_kind_binding_validates_through_registry() {
+        let source = r#"{
+            version = 7,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "imp", inputs = { "kind" = ["file"] } },
+                    ],
+                },
+            ],
+        }"#;
+        let err =
+            decode_document(source.as_bytes()).expect_err("array bound to import kind must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("kind"), "error must name the input: {msg}");
+        assert!(
+            msg.contains("array") || msg.to_ascii_lowercase().contains("string_list"),
+            "error must describe shape mismatch: {msg}"
+        );
+    }
+
+    #[test]
+    fn omitted_impure_defaults_from_builtin_registry() {
+        let impure_doc = decode_document(
+            br#"{
+            version = 7,
+            tools = {
+                "imp" = { kind = "builtin", name = "import", builtin_id = "import@v1" },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("import builtin doc should load");
+        let impure = impure_doc.tools.get("imp").expect("import tool");
+        assert_eq!(impure.runtime.impure, None, "omitted impure stays absent");
+        assert!(impure.effective_impure(), "omitted impure on impure builtin must resolve impure");
+        let unified = impure_doc.to_unified();
+        assert!(
+            unified.tools.get("imp").expect("unified").is_impure,
+            "unified impure builtin must be impure"
+        );
+
+        let pure_doc = decode_document(
+            br#"{
+            version = 7,
+            tools = {
+                "e" = { kind = "builtin", name = "echo", builtin_id = "echo@v1" },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("echo builtin doc should load");
+        let pure = pure_doc.tools.get("e").expect("echo tool");
+        assert_eq!(pure.runtime.impure, None, "omitted impure stays absent");
+        assert!(!pure.effective_impure(), "omitted impure on pure builtin must resolve pure");
+        let unified = pure_doc.to_unified();
+        assert!(
+            !unified.tools.get("e").expect("unified").is_impure,
+            "unified pure builtin must be pure"
+        );
+    }
+
+    #[test]
+    fn explicit_impure_false_overrides_impure_builtin_default() {
+        let doc = decode_document(
+            br#"{
+            version = 7,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                    runtime = { impure = false },
+                },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("explicit impure=false should load");
+        let tool = doc.tools.get("imp").expect("tool");
+        assert_eq!(tool.runtime.impure, Some(false));
+        assert!(!tool.effective_impure(), "explicit false wins over registry impure");
+        assert!(!doc.to_unified().tools.get("imp").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn executable_omitted_impure_resolves_false() {
+        let doc = decode_document(
+            br#"{
+            version = 7,
+            tools = {
+                "t" = { kind = "executable", name = "t", command = ["true"] },
+            },
+            workflows = [],
+        }"#,
+        )
+        .expect("executable doc should load");
+        let tool = doc.tools.get("t").expect("tool");
+        assert_eq!(tool.runtime.impure, None);
+        assert!(!tool.effective_impure());
+        assert!(!doc.to_unified().tools.get("t").expect("unified").is_impure);
+    }
+
+    #[test]
+    fn v6_to_v7_migration_strips_builtin_contract_without_changing_import_step_identity() {
+        let v6_source = r#"{
+            version = 6,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                    inputs = { "kind" = { kind = "string", required = false } },
+                    default_inputs = { "kind" = "file" },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "imp", inputs = { "kind" = "file", "path" = "/tmp/in.bin" } },
+                    ],
+                },
+            ],
+        }"#;
+        let migrated = decode_document(v6_source.as_bytes()).expect("v6 builtin doc must migrate");
+        let tool = migrated.tools.get("imp").expect("tool");
+        assert!(tool.inputs.is_empty(), "migrated builtin inputs must be stripped");
+        assert!(tool.default_inputs.is_empty(), "migrated builtin default_inputs must be stripped");
+
+        let v7_source = r#"{
+            version = 7,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "imp", inputs = { "kind" = "file", "path" = "/tmp/in.bin" } },
+                    ],
+                },
+            ],
+        }"#;
+        let clean = decode_document(v7_source.as_bytes()).expect("clean v7 doc must load");
+
+        let migrated_step = &migrated.workflows[0].steps[0];
+        let clean_step = &clean.workflows[0].steps[0];
+        let migrated_tool = migrated.tools.get("imp").expect("tool");
+        let clean_tool = clean.tools.get("imp").expect("tool");
+
+        let migrated_merged =
+            crate::instance_key::merge_step_input_bindings(&migrated_step.inputs, migrated_tool);
+        let clean_merged =
+            crate::instance_key::merge_step_input_bindings(&clean_step.inputs, clean_tool);
+        assert_eq!(
+            migrated_merged, clean_merged,
+            "migration must not change import step identity inputs"
+        );
+    }
+
+    #[test]
+    fn v6_to_v7_migration_strips_omitted_builtin_default_input() {
+        // Documents the T3 ruling: migration strips restated builtin
+        // default_inputs and there is no registry default-value mechanism.
+        // A v6 builtin step that omitted an input previously supplied by a
+        // default_input loses that default after migration.
+        let v6_source = r#"{
+            version = 6,
+            tools = {
+                "imp" = {
+                    kind = "builtin",
+                    name = "import",
+                    builtin_id = "import@v1",
+                    inputs = { "kind" = { kind = "string", required = false } },
+                    default_inputs = { "kind" = "file" },
+                },
+            },
+            workflows = [
+                {
+                    name = "default",
+                    steps = [
+                        { id = "s1", tool = "imp", inputs = { "path" = "/tmp/in.bin" } },
+                    ],
+                },
+            ],
+        }"#;
+        let migrated = decode_document(v6_source.as_bytes()).expect("v6 builtin doc must migrate");
+        let tool = migrated.tools.get("imp").expect("tool");
+        assert!(tool.inputs.is_empty(), "migrated builtin inputs must be stripped");
+        assert!(tool.default_inputs.is_empty(), "migrated builtin default_inputs must be stripped");
+
+        let step = &migrated.workflows[0].steps[0];
+        let merged = crate::instance_key::merge_step_input_bindings(&step.inputs, tool);
+        assert_eq!(
+            merged.get("kind"),
+            None,
+            "stripped builtin default_input is not restored; step omitted `kind` so it is absent after migration"
+        );
+        assert_eq!(merged.get("path").map(String::as_str), Some("/tmp/in.bin"));
     }
 }

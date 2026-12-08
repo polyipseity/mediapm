@@ -38,6 +38,18 @@ use std::collections::HashSet;
 // Builtin registry
 // ---------------------------------------------------------------------------
 
+/// One builtin input declaration owned by the registry.
+///
+/// Builtin documents must not restate input contracts; the registry is the
+/// source of truth. Step bindings are validated against these declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinInputSpec {
+    /// Declared value kind for this input.
+    pub kind: crate::config::ToolInputKind,
+    /// Whether this input is required for every tool call.
+    pub required: bool,
+}
+
 /// Static metadata for a registered builtin tool in this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinRegistration {
@@ -49,6 +61,12 @@ pub struct BuiltinRegistration {
     pub builtin_id: &'static str,
     /// Whether this tool produces side effects.
     pub is_impure: bool,
+    /// Declared input specs owned by the registry.
+    ///
+    /// Empty for builtins that take no declared inputs. The `import@v1`
+    /// builtin declares `kind` here; its `hash` key is a synthesizer key
+    /// bound by the materializer (not a declared input).
+    pub inputs: &'static [(&'static str, BuiltinInputSpec)],
     /// Whether this entry is a test double rather than a production builtin.
     ///
     /// A test-only entry is compiled into the crate under the `test-builtins`
@@ -65,6 +83,13 @@ pub struct BuiltinRegistration {
     pub summary: &'static str,
 }
 
+/// Declared input specs for the `import@v1` builtin.
+///
+/// `kind` selects the import source kind. `hash` is a synthesizer key bound by
+/// the materializer and is intentionally not declared as a normal input.
+pub const IMPORT_BUILTIN_INPUTS: &[(&str, BuiltinInputSpec)] =
+    &[("kind", BuiltinInputSpec { kind: crate::config::ToolInputKind::String, required: false })];
+
 /// All builtin tools registered in this crate.
 ///
 /// Two entries are test doubles behind a compile gate, so the slice's length
@@ -76,6 +101,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: mediapm_conductor_builtin_archive::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_archive::TOOL_BUILTIN_ID,
         is_impure: false,
+        inputs: &[],
         test_only: false,
         summary: "pure archive builtin runtime transforming bytes to bytes",
     },
@@ -84,6 +110,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: mediapm_conductor_builtin_echo::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_echo::TOOL_BUILTIN_ID,
         is_impure: false,
+        inputs: &[],
         test_only: false,
         summary: "echo-like builtin returning text as stdout/stderr string-map",
     },
@@ -92,6 +119,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: mediapm_conductor_builtin_export::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_export::TOOL_BUILTIN_ID,
         is_impure: true,
+        inputs: &[],
         test_only: false,
         summary: "export builtin runtime that writes file/folder payloads to host paths",
     },
@@ -100,6 +128,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: mediapm_conductor_builtin_fs::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_fs::TOOL_BUILTIN_ID,
         is_impure: true,
+        inputs: &[],
         test_only: false,
         summary: "filesystem operation builtin runtime with impure side-effecting behavior",
     },
@@ -108,6 +137,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: mediapm_conductor_builtin_import::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_import::TOOL_BUILTIN_ID,
         is_impure: true,
+        inputs: IMPORT_BUILTIN_INPUTS,
         test_only: false,
         summary: "import builtin that ingests file/folder/fetch/cas_hash sources into pure bytes",
     },
@@ -117,6 +147,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: "flaky",
         builtin_id: "flaky@v1",
         is_impure: false,
+        inputs: &[],
         test_only: true,
         summary: "test-only builtin that fails its first N invocations then succeeds",
     },
@@ -126,6 +157,7 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         name: "slow",
         builtin_id: "slow@v1",
         is_impure: false,
+        inputs: &[],
         test_only: true,
         summary: "test-only builtin that records dispatch events and can hold until an awaited line appears",
     },
@@ -139,6 +171,20 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
 #[must_use]
 pub fn registered_builtin_ids() -> HashSet<String> {
     ALL_BUILTINS.iter().map(|e| e.builtin_id.to_string()).collect()
+}
+
+/// Looks up a builtin registration by versioned builtin id (for example `import@v1`).
+#[must_use]
+pub fn builtin_registration(builtin_id: &str) -> Option<&'static BuiltinRegistration> {
+    ALL_BUILTINS.iter().find(|entry| entry.builtin_id == builtin_id)
+}
+
+/// Returns the declared registry input specs for a builtin id.
+#[must_use]
+pub fn builtin_input_specs(
+    builtin_id: &str,
+) -> Option<&'static [(&'static str, BuiltinInputSpec)]> {
+    builtin_registration(builtin_id).map(|entry| entry.inputs)
 }
 
 /// Iterates the builtin registrations a conductor document may carry.

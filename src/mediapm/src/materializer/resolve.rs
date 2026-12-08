@@ -954,12 +954,16 @@ impl ResolvedKeyValueBytes {
 ///   omission.
 async fn build_instance_key_resolved_value_bytes(
     cas: &FileSystemCas,
-    step_inputs: &BTreeMap<String, String>,
+    step_inputs: &BTreeMap<String, mediapm_conductor::InputBinding>,
     merged_bindings: &BTreeMap<String, String>,
     expected_inputs: &ExpectedStepInputs,
     prior_step_outputs: &StepOutputHashes,
     execution_env_vars: &BTreeMap<String, String>,
 ) -> Result<ResolvedKeyValueBytes, MediaPmError> {
+    let step_inputs_str: BTreeMap<String, String> = step_inputs
+        .iter()
+        .map(|(k, v)| (k.clone(), mediapm_conductor::instance_key::input_binding_to_string(v)))
+        .collect();
     let mut engine_bindings = BTreeMap::new();
     let mut resolved = ResolvedKeyValueBytes::default();
 
@@ -1012,7 +1016,7 @@ async fn build_instance_key_resolved_value_bytes(
     let concrete_outputs = concrete_step_outputs(prior_step_outputs);
     let engine = mediapm_conductor::resolve_instance_key_input_values::<FileSystemCas>(
         &engine_bindings,
-        step_inputs,
+        &step_inputs_str,
         &concrete_outputs,
         execution_env_vars,
     )
@@ -1062,7 +1066,11 @@ fn collect_required_step_output_names(
 
     for step in &workflow.steps {
         for binding in step.inputs.values() {
-            if let Some(reference) = parse_step_output_reference(binding) {
+            let binding_str = match binding {
+                mediapm_conductor::InputBinding::String(value) => value.as_str(),
+                mediapm_conductor::InputBinding::Vec(_) => continue,
+            };
+            if let Some(reference) = parse_step_output_reference(binding_str) {
                 required
                     .entry(reference.step_id.to_string())
                     .or_default()
@@ -3790,7 +3798,7 @@ mod tests {
                 default_inputs: BTreeMap::new(),
                 runtime: ToolRuntime {
                     content_map: BTreeMap::new(),
-                    impure: true,
+                    impure: Some(true),
                     payload_staging: ConfigPayloadStaging::Inherit,
                     ..ToolRuntime::default()
                 },

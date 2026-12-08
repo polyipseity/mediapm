@@ -218,7 +218,7 @@ impl NickelDocument {
                 let unified = UnifiedToolSpec {
                     name: spec.name.clone(),
                     version: spec.version.clone(),
-                    is_impure: spec.runtime.impure,
+                    is_impure: spec.effective_impure(),
                     max_concurrent_calls: spec.runtime.max_concurrent_calls,
                     max_retries: spec.runtime.max_retries,
                     builtin_id,
@@ -465,20 +465,64 @@ impl NickelDocument {
         }
     }
 
+    /// Validates that builtin tool specs do not restate the input contract.
+    ///
+    /// Builtin input names, kinds, and defaults are owned by the builtin
+    /// registry (`tools/mod.rs`). A document that declares them forks the
+    /// contract from the registry.
+    pub(crate) fn validate_builtin_tool_contracts(&self) -> Result<(), ConductorError> {
+        let mut errors: Vec<String> = Vec::new();
+        for (tool_name, spec) in &self.tools {
+            let super::ToolKindSpec::Builtin { builtin_id } = &spec.kind else {
+                continue;
+            };
+            if !spec.inputs.is_empty() {
+                errors.push(format!(
+                    "builtin tool '{tool_name}' ({builtin_id}) declares `inputs`; builtin input contract is owned by the builtin registry"
+                ));
+            }
+            if !spec.default_inputs.is_empty() {
+                errors.push(format!(
+                    "builtin tool '{tool_name}' ({builtin_id}) declares `default_inputs`; builtin input contract is owned by the builtin registry"
+                ));
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(ConductorError::Workflow(errors.join("; "))) }
+    }
+
     /// Validates that step input bindings match the declared tool input kinds.
     ///
     /// A scalar bound to a `string_list`-declared input is an error; an array
     /// bound to a non-`string_list` declared input is an error. Bindings for
     /// inputs not declared by the tool are not constrained here.
+    ///
+    /// Builtin declared input kinds come from the builtin registry; executable
+    /// declared input kinds come from the tool spec.
     pub(crate) fn validate_step_input_bindings(&self) -> Result<(), ConductorError> {
+        fn declared_kind(
+            spec: &super::ToolSpec,
+            input_name: &str,
+        ) -> Option<crate::config::ToolInputKind> {
+            match &spec.kind {
+                super::ToolKindSpec::Builtin { builtin_id } => {
+                    crate::tools::builtin_input_specs(builtin_id).and_then(|inputs| {
+                        inputs.iter().find(|(name, _)| *name == input_name).map(|(_, i)| i.kind)
+                    })
+                }
+                super::ToolKindSpec::Executable { .. } => {
+                    spec.inputs.get(input_name).map(|i| i.kind)
+                }
+            }
+        }
+
         let mut errors: Vec<String> = Vec::new();
 
         for workflow in &self.workflows {
             for step in &workflow.steps {
                 if let Some(tool_spec) = self.tools.get(&step.tool) {
                     for (input_name, binding) in &step.inputs {
-                        if let Some(input_spec) = tool_spec.inputs.get(input_name) {
-                            match (&input_spec.kind, binding) {
+                        if let Some(kind) = declared_kind(tool_spec, input_name) {
+                            match (&kind, binding) {
                                 (
                                     crate::config::ToolInputKind::StringList,
                                     InputBinding::String(_),
@@ -509,8 +553,8 @@ impl NickelDocument {
 
         for (tool_name, tool_spec) in &self.tools {
             for (input_name, binding) in &tool_spec.default_inputs {
-                if let Some(input_spec) = tool_spec.inputs.get(input_name) {
-                    match (&input_spec.kind, binding) {
+                if let Some(kind) = declared_kind(tool_spec, input_name) {
+                    match (&kind, binding) {
                         (crate::config::ToolInputKind::StringList, InputBinding::String(_)) => {
                             errors.push(format!(
                                 "tool '{}' default input '{}' is bound as a scalar string but the tool declares it as string_list",

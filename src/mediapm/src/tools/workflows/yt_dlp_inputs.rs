@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use mediapm_conductor::InputBinding;
 use mediapm_conductor::tools::helpers::build_raw_os_conditional_selector;
 use mediapm_conductor::tools::provider::host_arch_label;
 
@@ -171,11 +172,13 @@ pub(crate) fn yt_dlp_convert_input_name_for_kind(kind: YtDlpOutputKind) -> &'sta
 
 /// Builds yt-dlp option inputs from one value-driven output-variant config.
 #[must_use]
-pub(crate) fn yt_dlp_variant_inputs(config: &YtDlpOutputVariantConfig) -> BTreeMap<String, String> {
-    let mut inputs = BTreeMap::new();
+pub(crate) fn yt_dlp_variant_inputs(
+    config: &YtDlpOutputVariantConfig,
+) -> BTreeMap<String, InputBinding> {
+    let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();
 
     if !matches!(config.kind, YtDlpOutputKind::Primary) {
-        inputs.insert("skip_download".to_string(), "true".to_string());
+        inputs.insert("skip_download".to_string(), InputBinding::String("true".to_string()));
     }
 
     // Every yt-dlp invocation needs the deno JS runtime for modern YouTube
@@ -183,69 +186,84 @@ pub(crate) fn yt_dlp_variant_inputs(config: &YtDlpOutputVariantConfig) -> BTreeM
     // (infojson/links/subtitles/thumbnails/description) fail with
     // "Requested format is not available". ffmpeg_location is harmless to pass
     // unconditionally and avoids per-kind special-casing.
-    inputs.insert("js_runtimes".to_string(), yt_dlp_managed_js_runtimes_selector());
-    inputs.insert("ffmpeg_location".to_string(), yt_dlp_managed_ffmpeg_location_selector());
+    inputs.insert(
+        "js_runtimes".to_string(),
+        InputBinding::String(yt_dlp_managed_js_runtimes_selector()),
+    );
+    inputs.insert(
+        "ffmpeg_location".to_string(),
+        InputBinding::String(yt_dlp_managed_ffmpeg_location_selector()),
+    );
 
     match config.kind {
         YtDlpOutputKind::Chapters => {
-            inputs.insert("split_chapters".to_string(), "true".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs.insert("split_chapters".to_string(), InputBinding::String("true".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Subtitles => {
-            inputs.insert("write_subs".to_string(), "true".to_string());
-            inputs.insert("write_auto_subs".to_string(), "true".to_string());
-            inputs.insert("convert_subs".to_string(), "vtt".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs.insert("write_subs".to_string(), InputBinding::String("true".to_string()));
+            inputs.insert("write_auto_subs".to_string(), InputBinding::String("true".to_string()));
+            inputs.insert("convert_subs".to_string(), InputBinding::String("vtt".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Thumbnails => {
-            inputs.insert("write_thumbnail".to_string(), "true".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs.insert("write_thumbnail".to_string(), InputBinding::String("true".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Description => {
-            inputs.insert("write_description".to_string(), "true".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("true".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Infojson => {
-            inputs.insert("write_info_json".to_string(), "true".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
+            inputs.insert("write_info_json".to_string(), InputBinding::String("true".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Comment => {
-            inputs.insert("write_comments".to_string(), "true".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs.insert("write_comments".to_string(), InputBinding::String("true".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Archive => {
             // Old workflow synthesis had no Archive arm; mirror the annotation
             // sidecar family so only the archive artifact is produced. No
             // `write_archive` token exists in the yt-dlp option spec.
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Annotation => {
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Links => {
-            inputs.insert("write_link".to_string(), "true".to_string());
-            inputs.insert("write_description".to_string(), "false".to_string());
-            inputs.insert("write_info_json".to_string(), "false".to_string());
+            inputs.insert("write_link".to_string(), InputBinding::String("true".to_string()));
+            inputs
+                .insert("write_description".to_string(), InputBinding::String("false".to_string()));
+            inputs.insert("write_info_json".to_string(), InputBinding::String("false".to_string()));
         }
         YtDlpOutputKind::Primary => {}
     }
 
     if !config.langs.is_empty() {
-        inputs.insert("sub_langs".to_string(), config.langs.clone());
+        inputs.insert("sub_langs".to_string(), InputBinding::String(config.langs.clone()));
     }
     if !config.sub_format.is_empty() {
-        inputs.insert("sub_format".to_string(), config.sub_format.clone());
+        inputs.insert("sub_format".to_string(), InputBinding::String(config.sub_format.clone()));
     }
     if !config.convert.is_empty() {
         inputs.insert(
             yt_dlp_convert_input_name_for_kind(config.kind).to_string(),
-            config.convert.clone(),
+            InputBinding::String(config.convert.clone()),
         );
     }
 
@@ -255,6 +273,13 @@ pub(crate) fn yt_dlp_variant_inputs(config: &YtDlpOutputVariantConfig) -> BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn binding_string(binding: &InputBinding) -> &str {
+        match binding {
+            InputBinding::String(value) => value,
+            InputBinding::Vec(_) => panic!("expected string input binding, got vec"),
+        }
+    }
 
     #[test]
     fn ffmpeg_selector_resolves_to_sandbox_relative_deps_path() {
@@ -355,8 +380,9 @@ mod tests {
         let config =
             YtDlpOutputVariantConfig { kind: YtDlpOutputKind::Primary, ..Default::default() };
         let inputs = yt_dlp_variant_inputs(&config);
-        let ffmpeg_loc =
-            inputs.get("ffmpeg_location").expect("ffmpeg_location must be set for primary");
+        let ffmpeg_loc = binding_string(
+            inputs.get("ffmpeg_location").expect("ffmpeg_location must be set for primary"),
+        );
         assert!(
             !ffmpeg_loc.starts_with("linux/")
                 && !ffmpeg_loc.starts_with("macos/")
@@ -374,7 +400,8 @@ mod tests {
         let config =
             YtDlpOutputVariantConfig { kind: YtDlpOutputKind::Primary, ..Default::default() };
         let inputs = yt_dlp_variant_inputs(&config);
-        let js_runtimes = inputs.get("js_runtimes").expect("js_runtimes must be set for primary");
+        let js_runtimes =
+            binding_string(inputs.get("js_runtimes").expect("js_runtimes must be set for primary"));
         // With 3 OSes, selector is `deno:${context.os == ...}` — the deno:
         // prefix is outside the template, so we check the inner paths.
         assert!(
@@ -417,9 +444,11 @@ mod tests {
         for kind in variants {
             let config = YtDlpOutputVariantConfig { kind, ..Default::default() };
             let inputs = yt_dlp_variant_inputs(&config);
-            let js_runtimes = inputs
-                .get("js_runtimes")
-                .unwrap_or_else(|| panic!("js_runtimes must be set for {kind:?}"));
+            let js_runtimes = binding_string(
+                inputs
+                    .get("js_runtimes")
+                    .unwrap_or_else(|| panic!("js_runtimes must be set for {kind:?}")),
+            );
             assert!(
                 js_runtimes.starts_with("deno:"),
                 "js_runtimes must start with deno: prefix for {kind:?}: {js_runtimes}"

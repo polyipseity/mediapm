@@ -42,7 +42,14 @@ pub(crate) fn referenced_hashes(document: &NickelDocument) -> BTreeSet<Hash> {
     for workflow in &document.workflows {
         for step in &workflow.steps {
             for value in step.inputs.values() {
-                collect_input_hash(value, &mut hashes);
+                match value {
+                    InputBinding::String(value) => collect_input_hash(value, &mut hashes),
+                    InputBinding::Vec(values) => {
+                        for value in values {
+                            collect_input_hash(value, &mut hashes);
+                        }
+                    }
+                }
             }
             for capture in step.outputs.values() {
                 hashes.extend(external_data_reference_hashes(&capture.capture.to_token()));

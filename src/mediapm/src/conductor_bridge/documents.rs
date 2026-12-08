@@ -218,8 +218,8 @@ pub(crate) fn apply_builtin_runtime_defaults(document: &mut NickelDocument) {
     for builtin in mediapm_conductor::tools::production_builtins() {
         if let Some(spec) = document.tools.get_mut(builtin.builtin_id) {
             // Set impure flag from builtin registration data.
-            if builtin.is_impure && !spec.runtime.impure {
-                spec.runtime.impure = true;
+            if builtin.is_impure && spec.runtime.impure != Some(true) {
+                spec.runtime.impure = Some(true);
             }
         }
     }

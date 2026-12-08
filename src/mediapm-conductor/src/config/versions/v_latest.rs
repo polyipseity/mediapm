@@ -286,9 +286,9 @@ pub(crate) struct ToolRuntimeLatest {
     /// Content map.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) content_map: BTreeMap<String, String>,
-    /// Impure flag.
-    #[serde(default)]
-    pub(crate) impure: bool,
+    /// Impure flag. `None` means "use the kind default".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) impure: Option<bool>,
     /// Inherited env var names to resolve from host environment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) inherited_env_vars: Vec<String>,
@@ -1506,7 +1506,7 @@ mod tests {
                         )]),
                         runtime: ToolRuntime {
                             content_map: BTreeMap::new(),
-                            impure: true,
+                            impure: Some(true),
                             inherited_env_vars: Vec::new(),
                             max_concurrent_calls: Some(2),
                             max_retries: 1,

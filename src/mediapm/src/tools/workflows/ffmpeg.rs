@@ -65,7 +65,7 @@ pub(crate) fn synthesize_ffmpeg_step(
     let step_id = ffmpeg_step_id(step_index);
     let mut depends_on = Vec::new();
     let mut seen_depends_on = BTreeSet::new();
-    let mut inputs = BTreeMap::new();
+    let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();
 
     for (input_index, input_variant) in step.input_variants.iter().enumerate() {
         if input_index >= ffmpeg_slot_limits.max_input_slots {
@@ -84,7 +84,7 @@ pub(crate) fn synthesize_ffmpeg_step(
         };
 
         let (input_binding, dependency) = producer.to_binding()?;
-        inputs.insert(ffmpeg_input_content_name(input_index), input_binding);
+        inputs.insert(ffmpeg_input_content_name(input_index), InputBinding::String(input_binding));
         if let Some(step_dependency) = dependency
             && seen_depends_on.insert(step_dependency.clone())
         {
@@ -92,7 +92,9 @@ pub(crate) fn synthesize_ffmpeg_step(
         }
     }
 
-    inputs.extend(step_option_input_bindings(step));
+    inputs.extend(
+        step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
+    );
 
     let mut outputs = BTreeMap::new();
     let mut pending_variant_updates = Vec::new();
@@ -142,7 +144,7 @@ pub(crate) fn synthesize_ffmpeg_step(
         let output_name = ffmpeg_output_capture_name(output_index);
         inputs.insert(
             ffmpeg_output_path_input_name(output_index),
-            ffmpeg_output_path_for_variant(output_index, &config.extension),
+            InputBinding::String(ffmpeg_output_path_for_variant(output_index, &config.extension)),
         );
 
         let save = resolve_variant_save(

@@ -47,7 +47,7 @@ pub fn apply(os_exec_paths: &BTreeMap<String, String>) -> (ToolSpec, ToolRuntime
                 },
             ),
         ]),
-        runtime: ToolRuntime { impure: true, ..ToolRuntime::default() },
+        runtime: ToolRuntime::default(),
     };
-    (spec, ToolRuntime { impure: true, ..ToolRuntime::default() })
+    (spec, ToolRuntime::default())
 }

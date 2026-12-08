@@ -90,18 +90,20 @@ pub(crate) fn synthesize_yt_dlp_step(
             continue;
         }
 
-        let mut inputs = BTreeMap::new();
+        let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();
         // Source entries carry no URI field, so the URI arrives via the step
         // `uri` option when present (empty fallback mirrors `source_uri_input`).
         let source_uri =
             step_option_scalar(step, "uri").map_or_else(String::new, ToString::to_string);
-        inputs.insert(INPUT_SOURCE_URL.to_string(), source_uri);
-        inputs.extend(step_option_input_bindings(step));
+        inputs.insert(INPUT_SOURCE_URL.to_string(), InputBinding::String(source_uri));
+        inputs.extend(
+            step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
+        );
 
         // Always inject format if not explicitly provided.
         inputs
             .entry("format".to_string())
-            .or_insert_with(|| "bestvideo+bestaudio/best".to_string());
+            .or_insert_with(|| InputBinding::String("bestvideo+bestaudio/best".to_string()));
 
         inputs.extend(yt_dlp_variant_inputs(config));
 

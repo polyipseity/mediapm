@@ -160,7 +160,7 @@ pub(crate) fn build_media_tag_edit_spec(
         inputs,
         default_inputs,
         outputs,
-        runtime: ToolRuntime { impure: false, content_map, ..ToolRuntime::default() },
+        runtime: ToolRuntime { impure: Some(false), content_map, ..ToolRuntime::default() },
     })
 }
 

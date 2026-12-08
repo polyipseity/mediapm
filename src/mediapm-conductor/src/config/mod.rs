@@ -538,11 +538,13 @@ pub struct ToolRuntime {
     pub content_map: ToolContentMap,
     /// Whether this tool performs impure (side-effecting) operations.
     ///
-    /// Impurity still records provenance and forces a fresh instance per call.
-    /// It no longer gates retries: `max_retries` answers that directly, per
-    /// tool and per step, because a failed attempt moves no state pointer.
-    #[serde(default)]
-    pub impure: bool,
+    /// `None` means "use the kind default": builtin tools resolve to the
+    /// registry's declared impurity, executable tools resolve to `false`. An
+    /// explicit value wins. Resolution happens before identity derivation so
+    /// retries/provenance see the resolved value; keeping `None` distinct from
+    /// `Some(false)` preserves "absent" in serialized documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impure: Option<bool>,
     /// Environment variable names to inherit from the host process.
     ///
     /// These are resolved at `to_unified()` time against the current host
@@ -589,7 +591,7 @@ impl Default for ToolRuntime {
     fn default() -> Self {
         Self {
             content_map: BTreeMap::new(),
-            impure: false,
+            impure: None,
             inherited_env_vars: Vec::new(),
             max_concurrent_calls: None,
             // Three retries is the documented default and the only reason this is
@@ -1061,6 +1063,25 @@ pub struct ToolSpec {
     pub runtime: ToolRuntime,
 }
 
+impl ToolSpec {
+    /// Returns the effective impurity for this tool.
+    ///
+    /// An explicit `runtime.impure` wins. Otherwise builtins use the
+    /// registry's declared impurity and executable tools default to pure.
+    #[must_use]
+    pub fn effective_impure(&self) -> bool {
+        if let Some(explicit) = self.runtime.impure {
+            return explicit;
+        }
+        match &self.kind {
+            ToolKindSpec::Builtin { builtin_id } => {
+                crate::tools::builtin_registration(builtin_id).is_some_and(|entry| entry.is_impure)
+            }
+            ToolKindSpec::Executable { .. } => false,
+        }
+    }
+}
+
 impl Default for ToolKindSpec {
     fn default() -> Self {
         Self::Executable { command: Vec::new(), env_vars: BTreeMap::new(), success_codes: vec![0] }
@@ -1359,11 +1380,11 @@ mod tests {
         assert_eq!(policy, OutputPolicy::Bool(true));
     }
 
-    /// Verifies default `ToolRuntime` has impure=false and three retries.
+    /// Verifies default `ToolRuntime` leaves impurity unset and uses three retries.
     #[test]
     fn tool_runtime_defaults() {
         let rt = ToolRuntime::default();
-        assert!(!rt.impure);
+        assert_eq!(rt.impure, None);
         assert_eq!(rt.max_retries, DEFAULT_TOOL_MAX_RETRIES);
         assert_eq!(rt.max_concurrent_calls, None);
         assert!(rt.content_map.is_empty());
