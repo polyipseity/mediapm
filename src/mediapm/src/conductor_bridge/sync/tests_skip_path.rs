@@ -98,8 +98,9 @@ async fn reconcile_desired_tools_skipped_tool_preserves_env_entries() {
     );
     // The path points at the provisioned payload dir for the active key
     // (legacy or namespaced). The env var name is the stable logical name.
+    let normalized = content.replace('\\', "/");
     assert!(
-        content.contains("/payload/linux/"),
+        normalized.contains("/payload/linux/"),
         "env file paths must point at a linux payload directory\n--- content:\n{content}",
     );
 }

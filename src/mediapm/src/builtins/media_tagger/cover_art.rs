@@ -1357,12 +1357,13 @@ mod tests {
         let lock_path = store_dir.join("lock");
         std::fs::write(&lock_path, b"").expect("create lock file");
 
-        // Hold the inter-process flock from a separate process (R46: contention is
-        // tested across processes, not by double-open in one process).
+        // Hold the inter-process directory lock from a separate process (R46:
+        // contention is tested across processes, not by double-open in one
+        // process).
         let mut cmd = std::process::Command::new("python3");
         cmd.args([
                 "-c",
-                "import fcntl,sys,time; f=open(sys.argv[1],'a+'); fcntl.flock(f.fileno(), fcntl.LOCK_EX); print('locked', flush=True); time.sleep(30)",
+                "import os,sys,time\nf=open(sys.argv[1],'r+b')\nif os.name=='nt':\n import msvcrt; msvcrt.locking(f.fileno(),msvcrt.LK_LOCK,1)\nelse:\n import fcntl; fcntl.flock(f.fileno(),fcntl.LOCK_EX)\nprint('locked',flush=True); time.sleep(30)",
                 lock_path.to_str().expect("utf8"),
             ])
             .stdout(std::process::Stdio::piped());
