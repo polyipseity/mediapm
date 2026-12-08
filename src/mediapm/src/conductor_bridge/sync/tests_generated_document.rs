@@ -431,3 +431,320 @@ async fn stale_generated_document_with_old_tag_writer_tool_id_is_regenerated() {
         regenerated.tools.keys().collect::<Vec<_>>()
     );
 }
+
+/// A stale generated document that still names a media tool as a bare builtin
+/// entry is repaired on the normal sync path. A mediapm self-binary tool is an
+/// executable provisioned from the mediapm binary; it is never a conductor
+/// builtin and never addressed by a bare key.
+#[cfg(feature = "media-tag-edit")]
+#[tokio::test]
+async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    // A document an earlier build wrote: bare key, builtin kind, no content map.
+    let mut stale = NickelDocument::default();
+    stale.tools.insert(
+        "media-tag-edit".to_owned(),
+        ToolSpec {
+            version: None,
+            name: "media-tag-edit".to_owned(),
+            kind: ToolKindSpec::Builtin { builtin_id: "media-tag-edit".to_owned() },
+            ..Default::default()
+        },
+    );
+    save_conductor_generated_document(&paths, &stale).expect("save stale generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let mut desired = BTreeMap::new();
+    desired.insert("media-tag-edit".to_owned(), serde_json::json!({}));
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &desired,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let synced = load_conductor_generated_document(&paths).expect("load generated document");
+    let key = synced
+        .tools
+        .keys()
+        .find(|key| managed_tool_logical_id(key) == "media-tag-edit")
+        .expect("media-tag-edit entry exists");
+    assert!(key.starts_with("mediapm.tools.media-tag-edit@blake3:"), "key was {key}");
+    assert!(matches!(synced.tools[key].kind, ToolKindSpec::Executable { .. }));
+    assert!(!synced.tools[key].runtime.content_map.is_empty());
+    assert!(
+        !synced.tools.contains_key("media-tag-edit"),
+        "the bare builtin-shaped key survived alongside the resolved key"
+    );
+    // After a real sync the runtime policy comes from the preset (not a stale default).
+    let limits = resolve_ffmpeg_slot_limits(
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+    );
+    let expected =
+        build_tool_spec("media-tag-edit", BTreeMap::new(), &BTreeMap::new(), limits).runtime();
+    let synced_runtime = &synced.tools[key].runtime;
+    assert_eq!(synced_runtime.impure, expected.impure, "media-tag-edit impure after sync");
+    assert_eq!(
+        synced_runtime.max_concurrent_calls, expected.max_concurrent_calls,
+        "media-tag-edit max_concurrent_calls after sync"
+    );
+    assert_eq!(
+        synced_runtime.max_retries, expected.max_retries,
+        "media-tag-edit max_retries after sync"
+    );
+}
+
+/// After a real sync, self-binary media tool runtimes come from their presets.
+#[cfg(all(feature = "media-tagger", feature = "media-tag-edit"))]
+#[tokio::test]
+async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let mut desired = BTreeMap::new();
+    desired.insert("media-tagger".to_owned(), serde_json::json!({}));
+    desired.insert("media-tag-edit".to_owned(), serde_json::json!({}));
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &desired,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let synced = load_conductor_generated_document(&paths).expect("load generated document");
+    let limits = resolve_ffmpeg_slot_limits(
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+    );
+    for tool_id in ["media-tagger", "media-tag-edit"] {
+        let key = synced
+            .tools
+            .keys()
+            .find(|key| managed_tool_logical_id(key) == tool_id)
+            .unwrap_or_else(|| panic!("{tool_id} entry exists after sync"));
+        let expected =
+            build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
+        let actual = &synced.tools[key].runtime;
+        assert_eq!(actual.impure, expected.impure, "{tool_id} impure after sync");
+        assert_eq!(
+            actual.max_concurrent_calls, expected.max_concurrent_calls,
+            "{tool_id} max_concurrent_calls after sync"
+        );
+        assert_eq!(actual.max_retries, expected.max_retries, "{tool_id} max_retries after sync");
+    }
+}
+
+/// A skipped/reused media tool entry still gets its runtime policy from the
+/// preset. A self-binary tool is not exempt.
+#[cfg(feature = "media-tagger")]
+#[test]
+fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
+    let limits = resolve_ffmpeg_slot_limits(
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+    );
+
+    for tool_id in ["media-tagger", "media-tag-edit"] {
+        let mut doc = NickelDocument::default();
+        let key = format!("mediapm.tools.{tool_id}@blake3:deadbeef");
+        let mut spec =
+            build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).into_spec();
+        spec.name.clone_from(&key);
+        // Simulate stale policy left behind by an older build.
+        spec.runtime.impure = false;
+        spec.runtime.max_concurrent_calls = Some(99);
+        spec.runtime.max_retries = 99;
+        doc.tools.insert(key.clone(), spec);
+
+        stamp_preset_policy(
+            &mut doc,
+            &ToolDeployments::empty(),
+            &key,
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+        );
+
+        let stamped = &doc.tools[&key];
+        let expected =
+            build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
+        assert_eq!(stamped.runtime.impure, expected.impure, "{tool_id} impure");
+        assert_eq!(
+            stamped.runtime.max_concurrent_calls, expected.max_concurrent_calls,
+            "{tool_id} max_concurrent_calls"
+        );
+        assert_eq!(stamped.runtime.max_retries, expected.max_retries, "{tool_id} max_retries");
+    }
+}
+
+/// Tagger workflow step tool references use resolved managed tool keys.
+#[test]
+fn regression_fixture_tagger_steps_reference_resolved_tool_keys() {
+    let bytes = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/demo_conductor_generated.ncl"),
+    )
+    .expect("read fixture");
+    let doc = mediapm_conductor::decode_document(&bytes).expect("decode fixture");
+    let mut checked = 0usize;
+    for workflow in &doc.workflows {
+        for step in &workflow.steps {
+            let logical = managed_tool_logical_id(&step.tool);
+            if logical != "media-tagger" && logical != "media-tag-edit" {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                doc.tools.contains_key(&step.tool),
+                "workflow {} step {} references tool {} which is not in generated_doc.tools",
+                workflow.name,
+                step.id,
+                step.tool
+            );
+            assert!(
+                step.tool.starts_with("mediapm.tools.") && step.tool.contains("@blake3:"),
+                "workflow {} step {} references non-resolved tool key {}",
+                workflow.name,
+                step.id,
+                step.tool
+            );
+        }
+    }
+    assert!(checked > 0, "fixture must contain at least one tagger step");
+}
+
+/// Every step tool produced by tagger synthesis is the resolved generated-doc key.
+#[cfg(all(feature = "media-tagger", feature = "media-tag-edit"))]
+#[test]
+fn regression_synthesized_tagger_steps_reference_resolved_tool_keys() {
+    use crate::config::output_types::{GenericOutputVariantConfig, ResolvedStepVariantFlow};
+    use crate::config::source_types::TransformInputValue;
+    use crate::config::{
+        MediaIdentifiers, MediaStep, MediaStepTool, MusicBrainzIdentityMode, OutputVariantValue,
+    };
+    use crate::tools::workflows::{AutoSaveContext, VariantProducer};
+    use mediapm_cas::Hash;
+    use mediapm_conductor::WorkflowSpec;
+
+    let mut generated_doc = NickelDocument::default();
+    let limits = resolve_ffmpeg_slot_limits(
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+    );
+    for (logical, hash) in [
+        ("media-tagger", "blake3:1111"),
+        ("media-tag-edit", "blake3:2222"),
+        ("ffmpeg", "blake3:3333"),
+    ] {
+        let key = managed_tool_key(logical, hash);
+        let mut spec =
+            build_tool_spec(logical, BTreeMap::new(), &BTreeMap::new(), limits).into_spec();
+        spec.name.clone_from(&key);
+        // Ensure the spec is discoverable as a resolved, non-empty-content-map entry.
+        spec.runtime.content_map.insert("bin".to_owned(), hash.to_owned());
+        generated_doc.tools.insert(key, spec);
+    }
+
+    let mut workflow =
+        WorkflowSpec { name: "mediapm.media.test".to_owned(), ..WorkflowSpec::default() };
+    let step = MediaStep {
+        tool: MediaStepTool::MediaTagger,
+        input_variants: vec!["source".to_owned()],
+        output_variants: BTreeMap::from([(
+            "primary".to_owned(),
+            OutputVariantValue::Generic(GenericOutputVariantConfig {
+                kind: "video".to_owned(),
+                ..GenericOutputVariantConfig::default()
+            }),
+        )]),
+        options: BTreeMap::<String, TransformInputValue>::new(),
+    };
+    let mappings =
+        vec![ResolvedStepVariantFlow { input: "source".to_owned(), output: "primary".to_owned() }];
+    let source_hash = Hash::from([7u8; 32]);
+    let mut producer_snapshot = BTreeMap::new();
+    producer_snapshot
+        .insert("source".to_owned(), VariantProducer::ExternalData { hash: source_hash });
+    let mut variant_producers = producer_snapshot.clone();
+    let context = AutoSaveContext::new(BTreeSet::from(["primary".to_owned()]), Some(0));
+
+    let tool_id = super::super::super::tools::workflows::resolve_step_tool_id(
+        MediaStepTool::MediaTagger,
+        &generated_doc,
+        &ToolDeployments::empty(),
+    )
+    .expect("resolve media-tagger tool id");
+
+    crate::tools::workflows::media_tagger::synthesize_media_tagger_step(
+        &mut workflow,
+        "test-media",
+        0,
+        &step,
+        &mappings,
+        &tool_id,
+        &generated_doc,
+        &ToolDeployments::empty(),
+        &producer_snapshot,
+        &mut variant_producers,
+        std::path::Path::new("/tmp/mediapm-cache"),
+        &context,
+        MusicBrainzIdentityMode::AcoustId,
+        &MediaIdentifiers::default(),
+    )
+    .expect("synthesize media-tagger step");
+
+    assert!(!workflow.steps.is_empty(), "synthesis must produce steps");
+    let mut saw_tagger = false;
+    let mut saw_tag_edit = false;
+    for step in &workflow.steps {
+        let logical = managed_tool_logical_id(&step.tool);
+        assert!(
+            logical == "media-tagger" || logical == "media-tag-edit" || logical == "ffmpeg",
+            "unexpected tool in tagger synthesis: {}",
+            step.tool
+        );
+        saw_tagger |= logical == "media-tagger";
+        saw_tag_edit |= logical == "media-tag-edit";
+        assert!(
+            generated_doc.tools.contains_key(&step.tool),
+            "synthesized step {} references tool {} not present in generated_doc.tools",
+            step.id,
+            step.tool
+        );
+        assert!(
+            step.tool.starts_with("mediapm.tools.") && step.tool.contains("@blake3:"),
+            "synthesized step {} references non-resolved tool key {}",
+            step.id,
+            step.tool
+        );
+    }
+    assert!(saw_tagger, "tagger synthesis must produce a media-tagger step");
+    assert!(saw_tag_edit, "tagger synthesis must produce a media-tag-edit step");
+}

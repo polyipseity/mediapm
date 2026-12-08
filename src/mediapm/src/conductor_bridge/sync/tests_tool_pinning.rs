@@ -174,37 +174,26 @@ fn generated_doc_files_every_mediapm_tool_under_the_reserved_namespace() {
 
 #[test]
 fn known_managed_tool_runtime_covers_every_managed_tool_id() {
-    // The canonical managed-tool id list is the single source of truth for the
-    // no-payload runtime stub path within this module.
-    for tool_id in super::KNOWN_MANAGED_TOOL_IDS {
+    // The preset registry is the single source of truth for managed tool ids.
+    let limits = crate::conductor_bridge::tool_runtime::resolve_ffmpeg_slot_limits(
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+        crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+    );
+    for tool_id in crate::tools::preset::known_tool_ids() {
         assert!(
-            super::is_known_managed_tool_id(tool_id),
+            crate::tools::preset::is_known_tool_id(tool_id),
             "managed tool id {tool_id} must be recognized"
         );
-        let runtime = super::known_managed_tool_runtime(tool_id);
-        let limits = crate::conductor_bridge::tool_runtime::resolve_ffmpeg_slot_limits(
-            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
-            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
-        );
-        let expected = crate::conductor_bridge::tool_runtime::build_tool_spec(
+        // A known tool id must build a runtime through the preset dispatcher.
+        let _runtime = crate::conductor_bridge::tool_runtime::build_tool_spec(
             tool_id,
             BTreeMap::new(),
             &BTreeMap::new(),
             limits,
         )
         .runtime();
-        assert_eq!(runtime.impure, expected.impure, "runtime mismatch for {tool_id}");
-        assert_eq!(
-            runtime.max_concurrent_calls, expected.max_concurrent_calls,
-            "runtime mismatch for {tool_id}"
-        );
-        assert_eq!(runtime.max_retries, expected.max_retries, "runtime mismatch for {tool_id}");
     }
 
-    // An unknown tool id falls back to the default runtime.
-    assert!(!super::is_known_managed_tool_id("not-a-tool"));
-    assert_eq!(
-        super::known_managed_tool_runtime("not-a-tool"),
-        mediapm_conductor::ToolRuntime::default()
-    );
+    // An unknown tool id is not in the registry.
+    assert!(!crate::tools::preset::is_known_tool_id("not-a-tool"));
 }

@@ -206,40 +206,6 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
 /// This function is fully async and takes only immutable references (plus the
 /// per-edge gates/publisher), so it can run concurrently for parallel
 /// provisioning.
-fn is_mediapm_self_binary_tool(tool_id: &str) -> bool {
-    tool_id.eq_ignore_ascii_case("media-tag-edit") || tool_id.eq_ignore_ascii_case("media-tagger")
-}
-
-/// Logical ids of managed tools whose declared runtime can be built by the
-/// preset dispatcher.
-///
-/// Single source of truth for the managed-tool runtime stub path within this
-/// module; adding a managed tool requires updating this list (and the preset
-/// dispatcher).
-const KNOWN_MANAGED_TOOL_IDS: &[&str] =
-    &["deno", "ffmpeg", "media-tag-edit", "media-tagger", "rsgain", "sd", "yt-dlp"];
-
-/// Returns whether `tool_id` is a known managed tool id (case-insensitive).
-fn is_known_managed_tool_id(tool_id: &str) -> bool {
-    let lower = tool_id.to_ascii_lowercase();
-    KNOWN_MANAGED_TOOL_IDS.contains(&lower.as_str())
-}
-
-/// Declared runtime for a known managed tool, or the default for an unknown id.
-///
-/// The no-payload stub path uses this so a stub never contradicts the tool's
-/// real runtime policy (for example an impure tool stays impure).
-fn known_managed_tool_runtime(tool_id: &str) -> ToolRuntime {
-    if is_known_managed_tool_id(tool_id) {
-        let limits = resolve_ffmpeg_slot_limits(
-            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
-            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
-        );
-        build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime()
-    } else {
-        ToolRuntime::default()
-    }
-}
 
 fn mediapm_self_binary_os() -> &'static str {
     std::env::consts::OS
@@ -613,13 +579,24 @@ async fn provision_entry(
     };
 
     // Fetch and import tool payload.
-    let payload_result = if is_mediapm_self_binary_tool(tool_id) {
-        provision_self_binary_payload(workspace_cas).await.map(Some)
-    } else if is_builtin_code {
-        Ok(None)
-    } else {
-        fetch_and_import_tool_payload(workspace_cas, tool_id, cache, effective_group, pre_resolved)
-            .await
+    let payload_result = match crate::tools::preset::payload_source_for_tool_id(tool_id) {
+        crate::tools::preset::PayloadSource::SelfBinary => {
+            provision_self_binary_payload(workspace_cas).await.map(Some)
+        }
+        crate::tools::preset::PayloadSource::Fetch => {
+            if is_builtin_code {
+                Ok(None)
+            } else {
+                fetch_and_import_tool_payload(
+                    workspace_cas,
+                    tool_id,
+                    cache,
+                    effective_group,
+                    pre_resolved,
+                )
+                .await
+            }
+        }
     };
 
     match payload_result {
@@ -879,6 +856,11 @@ fn ensure_prefixed_tool_alias(
     let Some(spec) = generated_doc.tools.get(existing_key).cloned() else {
         return;
     };
+    // Production builtins keep their builtin-id identity; never alias them into
+    // the managed namespace.
+    if matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. }) {
+        return;
+    }
     let mut prefixed_spec = spec;
     prefixed_spec.name.clone_from(&prefixed);
     generated_doc.tools.insert(prefixed, prefixed_spec);
@@ -898,10 +880,20 @@ fn stamp_preset_policy(
     max_output_slots: u32,
 ) {
     let logical_id = managed_tool_logical_id(conductor_tool_id);
-    if !matches!(logical_id, "ffmpeg" | "yt-dlp" | "deno" | "rsgain" | "sd") {
+    if !crate::tools::preset::is_known_tool_id(logical_id) {
+        // A mediapm-managed key must resolve to a known preset; a missing
+        // registry entry is a bug, not a silent skip. Genuinely non-managed
+        // keys (conductor builtins, user-defined tools) have no preset to
+        // stamp.
+        debug_assert!(
+            !conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE),
+            "managed tool missing from preset registry: {conductor_tool_id} (logical id: {logical_id})"
+        );
         return;
     }
     let limits = resolve_ffmpeg_slot_limits(max_input_slots, max_output_slots);
+    // Every provisioned executable tool takes its runtime policy from its preset.
+    // No list decides which tools are exempt.
     let preset_runtime =
         build_tool_spec(logical_id, BTreeMap::new(), &BTreeMap::new(), limits).runtime();
     // Resolve the key first and mutate second: holding a `&ToolSpec` from the
@@ -956,7 +948,7 @@ fn apply_entry_outcome(
     live_state: &mut HashMap<String, Vec<ToolRegistryEntry>>,
     entry_index: usize,
     progress: &OverallProgress,
-) {
+) -> Option<String> {
     let tool_req = &entry.tool_requirement;
 
     match outcome {
@@ -977,9 +969,11 @@ fn apply_entry_outcome(
                 &tool_record.tool_id,
                 &tool_record.content_map_hash,
             );
+            let resolved_key = key.clone();
             report.tool_records.push(*tool_record);
             report.tools_skipped += 1;
             progress.advance_once(entry_index);
+            Some(resolved_key)
         }
         EntryOutcome::SkippedAfterResolve { key, backfill, tool_record, .. } => {
             stamp_preset_policy(
@@ -995,10 +989,12 @@ fn apply_entry_outcome(
                 &tool_record.tool_id,
                 &tool_record.content_map_hash,
             );
+            let resolved_key = key.clone();
             report.resolved_field_backfills.push(backfill);
             report.tool_records.push(*tool_record);
             report.tools_skipped += 1;
             progress.advance_once(entry_index);
+            Some(resolved_key)
         }
         EntryOutcome::Fetched { tool_id, mut payload } => {
             // Chain-member failures a later member covered: the tool
@@ -1048,6 +1044,7 @@ fn apply_entry_outcome(
             report.tool_records.push(record);
 
             generated_doc.tools.insert(tool_key.clone(), spec);
+            Some(tool_key)
         }
         EntryOutcome::FetchedNone {
             tool_id,
@@ -1061,14 +1058,25 @@ fn apply_entry_outcome(
             // workflow row can name; a document that already holds one keeps it.
             // The conductor's import builtin is registered under its own keyed
             // entry, so this branch never writes a spec for it.
-            if !is_builtin_code {
+            let resolved_key = if is_builtin_code {
+                None
+            } else {
                 let tool_key = managed_tool_key(&tool_id, "");
                 generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| {
                     // A no-payload stub has no runnable command, but its runtime
                     // policy must still match the tool's declared definition (for
                     // example an impure tool stays impure) so the generated
                     // document never contradicts real tool behavior.
-                    let stub_runtime = known_managed_tool_runtime(&tool_id);
+                    let stub_runtime = if crate::tools::preset::is_known_tool_id(&tool_id) {
+                        let limits = resolve_ffmpeg_slot_limits(
+                            crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
+                            crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+                        );
+                        build_tool_spec(&tool_id, BTreeMap::new(), &BTreeMap::new(), limits)
+                            .runtime()
+                    } else {
+                        ToolRuntime::default()
+                    };
                     ToolSpec {
                         version: None,
                         name: tool_key.clone(),
@@ -1083,7 +1091,8 @@ fn apply_entry_outcome(
                         runtime: stub_runtime,
                     }
                 });
-            }
+                Some(tool_key)
+            };
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
                 version: format!(
@@ -1105,6 +1114,7 @@ fn apply_entry_outcome(
             }
             live_state.entry(tool_id.clone()).or_default().push(record.clone());
             report.tool_records.push(record);
+            resolved_key
         }
     }
 }
@@ -2238,13 +2248,14 @@ pub(crate) async fn reconcile_desired_tools(
     cache.shutdown().await;
     drop(cache);
 
+    let mut resolved_keys: HashSet<String> = HashSet::new();
     match pool_result {
         Ok(outcomes) => {
             // Apply outcomes sequentially in entry index order — equal to the
             // old dep-then-explicit order, because dedup keeps dep entries
             // first. The whole pool succeeded before anything is applied.
             for (idx, outcome) in outcomes {
-                apply_entry_outcome(
+                if let Some(resolved_key) = apply_entry_outcome(
                     &entries[idx],
                     outcome,
                     &mut generated_doc,
@@ -2253,7 +2264,9 @@ pub(crate) async fn reconcile_desired_tools(
                     &mut live_state,
                     idx,
                     progress.as_ref(),
-                );
+                ) {
+                    resolved_keys.insert(resolved_key);
+                }
             }
             // One structural pass clears stale siblings for every tool this run
             // provisioned, so every outcome path — fetched, no-payload, and both
@@ -2287,42 +2300,41 @@ pub(crate) async fn reconcile_desired_tools(
         }
     }
 
-    // The generated document is a pure machine artifact: drop any tool
-    // entries mediapm did not produce this sync (hand-added manual entries).
-    // Retain everything the provisioning pipeline manages — explicit tools
-    // AND their companion dependencies (each gets its own entry from
-    // `entries`) plus the production conductor builtins — so stale versions of
-    // managed tools keep their emptied `content_map` (see the per-entry pruning
-    // above) and companion tools written this sync (or skipped from an earlier
-    // sync) survive. Anything else belongs in the user-owned
-    // `mediapm.conductor.ncl`, never here.
+    // The generated document is a pure machine artifact. An entry survives only
+    // when this sync resolved it (exact key) or when the conductor registers it as
+    // a builtin. Nothing else can address a tool, so nothing else is kept.
     //
-    // The builtin set is the registry's production entries, the same set the
-    // writer registers: a registration marked `test_only` is a test double, so
-    // an entry an earlier build left behind in a generated document is pruned
-    // like any other entry this sync did not produce.
-    let provisioned_names: HashSet<&str> =
-        entries.iter().map(|entry| entry.tool_id.as_str()).collect();
+    // Superseded managed entries (older resolved keys for a tool this sync
+    // provisioned) are retained because cached steps may still reference them by
+    // their exact key (R38). They are resolved keys — namespaced managed keys or
+    // legacy hashed keys produced by a previous sync — so they belong in
+    // `resolved_keys`. A bare builtin-shaped key (no namespace, no hash) is not
+    // a resolved key and must not survive.
     let builtin_names: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.name).collect();
     let builtin_ids: HashSet<&str> =
         mediapm_conductor::tools::production_builtins().map(|builtin| builtin.builtin_id).collect();
+    let provisioned_tool_ids: HashSet<&str> =
+        entries.iter().map(|entry| entry.tool_id.as_str()).collect();
+    for key in generated_doc.tools.keys() {
+        let logical_id = managed_tool_logical_id(key);
+        if !provisioned_tool_ids.contains(logical_id) {
+            continue;
+        }
+        let is_namespaced = key.starts_with(MEDIAPM_TOOL_NAMESPACE);
+        let is_legacy_hashed = !is_namespaced && key.contains('@');
+        if is_namespaced || is_legacy_hashed {
+            resolved_keys.insert(key.clone());
+        }
+    }
 
     // One rule, read by the progress bar's count and by the `retain` below, so
     // the bar cannot promise a prune the document does not perform.
     let keeps_entry = |key: &str, spec: &mediapm_conductor::ToolSpec| {
-        let bare = managed_tool_logical_id(key);
-        if builtin_names.contains(bare) || builtin_ids.contains(key) || builtin_ids.contains(bare) {
-            return true;
+        if matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. }) {
+            return builtin_ids.contains(key);
         }
-        if !provisioned_names.contains(bare) {
-            return false;
-        }
-        // R38/Step 6: superseded managed entries are retained (content_map may be
-        // empty) because cached steps may still reference them by exact key.
-        // Only drop truly unrecognised/manual entries (handled above).
-        let _ = spec;
-        true
+        resolved_keys.contains(key) || builtin_ids.contains(key) || builtin_names.contains(key)
     };
 
     // [prn] Bar: count prune candidates (document rewrite + filesystem prune).
@@ -2350,6 +2362,25 @@ pub(crate) async fn reconcile_desired_tools(
     if let Some(ref bar) = prn_bar {
         bar.advance(actual_pruned as u64);
     }
+
+    debug_assert!(
+        generated_doc.tools.iter().all(|(key, spec)| {
+            !matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. })
+                || mediapm_conductor::tools::production_builtins()
+                    .any(|builtin| builtin.builtin_id == key)
+        }),
+        "a media tool was written with a builtin identity: {:?}",
+        generated_doc
+            .tools
+            .iter()
+            .filter(|(key, spec)| {
+                matches!(spec.kind, mediapm_conductor::ToolKindSpec::Builtin { .. })
+                    && !mediapm_conductor::tools::production_builtins()
+                        .any(|builtin| builtin.builtin_id == key.as_str())
+            })
+            .map(|(key, spec)| (key.clone(), spec.name.clone()))
+            .collect::<Vec<_>>()
+    );
 
     // Rebuild external_data from scratch: every hash a surviving tool content
     // map names, plus every hash a surviving workflow step references. A step

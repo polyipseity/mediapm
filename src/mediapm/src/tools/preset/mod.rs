@@ -18,6 +18,50 @@ use std::collections::BTreeMap;
 use crate::conductor_bridge::tool_runtime::FfmpegSlotLimits;
 use crate::tools::workflows::definition::ToolDefinition;
 
+/// Where a media tool's payload bytes come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PayloadSource {
+    /// Fetch the payload from an external source and import it into the CAS.
+    Fetch,
+    /// Provision the currently running mediapm binary as the payload.
+    SelfBinary,
+}
+
+/// Returns the payload source for a media tool id.
+///
+/// External tools default to [`PayloadSource::Fetch`]. The mediapm self-binary
+/// tools (`media-tagger`, `media-tag-edit`) use [`PayloadSource::SelfBinary`].
+/// This is the single mapping; callers do not match on tool ids.
+#[must_use]
+pub(crate) fn payload_source_for_tool_id(tool_id: &str) -> PayloadSource {
+    #[cfg(feature = "media-tag-edit")]
+    if tool_id.eq_ignore_ascii_case("media-tag-edit") {
+        return PayloadSource::SelfBinary;
+    }
+    #[cfg(feature = "media-tagger")]
+    if tool_id.eq_ignore_ascii_case("media-tagger") {
+        return PayloadSource::SelfBinary;
+    }
+    PayloadSource::Fetch
+}
+
+/// Media tool ids that have a preset.
+#[must_use]
+pub(crate) fn known_tool_ids() -> Vec<&'static str> {
+    let mut ids = vec!["deno", "ffmpeg", "rsgain", "sd", "yt-dlp"];
+    #[cfg(feature = "media-tag-edit")]
+    ids.push("media-tag-edit");
+    #[cfg(feature = "media-tagger")]
+    ids.push("media-tagger");
+    ids
+}
+
+/// Returns whether `tool_id` names a media tool that has a preset.
+#[must_use]
+pub(crate) fn is_known_tool_id(tool_id: &str) -> bool {
+    known_tool_ids().iter().any(|id| id.eq_ignore_ascii_case(tool_id))
+}
+
 /// Builds a [`ToolDefinition`] for the named managed tool.
 ///
 /// # Panics

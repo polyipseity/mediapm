@@ -10,6 +10,20 @@
 # ===========================================================================
 {
   external_data = {
+    "blake3:1111111111111111111111111111111111111111111111111111111111111111" = {
+      description = m%%"
+managed tool content root for media-tagger
+"%%,
+      hash = "blake3:1111111111111111111111111111111111111111111111111111111111111111",
+      save = true,
+    },
+    "blake3:2222222222222222222222222222222222222222222222222222222222222222" = {
+      description = m%%"
+managed tool content root for media-tag-edit
+"%%,
+      hash = "blake3:2222222222222222222222222222222222222222222222222222222222222222",
+      save = true,
+    },
     "blake3:1dd72c4f2214aa101d0ffd8034786726722ebdae27b3a1a43d8febf7b7c492df" = {
       description = m%%"
 managed tool content root for ffmpeg
@@ -981,10 +995,16 @@ managed tool content root for sd
         max_retries = 0,
       },
     },
-    "media-tagger" = {
-      builtin_id = "media-tagger",
-      kind = "builtin",
-      name = "media-tagger",
+    "mediapm.tools.media-tagger@blake3:1111111111111111111111111111111111111111111111111111111111111111" = {
+      command = [
+        "./mediapm",
+        "tool",
+        "media-tagger",
+      ],
+      env_vars = {
+      },
+      kind = "executable",
+      name = "mediapm.tools.media-tagger@blake3:1111111111111111111111111111111111111111111111111111111111111111",
       inputs = {
         acoustid_endpoint = {
           kind = "string",
@@ -1195,18 +1215,30 @@ managed tool content root for sd
         },
       },
       runtime = {
+        content_map = {
+          "mediapm" = "blake3:1111111111111111111111111111111111111111111111111111111111111111",
+        },
         impure = true,
         max_concurrent_calls = 0,
         max_retries = 0,
       },
+      success_codes = [
+        0,
+      ],
     },
-    "media-tag-edit" = {
-      builtin_id = "media-tag-edit",
+    "mediapm.tools.media-tag-edit@blake3:2222222222222222222222222222222222222222222222222222222222222222" = {
+      command = [
+        "./mediapm",
+        "tool",
+        "media-tag-edit",
+      ],
       default_inputs = {
         action = "apply",
       },
-      kind = "builtin",
-      name = "media-tag-edit",
+      env_vars = {
+      },
+      kind = "executable",
+      name = "mediapm.tools.media-tag-edit@blake3:2222222222222222222222222222222222222222222222222222222222222222",
       inputs = {
         action = {
           kind = "string",
@@ -1236,10 +1268,16 @@ managed tool content root for sd
         },
       },
       runtime = {
+        content_map = {
+          "mediapm" = "blake3:2222222222222222222222222222222222222222222222222222222222222222",
+        },
         impure = false,
         max_concurrent_calls = 0,
         max_retries = 0,
       },
+      success_codes = [
+        0,
+      ],
     },
     "rsgain@blake3:2bb0cb8b71b630a93786770f6e657d73d86f54faf4d4d32c6de59809b2766a3f" = {
       command = [
@@ -1788,7 +1826,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
               name = "sandbox_artifacts",
             },
           },
-          tool = "media-tagger",
+          tool = "mediapm.tools.media-tagger@blake3:1111111111111111111111111111111111111111111111111111111111111111",
         },
         {
           depends_on = [
@@ -1830,7 +1868,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
               name = "content",
             },
           },
-          tool = "media-tag-edit",
+          tool = "mediapm.tools.media-tag-edit@blake3:2222222222222222222222222222222222222222222222222222222222222222",
         },
       ],
     },
