@@ -190,23 +190,6 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
     }
 }
 
-/// Provisions a single tool entry: resolve metadata, skip checks, and fetch
-/// the tool payload. Returns an [`EntryOutcome`] carrying all computed data;
-/// state mutations happen in [`apply_entry_outcome`].
-///
-/// Returns [`ProvisionFailure`] instead when the tool cannot be provisioned.
-/// The dependency gates/publisher wire this entry's same-step edges into the
-/// provisioning pool: before the composite/skip check the entry awaits each
-/// same-step dep's resolved version via `gates.dep_version`, publishes its own
-/// bare version right after resolve, and before inlining awaits each dep's
-/// pre-inline payload map via `gates.dep_own_map`. Because it awaits pool
-/// edges, it is polled inline by the pool (never spawned) and may borrow
-/// stack-local collaborators for the duration of the call.
-///
-/// This function is fully async and takes only immutable references (plus the
-/// per-edge gates/publisher), so it can run concurrently for parallel
-/// provisioning.
-
 fn mediapm_self_binary_os() -> &'static str {
     std::env::consts::OS
 }
@@ -289,6 +272,22 @@ async fn provision_self_binary_payload(
     })
 }
 
+/// Provisions a single tool entry: resolve metadata, skip checks, and fetch
+/// the tool payload. Returns an [`EntryOutcome`] carrying all computed data;
+/// state mutations happen in [`apply_entry_outcome`].
+///
+/// Returns [`ProvisionFailure`] instead when the tool cannot be provisioned.
+/// The dependency gates/publisher wire this entry's same-step edges into the
+/// provisioning pool: before the composite/skip check the entry awaits each
+/// same-step dep's resolved version via `gates.dep_version`, publishes its own
+/// bare version right after resolve, and before inlining awaits each dep's
+/// pre-inline payload map via `gates.dep_own_map`. Because it awaits pool
+/// edges, it is polled inline by the pool (never spawned) and may borrow
+/// stack-local collaborators for the duration of the call.
+///
+/// This function is fully async and takes only immutable references (plus the
+/// per-edge gates/publisher), so it can run concurrently for parallel
+/// provisioning.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, progress screen, recheck override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"

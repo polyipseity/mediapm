@@ -48,7 +48,9 @@ pub(crate) enum ConductorKind {
 /// configure a conductor builtin (`import`).
 #[must_use]
 pub(crate) fn media_tool_ids() -> Vec<&'static str> {
-    let mut ids = vec!["deno", "ffmpeg", "import", "rsgain", "sd", "yt-dlp"];
+    let ids = vec!["deno", "ffmpeg", "import", "rsgain", "sd", "yt-dlp"];
+    #[cfg(any(feature = "media-tag-edit", feature = "media-tagger"))]
+    let mut ids = ids;
     #[cfg(feature = "media-tag-edit")]
     ids.push("media-tag-edit");
     #[cfg(feature = "media-tagger")]
@@ -97,15 +99,25 @@ pub(crate) fn payload_source_for_tool_id(tool_id: &str) -> PayloadSource {
     if matches!(conductor_kind(tool_id), ConductorKind::Builtin(_)) {
         return PayloadSource::NoPayload;
     }
-    #[cfg(feature = "media-tag-edit")]
-    if tool_id.eq_ignore_ascii_case("media-tag-edit") {
-        return PayloadSource::SelfBinary;
-    }
-    #[cfg(feature = "media-tagger")]
-    if tool_id.eq_ignore_ascii_case("media-tagger") {
+    if is_self_binary_tool_id(tool_id) {
         return PayloadSource::SelfBinary;
     }
     PayloadSource::Fetch
+}
+
+/// Returns whether `tool_id` names a mediapm self-binary tool.
+#[must_use]
+fn is_self_binary_tool_id(tool_id: &str) -> bool {
+    #[cfg(feature = "media-tag-edit")]
+    if tool_id.eq_ignore_ascii_case("media-tag-edit") {
+        return true;
+    }
+    #[cfg(feature = "media-tagger")]
+    if tool_id.eq_ignore_ascii_case("media-tagger") {
+        return true;
+    }
+    let _ = tool_id;
+    false
 }
 
 /// Returns whether `tool_id` names a known media tool id.
