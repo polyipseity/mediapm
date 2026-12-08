@@ -1080,6 +1080,14 @@ where
                     });
                 }
 
+                // Blocked steps can settle the rest of the graph during dispatch
+                // without dispatching anything, which leaves `in_flight` empty.
+                // Loop back so the `while settled_steps < total_steps` condition
+                // exits cleanly instead of tripping the stall guard below.
+                if settled_steps >= total_steps {
+                    continue;
+                }
+
                 // Livelock guard: every remaining step parked on a capped tool
                 // while nothing is in flight means the cap accounting broke — a
                 // cap is only reachable while that tool has a step genuinely in
