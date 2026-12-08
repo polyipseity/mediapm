@@ -602,11 +602,9 @@ fn sync_exits_three_when_no_variant_has_a_producer() {
     );
 }
 
-/// A failed step reaches the process summary with its workflow, step and error.
-///
-/// The in-process test checks the summary the service built. This one checks
-/// the line a person actually sees, and that the detailed line did not move
-/// the run out of the incomplete-library status.
+/// A failed workflow aborts the binary before materialization and prints the
+/// failed step detail (R53). The run exits non-zero and must not fall through
+/// to a materialization symptom.
 #[tokio::test]
 async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
     let workspace = workspace_with_failed_import_step().await;
@@ -615,27 +613,33 @@ async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
     let output = sync(workspace.path(), cache_home.path());
     let stderr = String::from_utf8_lossy(&output.stderr);
 
+    // R53: workflow failure aborts sync before materialization and returns
+    // Err(MediaPmError::Workflow), so the binary exits 1 (error path) rather
+    // than the old exit-4 "completed summary with failures" path.
     assert_eq!(
         output.status.code(),
-        Some(4),
+        Some(1),
         "{}",
-        describe("a failed step remains an error summary, not a lost-object failure", &output)
-    );
-    let expected = format!(
-        "{WARNING_GLYPH} workflow 'mediapm.media.failed-import-step' step \
-         'step-0-0-import-primary-to-primary' failed: import kind='cas_hash' invalid hash 'x'"
+        describe("a failed workflow aborts before materialization (R53)", &output)
     );
     assert!(
-        stderr.contains(&expected),
-        "the summary must print the workflow, step id and error together: {stderr}"
+        stderr.contains("workflow failed before materialization"),
+        "the error must make the R53 abort-before-materialization explicit: {stderr}"
+    );
+    let step_detail = "workflow 'mediapm.media.failed-import-step' step \
+         'step-0-0-import-primary-to-primary' failed: import kind='cas_hash' invalid hash 'x'";
+    assert!(
+        stderr.contains(step_detail),
+        "the error must print the workflow, step id and error together: {stderr}"
+    );
+    assert!(
+        !stderr.contains("no content hash, so its output cannot be written"),
+        "the root-cause step failure must not be displaced by a materialization symptom: {stderr}"
     );
 }
 
-/// A variant no step produced fails the run with its media, variant and reason.
-///
-/// The failed-step line says which workflow broke, but a reader also needs the
-/// declared output that could not be written. That detail is now part of the
-/// error, so it reaches stderr even though no summary is printed.
+/// A failed workflow aborts before materialization, so the root step failure
+/// is reported instead of a downstream "no content hash" symptom (R53).
 #[test]
 fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
     let workspace = workspace_with_unproduced_variant();
@@ -648,15 +652,28 @@ fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
         output.status.code(),
         Some(1),
         "{}",
-        describe("a declared output with no hash is an error", &output)
+        describe("a failed workflow is an error", &output)
     );
     assert!(
-        stderr.contains(&format!(
-            "media '{MEDIA_ID}' variant 'primary' has no content hash, so its output cannot be \
-             written"
-        )),
+        stderr.contains("workflow failed before materialization"),
+        "the error must make the R53 abort-before-materialization explicit: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "workflow 'mediapm.media.exit-status-media' step \
+             'step-0-0-import-primary-to-primary' failed:"
+        ),
         "{}",
-        describe("the failed output has to be named in the error", &output)
+        describe("the root-cause step failure must be named in the error", &output)
+    );
+    assert!(
+        !stderr.contains("has no content hash, so its output cannot be written"),
+        "R53 must not fall through to the materialization symptom: {stderr}"
+    );
+    assert!(
+        !materialized(workspace.path()).exists(),
+        "aborting before materialization must leave no target file behind: {}",
+        materialized(workspace.path()).display()
     );
 }
 

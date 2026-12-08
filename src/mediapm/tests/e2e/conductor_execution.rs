@@ -264,14 +264,17 @@ async fn sync_with_failed_step_then_shutdown_succeeds() -> Result<(), mediapm::M
         let media_id = media_id_from_uri(&uri);
         service.add_media_source(&import_source_spec("x"), media_id.clone(), &uri, None, None)?;
 
-        let summary = sync_library_with_test_terminal(&mut service, false).await?;
+        let err = sync_library_with_test_terminal(&mut service, false)
+            .await
+            .expect_err("a failed workflow must abort sync before materialization (R53)");
+        let message = err.to_string();
         assert!(
-            summary
-                .warnings
-                .iter()
-                .any(|warning| { warning.contains("step '") && warning.contains("failed:") }),
-            "the invalid-hash import step should produce a failed-step warning, got: {:?}",
-            summary.warnings
+            message.contains("step '") && message.contains("failed:"),
+            "the workflow error must name the failed step: {message}"
+        );
+        assert!(
+            message.contains("workflow failed before materialization"),
+            "the error must make the R53 abort explicit: {message}"
         );
 
         // Regression: the conductor actor must survive linked step-worker
