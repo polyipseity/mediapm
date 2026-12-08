@@ -1690,6 +1690,7 @@ impl MediaPmService<FileSystemCas> {
         options: crate::SyncLibraryOptions,
         overrides: SyncProgressOverrides,
     ) -> Result<SyncSummary, MediaPmError> {
+        use std::fmt::Write as _;
         let crate::SyncLibraryOptions {
             verify_materialization,
             recheck_override,
@@ -1861,25 +1862,26 @@ impl MediaPmService<FileSystemCas> {
                 "workflow failed before materialization: {workflow_failed_steps} failed step(s), {workflow_blocked_steps} blocked step(s)"
             );
             if workflow_failed_step_details.is_empty() {
-                message.push_str(&format!(
+                let _ = write!(
+                    message,
                     "\n- {workflow_failed_steps} workflow step(s) failed (no step details reported)"
-                ));
+                );
             } else {
                 for detail in &workflow_failed_step_details {
-                    message.push_str(&format!("\n- {detail}"));
+                    let _ = write!(message, "\n- {detail}");
                 }
             }
             for detail in &workflow_blocked_step_details {
-                message.push_str(&format!("\n- {detail}"));
+                let _ = write!(message, "\n- {detail}");
             }
             if let Err(err) = &tool_sync_hint_result {
-                message
-                    .push_str(&format!("\n- tool-sync hint failed after workflow failure: {err}"));
+                let _ = write!(message, "\n- tool-sync hint failed after workflow failure: {err}");
             }
             if let Err(err) = save_result {
-                message.push_str(&format!(
+                let _ = write!(
+                    message,
                     "\n- failed to save mediapm state after workflow failure: {err}"
-                ));
+                );
             }
             return Err(MediaPmError::Workflow(message));
         }
