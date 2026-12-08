@@ -240,3 +240,60 @@ async fn sync_unresolvable_tool_fails_fast_and_writes_nothing() {
     );
     service.shutdown().await.expect("service shutdown");
 }
+
+/// v9 config validation: `media-tag-edit = "inherit"` is accepted under
+/// `media-tagger` and rejected under `sd` with MPM-E001.
+#[tokio::test]
+async fn sync_v9_config_validation_accepts_media_tag_edit_dep_for_media_tagger_and_rejects_for_sd()
+{
+    use std::collections::BTreeMap;
+
+    // Accepted under media-tagger.
+    let ok_deps: BTreeMap<String, mediapm::ConfigVersionSpec> =
+        [("media-tag-edit".to_string(), mediapm::ConfigVersionSpec::Inherit)].into();
+    let mut runtime = MediaRuntimeStorage::default();
+    runtime.tools.insert(
+        "media-tagger".to_string(),
+        ToolRequirement { dependencies: ok_deps, ..ToolRequirement::default() },
+    );
+    // Configure the dependency target so validation is the question under test.
+    runtime.tools.insert("media-tag-edit".to_string(), ToolRequirement::default());
+    let (mut service, _root, _cache_root) =
+        service_with_cache(runtime).await.expect("service creation");
+    let result = service
+        .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
+        .await;
+    if let Err(err) = &result {
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("MPM-E001"),
+            "media-tag-edit must be accepted as a media-tagger dependency, got: {msg}"
+        );
+        assert!(
+            !msg.contains("undefined dependency \"media-tag-edit\""),
+            "media-tag-edit must not be reported as undefined for media-tagger, got: {msg}"
+        );
+    }
+    service.shutdown().await.expect("service shutdown");
+
+    // Rejected under sd.
+    let bad_deps: BTreeMap<String, mediapm::ConfigVersionSpec> =
+        [("media-tag-edit".to_string(), mediapm::ConfigVersionSpec::Inherit)].into();
+    let mut runtime = MediaRuntimeStorage::default();
+    runtime.tools.insert(
+        "sd".to_string(),
+        ToolRequirement { dependencies: bad_deps, ..ToolRequirement::default() },
+    );
+    let (mut service, _root, _cache_root) =
+        service_with_cache(runtime).await.expect("service creation");
+    let result = service
+        .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
+        .await;
+    let Err(err) = result else {
+        panic!("sync should fail with media-tag-edit dep on sd, but succeeded");
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("MPM-E001"), "error should contain MPM-E001 code, got: {msg}");
+    assert!(msg.contains("media-tag-edit"), "error should mention the bad key: {msg}");
+    service.shutdown().await.expect("service shutdown");
+}

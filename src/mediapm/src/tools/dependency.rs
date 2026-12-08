@@ -78,6 +78,8 @@ pub(crate) fn known_dependency_type_for_tool(
         #[cfg(feature = "media-tagger")]
         "media-tagger" => Some(super::preset::media_tagger::dependency_types()),
         "rsgain" => Some(super::preset::rsgain::dependency_types()),
+        #[cfg(feature = "media-tag-edit")]
+        "media-tag-edit" => Some(super::preset::media_tag_edit::dependency_types()),
         _ => None,
     }
 }
@@ -261,6 +263,20 @@ mod tests {
         );
         assert_eq!(known_dependency_type("rsgain", "sd"), Some(DependencyTypes::CROSS_STEP));
         assert_eq!(known_dependency_type("yt-dlp", "sd"), None);
+    }
+
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn regression_media_tagger_declares_media_tag_edit_dependency() {
+        let deps = known_dependency_type_for_tool("media-tagger").expect("media-tagger is known");
+        assert_eq!(deps.get("ffmpeg"), Some(&DependencyTypes::CROSS_STEP));
+        assert_eq!(deps.get("media-tag-edit"), Some(&DependencyTypes::CROSS_STEP));
+    }
+
+    #[cfg(feature = "media-tag-edit")]
+    #[test]
+    fn regression_media_tag_edit_is_a_valid_dependency_target() {
+        assert_eq!(known_dependency_type_for_tool("media-tag-edit"), Some(BTreeMap::new()));
     }
 
     #[test]

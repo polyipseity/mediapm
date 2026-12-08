@@ -9,7 +9,10 @@ use crate::tools::workflows::definition::ToolDefinition;
 /// Returns the known `DependencyTypes` for each dependency of media-tagger.
 #[must_use]
 pub(crate) fn dependency_types() -> BTreeMap<&'static str, DependencyTypes> {
-    BTreeMap::from([("ffmpeg", DependencyTypes::CROSS_STEP)])
+    BTreeMap::from([
+        ("ffmpeg", DependencyTypes::CROSS_STEP),
+        ("media-tag-edit", DependencyTypes::CROSS_STEP),
+    ])
 }
 
 /// Builds the [`ToolDefinition`] for `media-tagger`.

@@ -76,7 +76,10 @@ fn tool_requirement_for(logical_tool_name: &str) -> ToolRequirement {
             ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
             ("deno".to_string(), ConfigVersionSpec::Inherit),
         ]),
-        "media-tagger" => BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Inherit)]),
+        "media-tagger" => BTreeMap::from([
+            ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
+            ("media-tag-edit".to_string(), ConfigVersionSpec::Inherit),
+        ]),
         "rsgain" => BTreeMap::from([
             ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
             ("sd".to_string(), ConfigVersionSpec::Inherit),

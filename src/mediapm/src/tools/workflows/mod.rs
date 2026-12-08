@@ -188,9 +188,15 @@ pub(crate) fn resolve_step_tool_id(
 ///
 /// Returns `MediaPmError::Workflow` when the dependency is not active.
 ///
-/// Gated with `media-tag-edit` because its two callers are the tagger's writer
-/// leg (which `media-tagger` implies) and the rsgain chain's tag legs.
-#[cfg(feature = "media-tag-edit")]
+/// Callers are the media-tagger step synthesis (writer leg) and the rsgain
+/// chain synthesis (tag-export and tag-apply legs).
+#[cfg_attr(
+    not(feature = "media-tag-edit"),
+    expect(
+        dead_code,
+        reason = "used by media-tagger and rsgain call sites, which are compiled only when those features are enabled"
+    )
+)]
 pub(crate) fn resolve_selected_dependency_tool_id(
     tool_name: &str,
     generated_doc: &NickelDocument,
