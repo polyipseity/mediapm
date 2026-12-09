@@ -32,7 +32,10 @@ fn producer_step(text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "producer".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([("text".to_string(), text.to_string())]),
+        inputs: BTreeMap::from([(
+            "text".to_string(),
+            mediapm_conductor::InputBinding::from(text.to_string()),
+        )]),
         outputs: BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
@@ -54,7 +57,7 @@ fn consumer_step() -> WorkflowStepSpec {
         tool: "echo@v1".to_string(),
         inputs: BTreeMap::from([(
             "text".to_string(),
-            "${step_output.producer.result}".to_string(),
+            mediapm_conductor::InputBinding::from("${step_output.producer.result}".to_string()),
         )]),
         outputs: BTreeMap::new(),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),

@@ -63,7 +63,10 @@ fn write_declared_input_workflow(tc: &TestConductor, hash: Hash) {
     let step = WorkflowStepSpec {
         id: "s1".into(),
         tool: "reader".into(),
-        inputs: BTreeMap::from([("in0".into(), format!("${{external_data.{hash}}}"))]),
+        inputs: BTreeMap::from([(
+            "in0".into(),
+            mediapm_conductor::InputBinding::from(format!("${{external_data.{hash}}}")),
+        )]),
         outputs: BTreeMap::from([(
             "echoed".into(),
             OutputCaptureSpec {

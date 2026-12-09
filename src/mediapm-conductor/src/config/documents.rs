@@ -557,16 +557,14 @@ impl NickelDocument {
                     match (&kind, binding) {
                         (crate::config::ToolInputKind::StringList, InputBinding::String(_)) => {
                             errors.push(format!(
-                                "tool '{}' default input '{}' is bound as a scalar string but the tool declares it as string_list",
-                                tool_name, input_name
+                                "tool '{tool_name}' default input '{input_name}' is bound as a scalar string but the tool declares it as string_list"
                             ));
                         }
                         (kind, InputBinding::Vec(_))
                             if !matches!(kind, crate::config::ToolInputKind::StringList) =>
                         {
                             errors.push(format!(
-                                "tool '{}' default input '{}' is bound as an array but the tool declares it as {:?}",
-                                tool_name, input_name, kind
+                                "tool '{tool_name}' default input '{input_name}' is bound as an array but the tool declares it as {kind:?}"
                             ));
                         }
                         _ => {}

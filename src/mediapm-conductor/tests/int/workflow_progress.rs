@@ -79,8 +79,8 @@ fn flaky_step(
         id: id.into(),
         tool: tool.into(),
         inputs: BTreeMap::from([
-            ("failures".into(), failures.to_string()),
-            ("key".into(), key.into()),
+            ("failures".into(), mediapm_conductor::InputBinding::from(failures.to_string())),
+            ("key".into(), mediapm_conductor::InputBinding::from(key.to_string())),
         ]),
         outputs: BTreeMap::new(),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(max_retries) }),
@@ -1265,7 +1265,7 @@ async fn impure_retries_like_any_other_tool() {
     let tc = TestConductor::new();
     let impure_broken = {
         let mut t = broken_tool("broken");
-        t.runtime = ToolRuntime { impure: true, max_retries: 2, ..Default::default() };
+        t.runtime = ToolRuntime { impure: Some(true), max_retries: 2, ..Default::default() };
         t
     };
     tc.write_config(doc_with_workflows(

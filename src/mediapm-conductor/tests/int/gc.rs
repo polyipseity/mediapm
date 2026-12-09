@@ -260,8 +260,10 @@ async fn a_failed_run_leaves_the_previous_seed_in_place() {
 
     let mut broken_step = echo_step("echo@v1", "unreachable");
     broken_step.id = "broken".to_string();
-    broken_step.inputs =
-        BTreeMap::from([("text".to_string(), "${step_output.missing.result}".to_string())]);
+    broken_step.inputs = BTreeMap::from([(
+        "text".to_string(),
+        mediapm_conductor::InputBinding::from("${step_output.missing.result}".to_string()),
+    )]);
     tc.write_config(doc_with_workflows(
         tools,
         vec![workflow_with_steps("default", vec![echo_step("echo@v1", "payload-a"), broken_step])],

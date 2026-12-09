@@ -33,7 +33,10 @@ fn write_one_capture_step(tc: &TestConductor, save: SaveMode) {
     let step = WorkflowStepSpec {
         id: "s1".to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([("text".to_string(), "payload".to_string())]),
+        inputs: BTreeMap::from([(
+            "text".to_string(),
+            mediapm_conductor::InputBinding::from("payload".to_string()),
+        )]),
         outputs: BTreeMap::from([("alpha".to_string(), stdout_spec("alpha", save))]),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
         depends_on: Vec::new(),

@@ -331,16 +331,16 @@ fn apply_v6_to_v7_migration_pass(
             )));
         }
 
-        if matches!(declared_kind, Some(v_latest::ToolInputKindLatest::StringList)) {
-            if let v_latest::InputBindingLatest::String(text) = binding {
-                let parsed: Vec<String> = serde_json::from_str(text).map_err(|err| {
-                    ConductorError::Workflow(format!(
-                        "{context} input '{input_name}' is declared as string_list but \
+        if matches!(declared_kind, Some(v_latest::ToolInputKindLatest::StringList))
+            && let v_latest::InputBindingLatest::String(text) = binding
+        {
+            let parsed: Vec<String> = serde_json::from_str(text).map_err(|err| {
+                ConductorError::Workflow(format!(
+                    "{context} input '{input_name}' is declared as string_list but \
                          its v6 string binding is not a JSON string array: {err}; offending text: {text:?}"
-                    ))
-                })?;
-                *binding = v_latest::InputBindingLatest::Vec(parsed);
-            }
+                ))
+            })?;
+            *binding = v_latest::InputBindingLatest::Vec(parsed);
         }
         Ok(())
     }
@@ -1199,7 +1199,7 @@ mod tests {
         );
     }
 
-    /// P1/R73: `option_args` in tool default_inputs is refused with guidance.
+    /// P1/R73: `option_args` in tool `default_inputs` is refused with guidance.
     #[test]
     fn v6_to_v7_migration_rejects_option_args_in_default_inputs() {
         let source = r#"{

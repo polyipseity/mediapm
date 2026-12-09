@@ -195,7 +195,9 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
         for value in step.inputs.values() {
             let strings_to_check: Vec<&str> = match value {
                 crate::config::InputBinding::String(s) => vec![s.as_str()],
-                crate::config::InputBinding::Vec(vs) => vs.iter().map(|s| s.as_str()).collect(),
+                crate::config::InputBinding::Vec(vs) => {
+                    vs.iter().map(std::string::String::as_str).collect()
+                }
             };
             for sv in strings_to_check {
                 for cap in re.captures_iter(sv) {

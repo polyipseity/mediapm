@@ -45,8 +45,7 @@ use mediapm_cas::{CasApi, Hash};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::tools::{HostBuiltin, HostBuiltinOutput, HostBuiltinRequest, HostBuiltins};
 use mediapm_conductor::{
-    ConductorError, OutputCaptureSpec, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime,
-    ToolSpec, WorkflowStepSpec,
+    ConductorError, OutputCaptureSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec,
 };
 
 use crate::{TestConductor, doc_with_workflows, workflow_with_steps};
@@ -141,10 +140,7 @@ fn host_tool(builtin_id: &str) -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: builtin_id.to_string() },
         name: builtin_id.to_string(),
-        inputs: BTreeMap::from([(
-            "text".to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
-        )]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
@@ -156,7 +152,10 @@ fn capturing_step(id: &str, tool: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: id.to_string(),
         tool: tool.to_string(),
-        inputs: BTreeMap::from([("text".to_string(), "hi".to_string())]),
+        inputs: BTreeMap::from([(
+            "text".to_string(),
+            mediapm_conductor::InputBinding::from("hi".to_string()),
+        )]),
         outputs: BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
@@ -176,10 +175,7 @@ fn slow_tool() -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "slow@v1".to_string() },
         name: "slow".to_string(),
-        inputs: BTreeMap::from([
-            ("log".to_string(), ToolInputSpec { kind: ToolInputKind::String, required: true }),
-            ("label".to_string(), ToolInputSpec { kind: ToolInputKind::String, required: true }),
-        ]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
@@ -192,8 +188,8 @@ fn slow_step(id: &str, log: &Path) -> WorkflowStepSpec {
         id: id.to_string(),
         tool: "slow".to_string(),
         inputs: BTreeMap::from([
-            ("log".to_string(), log.display().to_string()),
-            ("label".to_string(), id.to_string()),
+            ("log".to_string(), mediapm_conductor::InputBinding::from(log.display().to_string())),
+            ("label".to_string(), mediapm_conductor::InputBinding::from(id.to_string())),
         ]),
         outputs: BTreeMap::new(),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),

@@ -16,8 +16,7 @@ use crate::{TestConductor, doc_with_workflows, echo_tool, workflow_with_steps};
 use mediapm_cas::{CasApi, Hash, InMemoryCas};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::{
-    Conductor, OutputCaptureSpec, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime,
-    ToolSpec, WorkflowStepSpec,
+    Conductor, OutputCaptureSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec,
 };
 
 /// Builds a capture spec reading one implicit stream, every optional field at
@@ -43,7 +42,10 @@ fn echo_step(
     WorkflowStepSpec {
         id: id.to_string(),
         tool: "echo@v1".to_string(),
-        inputs: BTreeMap::from([("text".to_string(), "payload".to_string())]),
+        inputs: BTreeMap::from([(
+            "text".to_string(),
+            mediapm_conductor::InputBinding::from("payload".to_string()),
+        )]),
         outputs,
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
         depends_on: depends_on.iter().map(ToString::to_string).collect(),
@@ -448,11 +450,7 @@ fn fs_tool(name: &str) -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "fs@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::from([
-            ("op".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-            ("path".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-            ("content".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
@@ -466,9 +464,9 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
         id: "s1".into(),
         tool: "fs@v1".into(),
         inputs: BTreeMap::from([
-            ("op".to_string(), "write_text".to_string()),
-            ("path".to_string(), "artifact.txt".to_string()),
-            ("content".to_string(), content.to_string()),
+            ("op".to_string(), mediapm_conductor::InputBinding::from("write_text".to_string())),
+            ("path".to_string(), mediapm_conductor::InputBinding::from("artifact.txt".to_string())),
+            ("content".to_string(), mediapm_conductor::InputBinding::from(content.to_string())),
         ]),
         outputs: BTreeMap::from([(
             "artifact".to_string(),
@@ -492,7 +490,7 @@ fn fs_step(content: &str) -> WorkflowStepSpec {
 /// comes from the recorded state, not from the step having changed.
 fn write_fs_doc(tc: &TestConductor, impure: bool) {
     let mut tool = fs_tool("fs@v1");
-    tool.runtime.impure = impure;
+    tool.runtime.impure = Some(impure);
     tc.write_config(doc_with_workflows(
         BTreeMap::from([("fs@v1".to_string(), tool)]),
         vec![workflow_with_steps("default", vec![fs_step("payload")])],

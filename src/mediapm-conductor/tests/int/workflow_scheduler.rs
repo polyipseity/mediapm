@@ -51,8 +51,7 @@ use std::sync::Arc;
 use crate::{TestConductor, doc_with_workflows};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::{
-    OutputCaptureSpec, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec,
-    WorkflowSpec, WorkflowStepSpec,
+    OutputCaptureSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec, WorkflowStepSpec,
 };
 use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 
@@ -79,15 +78,7 @@ fn slow_tool(name: &str) -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "slow@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::from([
-            ("log".into(), ToolInputSpec { kind: ToolInputKind::String, required: true }),
-            ("label".into(), ToolInputSpec { kind: ToolInputKind::String, required: true }),
-            ("hold_until".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-            (
-                "hold_timeout_ms".into(),
-                ToolInputSpec { kind: ToolInputKind::String, required: false },
-            ),
-        ]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
@@ -104,11 +95,11 @@ fn slow_step(
     depends_on: &[&str],
 ) -> WorkflowStepSpec {
     let mut inputs = BTreeMap::from([
-        ("log".into(), log.display().to_string()),
-        ("label".into(), label.to_string()),
+        ("log".into(), mediapm_conductor::InputBinding::from(log.display().to_string())),
+        ("label".into(), mediapm_conductor::InputBinding::from(label.to_string())),
     ]);
     if let Some(line) = hold_until {
-        inputs.insert("hold_until".into(), line.to_string());
+        inputs.insert("hold_until".into(), mediapm_conductor::InputBinding::from(line.to_string()));
     }
     WorkflowStepSpec {
         id: id.into(),
@@ -185,8 +176,8 @@ fn flaky_step(id: &str, failures: usize, max_retries: usize, key: &str) -> Workf
         id: id.into(),
         tool: "flaky@v1".into(),
         inputs: BTreeMap::from([
-            ("failures".into(), failures.to_string()),
-            ("key".into(), key.into()),
+            ("failures".into(), mediapm_conductor::InputBinding::from(failures.to_string())),
+            ("key".into(), mediapm_conductor::InputBinding::from(key.to_string())),
         ]),
         outputs: BTreeMap::new(),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(max_retries) }),
@@ -204,7 +195,10 @@ fn echo_producer_step(id: &str, text: &str, depends_on: &[&str]) -> WorkflowStep
     WorkflowStepSpec {
         id: id.into(),
         tool: "echo@v1".into(),
-        inputs: BTreeMap::from([("text".into(), text.into())]),
+        inputs: BTreeMap::from([(
+            "text".into(),
+            mediapm_conductor::InputBinding::from(text.to_string()),
+        )]),
         outputs: BTreeMap::from([(
             "result".to_string(),
             OutputCaptureSpec {
@@ -227,7 +221,8 @@ fn echo_producer_step(id: &str, text: &str, depends_on: &[&str]) -> WorkflowStep
 /// ignores the extra `probe` argument.
 fn probe_step(id: &str, log: &Path, depends_on: &[&str], probe_ref: &str) -> WorkflowStepSpec {
     let mut step = slow_step(id, log, id, None, depends_on);
-    step.inputs.insert("probe".to_string(), probe_ref.to_string());
+    step.inputs
+        .insert("probe".to_string(), mediapm_conductor::InputBinding::from(probe_ref.to_string()));
     step
 }
 
@@ -537,7 +532,7 @@ impl FailAlwaysHarness {
             runtime: ToolRuntime { max_retries: tool_retries, ..Default::default() },
         };
         // `impure: false` so retries are permitted by policy.
-        broken.runtime.impure = false;
+        broken.runtime.impure = Some(false);
         let step = WorkflowStepSpec {
             id: "s1".into(),
             tool: "broken".into(),
@@ -1177,10 +1172,12 @@ async fn regression_failed_step_blocks_transitive_dependents() {
                     id: "a".into(),
                     tool: "flaky@v1".into(),
                     inputs: BTreeMap::from([
-                        ("failures".into(), "1".to_string()),
+                        ("failures".into(), mediapm_conductor::InputBinding::from("1".to_string())),
                         (
                             "key".into(),
-                            "regression_failed_step_blocks_transitive_dependents_a".into(),
+                            mediapm_conductor::InputBinding::from(
+                                "regression_failed_step_blocks_transitive_dependents_a".to_string(),
+                            ),
                         ),
                     ]),
                     outputs: BTreeMap::new(),

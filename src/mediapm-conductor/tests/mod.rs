@@ -14,8 +14,8 @@ use std::process::Command;
 
 use mediapm_cas::InMemoryCas;
 use mediapm_conductor::{
-    Conductor, NickelDocument, RuntimeStoragePaths, ToolInputKind, ToolInputSpec, ToolKindSpec,
-    ToolRuntime, ToolSpec, WorkflowSpec, WorkflowStepSpec, config::versions::encode_document,
+    Conductor, NickelDocument, RuntimeStoragePaths, ToolKindSpec, ToolRuntime, ToolSpec,
+    WorkflowSpec, WorkflowStepSpec, config::versions::encode_document,
     instance_key_secret::ResolvedSecretMode,
 };
 
@@ -66,10 +66,7 @@ fn echo_tool(name: &str) -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::from([(
-            "text".into(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
-        )]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
@@ -81,7 +78,10 @@ fn echo_step(tool_id: &str, text: &str) -> WorkflowStepSpec {
     WorkflowStepSpec {
         id: "s1".into(),
         tool: tool_id.into(),
-        inputs: BTreeMap::from([("text".into(), text.into())]),
+        inputs: BTreeMap::from([(
+            "text".into(),
+            mediapm_conductor::InputBinding::from(text.to_string()),
+        )]),
         outputs: BTreeMap::new(),
         runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),
         depends_on: Vec::new(),
@@ -96,10 +96,7 @@ fn flaky_tool(name: &str) -> ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "flaky@v1".to_string() },
         name: name.into(),
-        inputs: BTreeMap::from([
-            ("failures".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-            ("key".into(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
-        ]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
