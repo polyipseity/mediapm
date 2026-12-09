@@ -296,7 +296,6 @@ const FFMPEG_TOKEN_SPECS: &[(&str, super::spec::TokenSpec)] = &[
 
 /// Ordered ffmpeg option input names for CLI token generation.
 const FFMPEG_OPTION_INPUTS: &[&str] = &[
-    "option_args",
     "an",
     "aspect",
     "ass_subtitles",
@@ -544,12 +543,10 @@ fn build_ffmpeg_inputs(
     ]);
 
     for option_input in FFMPEG_OPTION_INPUTS {
-        let kind = if *option_input == "option_args" {
-            ToolInputKind::StringList
-        } else {
-            ToolInputKind::String
-        };
-        inputs.insert((*option_input).to_string(), ToolInputSpec { kind, required: false });
+        inputs.insert(
+            (*option_input).to_string(),
+            ToolInputSpec { kind: ToolInputKind::String, required: false },
+        );
     }
 
     for index in 0..max_input_slots {
@@ -676,11 +673,7 @@ fn build_ffmpeg_default_input_defaults(
     ]);
 
     for option_input in FFMPEG_OPTION_INPUTS {
-        if *option_input == "option_args" {
-            defaults.insert(option_input.to_string(), InputBinding::Vec(vec![]));
-        } else {
-            defaults.entry(option_input.to_string()).or_default();
-        }
+        defaults.entry(option_input.to_string()).or_default();
     }
 
     for (key, value) in FFMPEG_STATIC_DEFAULTS {

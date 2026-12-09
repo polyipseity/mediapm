@@ -580,7 +580,6 @@ const RSGAIN_TOKEN_SPECS: &[(&str, TokenSpec)] = &[
 ];
 
 const RSGAIN_OPTION_INPUTS: &[&str] = &[
-    "option_args",
     "input_extension",
     "mode",
     "album",

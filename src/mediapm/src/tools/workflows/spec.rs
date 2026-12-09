@@ -25,7 +25,7 @@ pub(crate) enum TokenSpec {
     Bool(&'static str),
     /// `--flag value` — emitted as a pair when the input is `"true"`.
     BoolPair(&'static str, &'static str),
-    /// No token (e.g. list inputs like `option_args`).
+    /// No token.
     None,
 }
 
@@ -75,10 +75,6 @@ pub(crate) fn option_tokens_for_input(
     input_name: &str,
     token_specs: &[(&str, TokenSpec)],
 ) -> Vec<String> {
-    if input_name == "option_args" {
-        return vec![unpack_scalar(input_name)];
-    }
-
     let spec = token_specs.iter().find(|(name, _)| *name == input_name).map(|(_, spec)| *spec);
 
     match spec {

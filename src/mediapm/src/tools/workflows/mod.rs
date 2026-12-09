@@ -2324,7 +2324,7 @@ mod tests {
     }
 
     #[test]
-    fn step_option_bindings_keep_non_option_args_values_scalar() {
+    fn step_option_bindings_keep_scalar_values() {
         let step = media_step(
             MediaStepTool::YtDlp,
             vec![],
@@ -2335,19 +2335,6 @@ mod tests {
 
         assert_eq!(bindings.get("merge_output_format").map(String::as_str), Some("mkv"));
         assert_eq!(bindings.get("no_playlist").map(String::as_str), Some("true"));
-    }
-
-    #[test]
-    fn step_option_bindings_keep_option_args_scalar() {
-        let step = media_step(
-            MediaStepTool::YtDlp,
-            vec![],
-            vec![],
-            vec![("option_args", "--foo --bar=baz")],
-        );
-        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
-
-        assert_eq!(bindings.get("option_args").map(String::as_str), Some("--foo --bar=baz"));
     }
 
     #[test]

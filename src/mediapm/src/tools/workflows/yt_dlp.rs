@@ -332,7 +332,6 @@ const YT_DLP_TOKEN_SPECS: &[(&str, TokenSpec)] = &[
 
 /// Ordered yt-dlp option input names for CLI token generation.
 const YT_DLP_OPTION_INPUTS: &[&str] = &[
-    "option_args",
     "format",
     "format_sort",
     "extract_audio",

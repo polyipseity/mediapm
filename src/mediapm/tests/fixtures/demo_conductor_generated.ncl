@@ -163,7 +163,6 @@ managed tool content root for sd
         "${*inputs.input_content_14 ? inputs.input_content_14:file(inputs/input-14.bin) | ''}",
         "${*inputs.input_content_15 ? -i | ''}",
         "${*inputs.input_content_15 ? inputs.input_content_15:file(inputs/input-15.bin) | ''}",
-        "${*inputs.option_args}",
         "${*inputs.an == \"true\" ? -an | ''}",
         "${*inputs.aspect ? -aspect | ''}",
         "${*inputs.aspect}",
@@ -409,7 +408,6 @@ managed tool content root for sd
         metadata = "",
         movflags = "",
         no_overwrite = "false",
-        option_args = [],
         output_path_0 = "",
         output_path_1 = "",
         output_path_2 = "",
@@ -735,10 +733,6 @@ managed tool content root for sd
         },
         no_overwrite = {
           kind = "string",
-          required = false,
-        },
-        option_args = {
-          kind = "string_list",
           required = false,
         },
         output_path_0 = {
@@ -1299,7 +1293,6 @@ managed tool content root for sd
         "${context.os == \"linux\" ? linux/rsgain-3.7-Linux/rsgain : ${context.os == \"macos\" ? macos/rsgain-3.7-macOS-x86_64/rsgain : windows/rsgain-3.7-win64/rsgain.exe}}",
         "${*inputs.leading_args}",
         "custom",
-        "${*inputs.option_args}",
         "${*inputs.album == \"true\" ? --album | ''}",
         "${*inputs.album_aes77 == \"true\" ? --album-aes77 | ''}",
         "${*inputs.skip_existing == \"true\" ? --skip-existing | ''}",
@@ -1412,7 +1405,6 @@ managed tool content root for sd
         max_peak = "0",
         mode = "",
         multithread = "",
-        option_args = "",
         opus_mode = "",
         output = "",
         preserve_mtime = "false",
@@ -1546,10 +1538,6 @@ managed tool content root for sd
           required = false,
         },
         multithread = {
-          kind = "string",
-          required = false,
-        },
-        option_args = {
           kind = "string",
           required = false,
         },
