@@ -125,6 +125,18 @@ let ToolRecheckV10 = std.contract.any_of [
 ]
 in
 
+# ||| Per-tool runtime overrides (mirrors `ToolRuntimeOverride`).
+# ||| Absent fields keep preset/registry values. `content_map`, `payload_root`,
+# ||| and `payload_staging` are mediapm-owned and not settable here.
+let ToolRuntimeOverrideV10 = {
+  impure | Bool | optional,
+  inherited_env_vars | Array String | default = [],
+  # null = unlimited (conductor meaning); positive integer = cap.
+  max_concurrent_calls | std.contract.any_of [std.contract.from_predicate (fun v => v == null), IntegerNumberV10] | optional,
+  max_retries | IntegerNumberV10 | optional,
+}
+in
+
 # ||| Tool requirement (mirrors `ToolRequirement`).  Closed: no open `..`
 # tail.
 let ToolRequirementV10 = {
@@ -140,6 +152,8 @@ let ToolRequirementV10 = {
   # ||| How this tool's payload reaches the step.  Absent means "inherit", the
   # ||| library-wide default in `runtime.materialization.payload_staging`.
   payload_staging | ConfigPayloadStagingV10 | optional,
+  # ||| Per-field runtime overrides. Absent keeps preset/registry values.
+  runtime | ToolRuntimeOverrideV10 | optional,
 }
 in
 

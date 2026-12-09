@@ -25,9 +25,7 @@ use super::ffmpeg::build_ffmpeg_spec;
 use super::media_tagger::build_media_tagger_spec;
 use super::rsgain::build_rsgain_spec;
 use super::yt_dlp::build_yt_dlp_spec;
-use crate::conductor_bridge::documents::{
-    apply_builtin_runtime_defaults, register_missing_builtin_tools,
-};
+use crate::conductor_bridge::documents::register_missing_builtin_tools;
 use crate::conductor_bridge::tool_runtime::FfmpegSlotLimits;
 use crate::config::MediaStepTool;
 
@@ -79,9 +77,10 @@ fn impure_classification_matches_every_tool_builder() {
 
     // The import builtin carries no builder in this crate: its runtime is the
     // one the bridge copies from its registration onto the generated document.
+    // D17: impurity comes from registry/builtin spec defaults (resolved at use),
+    // not from a mediapm patching pass.
     let mut generated = NickelDocument::default();
     register_missing_builtin_tools(&mut generated);
-    apply_builtin_runtime_defaults(&mut generated);
     let registration = mediapm_conductor::tools::production_builtins()
         .find(|entry| entry.name == MediaStepTool::Import.as_str())
         .expect("the import builtin is a production entry");
@@ -89,6 +88,10 @@ fn impure_classification_matches_every_tool_builder() {
         .tools
         .get(registration.builtin_id)
         .expect("registering the builtins inserts every production entry");
+    assert_eq!(
+        spec.runtime.impure, None,
+        "generated doc must not restate builtin impurity (D17/D18)"
+    );
     assert_eq!(
         spec.effective_impure(),
         MediaStepTool::Import.is_impure(),

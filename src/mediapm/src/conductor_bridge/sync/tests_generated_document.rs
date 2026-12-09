@@ -286,7 +286,7 @@ fn regression_a_test_only_builtin_entry_never_reaches_a_generated_document() {
 
     let mut generated_doc = NickelDocument::default();
     register_missing_builtin_tools(&mut generated_doc);
-    apply_builtin_runtime_defaults(&mut generated_doc);
+    // D17: no mediapm builtin runtime patching pass.
     assert_eq!(
         generated_doc.tools.len(),
         production_count,
@@ -595,6 +595,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
             &key,
             crate::config::defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
             crate::config::defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
+            &crate::config::ToolRequirement::default(),
         );
 
         let stamped = &doc.tools[&key];
@@ -774,4 +775,239 @@ fn regression_managed_tool_logical_id_strips_managed_hash_but_keeps_builtin_vers
     );
     assert_eq!(managed_tool_logical_id("media-tagger"), "media-tagger");
     assert_eq!(managed_tool_logical_id("import@v1"), "import@v1");
+}
+
+/// User runtime override reaches generated spec for an executable tool.
+#[tokio::test]
+async fn user_runtime_override_reaches_executable_spec() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let mut desired = BTreeMap::new();
+    desired.insert(
+        "sd".to_owned(),
+        serde_json::json!({
+            "runtime": {
+                "impure": true,
+                "inherited_env_vars": ["EXTRA_VAR"],
+                "max_concurrent_calls": 2,
+                "max_retries": 7
+            }
+        }),
+    );
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &desired,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let synced = load_conductor_generated_document(&paths).expect("load generated document");
+    let key = synced
+        .tools
+        .keys()
+        .find(|key| managed_tool_logical_id(key) == "sd")
+        .expect("sd entry exists");
+    let runtime = &synced.tools[key].runtime;
+    assert_eq!(runtime.impure, Some(true), "impure override should win");
+    assert!(
+        runtime.inherited_env_vars.contains(&"EXTRA_VAR".to_string()),
+        "env union keeps user var"
+    );
+    assert_eq!(runtime.max_concurrent_calls, Some(2));
+    assert_eq!(runtime.max_retries, 7);
+}
+
+/// Omitted runtime override fields keep preset/registry values; env union keeps preset-required variables.
+#[tokio::test]
+async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_preset() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    // yt-dlp preset sets max_concurrent_calls=Some(1) and max_retries=0; override only adds env var.
+    let mut desired = BTreeMap::new();
+    desired.insert(
+        "yt-dlp".to_owned(),
+        serde_json::json!({
+            "runtime": {
+                "inherited_env_vars": ["MY_EXTRA"]
+            }
+        }),
+    );
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &desired,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let synced = load_conductor_generated_document(&paths).expect("load generated document");
+    let key = synced
+        .tools
+        .keys()
+        .find(|key| managed_tool_logical_id(key) == "yt-dlp")
+        .expect("yt-dlp entry exists");
+    let runtime = &synced.tools[key].runtime;
+    // preset values preserved
+    assert_eq!(runtime.max_concurrent_calls, Some(1), "preset max_concurrent_calls preserved");
+    assert_eq!(runtime.max_retries, 0, "preset max_retries preserved for yt-dlp");
+    // env union: keeps preset-required vars and adds user var
+    assert!(runtime.inherited_env_vars.contains(&"MY_EXTRA".to_string()), "user env var added");
+    assert!(
+        runtime.inherited_env_vars.contains(&"MEDIAPM_STUB_MANIFEST".to_string()),
+        "preset-inherited env var must be preserved alongside MY_EXTRA"
+    );
+    let mut sorted = runtime.inherited_env_vars.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(runtime.inherited_env_vars, sorted, "env vars must be sorted and deduped");
+}
+
+/// User runtime override reaches a builtin tool spec.
+#[tokio::test]
+async fn user_runtime_override_reaches_builtin_spec() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let mut desired = BTreeMap::new();
+    // import is a media tool mapped to builtin import@v1
+    desired.insert(
+        "import".to_owned(),
+        serde_json::json!({
+            "runtime": {
+                "max_retries": 9,
+                "inherited_env_vars": ["IMPORT_EXTRA"]
+            }
+        }),
+    );
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &desired,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        &ProgressScreen::disabled(),
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let synced = load_conductor_generated_document(&paths).expect("load generated document");
+    let spec = synced.tools.get("import@v1").expect("import builtin spec exists");
+    assert_eq!(spec.runtime.max_retries, 9, "override should apply to builtin");
+    assert!(spec.runtime.inherited_env_vars.contains(&"IMPORT_EXTRA".to_string()));
+    // D17: generated doc carries no impure unless overridden.
+    assert_eq!(
+        spec.runtime.impure, None,
+        "builtin impure should not be restated unless overridden"
+    );
+}
+
+/// Generated doc for a builtin carries no `impure` unless overridden.
+#[test]
+fn generated_doc_builtin_has_no_impure_unless_overridden() {
+    let mut generated_doc = NickelDocument::default();
+    crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
+    for builtin in mediapm_conductor::tools::production_builtins() {
+        let spec = generated_doc.tools.get(builtin.builtin_id).expect("builtin registered");
+        assert_eq!(
+            spec.runtime.impure, None,
+            "builtin {} should not carry impure unless overridden",
+            builtin.builtin_id
+        );
+    }
+}
+
+/// `content_map`/`payload_root`/`payload_staging` are not settable via tool runtime override.
+#[test]
+fn tool_runtime_override_rejects_mediapm_owned_fields() {
+    let err = serde_json::from_value::<crate::config::ToolRequirement>(serde_json::json!({
+        "runtime": { "content_map": {} }
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown field"), "content_map must be rejected: {err}");
+
+    let err = serde_json::from_value::<crate::config::ToolRequirement>(serde_json::json!({
+        "runtime": { "payload_root": "/tmp/x" }
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown field"), "payload_root must be rejected: {err}");
+
+    let err = serde_json::from_value::<crate::config::ToolRequirement>(serde_json::json!({
+        "runtime": { "payload_staging": "copy" }
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown field"), "payload_staging must be rejected: {err}");
+}
+
+/// A mediapm runtime override can set `impure=false` for an impure builtin.
+#[test]
+fn runtime_override_can_set_impure_false_for_impure_builtin() {
+    let mut generated_doc = NickelDocument::default();
+    crate::conductor_bridge::documents::register_missing_builtin_tools(&mut generated_doc);
+
+    let export_id = "export@v1";
+    let export = mediapm_conductor::tools::production_builtins()
+        .find(|builtin| builtin.builtin_id == export_id)
+        .expect("export builtin exists");
+    assert!(export.is_impure, "test requires export builtin to be impure");
+
+    let tool_req: crate::config::ToolRequirement = serde_json::from_value(serde_json::json!({
+        "runtime": { "impure": false }
+    }))
+    .expect("parse tool requirement");
+
+    super::apply_runtime_override_to_doc_entry(
+        &mut generated_doc,
+        &super::ToolDeployments::empty(),
+        export_id,
+        &tool_req,
+    );
+
+    let spec = generated_doc.tools.get(export_id).expect("export spec exists");
+    assert_eq!(
+        spec.runtime.impure,
+        Some(false),
+        "override must set impure=false on impure builtin and carry it in generated spec"
+    );
 }

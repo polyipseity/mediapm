@@ -101,7 +101,14 @@ fn stamp_preset_policy_does_not_rekey_a_legacy_tool_when_inputs_unchanged() {
     let mut doc = doc_with_tools(vec![("ffmpeg@oldhash", spec("ffmpeg", &[("bin/ffmpeg", "h1")]))]);
     let deployments = ToolDeployments::from_records(&[record("ffmpeg", "oldhash", 1)]);
     // Should not panic and should not rename the key.
-    stamp_preset_policy(&mut doc, &deployments, "ffmpeg@oldhash", 16, 64);
+    stamp_preset_policy(
+        &mut doc,
+        &deployments,
+        "ffmpeg@oldhash",
+        16,
+        64,
+        &crate::config::ToolRequirement::default(),
+    );
     assert!(doc.tools.contains_key("ffmpeg@oldhash"));
     // The entry is still present and was stamped (impure/max_retries come from preset).
     let entry = &doc.tools["ffmpeg@oldhash"];
@@ -118,7 +125,14 @@ fn stamp_preset_policy_stamps_prefixed_key() {
     s.name = key.clone();
     let mut doc = doc_with_tools(vec![(&key, s)]);
     let deployments = ToolDeployments::from_records(&[record("ffmpeg", &hash, 1)]);
-    stamp_preset_policy(&mut doc, &deployments, &key, 16, 64);
+    stamp_preset_policy(
+        &mut doc,
+        &deployments,
+        &key,
+        16,
+        64,
+        &crate::config::ToolRequirement::default(),
+    );
     let entry = &doc.tools[&key];
     // Key/name unchanged - policy stamped in place, not rekeyed.
     assert_eq!(entry.name, key);

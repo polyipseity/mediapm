@@ -196,23 +196,6 @@ pub(crate) fn register_missing_builtin_tools(document: &mut NickelDocument) {
     }
 }
 
-/// Registers missing builtin tool configs into the generated document.
-///
-/// Applies default runtime configuration (impure flag) for each builtin
-/// whose [`ToolSpec`] already exists in the document but lacks runtime
-/// overrides. It enumerates the registry's production entries, the same set the
-/// writer registers, so no pass in this module touches a test double.
-pub(crate) fn apply_builtin_runtime_defaults(document: &mut NickelDocument) {
-    for builtin in mediapm_conductor::tools::production_builtins() {
-        if let Some(spec) = document.tools.get_mut(builtin.builtin_id) {
-            // Set impure flag from builtin registration data.
-            if builtin.is_impure && spec.runtime.impure != Some(true) {
-                spec.runtime.impure = Some(true);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

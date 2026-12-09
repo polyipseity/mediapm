@@ -43,9 +43,8 @@ use crate::tools::dependency::DependencyTypes;
 use crate::tools::provider::CacheBypass;
 
 use crate::conductor_bridge::documents::{
-    apply_builtin_runtime_defaults, load_conductor_generated_document,
-    load_conductor_user_document, register_missing_builtin_tools,
-    save_conductor_generated_document,
+    load_conductor_generated_document, load_conductor_user_document,
+    register_missing_builtin_tools, save_conductor_generated_document,
 };
 use crate::conductor_bridge::sync::lifecycle::is_builtin_source_ingest_requirement;
 use crate::conductor_bridge::sync::provision::{
@@ -1038,6 +1037,33 @@ fn ensure_prefixed_tool_alias(
 
 /// Stamp the current preset's policy into an already-persisted tool spec.
 ///
+/// Applies a mediapm per-tool runtime override onto a conductor tool runtime.
+///
+/// Merge rules (D18/R): per-field override over preset/registry default;
+/// `inherited_env_vars` union, sorted and deduped; `impure` explicit wins;
+/// `max_concurrent_calls`/`max_retries` override verbatim. `content_map`,
+/// `payload_root`, and `payload_staging` are mediapm-owned and never touched.
+fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::ToolRequirement) {
+    let o = &tool_req.runtime;
+    match o.impure {
+        crate::config::ImpureOverride::Inherit => {}
+        crate::config::ImpureOverride::Set(v) => runtime.impure = Some(v),
+    }
+    if !o.inherited_env_vars.is_empty() {
+        let mut merged: BTreeSet<String> = runtime.inherited_env_vars.iter().cloned().collect();
+        merged.extend(o.inherited_env_vars.iter().cloned());
+        runtime.inherited_env_vars = merged.into_iter().collect();
+    }
+    match o.max_concurrent_calls {
+        crate::config::MaxConcurrentCallsOverride::Inherit => {}
+        crate::config::MaxConcurrentCallsOverride::Set(v) => runtime.max_concurrent_calls = v,
+    }
+    match o.max_retries {
+        crate::config::MaxRetriesOverride::Inherit => {}
+        crate::config::MaxRetriesOverride::Value(n) => runtime.max_retries = n,
+    }
+}
+
 /// A skipped entry reuses the document's spec instead of building a new one, so
 /// the policy the preset states today has to be written into that spec: the
 /// document is the only copy a step reads, and a skip is not a reason to carry
@@ -1048,6 +1074,7 @@ fn stamp_preset_policy(
     conductor_tool_id: &str,
     max_input_slots: u32,
     max_output_slots: u32,
+    tool_req: &crate::config::ToolRequirement,
 ) {
     let logical_id = managed_tool_logical_id(conductor_tool_id);
     if !crate::tools::preset::is_known_tool_id(logical_id) {
@@ -1059,14 +1086,28 @@ fn stamp_preset_policy(
             !conductor_tool_id.starts_with(MEDIAPM_TOOL_NAMESPACE),
             "managed tool missing from preset registry: {conductor_tool_id} (logical id: {logical_id})"
         );
+        // Still apply user runtime overrides for known builtin specs (e.g. import@v1 skip path).
+        apply_runtime_override_to_doc_entry(
+            generated_doc,
+            deployments,
+            conductor_tool_id,
+            tool_req,
+        );
         return;
     }
     // A media tool that resolves to a conductor builtin (for example `import`)
-    // has no executable preset/runtime to stamp.
+    // has no executable preset/runtime to stamp; but a user runtime override
+    // may still apply to the builtin spec (D18).
     if !matches!(
         crate::tools::preset::conductor_kind(logical_id),
         crate::tools::preset::ConductorKind::Executable
     ) {
+        apply_runtime_override_to_doc_entry(
+            generated_doc,
+            deployments,
+            conductor_tool_id,
+            tool_req,
+        );
         return;
     }
     let limits = resolve_ffmpeg_slot_limits(max_input_slots, max_output_slots);
@@ -1094,6 +1135,55 @@ fn stamp_preset_policy(
     entry.runtime.inherited_env_vars.clone_from(&preset_runtime.inherited_env_vars);
     entry.runtime.max_concurrent_calls = preset_runtime.max_concurrent_calls;
     entry.runtime.max_retries = preset_runtime.max_retries;
+    apply_runtime_override(&mut entry.runtime, tool_req);
+}
+
+/// Applies only the user runtime override to an existing doc entry (no preset stamp).
+///
+/// For builtins there is no preset baseline; reset the overrideable fields to
+/// defaults (registry/conductor resolves them) then apply explicit overrides.
+fn apply_runtime_override_to_doc_entry(
+    generated_doc: &mut NickelDocument,
+    deployments: &ToolDeployments,
+    conductor_tool_id: &str,
+    tool_req: &crate::config::ToolRequirement,
+) {
+    let logical_id = managed_tool_logical_id(conductor_tool_id);
+    let key = find_active_tool_spec(generated_doc, deployments, conductor_tool_id)
+        .map(|(key, _spec)| key.clone())
+        .or_else(|| {
+            generated_doc
+                .tools
+                .contains_key(conductor_tool_id)
+                .then(|| conductor_tool_id.to_string())
+        })
+        .or_else(|| {
+            // Builtin specs are keyed by builtin id (e.g. "import@v1"); the
+            // mediapm tool id may be the logical name ("import").
+            if generated_doc.tools.contains_key(logical_id) {
+                Some(logical_id.to_string())
+            } else {
+                // Try resolving mediapm tool id to builtin id.
+                let kind = crate::tools::preset::conductor_kind(logical_id);
+                if let crate::tools::preset::ConductorKind::Builtin(builtin_id) = kind {
+                    generated_doc.tools.contains_key(builtin_id).then(|| builtin_id.to_string())
+                } else {
+                    None
+                }
+            }
+        });
+    let Some(key) = key else {
+        return;
+    };
+    if let Some(entry) = generated_doc.tools.get_mut(&key) {
+        // Reset only overrideable fields; keep mediapm-owned content_map/payload_root/payload_staging.
+        let defaults = ToolRuntime::default();
+        entry.runtime.impure = defaults.impure;
+        entry.runtime.inherited_env_vars = defaults.inherited_env_vars;
+        entry.runtime.max_concurrent_calls = defaults.max_concurrent_calls;
+        entry.runtime.max_retries = defaults.max_retries;
+        apply_runtime_override(&mut entry.runtime, tool_req);
+    }
 }
 
 /// Applies a single entry outcome to the shared mutable state.
@@ -1140,6 +1230,7 @@ fn apply_entry_outcome(
                 &key,
                 tool_req.max_input_slots,
                 tool_req.max_output_slots,
+                tool_req,
             );
             ensure_prefixed_tool_alias(
                 generated_doc,
@@ -1160,6 +1251,7 @@ fn apply_entry_outcome(
                 &key,
                 tool_req.max_input_slots,
                 tool_req.max_output_slots,
+                tool_req,
             );
             ensure_prefixed_tool_alias(
                 generated_doc,
@@ -1202,6 +1294,7 @@ fn apply_entry_outcome(
             // reserved namespace; the spec name is the exact catalogue key so a
             // step can reference it by id.
             spec.name.clone_from(&tool_key);
+            apply_runtime_override(&mut spec.runtime, tool_req);
 
             let record = ToolRegistryEntry {
                 tool_id: tool_id.clone(),
@@ -1237,10 +1330,12 @@ fn apply_entry_outcome(
             // The conductor's import builtin is registered under its own keyed
             // entry, so this branch never writes a spec for it.
             let resolved_key = if is_builtin_code {
+                // Still apply user runtime overrides to the builtin spec (D18).
+                apply_runtime_override_to_doc_entry(generated_doc, deployments, &tool_id, tool_req);
                 None
             } else {
                 let tool_key = managed_tool_key(&tool_id, "");
-                generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| {
+                let entry = generated_doc.tools.entry(tool_key.clone()).or_insert_with(|| {
                     // A no-payload stub has no runnable command, but its runtime
                     // policy must still match the tool's declared definition (for
                     // example an impure tool stays impure) so the generated
@@ -1269,6 +1364,7 @@ fn apply_entry_outcome(
                         runtime: stub_runtime,
                     }
                 });
+                apply_runtime_override(&mut entry.runtime, tool_req);
                 Some(tool_key)
             };
             let record = ToolRegistryEntry {
@@ -2264,7 +2360,8 @@ pub(crate) async fn reconcile_desired_tools(
 
     // 2. Register missing builtin tool definitions and config stubs.
     register_missing_builtin_tools(&mut generated_doc);
-    apply_builtin_runtime_defaults(&mut generated_doc);
+    // D17/D18: impure comes from registry/builtin spec defaults; no mediapm
+    // patching pass. User overrides are applied per tool during provisioning.
 
     // 3. Provision desired tools: download payloads, import to CAS, build
     //    content maps and tool specs.

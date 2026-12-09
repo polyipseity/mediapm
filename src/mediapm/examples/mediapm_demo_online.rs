@@ -1275,6 +1275,7 @@ fn configure_document_for_online_demo(
                 max_input_slots: 16,
                 max_output_slots: 4,
                 payload_staging: ConfigPayloadStaging::Inherit,
+                ..ToolRequirement::default()
             },
         ),
         (

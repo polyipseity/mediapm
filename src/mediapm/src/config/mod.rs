@@ -581,8 +581,193 @@ impl<'de> serde::Deserialize<'de> for ToolRecheck {
     }
 }
 
-/// Managed tool version and dependency requirements.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Per-tool runtime overrides carried by `mediapm.ncl`.
+///
+/// Every field is optional; an absent field means "keep the preset/registry
+/// value". `content_map`, `payload_root`, and `payload_staging` are
+/// mediapm-owned and intentionally absent here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRuntimeOverride {
+    /// Explicit impurity override. Absent means inherit preset/registry default.
+    #[serde(default, skip_serializing_if = "ImpureOverride::is_inherit")]
+    pub impure: ImpureOverride,
+    /// Extra inherited env var names to union with preset/registry names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited_env_vars: Vec<String>,
+    /// Max concurrent calls override. Absent means inherit preset/registry default.
+    /// `Unlimited` maps to conductor `null` (no cap).
+    #[serde(default, skip_serializing_if = "MaxConcurrentCallsOverride::is_inherit")]
+    pub max_concurrent_calls: MaxConcurrentCallsOverride,
+    /// Max retries override. Absent means inherit preset/registry default.
+    #[serde(default, skip_serializing_if = "MaxRetriesOverride::is_inherit")]
+    pub max_retries: MaxRetriesOverride,
+}
+
+impl ToolRuntimeOverride {
+    /// Returns `true` when no field overrides anything.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.impure.is_inherit()
+            && self.inherited_env_vars.is_empty()
+            && self.max_concurrent_calls.is_inherit()
+            && self.max_retries.is_inherit()
+    }
+}
+
+/// Tri-state impurity override for a tool runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImpureOverride {
+    /// Keep the preset/registry value.
+    #[default]
+    Inherit,
+    /// Force an explicit value.
+    Set(bool),
+}
+
+impl ImpureOverride {
+    #[must_use]
+    pub const fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
+impl Serialize for ImpureOverride {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Inherit => serializer.serialize_none(),
+            Self::Set(v) => serializer.serialize_bool(*v),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ImpureOverride {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Option::<bool>::deserialize(deserializer)?;
+        Ok(match value {
+            None => Self::Inherit,
+            Some(v) => Self::Set(v),
+        })
+    }
+}
+
+/// Optional max-concurrent-calls override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxConcurrentCallsOverride {
+    /// Keep the preset/registry value.
+    #[default]
+    Inherit,
+    /// Explicitly set (None = unlimited, Some = cap).
+    Set(Option<usize>),
+}
+
+impl MaxConcurrentCallsOverride {
+    #[must_use]
+    pub const fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
+impl Serialize for MaxConcurrentCallsOverride {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Inherit => serializer.serialize_none(),
+            Self::Set(None) => serializer.serialize_none(), // explicit unlimited; field presence handled by caller
+            Self::Set(Some(n)) => serializer.serialize_u64(*n as u64),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MaxConcurrentCallsOverride {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Absent handled by serde default; explicit null => unlimited; number => limited.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Null => Ok(Self::Set(None)),
+            serde_json::Value::Number(n) => {
+                let Some(u) = n.as_u64() else {
+                    return Err(serde::de::Error::custom(
+                        "max_concurrent_calls must be null or a positive integer",
+                    ));
+                };
+                let u = usize::try_from(u).map_err(serde::de::Error::custom)?;
+                if u == 0 {
+                    return Err(serde::de::Error::custom(
+                        "max_concurrent_calls must be null or >= 1 (0 is invalid)",
+                    ));
+                }
+                Ok(Self::Set(Some(u)))
+            }
+            _ => Err(serde::de::Error::custom(
+                "max_concurrent_calls must be null or a positive integer",
+            )),
+        }
+    }
+}
+
+/// Optional max-retries override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxRetriesOverride {
+    /// Keep the preset/registry value.
+    #[default]
+    Inherit,
+    /// Override verbatim.
+    Value(usize),
+}
+
+impl MaxRetriesOverride {
+    #[must_use]
+    pub const fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
+impl Serialize for MaxRetriesOverride {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Inherit => serializer.serialize_none(),
+            Self::Value(n) => serializer.serialize_u64(*n as u64),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MaxRetriesOverride {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Number(n) => {
+                let Some(u) = n.as_u64() else {
+                    return Err(serde::de::Error::custom(
+                        "max_retries must be a non-negative integer",
+                    ));
+                };
+                let u = usize::try_from(u).map_err(serde::de::Error::custom)?;
+                Ok(Self::Value(u))
+            }
+            _ => Err(serde::de::Error::custom("max_retries must be a non-negative integer")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRequirement {
     /// Version specification: "latest", "inherit", or { `vcs_hash`?, version?, tag? }.
@@ -633,6 +818,9 @@ pub struct ToolRequirement {
         skip_serializing_if = "defaults::is_inherit_config_payload_staging"
     )]
     pub payload_staging: ConfigPayloadStaging,
+    /// Per-field runtime overrides. Absent fields keep preset/registry values.
+    #[serde(default, skip_serializing_if = "ToolRuntimeOverride::is_empty")]
+    pub runtime: ToolRuntimeOverride,
 }
 
 impl Default for ToolRequirement {
@@ -644,6 +832,7 @@ impl Default for ToolRequirement {
             max_input_slots: defaults::DEFAULT_FFMPEG_MAX_INPUT_SLOTS,
             max_output_slots: defaults::DEFAULT_FFMPEG_MAX_OUTPUT_SLOTS,
             payload_staging: defaults::default_config_payload_staging(),
+            runtime: ToolRuntimeOverride::default(),
         }
     }
 }
