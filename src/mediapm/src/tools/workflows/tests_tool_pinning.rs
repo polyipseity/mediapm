@@ -55,7 +55,7 @@ fn step(id: &str, tool: &str) -> WorkflowStepSpec {
 
 fn step_with_input(id: &str, tool: &str, key: &str, value: &str) -> WorkflowStepSpec {
     let mut s = step(id, tool);
-    s.inputs.insert(key.to_string(), value.to_string());
+    s.inputs.insert(key.to_string(), mediapm_conductor::InputBinding::String(value.to_string()));
     s
 }
 

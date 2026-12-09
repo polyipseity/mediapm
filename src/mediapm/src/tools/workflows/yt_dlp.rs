@@ -432,11 +432,11 @@ fn build_yt_dlp_inputs() -> BTreeMap<String, ToolInputSpec> {
     let mut inputs = BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (
             INPUT_SOURCE_URL.to_string(),

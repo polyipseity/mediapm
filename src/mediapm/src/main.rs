@@ -473,7 +473,7 @@ async fn main_cli() -> anyhow::Result<()> {
             with_cli_service!(root, rt, &secret_policy, mut service, {
                 match command {
                     MediaCommand::Add(args) => {
-                        let (musicbrainz_identity, identifiers) = parse_media_add_identity(&args)?;
+                        let identifiers = parse_media_add_identifier_intents(&args)?;
                         let media_id = match args.preset {
                             MediaAddPreset::YtDlp => {
                                 let uri = Url::parse(&args.source).map_err(|e| {
@@ -488,7 +488,6 @@ async fn main_cli() -> anyhow::Result<()> {
                                     title: args.title.clone().unwrap_or_default(),
                                     description: args.description.clone().unwrap_or_default(),
                                     artist: args.artist.clone().unwrap_or_default(),
-                                    musicbrainz_identity,
                                     identifiers,
                                     metadata: args.album.as_deref().map_or_else(
                                         std::collections::BTreeMap::new,
@@ -524,7 +523,6 @@ async fn main_cli() -> anyhow::Result<()> {
                                         None,
                                         args.insert_position.into(),
                                         args.overwrite,
-                                        musicbrainz_identity,
                                         identifiers,
                                     )
                                     .await?
@@ -807,85 +805,57 @@ fn sync_library_options(args: SyncArgs) -> mediapm::SyncLibraryOptions {
     }
 }
 
-/// Parses media-add identity/identifier CLI args into the source-level form.
-fn parse_media_add_identity(
+/// Parses media-add identifier CLI args into source-level identifier intents.
+///
+/// Each identifier arg accepts `none`, `infer`, `required`, or an explicit
+/// identifier value. Omitted args use the field default (recording `required`,
+/// others `infer`).
+fn parse_media_add_identifier_intents(
     args: &MediaAddArgs,
-) -> anyhow::Result<(mediapm::config::MusicBrainzIdentityMode, mediapm::config::MediaIdentifiers)> {
-    let mut musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
-        "none" => mediapm::config::MusicBrainzIdentityMode::None,
-        "acoustid" => mediapm::config::MusicBrainzIdentityMode::AcoustId,
-        "explicit" => mediapm::config::MusicBrainzIdentityMode::Explicit,
-        other => anyhow::bail!(
-            "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
-        ),
-    };
-    let parse_mbid = |name: &str,
-                      value: &Option<String>|
-     -> anyhow::Result<Option<mediapm::config::Mbid>> {
-        value
-            .as_ref()
-            .map(|v| mediapm::config::Mbid::parse(v).map_err(|e| anyhow::anyhow!("--{name}: {e}")))
-            .transpose()
-    };
+) -> anyhow::Result<mediapm::config::MediaIdentifiers> {
+    fn parse_intent<T>(
+        name: &str,
+        value: &Option<String>,
+        default: mediapm::config::IdentifierIntent<T>,
+    ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
+    where
+        T: std::str::FromStr<Err = String>,
+    {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => v
+                .parse::<mediapm::config::IdentifierIntent<T>>()
+                .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
+            None => Ok(default),
+        }
+    }
+
     let identifiers = mediapm::config::MediaIdentifiers {
-        musicbrainz_recording_id: parse_mbid(
+        musicbrainz_recording_id: parse_intent(
             "musicbrainz-recording-id",
             &args.musicbrainz_recording_id,
+            mediapm::config::IdentifierIntent::Required,
         )?,
-        musicbrainz_release_id: args
-            .musicbrainz_release_id
-            .as_ref()
-            .map(|v| {
-                v.parse::<mediapm::config::ReleaseChoice>()
-                    .map_err(|e| anyhow::anyhow!("--musicbrainz-release-id: {e}"))
-            })
-            .transpose()?
-            .unwrap_or_default(),
-        musicbrainz_release_group_id: parse_mbid(
+        musicbrainz_release_id: parse_intent(
+            "musicbrainz-release-id",
+            &args.musicbrainz_release_id,
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        musicbrainz_release_group_id: parse_intent(
             "musicbrainz-release-group-id",
             &args.musicbrainz_release_group_id,
+            mediapm::config::IdentifierIntent::Infer,
         )?,
-        musicbrainz_track_id: parse_mbid("musicbrainz-track-id", &args.musicbrainz_track_id)?,
-        isrc: args
-            .isrc
-            .as_ref()
-            .map(|v| mediapm::config::Isrc::parse(v).map_err(|e| anyhow::anyhow!("--isrc: {e}")))
-            .transpose()?,
-        discid: args
-            .discid
-            .as_ref()
-            .map(|v| {
-                mediapm::config::DiscId::parse(v).map_err(|e| anyhow::anyhow!("--discid: {e}"))
-            })
-            .transpose()?,
-        iswc: args
-            .iswc
-            .as_ref()
-            .map(|v| mediapm::config::Iswc::parse(v).map_err(|e| anyhow::anyhow!("--iswc: {e}")))
-            .transpose()?,
+        musicbrainz_track_id: parse_intent(
+            "musicbrainz-track-id",
+            &args.musicbrainz_track_id,
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        isrc: parse_intent("isrc", &args.isrc, mediapm::config::IdentifierIntent::Infer)?,
+        discid: parse_intent("discid", &args.discid, mediapm::config::IdentifierIntent::Infer)?,
+        iswc: parse_intent("iswc", &args.iswc, mediapm::config::IdentifierIntent::Infer)?,
     };
-    if !identifiers.is_empty()
-        && musicbrainz_identity == mediapm::config::MusicBrainzIdentityMode::AcoustId
-    {
-        musicbrainz_identity = mediapm::config::MusicBrainzIdentityMode::Explicit;
-    }
-    match musicbrainz_identity {
-        mediapm::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
-            anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier");
-        }
-        mediapm::config::MusicBrainzIdentityMode::None
-        | mediapm::config::MusicBrainzIdentityMode::AcoustId
-            if !identifiers.is_empty() =>
-        {
-            let names = identifiers.set_field_names().join(", ");
-            anyhow::bail!(
-                "--musicbrainz-identity {} must not have identifiers set (found: {names})",
-                musicbrainz_identity.as_str()
-            );
-        }
-        _ => {}
-    }
-    Ok((musicbrainz_identity, identifiers))
+    identifiers.validate_required_producible().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(identifiers)
 }
 
 /// Builds default yt-dlp processing steps.
@@ -961,71 +931,49 @@ fn media_tool_media_tagger_options(
     args: InternalMediaTaggerArgs,
     paths: &mediapm::MediaPmPaths,
 ) -> anyhow::Result<mediapm::builtins::media_tagger::InternalMediaTaggerOptions> {
-    let musicbrainz_identity = match args.musicbrainz_identity.to_ascii_lowercase().as_str() {
-        "none" => mediapm::config::MusicBrainzIdentityMode::None,
-        "acoustid" => mediapm::config::MusicBrainzIdentityMode::AcoustId,
-        "explicit" => mediapm::config::MusicBrainzIdentityMode::Explicit,
-        other => anyhow::bail!(
-            "invalid --musicbrainz-identity '{other}': expected none, acoustid, or explicit"
-        ),
-    };
-    let parse_mbid = |name: &str,
-                      value: Option<String>|
-     -> anyhow::Result<Option<mediapm::config::Mbid>> {
-        value
-            .map(|v| mediapm::config::Mbid::parse(&v).map_err(|e| anyhow::anyhow!("--{name}: {e}")))
-            .transpose()
-    };
+    fn parse_intent<T>(
+        name: &str,
+        value: Option<String>,
+        default: mediapm::config::IdentifierIntent<T>,
+    ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
+    where
+        T: std::str::FromStr<Err = String>,
+    {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => v
+                .parse::<mediapm::config::IdentifierIntent<T>>()
+                .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
+            None => Ok(default),
+        }
+    }
+
     let identifiers = mediapm::config::MediaIdentifiers {
-        musicbrainz_recording_id: parse_mbid(
+        musicbrainz_recording_id: parse_intent(
             "musicbrainz-recording-id",
             args.musicbrainz_recording_id,
+            mediapm::config::IdentifierIntent::Required,
         )?,
-        musicbrainz_release_id: args
-            .musicbrainz_release_id
-            .as_ref()
-            .map(|v| {
-                v.parse::<mediapm::config::ReleaseChoice>()
-                    .map_err(|e| anyhow::anyhow!("--musicbrainz-release-id: {e}"))
-            })
-            .transpose()?
-            .unwrap_or_default(),
-        musicbrainz_release_group_id: parse_mbid(
+        musicbrainz_release_id: parse_intent(
+            "musicbrainz-release-id",
+            args.musicbrainz_release_id,
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        musicbrainz_release_group_id: parse_intent(
             "musicbrainz-release-group-id",
             args.musicbrainz_release_group_id,
+            mediapm::config::IdentifierIntent::Infer,
         )?,
-        musicbrainz_track_id: parse_mbid("musicbrainz-track-id", args.musicbrainz_track_id)?,
-        isrc: args
-            .isrc
-            .map(|v| mediapm::config::Isrc::parse(&v).map_err(|e| anyhow::anyhow!("--isrc: {e}")))
-            .transpose()?,
-        discid: args
-            .discid
-            .map(|v| {
-                mediapm::config::DiscId::parse(&v).map_err(|e| anyhow::anyhow!("--discid: {e}"))
-            })
-            .transpose()?,
-        iswc: args
-            .iswc
-            .map(|v| mediapm::config::Iswc::parse(&v).map_err(|e| anyhow::anyhow!("--iswc: {e}")))
-            .transpose()?,
+        musicbrainz_track_id: parse_intent(
+            "musicbrainz-track-id",
+            args.musicbrainz_track_id,
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        isrc: parse_intent("isrc", args.isrc, mediapm::config::IdentifierIntent::Infer)?,
+        discid: parse_intent("discid", args.discid, mediapm::config::IdentifierIntent::Infer)?,
+        iswc: parse_intent("iswc", args.iswc, mediapm::config::IdentifierIntent::Infer)?,
     };
-    match musicbrainz_identity {
-        mediapm::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
-            anyhow::bail!("--musicbrainz-identity explicit requires at least one identifier")
-        }
-        mediapm::config::MusicBrainzIdentityMode::None
-        | mediapm::config::MusicBrainzIdentityMode::AcoustId
-            if !identifiers.is_empty() =>
-        {
-            let names = identifiers.set_field_names().join(", ");
-            anyhow::bail!(
-                "--musicbrainz-identity {} must not have identifiers set (found: {names})",
-                musicbrainz_identity.as_str()
-            );
-        }
-        _ => {}
-    }
+    identifiers.validate_required_producible().map_err(|e| anyhow::anyhow!("{e}"))?;
+
     Ok(mediapm::builtins::media_tagger::InternalMediaTaggerOptions {
         input_path: Some(std::path::PathBuf::from(args.input)),
         output_path: std::path::PathBuf::from(args.output),
@@ -1076,7 +1024,6 @@ fn media_tool_media_tagger_options(
         genres_filter: args.genres_filter,
         join_genres: args.join_genres,
         cover_art_slot_count: args.cover_art_slot_count,
-        musicbrainz_identity,
         identifiers,
         enable_logged_in_features_musicbrainz: args.enable_logged_in_features_musicbrainz,
         enable_logged_in_features_acoustid: args.enable_logged_in_features_acoustid,

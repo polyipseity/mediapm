@@ -63,7 +63,6 @@ async fn seed_union_workspace(
     service
         .add_media_source(
             &MediaSourceSpec {
-                musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: mediapm::config::MediaIdentifiers::default(),
                 steps: VARIANTS
                     .iter()

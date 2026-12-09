@@ -385,8 +385,8 @@ fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(mod_source.contains("current_version = "), "mod.ncl must export current_version");
     assert!(
-        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9]"),
-        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9]"
+        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"),
+        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -394,11 +394,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v9_migration.validate_document_v9"),
+        mod_source.contains("validate_document = v10_migration.validate_document_v10"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v9_migration.envelope_contract_v9"),
+        mod_source.contains("envelope_contract = v10_migration.envelope_contract_v10"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(

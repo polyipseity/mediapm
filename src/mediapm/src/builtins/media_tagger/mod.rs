@@ -107,7 +107,6 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -180,7 +179,6 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -262,7 +260,6 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -327,8 +324,10 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::None,
-                identifiers: crate::config::MediaIdentifiers::default(),
+                identifiers: crate::config::MediaIdentifiers {
+                    musicbrainz_recording_id: crate::config::IdentifierIntent::None,
+                    ..crate::config::MediaIdentifiers::default()
+                },
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
                 enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
@@ -339,8 +338,18 @@ mod tests {
         )
         .await;
 
-        result.expect("none sentinel should bypass autodetect and succeed with fallback metadata");
-        assert!(output_path.exists(), "none sentinel path should emit fallback ffmetadata output");
+        let error = result.expect_err(
+            "none recording intent should skip autodetect and not require AcoustID login",
+        );
+        let msg = error.to_string();
+        assert!(
+            !msg.contains("AcoustID identification is required"),
+            "recording none must not trigger acoustid autodetect: {msg}"
+        );
+        assert!(
+            output_path.exists(),
+            "fallback ffmetadata output should still exist after resolution error"
+        );
     }
 
     /// Protects sentinel behavior where `recording_mbid=auto` is equivalent to an
@@ -400,7 +409,6 @@ mod tests {
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
                 join_genres: DEFAULT_JOIN_GENRES.to_string(),
                 cover_art_slot_count: 8,
-                musicbrainz_identity: crate::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: crate::config::MediaIdentifiers::default(),
                 enable_logged_in_features_musicbrainz:
                     DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
@@ -1150,9 +1158,7 @@ pub struct InternalMediaTaggerOptions {
     pub genres_filter: String,
     /// Separator used to join genre values; empty means multi-value.
     pub join_genres: String,
-    /// Source-level MusicBrainz identity mode.
-    pub musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
-    /// Explicit identifiers for MusicBrainz resolution.
+    /// Explicit identifiers / identifier intents for MusicBrainz resolution.
     pub identifiers: crate::config::MediaIdentifiers,
     /// Whether the run may depend on a MusicBrainz login for user-data fields.
     pub enable_logged_in_features_musicbrainz: bool,
@@ -1283,7 +1289,14 @@ async fn run_internal_media_tagger_impl(
         return Ok(());
     }
 
-    if options.musicbrainz_identity == crate::config::MusicBrainzIdentityMode::None {
+    let all_identifiers_none = options.identifiers.musicbrainz_recording_id.is_none()
+        && options.identifiers.musicbrainz_release_id.is_none()
+        && options.identifiers.musicbrainz_release_group_id.is_none()
+        && options.identifiers.musicbrainz_track_id.is_none()
+        && options.identifiers.isrc.is_none()
+        && options.identifiers.discid.is_none()
+        && options.identifiers.iswc.is_none();
+    if all_identifiers_none {
         let fallback_map = if options.delete_tags.all {
             Vec::new()
         } else {
@@ -1325,14 +1338,9 @@ async fn run_internal_media_tagger_impl(
     let fetch =
         RuntimeResolutionFetch { shape: mb_fetch_shape.clone(), bearer_token: None, acoustid_hint };
 
-    let resolution = resolve::resolve_identity(
-        &options.identifiers,
-        options.musicbrainz_identity,
-        &media_facts,
-        &fetch,
-    )
-    .await
-    .context("resolving MusicBrainz identity")?;
+    let resolution = resolve::resolve_identity(&options.identifiers, &media_facts, &fetch)
+        .await
+        .context("resolving MusicBrainz identity")?;
 
     for diagnostic in &resolution.diagnostics {
         if diagnostic.is_warn() {
@@ -1629,9 +1637,7 @@ async fn resolve_acoustid_hint(
     env_pairs: &[(String, String)],
     cache: &MediaTaggerHttpCache,
 ) -> anyhow::Result<Option<resolve::AcoustIdHint>> {
-    let acoustid_autodetect_allowed = options.musicbrainz_identity
-        == crate::config::MusicBrainzIdentityMode::AcoustId
-        && options.identifiers.musicbrainz_recording_id.is_none();
+    let acoustid_autodetect_allowed = options.identifiers.musicbrainz_recording_id.is_required();
     if !acoustid_autodetect_allowed {
         return Ok(None);
     }
@@ -1676,7 +1682,7 @@ async fn resolve_acoustid_hint(
 
     let Some(resolved_input_path) = resolved_input else {
         bail!(
-            "input media is required when musicbrainz_identity is 'acoustid' (fingerprint autodetection path)"
+            "input media is required when musicbrainz_recording_id is 'required' (AcoustID autodetection path)"
         );
     };
 

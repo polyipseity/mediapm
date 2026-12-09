@@ -44,11 +44,11 @@ fn build_sd_inputs() -> BTreeMap<String, ToolInputSpec> {
     BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (INPUT_CONTENT.to_string(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
         (
@@ -230,7 +230,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "sd".into())]);
         let runtime = build_sd_spec(content_map, &os_exec_paths).runtime();
-        assert!(!runtime.impure);
+        assert_eq!(runtime.impure, Some(false));
     }
 
     #[test]

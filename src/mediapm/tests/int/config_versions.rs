@@ -143,11 +143,10 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
     assert!(!merged_reverse.instance_key_secret.use_secret);
 }
 
-/// A malformed identifier is rejected at deserialize and names the field.
+/// A malformed identifier is rejected at deserialize and names the field/problem.
 #[test]
 fn mediapm_v7_malformed_identifier_rejected_naming_field() {
     let err = serde_json::from_value::<mediapm::config::MediaSourceSpec>(serde_json::json!({
-        "musicbrainz_identity": "explicit",
         "identifiers": {
             "musicbrainz_recording_id": "not-a-mbid"
         }
@@ -161,22 +160,26 @@ fn mediapm_v7_malformed_identifier_rejected_naming_field() {
     );
 }
 
-/// `explicit` identity with no identifier is rejected by custom Deserialize.
+/// The old v7 `musicbrainz_identity = "explicit"` mode field is no longer
+/// representable on the current `MediaSourceSpec` (v10 uses per-identifier
+/// intents; `Explicit(T)` always carries a value). The removed field is rejected.
 #[test]
 fn mediapm_v7_explicit_without_identifier_rejected() {
     let err = serde_json::from_value::<mediapm::config::MediaSourceSpec>(serde_json::json!({
         "musicbrainz_identity": "explicit",
         "identifiers": {}
     }))
-    .expect_err("explicit with no identifier must be rejected");
+    .expect_err("legacy musicbrainz_identity must be rejected");
     let message = err.to_string();
     assert!(
-        message.contains("explicit") && message.contains("identifier"),
-        "error must explain the explicit/identifier combination: {message}"
+        message.contains("unknown field") && message.contains("musicbrainz_identity"),
+        "error must reject the removed musicbrainz_identity field: {message}"
     );
 }
 
-/// `none` identity with an identifier is rejected by custom Deserialize.
+/// The old v7 `musicbrainz_identity = "none"` + identifier combination is no
+/// longer representable (`IdentifierIntent::None` carries no value). The removed
+/// mode field is rejected by the current `MediaSourceSpec`.
 #[test]
 fn mediapm_v7_none_with_identifier_rejected() {
     let err = serde_json::from_value::<mediapm::config::MediaSourceSpec>(serde_json::json!({
@@ -185,15 +188,18 @@ fn mediapm_v7_none_with_identifier_rejected() {
             "musicbrainz_recording_id": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"
         }
     }))
-    .expect_err("none with identifier must be rejected");
+    .expect_err("legacy musicbrainz_identity must be rejected");
     let message = err.to_string();
     assert!(
-        message.contains("none") && message.contains("musicbrainz_recording_id"),
-        "error must name identity and identifier field: {message}"
+        message.contains("unknown field") && message.contains("musicbrainz_identity"),
+        "error must reject the removed musicbrainz_identity field: {message}"
     );
 }
 
-/// `acoustid` identity with an identifier is rejected by custom Deserialize.
+/// The old v7 `musicbrainz_identity = "acoustid"` mode is no longer
+/// representable (acoustid is not an `IdentifierIntent` keyword; per-field
+/// `required`/`infer`/`none`/explicit are used instead). The removed mode field
+/// is rejected by the current `MediaSourceSpec`.
 #[test]
 fn mediapm_v7_acoustid_with_identifier_rejected() {
     let err = serde_json::from_value::<mediapm::config::MediaSourceSpec>(serde_json::json!({
@@ -202,11 +208,11 @@ fn mediapm_v7_acoustid_with_identifier_rejected() {
             "isrc": "USRC17607839"
         }
     }))
-    .expect_err("acoustid with identifier must be rejected");
+    .expect_err("legacy musicbrainz_identity must be rejected");
     let message = err.to_string();
     assert!(
-        message.contains("acoustid") && message.contains("isrc"),
-        "error must name identity and identifier field: {message}"
+        message.contains("unknown field") && message.contains("musicbrainz_identity"),
+        "error must reject the removed musicbrainz_identity field: {message}"
     );
 }
 
@@ -273,11 +279,9 @@ fn mediapm_v6_to_v7_migration_absent_or_empty_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let a = doc.media.get("a").expect("media a");
-    assert_eq!(a.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
-    assert!(a.identifiers.is_empty());
+    assert_eq!(a.identifiers, mediapm::config::MediaIdentifiers::default());
     let b = doc.media.get("b").expect("media b");
-    assert_eq!(b.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
-    assert!(b.identifiers.is_empty());
+    assert_eq!(b.identifiers, mediapm::config::MediaIdentifiers::default());
 }
 
 /// v6→v7 migration: "auto" -> acoustid.
@@ -293,8 +297,7 @@ fn mediapm_v6_to_v7_migration_auto_becomes_acoustid() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::AcoustId);
-    assert!(demo.identifiers.is_empty());
+    assert_eq!(demo.identifiers, mediapm::config::MediaIdentifiers::default());
 }
 
 /// v6→v7 migration: "none" -> none.
@@ -310,8 +313,18 @@ fn mediapm_v6_to_v7_migration_none_becomes_none() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::None);
-    assert!(demo.identifiers.is_empty());
+    assert_eq!(
+        demo.identifiers,
+        mediapm::config::MediaIdentifiers {
+            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
+            isrc: mediapm::config::IdentifierIntent::None,
+            discid: mediapm::config::IdentifierIntent::None,
+            iswc: mediapm::config::IdentifierIntent::None,
+        }
+    );
 }
 
 /// v6→v7 migration: valid MBID -> explicit with identifier.
@@ -327,13 +340,12 @@ fn mediapm_v6_to_v7_migration_valid_mbid_becomes_explicit() {
     )
     .expect("v6 document should migrate");
     let demo = doc.media.get("demo").expect("demo");
-    assert_eq!(demo.musicbrainz_identity, mediapm::config::MusicBrainzIdentityMode::Explicit);
     assert_eq!(
-        demo.identifiers.musicbrainz_recording_id.as_ref().map(mediapm::Mbid::as_str),
+        demo.identifiers.musicbrainz_recording_id.as_explicit().map(mediapm::Mbid::as_str),
         Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")
     );
     assert_eq!(
-        demo.identifiers.musicbrainz_release_id.as_explicit_mbid().map(mediapm::Mbid::as_str),
+        demo.identifiers.musicbrainz_release_id.as_explicit().map(mediapm::Mbid::as_str),
         Some("e2b7e8c6-7f8a-4f8e-9b1a-2b3c4d5e6f70")
     );
 }

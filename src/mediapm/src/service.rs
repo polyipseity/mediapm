@@ -673,7 +673,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         if let Some(d) = description.filter(|s| !s.is_empty()) {
             source.description = d.to_string();
         }
-        source.validate_identity_combinations().map_err(MediaPmError::Workflow)?;
+        source.validate_identifier_intents().map_err(MediaPmError::Workflow)?;
 
         document.media.insert(media_id.clone(), source);
 
@@ -706,7 +706,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             media_id,
             position,
             false,
-            crate::config::MusicBrainzIdentityMode::AcoustId,
             crate::config::MediaIdentifiers::default(),
         )
         .await
@@ -737,7 +736,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         media_id: Option<String>,
         _position: AddInsertPosition,
         overwrite: bool,
-        musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
         identifiers: crate::config::MediaIdentifiers,
     ) -> Result<String, MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;
@@ -791,13 +789,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 .map(str::to_string)
                 .unwrap_or_default(),
             artist: String::new(),
-            musicbrainz_identity,
             identifiers,
             metadata: BTreeMap::new(),
             variant_hashes: BTreeMap::new(),
             steps,
         };
-        source.validate_identity_combinations().map_err(MediaPmError::Workflow)?;
+        source.validate_identifier_intents().map_err(MediaPmError::Workflow)?;
 
         document.media.insert(resolved_media_id.clone(), source);
 

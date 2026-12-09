@@ -161,6 +161,10 @@ mod tests {
     /// Wraps one workflow with one step whose inputs and capture carry `values`.
     fn document_with_step(inputs: BTreeMap<String, String>, capture: &str) -> NickelDocument {
         let mut document = NickelDocument::default();
+        let inputs = inputs
+            .into_iter()
+            .map(|(k, v)| (k, mediapm_conductor::InputBinding::String(v)))
+            .collect();
         let step = mediapm_conductor::WorkflowStepSpec {
             id: "step-0".to_string(),
             tool: "import".to_string(),

@@ -105,6 +105,14 @@ impl fmt::Display for Mbid {
     }
 }
 
+impl std::str::FromStr for Mbid {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
 impl AsRef<str> for Mbid {
     fn as_ref(&self) -> &str {
         &self.0
@@ -181,6 +189,20 @@ impl fmt::Display for Isrc {
     }
 }
 
+impl std::str::FromStr for Isrc {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl AsRef<str> for Isrc {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Isrc {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -224,6 +246,20 @@ impl DiscId {
 impl fmt::Display for DiscId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl std::str::FromStr for DiscId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl AsRef<str> for DiscId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -277,6 +313,20 @@ impl fmt::Display for Iswc {
     }
 }
 
+impl std::str::FromStr for Iswc {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl AsRef<str> for Iswc {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Iswc {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -287,127 +337,149 @@ impl<'de> serde::Deserialize<'de> for Iswc {
     }
 }
 
-/// Source-level `MusicBrainz` identity mode.
+/// Per-identifier resolution intent for one metadata field.
 ///
-/// `explicit` requires at least one identifier in `identifiers`; `none` and
-/// `acoustid` require that no identifier is set. The custom Deserialize on
-/// [`MediaSourceSpec`] enforces those combinations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum MusicBrainzIdentityMode {
-    /// No `MusicBrainz` identification.
-    #[serde(rename = "none")]
+/// `None` excludes the field from inference and downstream writes. `Infer` may
+/// use deterministic lookups and hydration but never calls an autodetection
+/// service. `Required` means the ladder must resolve the field or fail naming
+/// it. `Explicit` pins the value supplied by config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentifierIntent<T> {
+    /// No value and no resolution.
     None,
-    /// Identify through `AcoustID` (default).
-    #[default]
-    #[serde(rename = "acoustid")]
-    AcoustId,
-    /// Identify through explicit identifiers.
-    #[serde(rename = "explicit")]
-    Explicit,
+    /// Resolve when possible without autodetection services.
+    Infer,
+    /// The field must be resolved.
+    Required,
+    /// A concrete identifier value.
+    Explicit(T),
 }
 
-impl MusicBrainzIdentityMode {
-    /// Returns the canonical config spelling.
+impl<T> IdentifierIntent<T> {
+    /// Returns the explicit value, if present.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_explicit(&self) -> Option<&T> {
         match self {
-            Self::None => "none",
-            Self::AcoustId => "acoustid",
-            Self::Explicit => "explicit",
-        }
-    }
-}
-
-/// Release-selection policy for `musicbrainz_release_id`.
-///
-/// `auto` picks a release by Picard-style similarity from the recording
-/// candidates; `none` disables release selection; an explicit MBID pins the
-/// release. The default is `auto`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ReleaseChoice {
-    /// Pick the best matching release automatically.
-    #[default]
-    Auto,
-    /// Do not select a release.
-    None,
-    /// Pin to an explicit `MusicBrainz` release.
-    Explicit(Mbid),
-}
-
-impl ReleaseChoice {
-    /// Returns the explicit MBID, if this is a pinned release.
-    #[must_use]
-    pub fn as_explicit_mbid(&self) -> Option<&Mbid> {
-        match self {
-            Self::Explicit(mbid) => Some(mbid),
-            Self::Auto | Self::None => Option::None,
+            Self::Explicit(value) => Some(value),
+            Self::None | Self::Infer | Self::Required => Option::None,
         }
     }
 
-    /// Returns `true` when the field is pinned to an explicit identifier.
+    /// Returns `true` when the intent carries an explicit value.
     #[must_use]
     pub fn is_explicit(&self) -> bool {
         matches!(self, Self::Explicit(_))
     }
 
-    /// Returns `true` when the selection is `auto`.
+    /// Returns `true` when the intent is `none`.
     #[must_use]
-    pub fn is_auto(&self) -> bool {
-        matches!(self, Self::Auto)
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
     }
 
+    /// Returns `true` when the intent is `infer`.
+    #[must_use]
+    pub fn is_infer(&self) -> bool {
+        matches!(self, Self::Infer)
+    }
+
+    /// Returns `true` when the intent is `required`.
+    #[must_use]
+    pub fn is_required(&self) -> bool {
+        matches!(self, Self::Required)
+    }
+
+    /// Returns the canonical config spelling for non-explicit intents.
+    #[must_use]
+    pub const fn keyword(&self) -> Option<&'static str> {
+        match self {
+            Self::None => Some("none"),
+            Self::Infer => Some("infer"),
+            Self::Required => Some("required"),
+            Self::Explicit(_) => Option::None,
+        }
+    }
+}
+
+impl<T> Default for IdentifierIntent<T> {
+    fn default() -> Self {
+        Self::Infer
+    }
+}
+
+impl<T> IdentifierIntent<T>
+where
+    T: AsRef<str>,
+{
     /// Returns the canonical config spelling.
     #[must_use]
     pub fn as_str(&self) -> String {
         match self {
-            Self::Auto => "auto".to_string(),
             Self::None => "none".to_string(),
-            Self::Explicit(mbid) => mbid.as_str().to_string(),
+            Self::Infer => "infer".to_string(),
+            Self::Required => "required".to_string(),
+            Self::Explicit(value) => value.as_ref().to_string(),
         }
     }
 }
 
-impl fmt::Display for ReleaseChoice {
+impl<T> fmt::Display for IdentifierIntent<T>
+where
+    T: AsRef<str>,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Auto => f.write_str("auto"),
             Self::None => f.write_str("none"),
-            Self::Explicit(mbid) => f.write_str(mbid.as_str()),
+            Self::Infer => f.write_str("infer"),
+            Self::Required => f.write_str("required"),
+            Self::Explicit(value) => f.write_str(value.as_ref()),
         }
     }
 }
 
-impl std::str::FromStr for ReleaseChoice {
+impl<T> std::str::FromStr for IdentifierIntent<T>
+where
+    T: std::str::FromStr<Err = String>,
+{
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let trimmed = value.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower == "auto" {
-            return Ok(Self::Auto);
+        match trimmed.to_ascii_lowercase().as_str() {
+            "none" => return Ok(Self::None),
+            "infer" => return Ok(Self::Infer),
+            "required" => return Ok(Self::Required),
+            _ => {}
         }
-        if lower == "none" {
-            return Ok(Self::None);
-        }
-        if let Ok(mbid) = Mbid::parse(trimmed) {
-            return Ok(Self::Explicit(mbid));
-        }
-        Err(format!(
-            "invalid musicbrainz_release_id '{trimmed}': expected \"auto\", \"none\", or a MusicBrainz UUID (8-4-4-4-12 hexadecimal form)"
-        ))
+        T::from_str(trimmed).map(Self::Explicit).map_err(|err| {
+            format!(
+                "invalid identifier intent '{trimmed}': expected \"none\", \"infer\", \"required\", or an explicit identifier ({err})"
+            )
+        })
     }
 }
 
-impl serde::Serialize for ReleaseChoice {
+impl<T> serde::Serialize for IdentifierIntent<T>
+where
+    T: AsRef<str>,
+{
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.as_str())
+        match self {
+            Self::None => serializer.serialize_str("none"),
+            Self::Infer => serializer.serialize_str("infer"),
+            Self::Required => serializer.serialize_str("required"),
+            Self::Explicit(value) => serializer.serialize_str(value.as_ref()),
+        }
     }
 }
 
-impl<'de> serde::Deserialize<'de> for ReleaseChoice {
+impl<'de, T> serde::Deserialize<'de> for IdentifierIntent<T>
+where
+    T: std::str::FromStr<Err = String>,
+{
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -417,79 +489,171 @@ impl<'de> serde::Deserialize<'de> for ReleaseChoice {
     }
 }
 
+/// Release identifier intent.
+///
+/// `infer` replaces the legacy `auto` spelling via config migration.
+pub type ReleaseChoice = IdentifierIntent<Mbid>;
+
+/// Returns the default identifier intent for a recording id: `required`.
+#[must_use]
+pub const fn default_recording_identifier_intent() -> IdentifierIntent<Mbid> {
+    IdentifierIntent::Required
+}
+
+/// Returns the default identifier intent for optional/inferable fields: `infer`.
+#[must_use]
+pub const fn default_infer_identifier_intent<T>() -> IdentifierIntent<T> {
+    IdentifierIntent::Infer
+}
+
+/// Identifier fields that cannot be produced by the resolution ladder.
+///
+/// `isrc`, `discid`, and `iswc` are input-only lookup keys
+/// (`apply_isrc`/`apply_discid`/`apply_iswc` consume them; no ladder rung
+/// produces them), so `required` is refused for these fields at config time.
+pub const NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS: &[&str] = &["isrc", "discid", "iswc"];
+
+/// Returns `true` when an identifier intent is the default `infer` value.
+#[must_use]
+pub fn is_infer_identifier_intent<T>(intent: &IdentifierIntent<T>) -> bool {
+    intent.is_infer()
+}
+
+/// Returns `true` when an identifier intent is the default `required` recording value.
+#[must_use]
+pub fn is_required_identifier_intent<T>(intent: &IdentifierIntent<T>) -> bool {
+    intent.is_required()
+}
+
 /// Flat source-level identifier record.
 ///
-/// All fields are optional; which combinations are valid is determined by
-/// [`MediaSourceSpec`]'s `musicbrainz_identity`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+/// Each field is an intent: `none`, `infer`, `required`, or an explicit typed
+/// identifier. Defaults: recording is `required`; all other fields are `infer`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaIdentifiers {
-    /// `MusicBrainz` recording identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub musicbrainz_recording_id: Option<Mbid>,
-    /// `MusicBrainz` release identifier. Absent defaults to `auto`.
-    #[serde(default, skip_serializing_if = "ReleaseChoice::is_auto")]
-    pub musicbrainz_release_id: ReleaseChoice,
-    /// `MusicBrainz` release-group identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub musicbrainz_release_group_id: Option<Mbid>,
-    /// `MusicBrainz` track identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub musicbrainz_track_id: Option<Mbid>,
-    /// International Standard Recording Code.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isrc: Option<Isrc>,
-    /// `MusicBrainz` disc ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discid: Option<DiscId>,
-    /// International Standard Musical Work Code.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub iswc: Option<Iswc>,
+    /// `MusicBrainz` recording identifier intent.
+    #[serde(
+        default = "default_recording_identifier_intent",
+        skip_serializing_if = "is_required_identifier_intent"
+    )]
+    pub musicbrainz_recording_id: IdentifierIntent<Mbid>,
+    /// `MusicBrainz` release identifier intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub musicbrainz_release_id: IdentifierIntent<Mbid>,
+    /// `MusicBrainz` release-group identifier intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub musicbrainz_release_group_id: IdentifierIntent<Mbid>,
+    /// `MusicBrainz` track identifier intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub musicbrainz_track_id: IdentifierIntent<Mbid>,
+    /// International Standard Recording Code intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub isrc: IdentifierIntent<Isrc>,
+    /// `MusicBrainz` disc ID intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub discid: IdentifierIntent<DiscId>,
+    /// International Standard Musical Work Code intent.
+    #[serde(default, skip_serializing_if = "is_infer_identifier_intent")]
+    pub iswc: IdentifierIntent<Iswc>,
+}
+
+impl Default for MediaIdentifiers {
+    fn default() -> Self {
+        Self {
+            musicbrainz_recording_id: default_recording_identifier_intent(),
+            musicbrainz_release_id: IdentifierIntent::Infer,
+            musicbrainz_release_group_id: IdentifierIntent::Infer,
+            musicbrainz_track_id: IdentifierIntent::Infer,
+            isrc: IdentifierIntent::Infer,
+            discid: IdentifierIntent::Infer,
+            iswc: IdentifierIntent::Infer,
+        }
+    }
 }
 
 impl MediaIdentifiers {
-    /// Returns true when no pinned identifier is set.
+    /// Returns true when no explicit identifier value is set.
     ///
-    /// `musicbrainz_release_id` counts as set only when it pins an explicit
-    /// MBID; `auto` and `none` are release-selection policies, not identity
-    /// pins.
+    /// `none`, `infer`, and `required` are intents, not pinned values.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.musicbrainz_recording_id.is_none()
+        !self.musicbrainz_recording_id.is_explicit()
             && !self.musicbrainz_release_id.is_explicit()
-            && self.musicbrainz_release_group_id.is_none()
-            && self.musicbrainz_track_id.is_none()
-            && self.isrc.is_none()
-            && self.discid.is_none()
-            && self.iswc.is_none()
+            && !self.musicbrainz_release_group_id.is_explicit()
+            && !self.musicbrainz_track_id.is_explicit()
+            && !self.isrc.is_explicit()
+            && !self.discid.is_explicit()
+            && !self.iswc.is_explicit()
     }
 
-    /// Returns the names of pinned identifier fields that are set.
+    /// Returns the names of identifier fields that carry explicit values.
     #[must_use]
     pub fn set_field_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
-        if self.musicbrainz_recording_id.is_some() {
+        if self.musicbrainz_recording_id.is_explicit() {
             names.push("musicbrainz_recording_id");
         }
         if self.musicbrainz_release_id.is_explicit() {
             names.push("musicbrainz_release_id");
         }
-        if self.musicbrainz_release_group_id.is_some() {
+        if self.musicbrainz_release_group_id.is_explicit() {
             names.push("musicbrainz_release_group_id");
         }
-        if self.musicbrainz_track_id.is_some() {
+        if self.musicbrainz_track_id.is_explicit() {
             names.push("musicbrainz_track_id");
         }
-        if self.isrc.is_some() {
+        if self.isrc.is_explicit() {
             names.push("isrc");
         }
-        if self.discid.is_some() {
+        if self.discid.is_explicit() {
             names.push("discid");
         }
-        if self.iswc.is_some() {
+        if self.iswc.is_explicit() {
             names.push("iswc");
         }
         names
+    }
+
+    /// Returns the explicit recording MBID, if present.
+    #[must_use]
+    pub fn explicit_musicbrainz_recording_id(&self) -> Option<&Mbid> {
+        self.musicbrainz_recording_id.as_explicit()
+    }
+
+    /// Returns the explicit release MBID, if present.
+    #[must_use]
+    pub fn explicit_musicbrainz_release_id(&self) -> Option<&Mbid> {
+        self.musicbrainz_release_id.as_explicit()
+    }
+
+    /// Validates R76: `required` is refused for identifiers the ladder cannot produce.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the field when a non-producible identifier is
+    /// marked `required`.
+    pub fn validate_required_producible(&self) -> Result<(), String> {
+        for field in NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS {
+            let is_required = match *field {
+                "isrc" => self.isrc.is_required(),
+                "discid" => self.discid.is_required(),
+                "iswc" => self.iswc.is_required(),
+                other => {
+                    debug_assert!(
+                        false,
+                        "NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS contains unknown field '{other}'"
+                    );
+                    false
+                }
+            };
+            if is_required {
+                return Err(format!(
+                    "identifier '{field}' cannot be required because no resolution rung can produce it"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -506,10 +670,7 @@ pub struct MediaSourceSpec {
     /// Artist.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
-    /// `MusicBrainz` identity mode for this media source.
-    #[serde(default)]
-    pub musicbrainz_identity: MusicBrainzIdentityMode,
-    /// Explicit identifiers for this media source.
+    /// Explicit identifiers / identifier intents for this media source.
     #[serde(default, skip_serializing_if = "MediaIdentifiers::is_empty")]
     pub identifiers: MediaIdentifiers,
     /// Metadata keyed by attribute name.
@@ -524,9 +685,6 @@ pub struct MediaSourceSpec {
 }
 
 /// Wire shape for [`MediaSourceSpec`] deserialization.
-///
-/// Kept separate so the custom `Deserialize` can enforce D5 identity/identifier
-/// combination rules after serde has checked field names and types.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaSourceSpecWire {
@@ -536,8 +694,6 @@ struct MediaSourceSpecWire {
     title: String,
     #[serde(default)]
     artist: String,
-    #[serde(default)]
-    musicbrainz_identity: MusicBrainzIdentityMode,
     #[serde(default)]
     identifiers: MediaIdentifiers,
     #[serde(default)]
@@ -558,45 +714,24 @@ impl<'de> serde::Deserialize<'de> for MediaSourceSpec {
             description: wire.description,
             title: wire.title,
             artist: wire.artist,
-            musicbrainz_identity: wire.musicbrainz_identity,
             identifiers: wire.identifiers,
             metadata: wire.metadata,
             variant_hashes: wire.variant_hashes,
             steps: wire.steps,
         };
-        spec.validate_identity_combinations().map_err(DeError::custom)?;
+        spec.validate_identifier_intents().map_err(DeError::custom)?;
         Ok(spec)
     }
 }
 
 impl MediaSourceSpec {
-    /// Validates D5 identity/identifier combination rules.
+    /// Validates identifier intents for this source.
     ///
     /// # Errors
     ///
-    /// Returns a description naming the invalid combination.
-    pub fn validate_identity_combinations(&self) -> Result<(), String> {
-        let has_identifiers = !self.identifiers.is_empty();
-        match self.musicbrainz_identity {
-            MusicBrainzIdentityMode::Explicit => {
-                if !has_identifiers {
-                    return Err(
-                        "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
-                            .to_string(),
-                    );
-                }
-            }
-            MusicBrainzIdentityMode::None | MusicBrainzIdentityMode::AcoustId => {
-                if has_identifiers {
-                    let names = self.identifiers.set_field_names().join(", ");
-                    return Err(format!(
-                        "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
-                        self.musicbrainz_identity.as_str()
-                    ));
-                }
-            }
-        }
-        Ok(())
+    /// Returns a description naming the invalid intent.
+    pub fn validate_identifier_intents(&self) -> Result<(), String> {
+        self.identifiers.validate_required_producible()
     }
 
     /// Collects all available variant names for this media source.
@@ -717,76 +852,158 @@ pub fn step_option_scalar<'a>(step: &'a MediaStep, key: &str) -> Option<&'a str>
 mod tests {
     use super::*;
 
-    /// I20: D5 identity/identifier invariants must hold for a hand-constructed
-    /// struct literal, not only for deserialized input. A struct literal can
-    /// bypass the custom `Deserialize`, so callers that construct
-    /// `MediaSourceSpec` directly must still be able to validate it.
     #[test]
-    fn d5_invalid_struct_literal_is_rejected_by_validate_identity_combinations() {
-        let invalid_none_with_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicBrainzIdentityMode::None,
-            identifiers: MediaIdentifiers {
-                isrc: Some(Isrc::parse("USRC17607839").expect("valid ISRC")),
-                ..MediaIdentifiers::default()
-            },
-            ..MediaSourceSpec::default()
-        };
-        let err = invalid_none_with_identifier
-            .validate_identity_combinations()
-            .expect_err("D5: identity=none must not have identifiers");
-        assert!(err.contains("must not have identifiers"), "unexpected error: {err}");
-        assert!(err.contains("isrc"), "error must name the set field: {err}");
-
-        let invalid_acoustid_with_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicBrainzIdentityMode::AcoustId,
-            identifiers: MediaIdentifiers {
-                musicbrainz_recording_id: Some(
-                    Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("valid MBID"),
-                ),
-                ..MediaIdentifiers::default()
-            },
-            ..MediaSourceSpec::default()
-        };
-        let err = invalid_acoustid_with_identifier
-            .validate_identity_combinations()
-            .expect_err("D5: identity=acoustid must not have identifiers");
-        assert!(err.contains("must not have identifiers"), "unexpected error: {err}");
-
-        let invalid_explicit_without_identifier = MediaSourceSpec {
-            musicbrainz_identity: MusicBrainzIdentityMode::Explicit,
-            ..MediaSourceSpec::default()
-        };
-        let err = invalid_explicit_without_identifier
-            .validate_identity_combinations()
-            .expect_err("D5: identity=explicit requires at least one identifier");
-        assert!(err.contains("requires at least one identifier"), "unexpected error: {err}");
+    fn identifier_intent_round_trips_all_forms_for_mbid() {
+        let explicit = Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("valid MBID");
+        let cases = vec![
+            ("none", IdentifierIntent::<Mbid>::None),
+            ("infer", IdentifierIntent::<Mbid>::Infer),
+            ("required", IdentifierIntent::<Mbid>::Required),
+            (explicit.as_str(), IdentifierIntent::Explicit(explicit.clone())),
+        ];
+        for (text, expected) in cases {
+            let parsed: IdentifierIntent<Mbid> = text.parse().expect("parse");
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.as_str(), text);
+            let json = serde_json::to_string(&parsed).expect("serialize");
+            let decoded: IdentifierIntent<Mbid> = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, expected);
+        }
     }
 
-    /// D17: config wire values are pinned; wrong brand forms are rejected.
     #[test]
-    fn musicbrainz_identity_mode_wire_values_are_pinned() {
-        let cases = [
-            ("\"none\"", MusicBrainzIdentityMode::None),
-            ("\"acoustid\"", MusicBrainzIdentityMode::AcoustId),
-            ("\"explicit\"", MusicBrainzIdentityMode::Explicit),
-        ];
-        for (json, expected) in cases {
-            let parsed: MusicBrainzIdentityMode = serde_json::from_str(json)
-                .unwrap_or_else(|err| panic!("{json} should parse: {err}"));
-            assert_eq!(parsed, expected);
-            let serialized = serde_json::to_string(&parsed).expect("serialize");
-            assert_eq!(serialized, json);
+    fn identifier_intent_round_trips_all_forms_for_other_types() {
+        let isrc = Isrc::parse("USRC17607839").expect("valid ISRC");
+        let discid = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("valid discid");
+        let iswc = Iswc::parse("T-034.524.680-1").expect("valid ISWC");
+
+        let isrc_intent: IdentifierIntent<Isrc> = isrc.as_str().parse().expect("parse");
+        assert_eq!(isrc_intent, IdentifierIntent::Explicit(isrc.clone()));
+        assert_eq!("none".parse::<IdentifierIntent<Isrc>>().unwrap(), IdentifierIntent::None);
+        assert_eq!("infer".parse::<IdentifierIntent<Isrc>>().unwrap(), IdentifierIntent::Infer);
+        assert_eq!(
+            "required".parse::<IdentifierIntent<Isrc>>().unwrap(),
+            IdentifierIntent::Required
+        );
+
+        let discid_intent: IdentifierIntent<DiscId> = discid.as_str().parse().expect("parse");
+        assert_eq!(discid_intent, IdentifierIntent::Explicit(discid.clone()));
+        let iswc_intent: IdentifierIntent<Iswc> = iswc.as_str().parse().expect("parse");
+        assert_eq!(iswc_intent, IdentifierIntent::Explicit(iswc.clone()));
+
+        let json =
+            serde_json::to_string(&IdentifierIntent::Explicit(iswc.clone())).expect("serialize");
+        let decoded: IdentifierIntent<Iswc> = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, IdentifierIntent::Explicit(iswc));
+    }
+
+    /// T4 acceptance: parse/format both directions for all four forms on every
+    /// identifier field type (MBID, ISRC, DiscId, ISWC).
+    #[test]
+    fn identifier_intent_round_trips_all_four_forms_for_every_identifier_type() {
+        fn assert_round_trip<T>(text: &str, expected: IdentifierIntent<T>)
+        where
+            T: std::str::FromStr<Err = String> + AsRef<str> + PartialEq + std::fmt::Debug + Clone,
+        {
+            let parsed: IdentifierIntent<T> = text.parse().expect("parse");
+            assert_eq!(parsed, expected, "parse mismatch for {text}");
+            assert_eq!(parsed.as_str(), text, "as_str mismatch for {text}");
+            let json = serde_json::to_string(&parsed).expect("serialize");
+            let decoded: IdentifierIntent<T> = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, expected, "serde round-trip mismatch for {text}");
         }
 
-        for bad in [
-            "\"music-brainz\"",
-            "\"acoust_id\"",
-            "\"acoust-id\"",
-            "\"AcoustId\"",
-            "\"MusicBrainz\"",
+        let mbid = Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid");
+        assert_round_trip("none", IdentifierIntent::<Mbid>::None);
+        assert_round_trip("infer", IdentifierIntent::<Mbid>::Infer);
+        assert_round_trip("required", IdentifierIntent::<Mbid>::Required);
+        assert_round_trip(mbid.as_str(), IdentifierIntent::Explicit(mbid.clone()));
+
+        let isrc = Isrc::parse("USRC17607839").expect("isrc");
+        assert_round_trip("none", IdentifierIntent::<Isrc>::None);
+        assert_round_trip("infer", IdentifierIntent::<Isrc>::Infer);
+        assert_round_trip("required", IdentifierIntent::<Isrc>::Required);
+        assert_round_trip(isrc.as_str(), IdentifierIntent::Explicit(isrc.clone()));
+
+        let discid = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid");
+        assert_round_trip("none", IdentifierIntent::<DiscId>::None);
+        assert_round_trip("infer", IdentifierIntent::<DiscId>::Infer);
+        assert_round_trip("required", IdentifierIntent::<DiscId>::Required);
+        assert_round_trip(discid.as_str(), IdentifierIntent::Explicit(discid.clone()));
+
+        let iswc = Iswc::parse("T-034.524.680-1").expect("iswc");
+        assert_round_trip("none", IdentifierIntent::<Iswc>::None);
+        assert_round_trip("infer", IdentifierIntent::<Iswc>::Infer);
+        assert_round_trip("required", IdentifierIntent::<Iswc>::Required);
+        assert_round_trip(iswc.as_str(), IdentifierIntent::Explicit(iswc.clone()));
+    }
+
+    #[test]
+    fn release_choice_rejects_legacy_auto_spelling() {
+        let err = "auto".parse::<ReleaseChoice>().expect_err("auto must be rejected");
+        assert!(err.contains("invalid identifier intent"), "{err}");
+    }
+
+    #[test]
+    fn media_identifiers_defaults_match_plan() {
+        let ids = MediaIdentifiers::default();
+        assert!(ids.musicbrainz_recording_id.is_required());
+        assert!(ids.musicbrainz_release_id.is_infer());
+        assert!(ids.musicbrainz_release_group_id.is_infer());
+        assert!(ids.musicbrainz_track_id.is_infer());
+        assert!(ids.isrc.is_infer());
+        assert!(ids.discid.is_infer());
+        assert!(ids.iswc.is_infer());
+        assert!(ids.is_empty());
+        assert!(ids.set_field_names().is_empty());
+    }
+
+    #[test]
+    fn required_non_producible_identifier_is_rejected() {
+        for (field, ids) in [
+            (
+                "isrc",
+                MediaIdentifiers {
+                    isrc: IdentifierIntent::Required,
+                    ..MediaIdentifiers::default()
+                },
+            ),
+            (
+                "discid",
+                MediaIdentifiers {
+                    discid: IdentifierIntent::Required,
+                    ..MediaIdentifiers::default()
+                },
+            ),
+            (
+                "iswc",
+                MediaIdentifiers {
+                    iswc: IdentifierIntent::Required,
+                    ..MediaIdentifiers::default()
+                },
+            ),
         ] {
-            let result = serde_json::from_str::<MusicBrainzIdentityMode>(bad);
-            assert!(result.is_err(), "{bad} must be rejected by MusicBrainzIdentityMode");
+            let err = ids.validate_required_producible().expect_err("must reject");
+            assert!(err.contains(field), "{err}");
         }
+
+        let ok = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Required,
+            musicbrainz_release_id: IdentifierIntent::Required,
+            musicbrainz_release_group_id: IdentifierIntent::Required,
+            musicbrainz_track_id: IdentifierIntent::Required,
+            ..MediaIdentifiers::default()
+        };
+        ok.validate_required_producible().expect("producible required fields are allowed");
+    }
+
+    #[test]
+    fn explicit_identifier_counts_as_set() {
+        let ids = MediaIdentifiers {
+            isrc: IdentifierIntent::Explicit(Isrc::parse("USRC17607839").expect("valid isrc")),
+            ..MediaIdentifiers::default()
+        };
+        assert!(!ids.is_empty());
+        assert_eq!(ids.set_field_names(), vec!["isrc"]);
     }
 }

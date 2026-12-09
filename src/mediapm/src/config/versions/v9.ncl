@@ -593,6 +593,71 @@ let migrate_v8_to_v9_fn = fun data =>
   with_runtime_tools & { version = 9 }
 in
 
+# ||| Migration edge DOWN INTO V9 (from V10).
+# |||
+# ||| Restores `musicbrainz_identity` and folds per-identifier intents back to
+# ||| v9's identifier shape. This is a best-effort inverse for round-tripping;
+# ||| v10-only states such as per-field `required` on non-recording fields map
+# ||| to the closest v9 representation.
+let migrate_v10_to_v9_fn = fun data =>
+  let without_version = drop_field_v9 "version" data in
+  let migrate_source = fun source =>
+    let identifiers = if std.record.has_field "identifiers" source then source.identifiers else {} in
+    let get = fun name fallback =>
+      if std.record.has_field name identifiers then std.record.get name identifiers else fallback
+    in
+    let recording = get "musicbrainz_recording_id" "required" in
+    let release = get "musicbrainz_release_id" "infer" in
+    let release_group = get "musicbrainz_release_group_id" "infer" in
+    let track = get "musicbrainz_track_id" "infer" in
+    let isrc = get "isrc" "infer" in
+    let discid = get "discid" "infer" in
+    let iswc = get "iswc" "infer" in
+    let is_keyword = fun value => value == "none" || value == "infer" || value == "required" in
+    let is_explicit = fun value => !is_keyword value in
+    let all_none =
+      recording == "none" && release == "none" && release_group == "none"
+      && track == "none" && isrc == "none" && discid == "none" && iswc == "none"
+    in
+    let mode =
+      if all_none then "none"
+      else if recording == "required" && !is_explicit release && !is_explicit release_group && !is_explicit track && !is_explicit isrc && !is_explicit discid && !is_explicit iswc then "acoustid"
+      else "explicit"
+    in
+    let old_identifiers =
+      {}
+      & (if is_explicit recording then { musicbrainz_recording_id = recording } else {})
+      & (
+        if is_explicit release then { musicbrainz_release_id = release }
+        else if release == "none" then { musicbrainz_release_id = "none" }
+        else {}
+      )
+      & (if is_explicit release_group then { musicbrainz_release_group_id = release_group } else {})
+      & (if is_explicit track then { musicbrainz_track_id = track } else {})
+      & (if is_explicit isrc then { isrc = isrc } else {})
+      & (if is_explicit discid then { discid = discid } else {})
+      & (if is_explicit iswc then { iswc = iswc } else {})
+    in
+    let without_identifiers = drop_field_v9 "identifiers" source in
+    let without_mode = drop_field_v9 "musicbrainz_identity" without_identifiers in
+    without_mode & { musicbrainz_identity = mode, identifiers = old_identifiers }
+  in
+  let with_media =
+    if std.record.has_field "media" without_version then
+      let media = without_version.media in
+      let rebuilt =
+        std.array.fold_left
+          (fun acc key => acc & { "%{key}" = migrate_source (std.record.get key media) })
+          {}
+          (std.record.fields media)
+      in
+      (drop_field_v9 "media" without_version) & { media = rebuilt }
+    else
+      without_version
+  in
+  with_media & { version = 9 }
+in
+
 
 {
   # ||| Validates one V9 mediapm document, filling in defaults.
@@ -601,6 +666,8 @@ in
   envelope_contract_v9 = _media_pm_document_v9,
   # ||| Migrates one V8 document to V9.
   migrate_v8_to_v9 = migrate_v8_to_v9_fn,
+  # ||| Migrates one V10 document to V9.
+  migrate_v10_to_v9 = migrate_v10_to_v9_fn,
   MbidV9 = MbidV9,
   IsrcV9 = IsrcV9,
   DiscIdV9 = DiscIdV9,

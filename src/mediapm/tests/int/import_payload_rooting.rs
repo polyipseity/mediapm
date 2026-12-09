@@ -57,6 +57,9 @@ fn assert_every_hash_reference_is_declared(service: &mediapm::MediaPmService<Fil
     for workflow in &document.workflows {
         for step in &workflow.steps {
             for (key, value) in &step.inputs {
+                let mediapm_conductor::config::InputBinding::String(value) = value else {
+                    continue;
+                };
                 let Ok(hash) = value.parse::<Hash>() else { continue };
                 bare_hash_inputs += 1;
                 assert!(

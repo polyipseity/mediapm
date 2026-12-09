@@ -192,7 +192,7 @@ mod tests {
         assert!(matches!(spec.kind, ToolKindSpec::Executable { .. }));
         assert_eq!(spec.name, MEDIA_TAG_EDIT_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4);
-        assert!(!runtime.impure);
+        assert_eq!(runtime.impure, Some(false));
         assert!(spec.inputs[INPUT_CONTENT].required);
         assert!(!spec.inputs.contains_key("tag_payload_content"));
         assert!(!spec.inputs[INPUT_COVER_ART_CONTENT].required);

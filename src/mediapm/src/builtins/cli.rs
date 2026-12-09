@@ -407,7 +407,6 @@ pub async fn run_media_tagger_sandbox(
     set_bool(&mut map, "include_user_collections", args.include_user_collections);
     set_bool(&mut map, "include_user_tags", args.include_user_tags);
     set_bool(&mut map, "enable_ratings", args.enable_ratings);
-    set(&mut map, "musicbrainz_identity", args.musicbrainz_identity.clone());
     if let Some(v) = &args.musicbrainz_recording_id {
         set(&mut map, "musicbrainz_recording_id", v.clone());
     }

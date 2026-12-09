@@ -3,7 +3,7 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v9.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v10.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
@@ -13,7 +13,8 @@
 //! `migrate_v5_to_v6` and `migrate_v7_to_v6`, `v7.ncl` exports
 //! `migrate_v6_to_v7` and `migrate_v8_to_v7`, `v8.ncl` exports
 //! `migrate_v7_to_v8` and `migrate_v9_to_v8`, `v9.ncl` exports
-//! `migrate_v8_to_v9`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v8_to_v9` and `migrate_v10_to_v9`, `v10.ncl` exports
+//! `migrate_v9_to_v10`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -104,9 +105,12 @@ pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
 /// The `v8.ncl` contract, which owns the migrations up from `v7` and down
 /// from `v9`.
 pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
-/// The `v9.ncl` contract, the active version, which owns the migration up
-/// from `v8`.
+/// The `v9.ncl` contract, which owns the migrations up from `v8` and down
+/// from `v10`.
 pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
+/// The `v10.ncl` contract, the active version, which owns the migration up
+/// from `v9`.
+pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -125,6 +129,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v7.ncl", V7_NCL_SOURCE),
     ("v8.ncl", V8_NCL_SOURCE),
     ("v9.ncl", V9_NCL_SOURCE),
+    ("v10.ncl", V10_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -429,6 +434,7 @@ fn apply_version_contract(
     let v7_path = dir.path().join("v7.ncl");
     let v8_path = dir.path().join("v8.ncl");
     let v9_path = dir.path().join("v9.ncl");
+    let v10_path = dir.path().join("v10.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -477,6 +483,11 @@ fn apply_version_contract(
     std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v9.ncl".to_string(),
         path: v9_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v10_path, V10_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v10.ncl".to_string(),
+        path: v10_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -705,9 +716,29 @@ pub fn validate_v9_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v9_contract("validate_document_v9", source)
 }
 
+/// Applies one V10 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v10_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v10", contract_name, source)
+}
+
+/// Validates one V10 mediapm document source against the embedded `v10.ncl`
+/// `MediaPmDocumentV10` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v10_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v10_contract("validate_document_v10", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing `mod.ncl`, `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`,
-/// `v5.ncl`, `v6.ncl`, `v7.ncl`, `v8.ncl`, and `v9.ncl`).
+/// module (importing `mod.ncl` and `v1.ncl` through `v10.ncl`).
 ///
 /// # Errors
 ///
@@ -729,6 +760,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v7_path = dir.path().join("v7.ncl");
     let v8_path = dir.path().join("v8.ncl");
     let v9_path = dir.path().join("v9.ncl");
+    let v10_path = dir.path().join("v10.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -778,6 +810,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v9.ncl".to_string(),
         path: v9_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v10_path, V10_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v10.ncl".to_string(),
+        path: v10_path.clone(),
         source: err,
     })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
@@ -1226,5 +1263,144 @@ mod tests {
         assert_eq!(unset.paths.mediapm_state_config, None);
         assert_eq!(spelled.paths.mediapm_state_config.as_deref(), Some(".mediapm/state.json"));
         assert_ne!(unset.paths.mediapm_state_config, spelled.paths.mediapm_state_config);
+    }
+
+    /// T4 acceptance: v9 documents load and re-serialize as v10 with no
+    /// `musicbrainz_identity`.
+    #[test]
+    fn migration_v9_to_v10_removes_musicbrainz_identity_and_reserializes_as_v10() {
+        let source = r#"{
+          version = 9,
+          media = {
+            m = {
+              musicbrainz_identity = "acoustid",
+              identifiers = {
+                musicbrainz_release_id = "auto",
+              },
+              steps = [],
+            },
+          },
+        }"#;
+        let value = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to shared.current_version ({source})"
+        ))
+        .expect("v9 document must migrate to v10");
+        assert_eq!(value["version"], 10);
+        let source_obj = value["media"]["m"].as_object().expect("media source object");
+        assert!(
+            !source_obj.contains_key("musicbrainz_identity"),
+            "v10 must not contain musicbrainz_identity: {value}"
+        );
+        let identifiers = &value["media"]["m"]["identifiers"];
+        assert_eq!(identifiers["musicbrainz_recording_id"], "required");
+        assert_eq!(identifiers["musicbrainz_release_id"], "infer");
+        assert_eq!(identifiers["musicbrainz_release_group_id"], "infer");
+        assert_eq!(identifiers["musicbrainz_track_id"], "infer");
+        assert_eq!(identifiers["isrc"], "infer");
+        assert_eq!(identifiers["discid"], "infer");
+        assert_eq!(identifiers["iswc"], "infer");
+
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("v10 doc must deserialize");
+        let reserialized = serde_json::to_value(&document).expect("reserialize");
+        let media = reserialized["media"]["m"].as_object().expect("media object");
+        assert!(
+            !media.contains_key("musicbrainz_identity"),
+            "reserialized v10 must not contain musicbrainz_identity: {reserialized}"
+        );
+        assert_eq!(reserialized["version"], 10);
+    }
+
+    /// T4 acceptance: migration of all three legacy modes and of `auto`.
+    #[test]
+    fn migration_v9_to_v10_maps_legacy_modes_and_auto_release() {
+        // explicit mode: explicit identifiers stay explicit; non-explicit become infer; release auto => infer.
+        let explicit = r#"{
+          version = 9,
+          media = {
+            m = {
+              musicbrainz_identity = "explicit",
+              identifiers = {
+                musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+                musicbrainz_release_id = "auto",
+                isrc = "USRC17607839",
+              },
+            },
+          },
+        }"#;
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({explicit})"))
+            .expect("explicit migration");
+        let ids = &value["media"]["m"]["identifiers"];
+        assert_eq!(ids["musicbrainz_recording_id"], "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae");
+        assert_eq!(ids["musicbrainz_release_id"], "infer");
+        assert_eq!(ids["musicbrainz_release_group_id"], "infer");
+        assert_eq!(ids["musicbrainz_track_id"], "infer");
+        assert_eq!(ids["isrc"], "USRC17607839");
+        assert_eq!(ids["discid"], "infer");
+        assert_eq!(ids["iswc"], "infer");
+
+        // acoustid mode: recording becomes required, others infer, explicit values preserved; auto => infer.
+        let acoustid = r#"{
+          version = 9,
+          media = {
+            m = {
+              musicbrainz_identity = "acoustid",
+              identifiers = {
+                musicbrainz_release_id = "auto",
+                musicbrainz_release_group_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+              },
+            },
+          },
+        }"#;
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({acoustid})"))
+            .expect("acoustid migration");
+        let ids = &value["media"]["m"]["identifiers"];
+        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        assert_eq!(ids["musicbrainz_release_id"], "infer");
+        assert_eq!(ids["musicbrainz_release_group_id"], "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae");
+        assert_eq!(ids["musicbrainz_track_id"], "infer");
+        assert_eq!(ids["isrc"], "infer");
+        assert_eq!(ids["discid"], "infer");
+        assert_eq!(ids["iswc"], "infer");
+
+        // none mode: all become none; release auto => none.
+        let none_mode = r#"{
+          version = 9,
+          media = {
+            m = {
+              musicbrainz_identity = "none",
+              identifiers = {
+                musicbrainz_release_id = "auto",
+              },
+            },
+          },
+        }"#;
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({none_mode})"))
+            .expect("none migration");
+        let ids = &value["media"]["m"]["identifiers"];
+        assert_eq!(ids["musicbrainz_recording_id"], "none");
+        assert_eq!(ids["musicbrainz_release_id"], "none");
+        assert_eq!(ids["musicbrainz_release_group_id"], "none");
+        assert_eq!(ids["musicbrainz_track_id"], "none");
+        assert_eq!(ids["isrc"], "none");
+        assert_eq!(ids["discid"], "none");
+        assert_eq!(ids["iswc"], "none");
+
+        // defaulted mode (missing musicbrainz_identity defaults to acoustid) + explicit release auto.
+        let defaulted = r#"{
+          version = 9,
+          media = {
+            m = {
+              identifiers = {
+                musicbrainz_release_id = "auto",
+              },
+            },
+          },
+        }"#;
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({defaulted})"))
+            .expect("defaulted migration");
+        let ids = &value["media"]["m"]["identifiers"];
+        assert_eq!(ids["musicbrainz_recording_id"], "required");
+        assert_eq!(ids["musicbrainz_release_id"], "infer");
     }
 }

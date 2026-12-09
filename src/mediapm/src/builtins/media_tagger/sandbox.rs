@@ -82,27 +82,8 @@ pub(crate) fn options_from_args(
 ) -> Result<InternalMediaTaggerOptions, MediaPmError> {
     reject_retired_command_options(args)?;
 
-    let musicbrainz_identity = parse_musicbrainz_identity(args)?;
     let identifiers = parse_media_identifiers(args)?;
-    match musicbrainz_identity {
-        crate::config::MusicBrainzIdentityMode::Explicit if identifiers.is_empty() => {
-            return Err(MediaPmError::Workflow(
-                "musicbrainz_identity 'explicit' requires at least one identifier in 'identifiers'"
-                    .to_string(),
-            ));
-        }
-        crate::config::MusicBrainzIdentityMode::None
-        | crate::config::MusicBrainzIdentityMode::AcoustId
-            if !identifiers.is_empty() =>
-        {
-            let names = identifiers.set_field_names().join(", ");
-            return Err(MediaPmError::Workflow(format!(
-                "musicbrainz_identity '{}' must not have identifiers set (found: {names})",
-                musicbrainz_identity.as_str()
-            )));
-        }
-        _ => {}
-    }
+    identifiers.validate_required_producible().map_err(MediaPmError::Workflow)?;
 
     Ok(InternalMediaTaggerOptions {
         input_path,
@@ -173,7 +154,6 @@ pub(crate) fn options_from_args(
         min_genre_usage: number(args, "min_genre_usage", DEFAULT_MIN_GENRE_USAGE)?,
         genres_filter: text(args, "genres_filter", DEFAULT_GENRES_FILTER),
         join_genres: text(args, "join_genres", DEFAULT_JOIN_GENRES),
-        musicbrainz_identity,
         identifiers,
         enable_logged_in_features_musicbrainz: flag(
             args,
@@ -244,6 +224,11 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
             "media-tagger option 'preserve_existing_stream_tags' is '{value}', but it was retired; use delete_stream_tags (all removes every per-track block)"
         )));
     }
+    if let Some(value) = args.get("musicbrainz_identity") {
+        return Err(MediaPmError::Workflow(format!(
+            "media-tagger option 'musicbrainz_identity' is '{value}', but it was retired; use per-field identifier intents (musicbrainz_recording_id, musicbrainz_release_id, musicbrainz_release_group_id, musicbrainz_track_id, isrc, discid, iswc) instead"
+        )));
+    }
     for key in RETIRED_COMMAND_OPTIONS {
         if let Some(value) = args.get(key) {
             return Err(MediaPmError::Workflow(format!(
@@ -261,27 +246,7 @@ fn reject_retired_command_options(args: &BTreeMap<String, String>) -> Result<(),
     Ok(())
 }
 
-/// Parses the `musicbrainz_identity` step option.
-///
-/// # Errors
-///
-/// Returns [`MediaPmError::Workflow`] when the value is not one of
-/// `none`, `acoustid`, or `explicit`.
-fn parse_musicbrainz_identity(
-    args: &BTreeMap<String, String>,
-) -> Result<crate::config::MusicBrainzIdentityMode, MediaPmError> {
-    let Some(value) = optional_text(args, "musicbrainz_identity") else {
-        return Ok(crate::config::MusicBrainzIdentityMode::AcoustId);
-    };
-    match value.to_ascii_lowercase().as_str() {
-        "none" => Ok(crate::config::MusicBrainzIdentityMode::None),
-        "acoustid" => Ok(crate::config::MusicBrainzIdentityMode::AcoustId),
-        "explicit" => Ok(crate::config::MusicBrainzIdentityMode::Explicit),
-        _ => Err(MediaPmError::Workflow(format!(
-            "media-tagger option 'musicbrainz_identity' is '{value}', expected 'none', 'acoustid', or 'explicit'"
-        ))),
-    }
-}
+// musicbrainz_identity mode removed in v10 (T4); identifier intents are per-field.
 
 /// Parses flat identifier step options into a [`crate::config::MediaIdentifiers`].
 ///
@@ -292,56 +257,46 @@ fn parse_musicbrainz_identity(
 fn parse_media_identifiers(
     args: &BTreeMap<String, String>,
 ) -> Result<crate::config::MediaIdentifiers, MediaPmError> {
-    let parse_mbid = |key: &str| -> Result<Option<crate::config::Mbid>, MediaPmError> {
-        optional_text(args, key)
-            .map(|v| {
-                crate::config::Mbid::parse(&v).map_err(|e| {
-                    MediaPmError::Workflow(format!("media-tagger option '{key}': {e}"))
-                })
-            })
-            .transpose()
-    };
-    let parse_isrc = || -> Result<Option<crate::config::Isrc>, MediaPmError> {
-        optional_text(args, "isrc")
-            .map(|v| {
-                crate::config::Isrc::parse(&v)
-                    .map_err(|e| MediaPmError::Workflow(format!("media-tagger option 'isrc': {e}")))
-            })
-            .transpose()
-    };
-    let parse_discid = || -> Result<Option<crate::config::DiscId>, MediaPmError> {
-        optional_text(args, "discid")
-            .map(|v| {
-                crate::config::DiscId::parse(&v).map_err(|e| {
-                    MediaPmError::Workflow(format!("media-tagger option 'discid': {e}"))
-                })
-            })
-            .transpose()
-    };
-    let parse_iswc = || -> Result<Option<crate::config::Iswc>, MediaPmError> {
-        optional_text(args, "iswc")
-            .map(|v| {
-                crate::config::Iswc::parse(&v)
-                    .map_err(|e| MediaPmError::Workflow(format!("media-tagger option 'iswc': {e}")))
-            })
-            .transpose()
-    };
-
-    let musicbrainz_release_id = match optional_text(args, "musicbrainz_release_id") {
-        Some(value) => value.parse::<crate::config::ReleaseChoice>().map_err(|e| {
-            MediaPmError::Workflow(format!("media-tagger option 'musicbrainz_release_id': {e}"))
-        })?,
-        None => crate::config::ReleaseChoice::Auto,
-    };
+    fn parse_intent<T>(
+        args: &BTreeMap<String, String>,
+        key: &str,
+        default: crate::config::IdentifierIntent<T>,
+    ) -> Result<crate::config::IdentifierIntent<T>, MediaPmError>
+    where
+        T: std::str::FromStr<Err = String>,
+    {
+        match optional_text(args, key) {
+            Some(value) => value
+                .parse::<crate::config::IdentifierIntent<T>>()
+                .map_err(|e| MediaPmError::Workflow(format!("media-tagger option '{key}': {e}"))),
+            None => Ok(default),
+        }
+    }
 
     Ok(crate::config::MediaIdentifiers {
-        musicbrainz_recording_id: parse_mbid("musicbrainz_recording_id")?,
-        musicbrainz_release_id,
-        musicbrainz_release_group_id: parse_mbid("musicbrainz_release_group_id")?,
-        musicbrainz_track_id: parse_mbid("musicbrainz_track_id")?,
-        isrc: parse_isrc()?,
-        discid: parse_discid()?,
-        iswc: parse_iswc()?,
+        musicbrainz_recording_id: parse_intent(
+            args,
+            "musicbrainz_recording_id",
+            crate::config::IdentifierIntent::Required,
+        )?,
+        musicbrainz_release_id: parse_intent(
+            args,
+            "musicbrainz_release_id",
+            crate::config::IdentifierIntent::Infer,
+        )?,
+        musicbrainz_release_group_id: parse_intent(
+            args,
+            "musicbrainz_release_group_id",
+            crate::config::IdentifierIntent::Infer,
+        )?,
+        musicbrainz_track_id: parse_intent(
+            args,
+            "musicbrainz_track_id",
+            crate::config::IdentifierIntent::Infer,
+        )?,
+        isrc: parse_intent(args, "isrc", crate::config::IdentifierIntent::Infer)?,
+        discid: parse_intent(args, "discid", crate::config::IdentifierIntent::Infer)?,
+        iswc: parse_intent(args, "iswc", crate::config::IdentifierIntent::Infer)?,
     })
 }
 
@@ -533,14 +488,27 @@ mod tests {
         let mut args = BTreeMap::new();
         args.insert(INPUT_CONTENT.to_string(), "in.wav".to_string());
         args.insert("output".to_string(), "out.ffmeta".to_string());
-        args.insert("musicbrainz_identity".to_string(), "none".to_string());
+        // Disable MusicBrainz resolution: all identifier intents set to none.
+        for key in [
+            "musicbrainz_recording_id",
+            "musicbrainz_release_id",
+            "musicbrainz_release_group_id",
+            "musicbrainz_track_id",
+            "isrc",
+            "discid",
+            "iswc",
+        ] {
+            args.insert(key.to_string(), "none".to_string());
+        }
         // Default: no delete_tags => existing global tags are preserved.
         args.insert("use_cache".to_string(), "false".to_string());
 
         let env_pairs = crate::child_env::default_host_inherited_env_pairs();
-        run_sandbox_media_tagger(&args, dir.path(), &env_pairs, None)
-            .await
-            .expect("sandbox tagger should run");
+        let result = run_sandbox_media_tagger(&args, dir.path(), &env_pairs, None).await;
+        // All identifiers are none: resolution is skipped, and the wrapper
+        // still writes fallback ffmetadata from the input.
+        result
+            .expect("all-none identifiers should skip resolution and still write fallback output");
 
         let output =
             std::fs::read_to_string(dir.path().join("out.ffmeta")).expect("read output ffmetadata");

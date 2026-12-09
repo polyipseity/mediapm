@@ -64,16 +64,17 @@ pub use config::versions::{
 };
 pub use config::{
     ConfigPayloadStaging, DiscId, GenericOutputVariantConfig, HierarchyEntry, HierarchyEntryKind,
-    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, Isrc, Iswc,
-    ManagedFileRecord, MaterializationMethod, Mbid, MediaIdentifiers, MediaMetadataRegexTransform,
-    MediaMetadataValue, MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaPmDocument,
-    MediaPmState, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
-    MusicBrainzIdentityMode, OutputCaptureKind, OutputSaveConfig, OutputVariantValue,
-    PayloadStaging, PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode,
-    ReleaseChoice, SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement, TransformInputValue,
-    VerifyStrategy, YtDlpOutputKind, YtDlpOutputVariantConfig, flatten_hierarchy_value,
-    load_mediapm_document, load_mediapm_state_document, nest_hierarchy_value,
-    regex_variant_selector, save_mediapm_document, save_mediapm_state_document,
+    HierarchyFolderRenameRule, HierarchyNode, HierarchyNodeKind, HierarchyPath, IdentifierIntent,
+    Isrc, Iswc, ManagedFileRecord, MaterializationMethod, Mbid, MediaIdentifiers,
+    MediaMetadataRegexTransform, MediaMetadataValue, MediaMetadataValueCandidate,
+    MediaMetadataVariantBinding, MediaPmDocument, MediaPmState, MediaRuntimeStorage,
+    MediaSourceSpec, MediaStep, MediaStepTool, OutputCaptureKind, OutputSaveConfig,
+    OutputVariantValue, PayloadStaging, PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef,
+    PlaylistOutputMode, ReleaseChoice, SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement,
+    TransformInputValue, VerifyStrategy, YtDlpOutputKind, YtDlpOutputVariantConfig,
+    flatten_hierarchy_value, load_mediapm_document, load_mediapm_state_document,
+    nest_hierarchy_value, regex_variant_selector, save_mediapm_document,
+    save_mediapm_state_document,
 };
 pub use error::MediaPmError;
 pub use global::{

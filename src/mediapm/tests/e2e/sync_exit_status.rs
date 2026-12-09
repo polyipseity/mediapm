@@ -107,7 +107,6 @@ fn document_naming(
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: mediapm::config::MediaIdentifiers::default(),
                 variant_hashes,
                 ..MediaSourceSpec::default()
@@ -276,7 +275,6 @@ async fn workspace_with_failed_import_step() -> mediapm_utils::temp::ManagedTemp
     let uri = Url::parse("local:failed-import-step").expect("a local media uri");
     let media_id = media_id_from_uri(&uri);
     let source = MediaSourceSpec {
-        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
         identifiers: mediapm::config::MediaIdentifiers::default(),
         steps: vec![MediaStep {
             tool: MediaStepTool::Import,

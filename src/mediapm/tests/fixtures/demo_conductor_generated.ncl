@@ -690,7 +690,7 @@ managed tool content root for sd
           required = false,
         },
         leading_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         level = {
@@ -738,7 +738,7 @@ managed tool content root for sd
           required = false,
         },
         option_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         output_path_0 = {
@@ -846,7 +846,7 @@ managed tool content root for sd
           required = false,
         },
         trailing_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         tune = {
@@ -1514,7 +1514,7 @@ managed tool content root for sd
           required = false,
         },
         leading_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         loudness = {
@@ -1598,7 +1598,7 @@ managed tool content root for sd
           required = false,
         },
         trailing_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         true_peak = {
@@ -1684,7 +1684,7 @@ managed tool content root for sd
           required = false,
         },
         leading_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
         pattern = {
@@ -1696,7 +1696,7 @@ managed tool content root for sd
           required = false,
         },
         trailing_args = {
-          kind = "string",
+          kind = "string_list",
           required = false,
         },
       },

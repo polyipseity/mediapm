@@ -535,19 +535,21 @@ fn build_ffmpeg_inputs(
     let mut inputs = BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
     ]);
 
     for option_input in FFMPEG_OPTION_INPUTS {
-        inputs.insert(
-            (*option_input).to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
-        );
+        let kind = if *option_input == "option_args" {
+            ToolInputKind::StringList
+        } else {
+            ToolInputKind::String
+        };
+        inputs.insert((*option_input).to_string(), ToolInputSpec { kind, required: false });
     }
 
     for index in 0..max_input_slots {

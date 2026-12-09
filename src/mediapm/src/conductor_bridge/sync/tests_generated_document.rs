@@ -184,8 +184,9 @@ fn fetched_none_stamps_the_runtime_its_entry_declares() {
 
     let spec =
         generated_doc.tools.get("mediapm.tools.media-tagger").expect("the arm writes the entry");
-    assert!(
+    assert_eq!(
         spec.runtime.impure,
+        Some(true),
         "the tagger reaches the network, so the definition it is written from is impure",
     );
 }
@@ -333,6 +334,10 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
     assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
+    eprintln!(
+        "DEBUG raw saved file:\n{}",
+        std::fs::read_to_string(&paths.conductor_generated_ncl).unwrap()
+    );
     assert_eq!(
         document.runtime.instance_key_secret,
         mediapm_conductor::config::InstanceKeySecretConfig {
@@ -579,7 +584,7 @@ fn regression_stamp_preset_policy_covers_self_binary_media_tools() {
             build_tool_spec(tool_id, BTreeMap::new(), &BTreeMap::new(), limits).into_spec();
         spec.name.clone_from(&key);
         // Simulate stale policy left behind by an older build.
-        spec.runtime.impure = false;
+        spec.runtime.impure = Some(false);
         spec.runtime.max_concurrent_calls = Some(99);
         spec.runtime.max_retries = 99;
         doc.tools.insert(key.clone(), spec);
@@ -646,9 +651,7 @@ fn regression_fixture_tagger_steps_reference_resolved_tool_keys() {
 fn regression_synthesized_tagger_steps_reference_resolved_tool_keys() {
     use crate::config::output_types::{GenericOutputVariantConfig, ResolvedStepVariantFlow};
     use crate::config::source_types::TransformInputValue;
-    use crate::config::{
-        MediaIdentifiers, MediaStep, MediaStepTool, MusicBrainzIdentityMode, OutputVariantValue,
-    };
+    use crate::config::{MediaIdentifiers, MediaStep, MediaStepTool, OutputVariantValue};
     use crate::tools::workflows::{AutoSaveContext, VariantProducer};
     use mediapm_cas::Hash;
     use mediapm_conductor::WorkflowSpec;
@@ -715,7 +718,6 @@ fn regression_synthesized_tagger_steps_reference_resolved_tool_keys() {
         &mut variant_producers,
         std::path::Path::new("/tmp/mediapm-cache"),
         &context,
-        MusicBrainzIdentityMode::AcoustId,
         &MediaIdentifiers::default(),
     )
     .expect("synthesize media-tagger step");

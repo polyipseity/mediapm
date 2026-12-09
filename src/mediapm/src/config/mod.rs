@@ -45,9 +45,10 @@ pub use output_types::{
     YtDlpOutputKind, YtDlpOutputVariantConfig,
 };
 pub use source_types::{
-    DiscId, Isrc, Iswc, Mbid, MediaIdentifiers, MediaMetadataRegexTransform, MediaMetadataValue,
-    MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaSourceSpec, MediaStep,
-    MediaStepTool, MusicBrainzIdentityMode, ReleaseChoice, TransformInputValue,
+    DiscId, IdentifierIntent, Isrc, Iswc, Mbid, MediaIdentifiers, MediaMetadataRegexTransform,
+    MediaMetadataValue, MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaSourceSpec,
+    MediaStep, MediaStepTool, NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS, ReleaseChoice,
+    TransformInputValue,
 };
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
 ///

@@ -568,9 +568,10 @@ mod tests {
         );
     }
 
-    /// A v8 document with the old tool id and legacy auth path migrates to v9.
+    /// A v8 document with the old tool id and legacy auth path migrates to the
+    /// current version.
     #[test]
-    fn v8_tag_writer_and_legacy_auth_path_migrate_to_v9() {
+    fn v8_tag_writer_and_legacy_auth_path_migrate_to_current_version() {
         let root = mediapm_utils::temp::output_dir().expect("artifact dir");
         let path = root.path().join("mediapm.ncl");
         std::fs::write(
@@ -592,7 +593,7 @@ mod tests {
         .expect("write v8 document");
 
         let document = load_mediapm_document(&path).expect("v8 document should migrate");
-        assert_eq!(document.version, 9);
+        assert_eq!(document.version, 10);
         assert!(
             document.tools.contains_key("media-tag-edit"),
             "tool key must be renamed: {:?}",
@@ -623,7 +624,7 @@ mod tests {
         save_mediapm_document(&round_trip_path, &document).expect("save migrated document");
         let round_tripped =
             load_mediapm_document(&round_trip_path).expect("round-tripped document should load");
-        assert_eq!(round_tripped.version, 9);
+        assert_eq!(round_tripped.version, 10);
         assert!(round_tripped.tools.contains_key("media-tag-edit"));
 
         let rendered =

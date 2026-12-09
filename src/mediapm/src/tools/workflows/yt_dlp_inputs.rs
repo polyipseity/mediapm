@@ -492,6 +492,10 @@ mod tests {
             let ffmpeg_loc = inputs
                 .get("ffmpeg_location")
                 .unwrap_or_else(|| panic!("ffmpeg_location must be set for {kind:?}"));
+            let ffmpeg_loc = match ffmpeg_loc {
+                mediapm_conductor::InputBinding::String(s) => s.as_str(),
+                other => panic!("ffmpeg_location must be a string for {kind:?}: {other:?}"),
+            };
             assert!(
                 !ffmpeg_loc.starts_with("linux/"),
                 "ffmpeg_location must not start with linux/ for {kind:?}: {ffmpeg_loc}"

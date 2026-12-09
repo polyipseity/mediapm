@@ -335,9 +335,6 @@ pub struct MediaAddArgs {
     /// Optional description for the media source.
     #[arg(long)]
     pub description: Option<String>,
-    /// `MusicBrainz` identity mode.
-    #[arg(long, default_value = "acoustid")]
-    pub musicbrainz_identity: String,
     /// `MusicBrainz` recording identifier.
     #[arg(long)]
     pub musicbrainz_recording_id: Option<String>,
@@ -656,9 +653,6 @@ pub struct InternalMediaTaggerArgs {
     /// Cover art slot count.
     #[arg(long, default_value_t = DEFAULT_COVER_ART_SLOT_COUNT)]
     pub cover_art_slot_count: usize,
-    /// `MusicBrainz` identity mode.
-    #[arg(long, default_value = "acoustid")]
-    pub musicbrainz_identity: String,
     /// `MusicBrainz` recording identifier.
     #[arg(long)]
     pub musicbrainz_recording_id: Option<String>,
@@ -1000,15 +994,13 @@ mod auth_shape_tests {
     }
 
     #[test]
-    fn media_add_parses_identity_and_identifier_flags() {
+    fn media_add_parses_identifier_flags() {
         let cli = Cli::parse_from([
             "mediapm",
             "media",
             "add",
             "local",
             "/tmp/a.flac",
-            "--musicbrainz-identity",
-            "explicit",
             "--musicbrainz-recording-id",
             "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
             "--musicbrainz-release-id",
@@ -1022,7 +1014,6 @@ mod auth_shape_tests {
         let crate::MediaCommand::Add(args) = command else {
             panic!("media add expected");
         };
-        assert_eq!(args.musicbrainz_identity, "explicit");
         assert_eq!(
             args.musicbrainz_recording_id.as_deref(),
             Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae")

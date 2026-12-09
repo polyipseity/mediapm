@@ -1354,7 +1354,8 @@ mod tests {
             .clone();
         copy.id = DUPLICATED_IMPORT_STEP_ID.to_string();
         if let Some(input_hash) = input_hash {
-            copy.inputs.insert("hash".to_string(), input_hash.to_string());
+            copy.inputs
+                .insert("hash".to_string(), mediapm_conductor::InputBinding::from(input_hash));
         }
         duplicated.steps.push(copy);
         duplicated
@@ -1592,9 +1593,22 @@ mod tests {
             )
             .expect("merge step inputs with the tool's defaults");
             let execution_env = generated.execution_env_vars_for(tool_spec);
+            let step_inputs_str: std::collections::BTreeMap<String, String> = step
+                .inputs
+                .iter()
+                .map(|(k, v)| {
+                    let s = match v {
+                        mediapm_conductor::InputBinding::String(s) => s.clone(),
+                        mediapm_conductor::InputBinding::Vec(v) => {
+                            serde_json::to_string(v).expect("serialize input binding")
+                        }
+                    };
+                    (k.clone(), s)
+                })
+                .collect();
             let values = resolve_instance_key_input_values::<FileSystemCas>(
                 &merged,
-                &step.inputs,
+                &step_inputs_str,
                 &concrete_step_outputs(&step_outputs),
                 &execution_env,
             )
@@ -4035,9 +4049,10 @@ mod tests {
         );
 
         let mut workflow = infojson_workflow();
-        workflow.steps[0]
-            .inputs
-            .insert("url".to_string(), "${step_output.step-0-0-import.video_untagged}".to_string());
+        workflow.steps[0].inputs.insert(
+            "url".to_string(),
+            mediapm_conductor::InputBinding::from("${step_output.step-0-0-import.video_untagged}"),
+        );
 
         let error = resolve_workflow_step_output_hashes(
             &cas,
@@ -4175,6 +4190,10 @@ mod tests {
 
         let step_inputs = BTreeMap::from([(
             "source".to_string(),
+            mediapm_conductor::InputBinding::from("${step_output.pack.pack:zip(payload.txt)}"),
+        )]);
+        let step_inputs_str = BTreeMap::from([(
+            "source".to_string(),
             "${step_output.pack.pack:zip(payload.txt)}".to_string(),
         )]);
         let expected = ExpectedStepInputs {
@@ -4185,7 +4204,7 @@ mod tests {
         let resolved = build_instance_key_resolved_value_bytes(
             &cas,
             &step_inputs,
-            &step_inputs,
+            &step_inputs_str,
             &expected,
             &StepOutputHashes::new(),
             &BTreeMap::new(),
@@ -4486,12 +4505,16 @@ mod tests {
     async fn a_binding_that_does_not_resolve_is_not_recorded_as_a_lost_object() {
         let cas_root = mediapm_utils::temp::output_dir().expect("temp cas dir");
         let cas = FileSystemCas::open(cas_root.path()).await.expect("open cas");
-        let bindings = BTreeMap::from([("url".to_string(), "${inputs.missing}".to_string())]);
+        let bindings = BTreeMap::from([(
+            "url".to_string(),
+            mediapm_conductor::InputBinding::from("${inputs.missing}"),
+        )]);
+        let bindings_str = BTreeMap::from([("url".to_string(), "${inputs.missing}".to_string())]);
 
         let resolved = build_instance_key_resolved_value_bytes(
             &cas,
             &bindings,
-            &bindings,
+            &bindings_str,
             &ExpectedStepInputs::default(),
             &StepOutputHashes::new(),
             &BTreeMap::new(),
@@ -4985,10 +5008,18 @@ mod tests {
                 id: "step-0-0-yt-dlp-infojson-to-infojson".to_string(),
                 tool: "yt-dlp".to_string(),
                 inputs: BTreeMap::from([
-                    ("uri".to_string(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()),
-                    ("skip_download".to_string(), "true".to_string()),
-                    ("write_info_json".to_string(), "true".to_string()),
-                    ("write_description".to_string(), "false".to_string()),
+                    (
+                        "uri".to_string(),
+                        mediapm_conductor::InputBinding::from(
+                            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                        ),
+                    ),
+                    ("skip_download".to_string(), mediapm_conductor::InputBinding::from("true")),
+                    ("write_info_json".to_string(), mediapm_conductor::InputBinding::from("true")),
+                    (
+                        "write_description".to_string(),
+                        mediapm_conductor::InputBinding::from("false"),
+                    ),
                 ]),
                 outputs: BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),
@@ -5205,10 +5236,18 @@ mod tests {
                 id: "step-0-2-yt-dlp-infojson-to-infojson".to_string(),
                 tool: "yt-dlp".to_string(),
                 inputs: BTreeMap::from([
-                    ("uri".to_string(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()),
-                    ("skip_download".to_string(), "true".to_string()),
-                    ("write_info_json".to_string(), "true".to_string()),
-                    ("write_description".to_string(), "false".to_string()),
+                    (
+                        "uri".to_string(),
+                        mediapm_conductor::InputBinding::from(
+                            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                        ),
+                    ),
+                    ("skip_download".to_string(), mediapm_conductor::InputBinding::from("true")),
+                    ("write_info_json".to_string(), mediapm_conductor::InputBinding::from("true")),
+                    (
+                        "write_description".to_string(),
+                        mediapm_conductor::InputBinding::from("false"),
+                    ),
                 ]),
                 outputs: BTreeMap::from([(
                     "yt_dlp_infojson_file".to_string(),

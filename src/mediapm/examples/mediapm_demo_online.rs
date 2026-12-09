@@ -1554,9 +1554,8 @@ fn configure_document_for_online_demo(
             description: DEMO_WORKFLOW_DESCRIPTION.to_string(),
             title: DEMO_EXPECTED_TITLE.to_string(),
             artist: String::new(),
-            musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::Explicit,
             identifiers: mediapm::config::MediaIdentifiers {
-                musicbrainz_recording_id: Some(
+                musicbrainz_recording_id: mediapm::config::IdentifierIntent::Explicit(
                     mediapm::config::Mbid::parse(DEMO_MEDIA_TAGGER_RECORDING_MBID)
                         .expect("demo recording MBID is valid"),
                 ),

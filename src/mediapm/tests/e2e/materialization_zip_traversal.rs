@@ -54,7 +54,6 @@ fn document_with_zip_variant(
         media: BTreeMap::from([(
             MEDIA_ID.to_string(),
             MediaSourceSpec {
-                musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::AcoustId,
                 identifiers: mediapm::config::MediaIdentifiers::default(),
                 variant_hashes: BTreeMap::from([(
                     ARCHIVE_VARIANT.to_string(),

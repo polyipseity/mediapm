@@ -957,7 +957,6 @@ fn synthesize_media_steps(
                     variant_producers,
                     media_tagger_cache_dir,
                     context,
-                    source.musicbrainz_identity,
                     &source.identifiers,
                 )?;
             }
@@ -1997,18 +1996,30 @@ mod tests {
         assert_eq!(ffmpeg_step.depends_on, vec![download.id.clone()]);
         assert_eq!(rsgain_export.tool, "media-tag-edit");
         assert_eq!(
-            rsgain_export.inputs.get("action").map(String::as_str),
+            rsgain_export.inputs.get("action").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("export_ffmetadata")
         );
         assert_eq!(rsgain_apply.tool, "media-tag-edit");
-        assert_eq!(rsgain_apply.inputs.get("action").map(String::as_str), Some("apply_ffmetadata"));
+        assert_eq!(
+            rsgain_apply.inputs.get("action").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("apply_ffmetadata")
+        );
         assert!(
             rsgain_apply.depends_on.iter().any(|dep| dep.contains("sd-rewrite-r128-metadata")),
             "apply step should depend on sd metadata rewrite: {:?}",
             rsgain_apply.depends_on
         );
         assert_eq!(
-            ffmpeg_step.inputs.get("output_path_0").map(String::as_str),
+            ffmpeg_step.inputs.get("output_path_0").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("output-0.mkv"),
             "ffmpeg step must bind sandbox output path for slot 0"
         );
@@ -2042,13 +2053,19 @@ mod tests {
         for step in &workflow.steps {
             if let Some(value) = step.inputs.get("map_metadata") {
                 assert_eq!(
-                    value, "-1",
+                    value,
+                    &mediapm_conductor::InputBinding::from("-1"),
                     "step '{}' sets map_metadata={value:?}; only the pre-tag extract strip (-1) is allowed in the rsgain chain",
                     step.id
                 );
             }
-            let trailing = step.inputs.get("trailing_args").map_or("[]", String::as_str);
-            let trailing: Vec<String> = serde_json::from_str(trailing).unwrap_or_default();
+            let trailing: Vec<String> = match step.inputs.get("trailing_args") {
+                Some(mediapm_conductor::InputBinding::String(s)) => {
+                    serde_json::from_str(s).unwrap_or_default()
+                }
+                Some(mediapm_conductor::InputBinding::Vec(v)) => v.clone(),
+                None => Vec::new(),
+            };
             let mut iter = trailing.iter();
             while let Some(token) = iter.next() {
                 if token == "-map_metadata" {
@@ -2106,22 +2123,40 @@ mod tests {
         let metadata_output = metadata.outputs.get("content").expect("metadata content output");
         assert_eq!(metadata_output.save, SaveMode::Full);
         assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
-        assert_eq!(metadata.inputs.get("ffmpeg_bin").map(String::as_str), Some("ffmpeg"));
+        assert_eq!(
+            metadata.inputs.get("ffmpeg_bin").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("ffmpeg")
+        );
         assert!(!metadata.inputs.contains_key("ffmpeg_version"));
         assert!(!metadata.inputs.contains_key("output_container"));
 
         assert!(apply.depends_on.is_empty(), "remux depends on workflow predecessor, not metadata");
         assert!(!apply.inputs.contains_key("ffmetadata_content"));
-        assert_eq!(apply.inputs.get("container").map(String::as_str), Some("mp4"));
+        assert_eq!(
+            apply.inputs.get("container").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("mp4")
+        );
         let apply_output = apply.outputs.get("primary").expect("apply primary output");
         assert_eq!(apply_output.save, SaveMode::True);
 
         assert_eq!(writer.depends_on, vec![metadata.id.clone(), apply.id.clone()]);
         let expected_ffmetadata = format!("${{step_output.{}.content}}", metadata.id);
         let expected_content = format!("${{step_output.{}.primary}}", apply.id);
-        assert_eq!(writer.inputs.get("ffmetadata_content"), Some(&expected_ffmetadata));
+        assert_eq!(
+            writer.inputs.get("ffmetadata_content"),
+            Some(&mediapm_conductor::InputBinding::from(expected_ffmetadata.as_str()))
+        );
         assert!(!writer.inputs.contains_key("tag_payload_content"));
-        assert_eq!(writer.inputs.get("input_content"), Some(&expected_content));
+        assert_eq!(
+            writer.inputs.get("input_content"),
+            Some(&mediapm_conductor::InputBinding::from(expected_content.as_str()))
+        );
         let writer_output = writer.outputs.get("content").expect("writer content output");
         assert_eq!(writer_output.save, SaveMode::True);
     }
@@ -2149,8 +2184,20 @@ mod tests {
         let step = &workflow.steps[0];
         assert_eq!(step.id, "step-0-0-import-source-to-source");
         assert_eq!(step.tool, "import@v1");
-        assert_eq!(step.inputs.get("hash").map(String::as_str), Some(AAA_HASH));
-        assert_eq!(step.inputs.get("kind").map(String::as_str), Some("cas_hash"));
+        assert_eq!(
+            step.inputs.get("hash").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some(AAA_HASH)
+        );
+        assert_eq!(
+            step.inputs.get("kind").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("cas_hash")
+        );
         assert_eq!(step.depends_on.len(), 0, "the import step has no dependency");
         assert_eq!(step.outputs.get("source").map(|output| output.save), Some(SaveMode::True));
         assert_eq!(
@@ -2213,7 +2260,10 @@ mod tests {
         let step = &plan.workflows[&managed_workflow_name("staged-a")].steps[0];
 
         assert_eq!(
-            step.inputs.get(&ffmpeg::ffmpeg_input_content_name(0)).map(String::as_str),
+            step.inputs.get(&ffmpeg::ffmpeg_input_content_name(0)).and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some(format!("${{external_data.{AAA_HASH}}}").as_str()),
             "the step binds the stored hash rather than a step output",
         );
@@ -2349,7 +2399,10 @@ mod tests {
         assert!(workflow.steps[1].outputs.contains_key("yt_dlp_subtitle_artifacts"));
         assert_eq!(workflow.steps[2].id, "step-1-ffmpeg");
         assert_eq!(
-            workflow.steps[2].inputs.get("input_content_0").map(String::as_str),
+            workflow.steps[2].inputs.get("input_content_0").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("${step_output.step-0-0-yt-dlp-downloaded-to-downloaded.primary}")
         );
     }
@@ -2501,16 +2554,31 @@ mod tests {
             .find(|step| step.id == "step-0-1-yt-dlp-info_json-to-info_json")
             .expect("info-json step");
         assert_eq!(
-            description_step.inputs.get("write_description").map(String::as_str),
+            description_step.inputs.get("write_description").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("true")
         );
         assert_eq!(
-            description_step.inputs.get("write_info_json").map(String::as_str),
+            description_step.inputs.get("write_info_json").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("false")
         );
-        assert_eq!(info_json_step.inputs.get("write_info_json").map(String::as_str), Some("true"));
         assert_eq!(
-            info_json_step.inputs.get("write_description").map(String::as_str),
+            info_json_step.inputs.get("write_info_json").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("true")
+        );
+        assert_eq!(
+            info_json_step.inputs.get("write_description").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("false")
         );
     }
@@ -2535,9 +2603,27 @@ mod tests {
         let step = &plan.workflows[&managed_workflow_name("thumb-a")].steps[0];
 
         assert_eq!(step.id, "step-0-0-yt-dlp-thumbnails_-to-thumbnails_");
-        assert_eq!(step.inputs.get("write_thumbnail").map(String::as_str), Some("true"));
-        assert_eq!(step.inputs.get("write_description").map(String::as_str), Some("false"));
-        assert_eq!(step.inputs.get("write_info_json").map(String::as_str), Some("false"));
+        assert_eq!(
+            step.inputs.get("write_thumbnail").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("true")
+        );
+        assert_eq!(
+            step.inputs.get("write_description").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("false")
+        );
+        assert_eq!(
+            step.inputs.get("write_info_json").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("false")
+        );
     }
 
     #[test]
@@ -2609,7 +2695,10 @@ mod tests {
         assert_eq!(workflow.steps[2].id, "step-1-ffmpeg");
         let expected =
             format!("${{step_output.{}.yt_dlp_subtitle_artifacts}}", workflow.steps[1].id);
-        assert_eq!(workflow.steps[2].inputs.get("input_content_0"), Some(&expected));
+        assert_eq!(
+            workflow.steps[2].inputs.get("input_content_0"),
+            Some(&mediapm_conductor::InputBinding::from(expected.as_str()))
+        );
     }
 
     #[test]
@@ -2635,9 +2724,27 @@ mod tests {
         let step = &plan.workflows[&managed_workflow_name("scoped-sub-a")].steps[0];
 
         assert_eq!(step.id, "step-0-0-yt-dlp-subtitles_en-to-subtitles_en");
-        assert_eq!(step.inputs.get("write_subs").map(String::as_str), Some("true"));
-        assert_eq!(step.inputs.get("sub_langs").map(String::as_str), Some("en"));
-        assert_eq!(step.inputs.get("skip_download").map(String::as_str), Some("true"));
+        assert_eq!(
+            step.inputs.get("write_subs").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("true")
+        );
+        assert_eq!(
+            step.inputs.get("sub_langs").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("en")
+        );
+        assert_eq!(
+            step.inputs.get("skip_download").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("true")
+        );
         assert!(!step.inputs.contains_key("output"));
         assert!(!step.outputs.contains_key("primary"));
     }
@@ -2774,7 +2881,10 @@ mod tests {
 
         let step = &plan.workflows[&managed_workflow_name("import-rooting")].steps[0];
         assert_eq!(
-            step.inputs.get("hash").map(String::as_str),
+            step.inputs.get("hash").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some(AAA_HASH),
             "the declaration roots the payload; it must not change what the step is given",
         );

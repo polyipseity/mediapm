@@ -100,7 +100,6 @@ pub(crate) fn synthesize_media_tagger_step(
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     media_tagger_cache_dir: &Path,
     context: &AutoSaveContext,
-    musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     source_identifiers: &crate::config::MediaIdentifiers,
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_media_tagger_ffmpeg_tool_id(step, generated_doc, deployments)?;
@@ -155,7 +154,6 @@ pub(crate) fn synthesize_media_tagger_step(
                 &input_binding,
                 &ffmpeg_bin_for_metadata,
                 media_tagger_cache_dir.to_str().unwrap_or(""),
-                musicbrainz_identity,
                 source_identifiers,
             ),
             depends_on: metadata_depends_on,
@@ -317,7 +315,6 @@ fn build_media_tagger_metadata_inputs(
     input_binding: &str,
     ffmpeg_bin_for_metadata: &str,
     cache_dir: &str,
-    musicbrainz_identity: crate::config::MusicBrainzIdentityMode,
     source_identifiers: &crate::config::MediaIdentifiers,
 ) -> BTreeMap<String, InputBinding> {
     let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::from([(
@@ -330,10 +327,6 @@ fn build_media_tagger_metadata_inputs(
     // Consumed by this synthesizer, never forwarded to media-tagger.
     inputs.remove("ffmpeg_version");
     inputs.remove("output_container");
-    inputs.insert(
-        "musicbrainz_identity".to_string(),
-        InputBinding::String(musicbrainz_identity.as_str().to_string()),
-    );
     // Step overrides beat source identifiers, per key (D6). Step option
     // identifier keys were filtered out of step_option_input_bindings, so
     // insert overrides first, then fill from source identifiers.
@@ -350,26 +343,32 @@ fn build_media_tagger_metadata_inputs(
             inputs.insert(key.to_string(), InputBinding::String(value.to_string()));
         }
     }
-    let source_id_pairs = [
+    let source_id_pairs: [(&str, Option<String>); 7] = [
         (
             "musicbrainz_recording_id",
-            source_identifiers.musicbrainz_recording_id.as_ref().map(|v| v.as_str().to_string()),
+            source_identifiers
+                .musicbrainz_recording_id
+                .as_explicit()
+                .map(|v| v.as_str().to_string()),
         ),
-        ("musicbrainz_release_id", Some(source_identifiers.musicbrainz_release_id.as_str())),
+        (
+            "musicbrainz_release_id",
+            source_identifiers.musicbrainz_release_id.as_explicit().map(|v| v.as_str().to_string()),
+        ),
         (
             "musicbrainz_release_group_id",
             source_identifiers
                 .musicbrainz_release_group_id
-                .as_ref()
+                .as_explicit()
                 .map(|v| v.as_str().to_string()),
         ),
         (
             "musicbrainz_track_id",
-            source_identifiers.musicbrainz_track_id.as_ref().map(|v| v.as_str().to_string()),
+            source_identifiers.musicbrainz_track_id.as_explicit().map(|v| v.as_str().to_string()),
         ),
-        ("isrc", source_identifiers.isrc.as_ref().map(|v| v.as_str().to_string())),
-        ("discid", source_identifiers.discid.as_ref().map(|v| v.as_str().to_string())),
-        ("iswc", source_identifiers.iswc.as_ref().map(|v| v.as_str().to_string())),
+        ("isrc", source_identifiers.isrc.as_explicit().map(|v| v.as_str().to_string())),
+        ("discid", source_identifiers.discid.as_explicit().map(|v| v.as_str().to_string())),
+        ("iswc", source_identifiers.iswc.as_explicit().map(|v| v.as_str().to_string())),
     ];
     for (key, value) in source_id_pairs {
         if !inputs.contains_key(key)
@@ -429,7 +428,7 @@ fn build_media_tagger_apply_inputs(
     )]);
     inputs
         .insert(ffmpeg_output_path_input_name(0), InputBinding::String(ffmpeg_output_file_path(0)));
-    inputs.insert(INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string()));
+    inputs.insert(INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![]));
     inputs.insert("codec_copy".to_string(), InputBinding::String("true".to_string()));
     // No explicit `-vn`: the stream mapping below decides which video streams,
     // if any, reach the output.
@@ -456,8 +455,7 @@ fn build_media_tagger_apply_inputs(
         trailing_args.push("-map_metadata:s".to_string());
         trailing_args.push("-1".to_string());
     }
-    let trailing_args = serde_json::to_string(&trailing_args).expect("serializable trailing args");
-    inputs.insert(INPUT_TRAILING_ARGS.to_string(), InputBinding::String(trailing_args));
+    inputs.insert(INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(trailing_args));
 
     if let Some(output_container) = step_option_scalar(step, "output_container")
         .map(str::trim)
@@ -751,7 +749,6 @@ pub(crate) fn build_media_tagger_spec(
         "max_genres",
         "min_genre_usage",
         "musicbrainz_endpoint",
-        "musicbrainz_identity",
         "only_my_genres",
         "output_container",
         "preserve_existing_images",
@@ -837,7 +834,7 @@ mod tests {
     use super::*;
 
     use crate::config::source_types::TransformInputValue;
-    use crate::config::{MediaIdentifiers, MediaStepTool, MusicBrainzIdentityMode};
+    use crate::config::{MediaIdentifiers, MediaStepTool};
 
     #[test]
     fn media_tagger_caps_concurrency_and_inherits_the_retry_default() {
@@ -906,7 +903,11 @@ mod tests {
         );
         assert_eq!(spec.name, MEDIA_TAGGER_TOOL_ID);
         assert_eq!(runtime.content_map.len(), 4, "the executable is the whole payload");
-        assert!(runtime.impure, "tagging reaches the network, so the step is impure");
+        assert_eq!(
+            runtime.impure,
+            Some(true),
+            "tagging reaches the network, so the step is impure"
+        );
         assert_eq!(
             runtime.max_concurrent_calls,
             Some(1),
@@ -1027,15 +1028,16 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media-tagger",
-            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(
-            inputs.get("cache_dir").map(String::as_str),
+            inputs.get("cache_dir").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must be the inherited env ref (R48)"
         );
-        assert_eq!(inputs.get("musicbrainz_identity").map(String::as_str), Some("acoustid"));
     }
 
     /// R51: `auth_file` travels as an inherited env ref (never key material), like `cache_dir`.
@@ -1052,16 +1054,18 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media-tagger",
-            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(
-            inputs.get("auth_file").map(String::as_str),
+            inputs.get("auth_file").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("${env.MEDIAPM_AUTH_FILE}"),
             "auth_file must be the inherited env ref (R51), not a literal path"
         );
         assert!(
-            inputs.get("auth_file").is_some_and(|v| v.starts_with("${env.")),
+            inputs.get("auth_file").is_some_and(|v| matches!(v, mediapm_conductor::InputBinding::String(s) if s.starts_with("${env."))),
             "auth_file must be an environment reference, not a literal path"
         );
     }
@@ -1083,11 +1087,13 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media-tagger",
-            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(
-            inputs.get("cache_dir").map(String::as_str),
+            inputs.get("cache_dir").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must remain the inherited env ref even when user sets option (R48)"
         );
@@ -1150,11 +1156,13 @@ mod tests {
             "input",
             "ffmpeg",
             "/workspace/cache/media-tagger",
-            MusicBrainzIdentityMode::AcoustId,
             &MediaIdentifiers::default(),
         );
         assert_eq!(
-            inputs.get("cache_dir").map(String::as_str),
+            inputs.get("cache_dir").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "generated step input must bind cache_dir as the env ref, not a literal path"
         );
@@ -1242,21 +1250,42 @@ mod tests {
         let source_binding = "${external_data.blake3:abc}";
         let inputs = build_media_tagger_apply_inputs(&step, source_binding);
 
-        assert_eq!(inputs.get("codec_copy").map(String::as_str), Some("true"));
-        assert_eq!(inputs.get("vn").map(String::as_str), Some("false"));
-        assert_eq!(inputs.get(INPUT_LEADING_ARGS).map(String::as_str), Some("[]"));
         assert_eq!(
-            inputs.get(INPUT_TRAILING_ARGS).map(String::as_str),
-            Some("[\"-map\",\"0\"]"),
+            inputs.get("codec_copy").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("true")
+        );
+        assert_eq!(
+            inputs.get("vn").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("false")
+        );
+        assert_eq!(
+            inputs.get(INPUT_LEADING_ARGS),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![])),
+        );
+        assert_eq!(
+            inputs.get(INPUT_TRAILING_ARGS),
+            Some(&mediapm_conductor::InputBinding::Vec(vec!["-map".to_string(), "0".to_string()])),
             "default preservation keeps every source stream, including attached pictures",
         );
         assert_eq!(
-            inputs.get(&ffmpeg_input_content_name(0)).map(String::as_str),
+            inputs.get(&ffmpeg_input_content_name(0)).and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some(source_binding),
             "the source keeps the binding its producer resolved",
         );
         assert_eq!(
-            inputs.get(&ffmpeg_output_path_input_name(0)).map(String::as_str),
+            inputs.get(&ffmpeg_output_path_input_name(0)).and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
             Some(ffmpeg_output_file_path(0).as_str()),
             "the output path is the slot-0 file the apply capture matches",
         );
@@ -1298,8 +1327,12 @@ mod tests {
             );
         }
         let trailing_args = inputs.get(INPUT_TRAILING_ARGS).expect("trailing args present");
-        let parsed: Vec<String> =
-            serde_json::from_str(trailing_args).expect("trailing args are valid JSON");
+        let parsed: Vec<String> = match trailing_args {
+            mediapm_conductor::InputBinding::String(s) => {
+                serde_json::from_str(s).expect("trailing args are valid JSON")
+            }
+            mediapm_conductor::InputBinding::Vec(v) => v.clone(),
+        };
         assert!(
             !parsed.iter().any(|arg| arg == "-metadata" || arg == "-map_metadata"),
             "ffmpeg remux trailing args must not inject or map tag metadata: {parsed:?}"
@@ -1331,10 +1364,19 @@ mod tests {
         let inputs = build_media_tagger_apply_inputs(&step, "input");
 
         assert_eq!(
-            inputs.get(INPUT_TRAILING_ARGS).map(String::as_str),
-            Some(
-                "[\"-map\",\"0\",\"-map\",\"-v\",\"-map\",\"V\",\"-map\",\"-0:t?\",\"-map_metadata:s\",\"-1\"]"
-            ),
+            inputs.get(INPUT_TRAILING_ARGS),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "-map".to_string(),
+                "0".to_string(),
+                "-map".to_string(),
+                "-v".to_string(),
+                "-map".to_string(),
+                "V".to_string(),
+                "-map".to_string(),
+                "-0:t?".to_string(),
+                "-map_metadata:s".to_string(),
+                "-1".to_string(),
+            ])),
             "explicit false strips attached-picture video streams and source stream tags",
         );
         for forbidden in ["ffmetadata_content", "map_metadata", "tag_payload_content"] {
@@ -1519,6 +1561,12 @@ mod tests {
         let step = media_tagger_step(Some("mp4"));
         let inputs = build_media_tagger_apply_inputs(&step, "input");
 
-        assert_eq!(inputs.get("container").map(String::as_str), Some("mp4"));
+        assert_eq!(
+            inputs.get("container").and_then(|v| match v {
+                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
+                _ => None,
+            }),
+            Some("mp4")
+        );
     }
 }

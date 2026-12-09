@@ -50,12 +50,12 @@ fn build_deno_inputs() -> BTreeMap<String, ToolInputSpec> {
     BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (INPUT_CONTENT.to_string(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
     ])
 }
@@ -199,7 +199,7 @@ mod tests {
         let content_map = BTreeMap::from([("bin/deno".to_string(), "abc123".to_string())]);
         let os_exec_paths = BTreeMap::from([("linux".into(), "deno".into())]);
         let runtime = build_deno_spec(content_map, &os_exec_paths).runtime();
-        assert!(!runtime.impure);
+        assert_eq!(runtime.impure, Some(false));
         assert_eq!(runtime.max_concurrent_calls, None);
         assert_eq!(
             runtime.max_retries,

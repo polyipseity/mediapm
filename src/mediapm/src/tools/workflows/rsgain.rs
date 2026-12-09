@@ -169,10 +169,10 @@ pub(crate) fn synthesize_rsgain_step_chain(
                 ffmpeg_output_path_input_name(0),
                 InputBinding::String(ffmpeg_sandbox_output_path(0, Some(&rsgain_input_extension))),
             ),
-            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (
                 INPUT_TRAILING_ARGS.to_string(),
-                InputBinding::String(r#"["-map","0:a?"]"#.to_string()),
+                InputBinding::Vec(vec!["-map".to_string(), "0:a?".to_string()]),
             ),
             ("codec_copy".to_string(), InputBinding::String(extract_codec_copy.to_string())),
             ("vn".to_string(), InputBinding::String("true".to_string())),
@@ -206,16 +206,14 @@ pub(crate) fn synthesize_rsgain_step_chain(
             ),
             (
                 INPUT_LEADING_ARGS.to_string(),
-                InputBinding::String(
-                    step_option_json_list(step, INPUT_LEADING_ARGS)
-                        .unwrap_or_else(|| "[]".to_string()),
+                InputBinding::Vec(
+                    step_option_json_list(step, INPUT_LEADING_ARGS).unwrap_or_default(),
                 ),
             ),
             (
                 INPUT_TRAILING_ARGS.to_string(),
-                InputBinding::String(
-                    step_option_json_list(step, INPUT_TRAILING_ARGS)
-                        .unwrap_or_else(|| "[]".to_string()),
+                InputBinding::Vec(
+                    step_option_json_list(step, INPUT_TRAILING_ARGS).unwrap_or_default(),
                 ),
             ),
             (
@@ -281,8 +279,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
                     "${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"
                 )),
             ),
-            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
-            (INPUT_TRAILING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
+            (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)REPLAYGAIN_".to_string())),
             (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("replaygain_".to_string())),
         ]);
@@ -303,8 +301,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
                     "${{step_output.{metadata_rewrite_step_id}.{OUTPUT_CONTENT}}}"
                 )),
             ),
-            (INPUT_LEADING_ARGS.to_string(), InputBinding::String("[]".to_string())),
-            (INPUT_TRAILING_ARGS.to_string(), InputBinding::String("[]".to_string())),
+            (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
+            (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)R128_".to_string())),
             (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("R128_".to_string())),
         ]);
@@ -512,11 +510,11 @@ fn sd_output_capture() -> OutputCaptureSpec {
 }
 
 #[cfg(feature = "media-tag-edit")]
-fn step_option_json_list(step: &MediaStep, key: &str) -> Option<String> {
+fn step_option_json_list(step: &MediaStep, key: &str) -> Option<Vec<String>> {
     match step.options.get(key) {
         Some(TransformInputValue::String(value)) => {
             let items: Vec<String> = value.split_whitespace().map(ToString::to_string).collect();
-            serde_json::to_string(&items).ok()
+            Some(items)
         }
         None => None,
     }
@@ -659,11 +657,11 @@ fn build_rsgain_inputs() -> BTreeMap<String, ToolInputSpec> {
     let mut inputs = BTreeMap::from([
         (
             INPUT_LEADING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (
             INPUT_TRAILING_ARGS.to_string(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
+            ToolInputSpec { kind: ToolInputKind::StringList, required: false },
         ),
         (INPUT_CONTENT.to_string(), ToolInputSpec { kind: ToolInputKind::String, required: false }),
     ]);
@@ -833,7 +831,7 @@ mod tests {
         let content_map = BTreeMap::new();
         let os_exec_paths = BTreeMap::from([("linux".into(), "rsgain".into())]);
         let runtime = build_rsgain_spec(content_map, &os_exec_paths).runtime();
-        assert!(!runtime.impure);
+        assert_eq!(runtime.impure, Some(false));
     }
 
     #[test]

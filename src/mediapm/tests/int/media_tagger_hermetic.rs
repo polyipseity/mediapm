@@ -91,9 +91,8 @@ fn hermetic_options(
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::Explicit,
         identifiers: mediapm::config::MediaIdentifiers {
-            musicbrainz_recording_id: Some(
+            musicbrainz_recording_id: mediapm::config::IdentifierIntent::Explicit(
                 mediapm::config::Mbid::parse(RECORDING_MBID).expect("valid MBID"),
             ),
             ..Default::default()
@@ -119,7 +118,6 @@ fn autodetect_options(
 ) -> InternalMediaTaggerOptions {
     let mut options = hermetic_options(workspace, "http://127.0.0.1:9/ws/2", DEFAULT_CAA_ENDPOINT);
     options.input_path = Some(input.to_path_buf());
-    options.musicbrainz_identity = mediapm::config::MusicBrainzIdentityMode::AcoustId;
     options.identifiers = mediapm::config::MediaIdentifiers::default();
     options.auth_file = auth_file.map(Path::to_path_buf);
     options
@@ -637,8 +635,15 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::None,
-        identifiers: mediapm::config::MediaIdentifiers::default(),
+        identifiers: mediapm::config::MediaIdentifiers {
+            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
+            isrc: mediapm::config::IdentifierIntent::None,
+            discid: mediapm::config::IdentifierIntent::None,
+            iswc: mediapm::config::IdentifierIntent::None,
+        },
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
         metadata_selection: MetadataSelection {
@@ -703,8 +708,15 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         min_genre_usage: 90,
         genres_filter: "-seen live\n-favorites\n-fixme\n-owned".to_string(),
         join_genres: String::new(),
-        musicbrainz_identity: mediapm::config::MusicBrainzIdentityMode::None,
-        identifiers: mediapm::config::MediaIdentifiers::default(),
+        identifiers: mediapm::config::MediaIdentifiers {
+            musicbrainz_recording_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_release_group_id: mediapm::config::IdentifierIntent::None,
+            musicbrainz_track_id: mediapm::config::IdentifierIntent::None,
+            isrc: mediapm::config::IdentifierIntent::None,
+            discid: mediapm::config::IdentifierIntent::None,
+            iswc: mediapm::config::IdentifierIntent::None,
+        },
         enable_logged_in_features_musicbrainz: DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
         enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
         metadata_selection: MetadataSelection {
@@ -1204,7 +1216,6 @@ async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
         include_user_collections: false,
         include_user_tags: true,
         cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
-        musicbrainz_identity: "explicit".to_string(),
         musicbrainz_recording_id: Some(RECORDING_MBID.to_string()),
         musicbrainz_release_id: None,
         musicbrainz_release_group_id: None,
@@ -1354,7 +1365,6 @@ async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
         include_user_collections: false,
         include_user_tags: true,
         cover_art_slot_count: DEFAULT_COVER_ART_SLOT_COUNT,
-        musicbrainz_identity: "explicit".to_string(),
         musicbrainz_recording_id: Some(RECORDING_MBID.to_string()),
         musicbrainz_release_id: None,
         musicbrainz_release_group_id: None,
