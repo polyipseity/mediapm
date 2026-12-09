@@ -506,12 +506,24 @@ pub const fn default_infer_identifier_intent<T>() -> IdentifierIntent<T> {
     IdentifierIntent::Infer
 }
 
-/// Identifier fields that cannot be produced by the resolution ladder.
+/// Identifier fields the resolution ladder can produce.
 ///
-/// `isrc`, `discid`, and `iswc` are input-only lookup keys
-/// (`apply_isrc`/`apply_discid`/`apply_iswc` consume them; no ladder rung
-/// produces them), so `required` is refused for these fields at config time.
-pub const NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS: &[&str] = &["isrc", "discid", "iswc"];
+/// Encoded once (R76) so config validation and the resolver cannot drift.
+/// `isrc`, `discid`, and `iswc` are input-only lookup keys and therefore not
+/// producible.
+pub const PRODUCIBLE_IDENTIFIER_FIELDS: &[&str] = &[
+    "musicbrainz_recording_id",
+    "musicbrainz_release_id",
+    "musicbrainz_release_group_id",
+    "musicbrainz_track_id",
+];
+
+/// Returns whether the named identifier field can be produced by the
+/// resolution ladder.
+#[must_use]
+pub fn is_producible_identifier_field(field: &str) -> bool {
+    PRODUCIBLE_IDENTIFIER_FIELDS.contains(&field)
+}
 
 /// Returns `true` when an identifier intent is the default `infer` value.
 #[must_use]
@@ -634,20 +646,16 @@ impl MediaIdentifiers {
     /// Returns an error naming the field when a non-producible identifier is
     /// marked `required`.
     pub fn validate_required_producible(&self) -> Result<(), String> {
-        for field in NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS {
-            let is_required = match *field {
-                "isrc" => self.isrc.is_required(),
-                "discid" => self.discid.is_required(),
-                "iswc" => self.iswc.is_required(),
-                other => {
-                    debug_assert!(
-                        false,
-                        "NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS contains unknown field '{other}'"
-                    );
-                    false
-                }
-            };
-            if is_required {
+        for (field, is_required) in [
+            ("musicbrainz_recording_id", self.musicbrainz_recording_id.is_required()),
+            ("musicbrainz_release_id", self.musicbrainz_release_id.is_required()),
+            ("musicbrainz_release_group_id", self.musicbrainz_release_group_id.is_required()),
+            ("musicbrainz_track_id", self.musicbrainz_track_id.is_required()),
+            ("isrc", self.isrc.is_required()),
+            ("discid", self.discid.is_required()),
+            ("iswc", self.iswc.is_required()),
+        ] {
+            if is_required && !is_producible_identifier_field(field) {
                 return Err(format!(
                     "identifier '{field}' cannot be required because no resolution rung can produce it"
                 ));

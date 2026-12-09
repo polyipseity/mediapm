@@ -47,8 +47,8 @@ pub use output_types::{
 pub use source_types::{
     DiscId, IdentifierIntent, Isrc, Iswc, Mbid, MediaIdentifiers, MediaMetadataRegexTransform,
     MediaMetadataValue, MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaSourceSpec,
-    MediaStep, MediaStepTool, NON_PRODUCIBLE_REQUIRED_IDENTIFIER_FIELDS, ReleaseChoice,
-    TransformInputValue,
+    MediaStep, MediaStepTool, PRODUCIBLE_IDENTIFIER_FIELDS, ReleaseChoice, TransformInputValue,
+    is_producible_identifier_field,
 };
 /// Top-level mediapm document deserialized from `mediapm.ncl`.
 ///

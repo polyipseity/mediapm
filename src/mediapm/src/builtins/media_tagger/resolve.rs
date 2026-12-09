@@ -218,16 +218,31 @@ pub(super) async fn resolve_identity(
     let mut diagnostics = Vec::new();
     let mut state = ResolutionState::default();
 
+    // Seed explicit values first; they are authoritative and never inferred.
     apply_explicit_identifiers(identifiers, &mut state);
-    apply_acoustid(identifiers, fetch, &mut state).await?;
+
+    // Non-AcoustID rungs: run for explicit lookup keys. These may fill
+    // recording/release/release_group and make AcoustID unnecessary.
     apply_discid(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
     apply_isrc(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
     apply_iswc(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
+
+    // D14: AcoustID runs only when at least one Required field remains
+    // unresolved after every non-AcoustID rung. Infer never calls AcoustID.
+    if acoustid_needed(identifiers, &state) {
+        apply_acoustid(identifiers, fetch, &mut state).await?;
+    }
+
+    // Fail early for Required fields AcoustID could have resolved but didn't.
+    // This keeps "required" from silently degrading to "infer".
+    fail_unresolved_required_after_acoustid(identifiers, &state)?;
 
     hydrate_recording(fetch, &mut state).await?;
     hydrate_release(identifiers, media_facts, fetch, &mut state, &mut diagnostics).await?;
     hydrate_release_group(fetch, &mut state).await?;
     resolve_track_slot(identifiers, media_facts, &mut state, &mut diagnostics);
+
+    fail_unresolved_required_after_hydration(identifiers, &state)?;
 
     let recording = state.recording.clone().context("resolution completed without a recording")?;
     let release = state.release.clone();
@@ -313,22 +328,103 @@ fn apply_explicit_identifiers(identifiers: &MediaIdentifiers, state: &mut Resolu
     }
 }
 
+/// Returns true when AcoustID should run (D14): at least one Required field
+/// remains unresolved after non-AcoustID rungs. Infer/Never do not trigger it.
+fn acoustid_needed(identifiers: &MediaIdentifiers, state: &ResolutionState) -> bool {
+    (identifiers.musicbrainz_recording_id.is_required() && state.recording_mbid.is_none())
+        || (identifiers.musicbrainz_release_id.is_required() && state.release_mbid.is_none())
+        || (identifiers.musicbrainz_release_group_id.is_required()
+            && state.release_group_mbid.is_none())
+        || (identifiers.musicbrainz_track_id.is_required() && state.track_mbid.is_none())
+}
+
 async fn apply_acoustid(
     identifiers: &MediaIdentifiers,
     fetch: &dyn ResolutionFetch,
     state: &mut ResolutionState,
 ) -> anyhow::Result<()> {
-    // T4a minimal behavior: preserve old acoustid-mode behavior by running
-    // AcoustID when the recording is still required and unresolved.
-    if !identifiers.musicbrainz_recording_id.is_required() || state.recording_mbid.is_some() {
-        return Ok(());
+    let hint = fetch.lookup_acoustid().await?;
+    if !identifiers.musicbrainz_recording_id.is_none() {
+        if let Some(recording_mbid) = hint.recording_mbid {
+            set_field(
+                &mut state.recording_mbid,
+                recording_mbid,
+                LadderLevel::AcoustId,
+                "recording",
+            )?;
+        }
     }
-    let hint = fetch.lookup_acoustid().await.context("resolving identity through AcoustID")?;
-    if let Some(recording_mbid) = hint.recording_mbid {
-        set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::AcoustId, "recording")?;
+    if !identifiers.musicbrainz_release_id.is_none() {
+        if let Some(release_mbid) = hint.release_mbid {
+            set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
+        }
     }
-    if let Some(release_mbid) = hint.release_mbid {
-        set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
+    Ok(())
+}
+
+fn fail_unresolved_required_after_acoustid(
+    identifiers: &MediaIdentifiers,
+    state: &ResolutionState,
+) -> anyhow::Result<()> {
+    // D14: any Required field still unresolved after AcoustID is a hard error
+    // naming that field. AcoustID can only fill recording/release, so
+    // release_group/track can only be satisfied by explicit values or by
+    // release/recording hydration that already happened? No - hydration happens
+    // after this check; but release_group/track may be resolvable from
+    // already-known release/recording MBIDs. Only fail here when the MBID is
+    // still unknown and no later rung can produce it.
+    if identifiers.musicbrainz_release_group_id.is_required() && state.release_group_mbid.is_none()
+    {
+        // release_group can be derived during hydration if release becomes known.
+        // Defer only if release is already known or will be fetched.
+        let release_known = state.release_mbid.is_some() || state.release.is_some();
+        if !release_known {
+            bail!(
+                "required identifier 'musicbrainz_release_group_id' could not be resolved after AcoustID"
+            );
+        }
+    }
+    if identifiers.musicbrainz_track_id.is_required() && state.track_mbid.is_none() {
+        // track can be derived from release+recording during slot resolution.
+        let resolvable_later = state.release_mbid.is_some()
+            || state.release.is_some()
+            || (state.recording_mbid.is_some() && state.release_mbid.is_some());
+        if !resolvable_later {
+            bail!(
+                "required identifier 'musicbrainz_track_id' could not be resolved after AcoustID"
+            );
+        }
+    }
+    // recording/release also must be named if still missing after acoustid.
+    if identifiers.musicbrainz_recording_id.is_required() && state.recording_mbid.is_none() {
+        bail!(
+            "required identifier 'musicbrainz_recording_id' could not be resolved after AcoustID"
+        );
+    }
+    if identifiers.musicbrainz_release_id.is_required() && state.release_mbid.is_none() {
+        bail!("required identifier 'musicbrainz_release_id' could not be resolved after AcoustID");
+    }
+    Ok(())
+}
+
+fn fail_unresolved_required_after_hydration(
+    identifiers: &MediaIdentifiers,
+    state: &ResolutionState,
+) -> anyhow::Result<()> {
+    if identifiers.musicbrainz_release_group_id.is_required()
+        && state.release_group.is_none()
+        && state.release_group_mbid.is_none()
+    {
+        bail!("required identifier 'musicbrainz_release_group_id' could not be resolved");
+    }
+    if identifiers.musicbrainz_track_id.is_required() && state.track.is_none() {
+        bail!("required identifier 'musicbrainz_track_id' could not be resolved");
+    }
+    if identifiers.musicbrainz_release_id.is_required()
+        && state.release.is_none()
+        && state.release_mbid.is_none()
+    {
+        bail!("required identifier 'musicbrainz_release_id' could not be resolved");
     }
     Ok(())
 }
@@ -348,8 +444,12 @@ async fn apply_discid(
         .await
         .with_context(|| format!("looking up discid '{}'", discid.as_str()))?;
     let release = select_discid_release(&releases, media_facts, discid.as_str(), diagnostics)?;
-    set_field(&mut state.release_mbid, release.id.clone(), LadderLevel::DiscId, "release")?;
-    if let Some(rg) = release.release_group.as_ref() {
+    if !identifiers.musicbrainz_release_id.is_none() {
+        set_field(&mut state.release_mbid, release.id.clone(), LadderLevel::DiscId, "release")?;
+    }
+    if !identifiers.musicbrainz_release_group_id.is_none()
+        && let Some(rg) = release.release_group.as_ref()
+    {
         set_field(
             &mut state.release_group_mbid,
             rg.id.clone(),
@@ -357,7 +457,8 @@ async fn apply_discid(
             "release_group",
         )?;
     }
-    if state.recording_mbid.is_none()
+    if !identifiers.musicbrainz_recording_id.is_none()
+        && state.recording_mbid.is_none()
         && let Some(recording_mbid) = infer_recording_mbid_from_release(
             &release,
             media_facts,
@@ -498,7 +599,9 @@ async fn apply_isrc(
         "isrc",
         isrc.as_str(),
     )?;
-    set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Isrc, "recording")?;
+    if !identifiers.musicbrainz_recording_id.is_none() {
+        set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Isrc, "recording")?;
+    }
     // Do not store the lookup candidate directly: ISRC lookup responses can be
     // sparse and omit `releases`, which D12 release inference needs. Keep the
     // MBID and let `hydrate_recording` fetch the full recording entity.
@@ -526,7 +629,9 @@ async fn apply_iswc(
         "iswc",
         iswc.as_str(),
     )?;
-    set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Iswc, "recording")?;
+    if !identifiers.musicbrainz_recording_id.is_none() {
+        set_field(&mut state.recording_mbid, recording.id.clone(), LadderLevel::Iswc, "recording")?;
+    }
     // Do not store the lookup candidate directly: ISWC lookup responses can be
     // sparse and omit `releases`, which D12 release inference needs. Keep the
     // MBID and let `hydrate_recording` fetch the full recording entity.
@@ -2599,5 +2704,137 @@ mod tests {
             .expect("iswc ambiguity warning");
         assert!(warn.message().contains(rec_b), "{}", warn.message());
         assert!(warn.message().contains(rec_a), "{}", warn.message());
+    }
+
+    #[tokio::test]
+    async fn no_identifiers_default_intents_autodetects_via_acoustid() {
+        let (rec_id, rel_id, rg_id, track_id) = ids();
+        let mut rel = release_with_media(&rel_id, "Release", &rec_id, &track_id);
+        rel.release_group = Some(release_group(&rg_id, "RG"));
+        let rec = recording_with_releases(&rec_id, "Recording", vec![release(&rel_id, "Release")]);
+        let fetch = FakeFetch::default()
+            .with_recording(rec)
+            .with_release(rel)
+            .with_release_group(release_group(&rg_id, "RG"))
+            .with_acoustid(AcoustIdHint {
+                recording_mbid: Some(rec_id.clone()),
+                release_mbid: Some(rel_id.clone()),
+            });
+
+        let resolution =
+            resolve_identity(&MediaIdentifiers::default(), &MediaFacts::default(), &fetch)
+                .await
+                .expect("resolve");
+        assert_eq!(resolution.recording.id, rec_id);
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id.as_str()));
+        let calls = fetch.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|c| c == "acoustid"), "acoustid must be called: {calls:?}");
+    }
+
+    #[tokio::test]
+    async fn none_everywhere_resolves_without_musicbrainz_and_without_acoustid_key() {
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::None,
+            musicbrainz_release_id: IdentifierIntent::None,
+            musicbrainz_release_group_id: IdentifierIntent::None,
+            musicbrainz_track_id: IdentifierIntent::None,
+            isrc: IdentifierIntent::None,
+            discid: IdentifierIntent::None,
+            iswc: IdentifierIntent::None,
+        };
+        let fetch = FakeFetch::default();
+        let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
+            .await
+            .expect_err("must fail - no identity to resolve");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("all identifiers are set to 'none'"), "{msg}");
+        let calls = fetch.calls.lock().unwrap().clone();
+        assert!(calls.is_empty(), "no fetch calls should happen: {calls:?}");
+    }
+
+    #[tokio::test]
+    async fn infer_everywhere_never_calls_acoustid_seam() {
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Infer,
+            musicbrainz_release_id: IdentifierIntent::Infer,
+            musicbrainz_release_group_id: IdentifierIntent::Infer,
+            musicbrainz_track_id: IdentifierIntent::Infer,
+            isrc: IdentifierIntent::None,
+            discid: IdentifierIntent::None,
+            iswc: IdentifierIntent::None,
+        };
+        let fetch = FakeFetch::default(); // no acoustid seeded
+        let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
+            .await
+            .expect_err("cannot resolve without acoustid/id but must not call acoustid");
+        let msg = format!("{err:#}");
+        assert!(!msg.contains("missing fake acoustid"), "acoustid seam must not be called: {msg}");
+        let calls = fetch.calls.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| c == "acoustid"), "acoustid must not be called: {calls:?}");
+    }
+
+    #[tokio::test]
+    async fn required_field_the_ladder_cannot_fill_fails_naming_it() {
+        // release_group_id required, but only recording is resolvable via acoustid and
+        // release has no release_group; no rg fetch possible.
+        let (rec_id, rel_id, _rg_id, track_id) = ids();
+        let rel = release_with_media(&rel_id, "Release", &rec_id, &track_id); // no release_group
+        let rec = recording_with_releases(&rec_id, "Recording", vec![release(&rel_id, "Release")]);
+        let fetch = FakeFetch::default().with_recording(rec).with_release(rel).with_acoustid(
+            AcoustIdHint {
+                recording_mbid: Some(rec_id.clone()),
+                release_mbid: Some(rel_id.clone()),
+            },
+        );
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Required,
+            musicbrainz_release_group_id: IdentifierIntent::Required,
+            ..MediaIdentifiers::default()
+        };
+        let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
+            .await
+            .expect_err("must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("musicbrainz_release_group_id"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn required_unresolved_after_acoustid_fails() {
+        // recording required, acoustid returns nothing useful
+        let fetch = FakeFetch::default()
+            .with_acoustid(AcoustIdHint { recording_mbid: None, release_mbid: None });
+        let identifiers = MediaIdentifiers::default(); // recording required by default
+        let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
+            .await
+            .expect_err("must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("musicbrainz_recording_id"), "{msg}");
+        let calls = fetch.calls.lock().unwrap().clone();
+        assert!(
+            calls.iter().any(|c| c == "acoustid"),
+            "acoustid should have been attempted: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn conflicting_sources_still_raise_ladder_conflict_error() {
+        // ISRC resolves recording A, but explicit recording is B.
+        let rec_a = "11111111-1111-1111-1111-111111111111";
+        let rec_b = "22222222-2222-2222-2222-222222222222";
+        let isrc = Isrc::parse("USRB10603629").expect("isrc");
+        let fetch = FakeFetch::default()
+            .with_isrc(isrc.as_str(), vec![recording(rec_a, "A")])
+            .with_recording(recording_with_releases(rec_b, "B", vec![]));
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(rec_b)),
+            isrc: IdentifierIntent::Explicit(isrc),
+            ..MediaIdentifiers::default()
+        };
+        let err = resolve_identity(&identifiers, &MediaFacts::default(), &fetch)
+            .await
+            .expect_err("must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("conflicting"), "{msg}");
+        assert!(msg.contains("recording"), "{msg}");
     }
 }

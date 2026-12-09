@@ -519,6 +519,21 @@ mod tests {
     }
 
     #[test]
+    fn bound_musicbrainz_identity_is_refused_by_name() {
+        let mut args = BTreeMap::new();
+        args.insert("musicbrainz_identity".to_string(), "acoustid".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired option must be rejected");
+        let message = format!("{error:#}");
+        assert!(message.contains("musicbrainz_identity"), "message names old option: {message}");
+        assert!(message.contains("retired"), "message marks it retired: {message}");
+        assert!(
+            message.contains("per-field identifier intents"),
+            "message points to replacement: {message}"
+        );
+    }
+
+    #[test]
     fn retired_write_all_images_is_rejected_with_replacement() {
         let mut args = BTreeMap::new();
         args.insert("write_all_images".to_string(), "true".to_string());

@@ -274,12 +274,77 @@ mod tests {
         let error = result.expect_err("provided key should execute lookup path");
         assert!(
             error.to_string().contains("decoding media for fingerprinting"),
-            "expected decode path failure when lookup path is active"
+            "expected decode path failure when lookup path is active, got: {error:#}"
         );
         assert!(
             output_path.exists(),
             "ffmetadata output should still exist for workflow output-capture consistency"
         );
+    }
+
+    /// Protects D14: `none` everywhere resolves without MusicBrainz and without
+    /// an acoustid key.
+    #[tokio::test]
+    async fn run_internal_media_tagger_none_everywhere_resolves_without_musicbrainz_or_key() {
+        let workspace = mediapm_utils::temp::output_dir().expect("tempdir");
+        let input_path = workspace.path().join("input.mp3");
+        let output_path = workspace.path().join("output.ffmetadata");
+        std::fs::write(&input_path, b"dummy-bytes").expect("write input media stub");
+
+        let result = run_internal_media_tagger(
+            InternalMediaTaggerOptions {
+                input_path: Some(input_path),
+                output_path: output_path.clone(),
+                acoustid_endpoint: "http://127.0.0.1:9/invalid".to_string(),
+                musicbrainz_endpoint: "http://127.0.0.1:9/invalid".to_string(),
+                caa_endpoint: "http://127.0.0.1:9/invalid".to_string(),
+                cache_dir: None,
+                cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
+                use_cache: false,
+                write_tags: tags::WriteTags::default(),
+                write_images: images::WriteImages::default(),
+                save_images_to_tags: DEFAULT_SAVE_IMAGES_TO_TAGS,
+                embed_only_one_front_image: DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+                ca_providers: DEFAULT_CA_PROVIDERS.to_string(),
+                caa_image_size: DEFAULT_CAA_IMAGE_SIZE.to_string(),
+                caa_approved_only: DEFAULT_CAA_APPROVED_ONLY,
+                preserve_existing_images: DEFAULT_PRESERVE_EXISTING_IMAGES,
+                delete_tags: crate::builtins::media_tag_edit::DeleteTags::default(),
+                delete_stream_tags: crate::builtins::media_tag_edit::DeleteStreamTags::default(),
+                enable_tag_saving: DEFAULT_ENABLE_TAG_SAVING,
+                enable_ratings: DEFAULT_ENABLE_RATINGS,
+                release_ars: DEFAULT_RELEASE_ARS,
+                track_ars: DEFAULT_TRACK_ARS,
+                use_genres: DEFAULT_USE_GENRES,
+                only_my_genres: DEFAULT_ONLY_MY_GENRES,
+                artists_genres: DEFAULT_ARTISTS_GENRES,
+                folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                max_genres: DEFAULT_MAX_GENRES,
+                min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
+                genres_filter: DEFAULT_GENRES_FILTER.to_string(),
+                join_genres: DEFAULT_JOIN_GENRES.to_string(),
+                cover_art_slot_count: 8,
+                identifiers: crate::config::MediaIdentifiers {
+                    musicbrainz_recording_id: crate::config::IdentifierIntent::None,
+                    musicbrainz_release_id: crate::config::IdentifierIntent::None,
+                    musicbrainz_release_group_id: crate::config::IdentifierIntent::None,
+                    musicbrainz_track_id: crate::config::IdentifierIntent::None,
+                    isrc: crate::config::IdentifierIntent::None,
+                    discid: crate::config::IdentifierIntent::None,
+                    iswc: crate::config::IdentifierIntent::None,
+                },
+                enable_logged_in_features_musicbrainz:
+                    DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
+                enable_logged_in_features_acoustid: DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID,
+                metadata_selection: MetadataSelection::default(),
+                auth_file: None,
+            },
+            &test_env_pairs(),
+        )
+        .await;
+
+        result.expect("none-everywhere must not require MusicBrainz or an AcoustID key");
+        assert!(output_path.exists(), "ffmetadata output should be written");
     }
 
     /// Protects sentinel behavior where `recording_mbid=none` disables AcoustID
@@ -1297,6 +1362,8 @@ async fn run_internal_media_tagger_impl(
         && options.identifiers.discid.is_none()
         && options.identifiers.iswc.is_none();
     if all_identifiers_none {
+        // D14: none everywhere resolves without MusicBrainz and without an
+        // acoustid key. Preserve existing local tags unless deletion is asked.
         let fallback_map = if options.delete_tags.all {
             Vec::new()
         } else {
@@ -1306,6 +1373,15 @@ async fn run_internal_media_tagger_impl(
             }
             map
         };
+        persist_cover_art_slot_artifacts(
+            &options.output_path,
+            &[],
+            options.cover_art_slot_count,
+            &media_tagger_cache,
+            tokio::time::Instant::now() + COVER_ART_PHASE_BUDGET,
+        )
+        .await
+        .context("writing media-tagger cover-art slot artifacts")?;
         let payload_path = options.output_path.with_file_name("output.tags.json");
         write_ffmetadata_document(&options.output_path, &fallback_map)?;
         write_tag_payload_document(&payload_path, &fallback_map)?;
@@ -1329,18 +1405,39 @@ async fn run_internal_media_tagger_impl(
         include_work_details: false,
     };
 
-    let acoustid_hint =
-        resolve_acoustid_hint(&options, resolved_input.as_deref(), env_pairs, &media_tagger_cache)
-            .await?;
+    let acoustid_lookup = prepare_acoustid_lookup(
+        &options,
+        resolved_input.as_deref(),
+        env_pairs,
+        &media_tagger_cache,
+    )
+    .await?;
 
     let media_facts = probe_media_facts(resolved_input.as_deref(), env_pairs).await;
 
-    let fetch =
-        RuntimeResolutionFetch { shape: mb_fetch_shape.clone(), bearer_token: None, acoustid_hint };
+    let fetch = RuntimeResolutionFetch {
+        shape: mb_fetch_shape.clone(),
+        bearer_token: None,
+        acoustid_hint: tokio::sync::OnceCell::new(),
+        acoustid_lookup: std::sync::Mutex::new(acoustid_lookup),
+    };
 
     let resolution = resolve::resolve_identity(&options.identifiers, &media_facts, &fetch)
         .await
-        .context("resolving MusicBrainz identity")?;
+        .map_err(|error| {
+            // Preserve specific top-level messages that existing callers/tests
+            // match on (decode/acoustid failures were previously top-level before
+            // lazy acoustid resolution moved them inside resolve_identity).
+            let msg = format!("{error:#}");
+            if msg.contains("decoding media for fingerprinting")
+                || msg.contains("AcoustID identification is required")
+                || msg.contains("resolving recording identity through AcoustID endpoint")
+            {
+                error
+            } else {
+                error.context("resolving MusicBrainz identity")
+            }
+        })?;
 
     for diagnostic in &resolution.diagnostics {
         if diagnostic.is_warn() {
@@ -1578,7 +1675,16 @@ struct RuntimeResolutionFetch {
     /// Task 5 wires authenticated lookup/fetch paths through resolution; Task 4
     /// keeps identity resolution on the unauthenticated shape.
     bearer_token: Option<String>,
-    acoustid_hint: Option<resolve::AcoustIdHint>,
+    acoustid_hint: tokio::sync::OnceCell<Option<resolve::AcoustIdHint>>,
+    acoustid_lookup: std::sync::Mutex<Option<AcoustIdLazyLookup>>,
+}
+
+struct AcoustIdLazyLookup {
+    endpoint: String,
+    cache: MediaTaggerHttpCache,
+    credential: AcoustIdCredential,
+    resolved_input: PathBuf,
+    env_pairs: Vec<(String, String)>,
 }
 
 #[async_trait::async_trait]
@@ -1627,19 +1733,94 @@ impl resolve::ResolutionFetch for RuntimeResolutionFetch {
     }
 
     async fn lookup_acoustid(&self) -> anyhow::Result<resolve::AcoustIdHint> {
-        self.acoustid_hint.clone().context("AcoustID lookup was not performed")
+        let hint = self
+            .acoustid_hint
+            .get_or_try_init(|| async {
+                let lookup = self
+                    .acoustid_lookup
+                    .lock()
+                    .expect("acoustid lazy lookup mutex poisoned")
+                    .take();
+                let Some(lookup) = lookup else {
+                    return Ok::<Option<resolve::AcoustIdHint>, anyhow::Error>(None);
+                };
+                let fingerprint_payload =
+                    decode_and_fingerprint_audio(&lookup.resolved_input, &lookup.env_pairs)
+                        .await
+                        .context("decoding media for fingerprinting")?;
+                let match_result = lookup_acoustid_match(
+                    &lookup.endpoint,
+                    &lookup.credential.api_key,
+                    &lookup.credential.user_api_key,
+                    &fingerprint_payload.fingerprint,
+                    fingerprint_payload.duration_seconds,
+                    &lookup.cache,
+                )
+                .await
+                .with_context(|| {
+                    format!(
+                        "resolving recording identity through AcoustID endpoint '{}'",
+                        lookup.endpoint
+                    )
+                })?;
+                Ok(Some(resolve::AcoustIdHint {
+                    recording_mbid: match_result.recording_mbid,
+                    release_mbid: match_result.release_mbid,
+                }))
+            })
+            .await?;
+        hint.clone().context("AcoustID lookup was not performed")
     }
 }
 
-async fn resolve_acoustid_hint(
+async fn prepare_acoustid_lookup(
     options: &InternalMediaTaggerOptions,
     resolved_input: Option<&Path>,
     env_pairs: &[(String, String)],
     cache: &MediaTaggerHttpCache,
-) -> anyhow::Result<Option<resolve::AcoustIdHint>> {
-    let acoustid_autodetect_allowed = options.identifiers.musicbrainz_recording_id.is_required();
-    if !acoustid_autodetect_allowed {
+) -> anyhow::Result<Option<AcoustIdLazyLookup>> {
+    // D14: AcoustID runs only when at least one Required field remains
+    // unresolved after non-AcoustID rungs. Infer never calls AcoustID.
+    // resolve.rs is the authoritative gate; it calls lookup_acoustid() only
+    // when D14 holds. We precompute (make the lazy lookup available) whenever
+    // any Required field exists that might still be unresolved after non-AcoustID
+    // rungs, so the resolver can call it. The actual fingerprint/lookup happens
+    // lazily only if the resolver calls lookup_acoustid().
+    let unresolved_required: Vec<&'static str> = [
+        (
+            "musicbrainz_recording_id",
+            options.identifiers.musicbrainz_recording_id.is_required()
+                && options.identifiers.musicbrainz_recording_id.as_explicit().is_none(),
+        ),
+        (
+            "musicbrainz_release_id",
+            options.identifiers.musicbrainz_release_id.is_required()
+                && options.identifiers.musicbrainz_release_id.as_explicit().is_none(),
+        ),
+        (
+            "musicbrainz_release_group_id",
+            options.identifiers.musicbrainz_release_group_id.is_required()
+                && options.identifiers.musicbrainz_release_group_id.as_explicit().is_none(),
+        ),
+        (
+            "musicbrainz_track_id",
+            options.identifiers.musicbrainz_track_id.is_required()
+                && options.identifiers.musicbrainz_track_id.as_explicit().is_none(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, unresolved)| unresolved.then_some(name))
+    .collect();
+    if unresolved_required.is_empty() {
         return Ok(None);
+    }
+    // D14: when AcoustID is needed for a Required unresolved field but
+    // prerequisites are unavailable, name the unresolved field.
+    if options.identifiers.musicbrainz_recording_id.is_none() {
+        let names = unresolved_required.join(", ");
+        bail!(
+            "required identifier(s) {names} could not be resolved because AcoustID lookup is unavailable when musicbrainz_recording_id is 'none'"
+        );
     }
 
     let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
@@ -1677,37 +1858,27 @@ async fn resolve_acoustid_hint(
         GateOutcome::Dropped { .. } => {
             unreachable!("required AcoustID gate cannot produce a dropped outcome")
         }
-        GateOutcome::Fail { message } => bail!("{message}"),
+        GateOutcome::Fail { message } => {
+            let names = unresolved_required.join(", ");
+            bail!(
+                "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: {message}"
+            );
+        }
     };
 
     let Some(resolved_input_path) = resolved_input else {
+        let names = unresolved_required.join(", ");
         bail!(
-            "input media is required when musicbrainz_recording_id is 'required' (AcoustID autodetection path)"
+            "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: input media is required for AcoustID autodetection"
         );
     };
 
-    let fingerprint_payload = decode_and_fingerprint_audio(resolved_input_path, env_pairs)
-        .await
-        .context("decoding media for fingerprinting")?;
-    let match_result = lookup_acoustid_match(
-        &options.acoustid_endpoint,
-        &acoustid_credential.api_key,
-        &acoustid_credential.user_api_key,
-        &fingerprint_payload.fingerprint,
-        fingerprint_payload.duration_seconds,
-        cache,
-    )
-    .await
-    .with_context(|| {
-        format!(
-            "resolving recording identity through AcoustID endpoint '{}'",
-            options.acoustid_endpoint
-        )
-    })?;
-
-    Ok(Some(resolve::AcoustIdHint {
-        recording_mbid: match_result.recording_mbid,
-        release_mbid: match_result.release_mbid,
+    Ok(Some(AcoustIdLazyLookup {
+        endpoint: options.acoustid_endpoint.clone(),
+        cache: cache.clone(),
+        credential: acoustid_credential,
+        resolved_input: resolved_input_path.to_path_buf(),
+        env_pairs: env_pairs.to_vec(),
     }))
 }
 
