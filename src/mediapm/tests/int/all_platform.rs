@@ -132,10 +132,49 @@ fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
             !spec.runtime.content_map.is_empty(),
             "tool {tool_id}: self payload must not be empty"
         );
+        for os in MANAGED_OS_SLOTS {
+            let prefix = format!("{os}/");
+            assert!(
+                spec.runtime.content_map.keys().any(|key| key.starts_with(&prefix)),
+                "tool {tool_id}: self payload missing {os} content_map key; keys are {:?}",
+                spec.runtime.content_map.keys().collect::<Vec<_>>(),
+            );
+        }
         let ToolKindSpec::Executable { command, .. } = &spec.kind else {
             panic!("tool {tool_id}: self payload tool must be executable");
         };
         assert!(!command.is_empty(), "tool {tool_id}: command must not be empty");
+        for os in MANAGED_OS_SLOTS {
+            assert!(
+                command[0].contains(&format!("{os}/")),
+                "tool {tool_id}: self payload command selector names no {os} slot: {}",
+                command[0],
+            );
+        }
+    }
+}
+
+/// Creates the 3 per-platform self-binary fixtures required by T8 (D12).
+///
+/// The all-platform sync provisions self-payload tools, which now require a
+/// real mediapm binary for every supported platform. The test hook points
+/// provisioning at this fixture dir so the test stays hermetic.
+fn write_self_binary_fixtures(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        _ => "x86_64",
+    };
+    for (name, bytes) in [
+        ("mediapm-linux-x86_64".to_string(), b"linux-self-binary".as_slice()),
+        (format!("mediapm-macos-{arch}"), b"macos-self-binary".as_slice()),
+        ("mediapm-windows-x86_64.exe".to_string(), b"windows-self-binary".as_slice()),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write self-binary fixture");
+        let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod");
     }
 }
 
@@ -146,9 +185,21 @@ async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
 -> Result<(), mediapm::MediaPmError> {
     let (_mock, _seams) = mock_all_managed_tools().await;
 
-    let (mut service, _root, _cache_root) = service_with_cache(all_managed_tools_storage()).await?;
-    service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
+    let self_bin_dir = mediapm_utils::temp::output_dir().expect("self-binary fixture dir");
+    write_self_binary_fixtures(self_bin_dir.path());
+    // SAFETY: process-global hook; this integration test binary runs this test
+    // as an isolated process invocation in practice, and the value is removed
+    // before returning. The hook is hermetic (points at a temp dir).
+    unsafe { std::env::set_var("MEDIAPM_SELF_BINARY_DIR", self_bin_dir.path()) };
 
+    let (mut service, _root, _cache_root) = service_with_cache(all_managed_tools_storage()).await?;
+    let sync_result = service
+        .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
+        .await;
+
+    // Always clean up the process-global hook and shut down the service.
+    unsafe { std::env::remove_var("MEDIAPM_SELF_BINARY_DIR") };
+    sync_result?;
     let doc = read_generated_doc(&service);
     assert_every_downloaded_tool_covers_every_os(&doc);
     assert_self_payload_tools_have_payload(&doc);

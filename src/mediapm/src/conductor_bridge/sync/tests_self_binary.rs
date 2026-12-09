@@ -1,0 +1,180 @@
+//! Tests for per-OS self-binary payload resolution/provisioning (T8, D12, R79).
+
+use super::*;
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+
+fn write_fake_binary(path: &Path, contents: &[u8]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("mkdir");
+    }
+    std::fs::write(path, contents).expect("write fake binary");
+    let mut perms = std::fs::metadata(path).expect("meta").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).expect("chmod");
+}
+
+#[test]
+fn installed_layout_discovers_mediapm_os_arch_siblings() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    // current_exe() stand-in: any file inside the install bin.
+    let current_exe = bin_dir.join("mediapm");
+    write_fake_binary(&current_exe, b"host");
+
+    let macos_arch = host_self_binary_arch();
+    let macos_name = format!("mediapm-macos-{macos_arch}");
+    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-bytes");
+    write_fake_binary(&bin_dir.join(&macos_name), b"macos-bytes");
+    write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-bytes");
+
+    let resolved = resolve_self_binary_platforms(&current_exe).expect("resolves");
+    assert_eq!(resolved.len(), 3);
+    assert_eq!(resolved[0].platform.os, "linux");
+    assert_eq!(resolved[0].source_path, bin_dir.join("mediapm-linux-x86_64"));
+    assert_eq!(resolved[1].platform.os, "macos");
+    assert_eq!(resolved[1].source_path, bin_dir.join(macos_name));
+    assert_eq!(resolved[2].platform.os, "windows");
+    assert_eq!(resolved[2].source_path, bin_dir.join("mediapm-windows-x86_64.exe"));
+}
+
+#[test]
+fn development_layout_discovers_target_triple_profile_binaries() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    // Simulate running from target/debug/deps/some_test_harness.
+    let current_exe = tmp.path().join("target/debug/deps/some_test");
+    write_fake_binary(&current_exe, b"host-test");
+
+    let macos_arch = host_self_binary_arch();
+    let macos_triple = match macos_arch {
+        "aarch64" => "aarch64-apple-darwin",
+        _ => "x86_64-apple-darwin",
+    };
+    let linux = tmp.path().join("target/x86_64-unknown-linux-gnu/debug/mediapm");
+    let macos = tmp.path().join(format!("target/{macos_triple}/debug/mediapm"));
+    let windows = tmp.path().join("target/x86_64-pc-windows-msvc/debug/mediapm.exe");
+    write_fake_binary(&linux, b"linux");
+    write_fake_binary(&macos, b"macos");
+    write_fake_binary(&windows, b"windows");
+
+    let resolved = resolve_self_binary_platforms(&current_exe).expect("resolves");
+    assert_eq!(resolved[0].source_path, linux);
+    assert_eq!(resolved[1].source_path, macos);
+    assert_eq!(resolved[2].source_path, windows);
+}
+
+#[test]
+fn missing_platform_errors_naming_both_candidates_and_build_command() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let current_exe = tmp.path().join("target/release/mediapm");
+    write_fake_binary(&current_exe, b"host");
+    // Provide only linux and macos; windows missing.
+    let macos_arch = host_self_binary_arch();
+    let macos_name = format!("mediapm-macos-{macos_arch}");
+    let bin_dir = tmp.path().join("target/release");
+    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux");
+    write_fake_binary(&bin_dir.join(&macos_name), b"macos");
+
+    let err = resolve_self_binary_platforms(&current_exe).expect_err("windows missing");
+    let msg = err.source.to_string();
+    assert!(msg.contains("windows"), "names platform: {msg}");
+    assert!(msg.contains("mediapm-windows-x86_64.exe"), "names installed sibling candidate: {msg}");
+    assert!(msg.contains("x86_64-pc-windows-msvc"), "names development target candidate: {msg}");
+    assert!(
+        msg.contains("cargo build --release --target x86_64-pc-windows-msvc"),
+        "names exact build command: {msg}"
+    );
+}
+
+#[test]
+fn per_platform_table_drives_content_map_and_os_exec_paths_from_one_source() {
+    let platforms = self_binary_platforms();
+    assert_eq!(platforms.len(), 3);
+    assert_eq!(platforms[0].content_key(), "linux/mediapm");
+    assert_eq!(platforms[0].exec_name(), "mediapm");
+    assert_eq!(platforms[2].content_key(), "windows/mediapm.exe");
+    assert_eq!(platforms[2].exec_name(), "mediapm.exe");
+    // macOS key is flat (os/mediapm) regardless of arch (D12).
+    assert_eq!(platforms[1].os, "macos");
+    assert_eq!(platforms[1].content_key(), "macos/mediapm");
+    assert_eq!(platforms[1].exec_name(), "mediapm");
+}
+
+#[tokio::test]
+async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exec_paths() {
+    let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let macos_arch = host_self_binary_arch();
+    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-payload");
+    write_fake_binary(&bin_dir.join(format!("mediapm-macos-{macos_arch}")), b"macos-payload");
+    write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
+
+    // Point the resolver at our fixture dir. The hook is process-global, so
+    // keep the scope tight and always restore it.
+    super::set_self_binary_test_env_dir(&bin_dir, &guard);
+
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let payload = provision_self_binary_payload(&cas).await.expect("provisions");
+    // Restore the default fixture dir so other tests keep working.
+    let default = super::create_self_binary_test_fixtures();
+    super::set_self_binary_test_env_dir(&default, &guard);
+
+    assert_eq!(payload.content_map.len(), 3, "one entry per platform: {:?}", payload.content_map);
+    assert_eq!(
+        payload.os_exec_paths.len(),
+        3,
+        "one exec path per platform: {:?}",
+        payload.os_exec_paths
+    );
+    assert!(payload.content_map.contains_key("linux/mediapm"));
+    assert!(payload.content_map.contains_key("macos/mediapm"));
+    assert!(payload.content_map.contains_key("windows/mediapm.exe"));
+    assert_eq!(payload.os_exec_paths.get("linux").map(String::as_str), Some("mediapm"));
+    assert_eq!(payload.os_exec_paths.get("macos").map(String::as_str), Some("mediapm"));
+    assert_eq!(payload.os_exec_paths.get("windows").map(String::as_str), Some("mediapm.exe"));
+
+    // Three distinct hashes (different bytes per platform).
+    let hashes: std::collections::BTreeSet<_> = payload.content_map.values().cloned().collect();
+    assert_eq!(
+        hashes.len(),
+        3,
+        "each platform binary must hash distinctly: {:?}",
+        payload.content_map
+    );
+
+    // Keys and os_exec_paths come from the same platform table (R79): same OS set.
+    let key_oses: std::collections::BTreeSet<_> =
+        payload.content_map.keys().map(|k| k.split('/').next().unwrap().to_string()).collect();
+    let exec_oses: std::collections::BTreeSet<_> = payload.os_exec_paths.keys().cloned().collect();
+    assert_eq!(key_oses, exec_oses, "content_map and os_exec_paths must cover same OS set");
+}
+
+#[test]
+fn target_profile_from_exe_detects_custom_profile_under_target_triple() {
+    let exe = Path::new("/workspace/target/x86_64-unknown-linux-gnu/release-lto/mediapm");
+    assert_eq!(super::target_profile_from_exe(exe).as_deref(), Some("release-lto"));
+}
+
+#[test]
+fn two_platform_map_is_refused() {
+    // Mirror the production invariant (all_platform.rs asserts the same
+    // against the real document): a self-binary content map must cover all 3
+    // OS slots.
+    let two: BTreeMap<String, String> = BTreeMap::from([
+        ("linux/mediapm".to_string(), "blake3:a".to_string()),
+        ("macos/mediapm".to_string(), "blake3:b".to_string()),
+    ]);
+    let missing = ["linux", "macos", "windows"]
+        .into_iter()
+        .filter(|os| !two.keys().any(|k| k.starts_with(&format!("{os}/"))))
+        .collect::<Vec<_>>();
+    assert_eq!(missing, vec!["windows"], "a two-platform map must be detected as missing a slot");
+}

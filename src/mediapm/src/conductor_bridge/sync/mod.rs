@@ -190,74 +190,258 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
     }
 }
 
-fn mediapm_self_binary_os() -> &'static str {
-    std::env::consts::OS
-}
-
-fn mediapm_self_binary_name() -> &'static str {
-    if cfg!(windows) { "mediapm.exe" } else { "mediapm" }
-}
-
-/// Resolves the mediapm executable to ship as a self-binary tool payload.
+/// One supported self-binary target platform (D12/R79).
 ///
-/// The real `mediapm` CLI binary is the payload (it handles `mediapm tool <id>`).
-/// When running as that binary, `current_exe()` is it. When running as a
-/// different binary (an example or test harness), the built `mediapm` binary
-/// sits in the target profile directory (the ancestor that contains the
-/// `mediapm` executable), above `examples/`, `deps/`, or `build/.../out/`.
-fn resolve_mediapm_self_binary_path() -> Result<std::path::PathBuf, ProvisionFailure> {
-    let exe = std::env::current_exe().map_err(|error| ProvisionFailure {
-        phase: ProvisionPhase::Fetch,
-        source: MediaPmError::Workflow(format!("resolving mediapm binary path: {error}")),
-    })?;
-    let expected = mediapm_self_binary_name();
-    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if name == expected {
-        return Ok(exe);
+/// The matrix is the single source of truth for content-map keys, OS exec
+/// selector values, release-layout sibling names, development-layout target
+/// triples, and the build command reported on a miss. `content_map` and
+/// `os_exec_paths` are derived from it together so they cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelfBinaryPlatform {
+    /// Conductor OS label (`linux`/`macos`/`windows`).
+    os: &'static str,
+    /// Architecture label used in the release-layout sibling name.
+    arch: &'static str,
+    /// Rust target triple used in the development-layout path.
+    target_triple: &'static str,
+    /// Executable suffix (`""` or `".exe"`).
+    exe_suffix: &'static str,
+}
+
+impl SelfBinaryPlatform {
+    /// Flat content-map key / OS-prefixed payload path (`{os}/mediapm[.exe]`).
+    fn content_key(self) -> String {
+        format!("{}/mediapm{}", self.os, self.exe_suffix)
     }
-    // Walk up from the test/example binary to the target profile dir.
-    let mut dir = exe.parent();
-    for _ in 0..8 {
-        let Some(current) = dir else {
-            break;
-        };
-        let candidate = current.join(expected);
+
+    /// OS exec selector value (the executable name, without the OS prefix).
+    fn exec_name(self) -> String {
+        format!("mediapm{}", self.exe_suffix)
+    }
+
+    /// Release-layout sibling name (`mediapm-<os>-<arch>[.exe]`).
+    fn release_name(self) -> String {
+        format!("mediapm-{}-{}{}", self.os, self.arch, self.exe_suffix)
+    }
+
+    /// Exact cross-build command for this platform.
+    fn build_command(self) -> String {
+        format!("cargo build --release --target {}", self.target_triple)
+    }
+}
+
+/// Returns the host architecture label used by the self-binary matrix.
+///
+/// macOS uses the host architecture (synthesis-time arch baking), so the
+/// matrix is resolved at runtime rather than baked to one arch.
+fn host_self_binary_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        "x86_64" => "x86_64",
+        _ => std::env::consts::ARCH,
+    }
+}
+
+/// The supported self-binary platform matrix (D12).
+///
+/// `macos` uses the host architecture; linux and windows are fixed to x86_64.
+fn self_binary_platforms() -> [SelfBinaryPlatform; 3] {
+    let macos_arch = host_self_binary_arch();
+    [
+        SelfBinaryPlatform {
+            os: "linux",
+            arch: "x86_64",
+            target_triple: "x86_64-unknown-linux-gnu",
+            exe_suffix: "",
+        },
+        SelfBinaryPlatform {
+            os: "macos",
+            arch: macos_arch,
+            target_triple: match macos_arch {
+                "aarch64" => "aarch64-apple-darwin",
+                _ => "x86_64-apple-darwin",
+            },
+            exe_suffix: "",
+        },
+        SelfBinaryPlatform {
+            os: "windows",
+            arch: "x86_64",
+            target_triple: "x86_64-pc-windows-msvc",
+            exe_suffix: ".exe",
+        },
+    ]
+}
+
+/// A resolved self-binary source for one platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedSelfBinary {
+    /// The platform this binary targets.
+    platform: SelfBinaryPlatform,
+    /// Filesystem path to the binary bytes.
+    source_path: std::path::PathBuf,
+}
+
+/// Returns the Cargo profile name implied by `current_exe()`, when it sits
+/// under a `target/` directory (`.../target/<triple?>/<profile>/...`).
+///
+/// The profile is the path component immediately under `target/` when the
+/// binary is at `target/<profile>/name`, or the component under the triple
+/// when at `target/<triple>/<profile>/name`. Returns `None` when the exe is
+/// not under a `target/` directory.
+fn target_profile_from_exe(exe: &Path) -> Option<String> {
+    let components: Vec<_> = exe.components().collect();
+    let target_pos =
+        components.iter().rposition(|c| c.as_os_str() == std::ffi::OsStr::new("target"))?;
+    // components[target_pos] == "target"; profile is either target_pos+1
+    // (target/debug/mediapm) or target_pos+2 (target/<triple>/debug/mediapm).
+    let after = components.get(target_pos + 1)?.as_os_str().to_string_lossy().to_string();
+    // If the component after target looks like a known profile, use it.
+    if matches!(after.as_str(), "debug" | "release") {
+        return Some(after);
+    }
+    // Otherwise assume it's a target triple and look one deeper.
+    let after2 = components.get(target_pos + 2)?.as_os_str().to_string_lossy().to_string();
+    if matches!(after2.as_str(), "debug" | "release") {
+        return Some(after2);
+    }
+    // Custom profile under a target triple: target/<triple>/<custom-profile>/...
+    // (`after` is the triple, `after2` is the profile). Only when another path
+    // component follows `after2` (the binary name) do we treat this as the
+    // triple/profile layout; otherwise keep the direct `target/<profile>/...`
+    // fallback below.
+    if !after2.is_empty() && components.get(target_pos + 3).is_some() {
+        return Some(after2);
+    }
+    // Fall back: treat the component after target as the profile name (custom
+    // profiles like `release-lto` are also valid directory names).
+    if !after.is_empty() { Some(after) } else { None }
+}
+
+/// Returns the `target/` directory containing `current_exe()`, if any.
+fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
+    let components: Vec<_> = exe.components().collect();
+    let target_pos =
+        components.iter().rposition(|c| c.as_os_str() == std::ffi::OsStr::new("target"))?;
+    let mut path = std::path::PathBuf::new();
+    for c in &components[..=target_pos] {
+        path.push(c.as_os_str());
+    }
+    Some(path)
+}
+
+/// Resolves the mediapm executable for one platform (D12).
+///
+/// Discovery order per platform:
+/// 1. installed layout — sibling of `current_exe()` named
+///    `mediapm-<os>-<arch>[.exe]`;
+/// 2. development layout — `target/<triple>/<profile>/mediapm[.exe]`, where
+///    `<profile>` comes from the running binary's own path when it sits under
+///    `target/`, else `release`.
+///
+/// A missing platform is a hard error naming both candidate paths and the
+/// exact build command.
+fn resolve_self_binary_for_platform(
+    platform: SelfBinaryPlatform,
+    current_exe: &Path,
+) -> Result<ResolvedSelfBinary, ProvisionFailure> {
+    let installed =
+        current_exe.parent().unwrap_or_else(|| Path::new(".")).join(platform.release_name());
+    let profile = target_profile_from_exe(current_exe).unwrap_or_else(|| "release".to_string());
+    let dev = target_dir_from_exe(current_exe)
+        .unwrap_or_else(|| std::path::PathBuf::from("target"))
+        .join(platform.target_triple)
+        .join(&profile)
+        .join(format!("mediapm{}", platform.exe_suffix));
+
+    for candidate in [&installed, &dev] {
         if candidate.is_file() {
-            return Ok(candidate);
+            return Ok(ResolvedSelfBinary { platform, source_path: candidate.clone() });
         }
-        dir = current.parent();
     }
+
     Err(ProvisionFailure {
         phase: ProvisionPhase::Fetch,
         source: MediaPmError::Workflow(format!(
-            "cannot locate mediapm binary for self-binary tool provisioning: current executable '{}' is not '{expected}' and no '{expected}' was found in an ancestor directory",
-            exe.display()
+            "self-binary payload for {os}/{arch} is missing: looked for installed sibling '{}' and development target '{}'; build it with `{}`",
+            installed.display(),
+            dev.display(),
+            platform.build_command(),
+            os = platform.os,
+            arch = platform.arch,
         )),
     })
+}
+
+/// Resolves self-binary payloads for all supported platforms (D12/R79).
+///
+/// Returns one [`ResolvedSelfBinary`] per matrix entry, in matrix order. The
+/// same table is the single source of truth for both `content_map` keys and
+/// `os_exec_paths` (R79).
+fn resolve_self_binary_platforms(
+    current_exe: &Path,
+) -> Result<Vec<ResolvedSelfBinary>, ProvisionFailure> {
+    self_binary_platforms()
+        .into_iter()
+        .map(|platform| resolve_self_binary_for_platform(platform, current_exe))
+        .collect()
 }
 
 async fn provision_self_binary_payload(
     workspace_cas: &FileSystemCas,
 ) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
-    let exe = resolve_mediapm_self_binary_path()?;
-    let bytes = std::fs::read(&exe).map_err(|error| ProvisionFailure {
-        phase: ProvisionPhase::Fetch,
-        source: MediaPmError::Workflow(format!(
-            "reading mediapm binary '{}': {error}",
-            exe.display()
-        )),
-    })?;
-    let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
-        phase: ProvisionPhase::Process,
-        source: MediaPmError::Workflow(format!("storing mediapm binary in CAS: {error}")),
-    })?;
-    let os = mediapm_self_binary_os().to_string();
-    let bin_name = mediapm_self_binary_name().to_string();
-    // The flat os_exec_paths selector prepends the OS label (`macos/mediapm`),
-    // so the content map key must be OS-prefixed to match.
-    let content_map_key = format!("{os}/{bin_name}");
-    let content_map = BTreeMap::from([(content_map_key.clone(), hash.to_string())]);
-    let os_exec_paths = BTreeMap::from([(os, bin_name)]);
+    // Test hook: when set, resolve installed-layout siblings from this
+    // directory. Keeps end-to-end sync tests hermetic without cross-builds.
+    if let Ok(dir) = std::env::var("MEDIAPM_SELF_BINARY_DIR") {
+        let fake_exe = Path::new(&dir).join("mediapm");
+        return provision_self_binary_payload_from_exe(workspace_cas, &fake_exe).await;
+    }
+    #[cfg(test)]
+    {
+        // Default test fallback: use hermetic fixtures so existing sync tests
+        // that provision self-payload tools remain runnable without 3 real
+        // cross-built platform binaries on disk.
+        let dir = ensure_self_binary_test_fixtures();
+        let fake_exe = dir.join("mediapm");
+        return provision_self_binary_payload_from_exe(workspace_cas, &fake_exe).await;
+    }
+    #[cfg(not(test))]
+    {
+        let exe = std::env::current_exe().map_err(|error| ProvisionFailure {
+            phase: ProvisionPhase::Fetch,
+            source: MediaPmError::Workflow(format!("resolving mediapm binary path: {error}")),
+        })?;
+        provision_self_binary_payload_from_exe(workspace_cas, &exe).await
+    }
+}
+
+async fn provision_self_binary_payload_from_exe(
+    workspace_cas: &FileSystemCas,
+    current_exe: &Path,
+) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+    let resolved = resolve_self_binary_platforms(current_exe)?;
+    let mut content_map = BTreeMap::new();
+    let mut os_exec_paths = BTreeMap::new();
+    for entry in &resolved {
+        let bytes = std::fs::read(&entry.source_path).map_err(|error| ProvisionFailure {
+            phase: ProvisionPhase::Fetch,
+            source: MediaPmError::Workflow(format!(
+                "reading mediapm self-binary for {}/{} at '{}': {error}",
+                entry.platform.os,
+                entry.platform.arch,
+                entry.source_path.display(),
+            )),
+        })?;
+        let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
+            phase: ProvisionPhase::Process,
+            source: MediaPmError::Workflow(format!(
+                "storing mediapm self-binary for {}/{} in CAS: {error}",
+                entry.platform.os, entry.platform.arch,
+            )),
+        })?;
+        let key = entry.platform.content_key();
+        content_map.insert(key, hash.to_string());
+        os_exec_paths.insert(entry.platform.os.to_string(), entry.platform.exec_name());
+    }
     let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
     let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
     Ok(crate::conductor_bridge::sync::provision::FetchedToolPayload {
@@ -2657,3 +2841,68 @@ mod tests_skip_path;
 mod tests_tool_change_counts;
 #[cfg(test)]
 mod tests_tool_pinning;
+
+/// Serializes tests that mutate the process-global `MEDIAPM_SELF_BINARY_DIR`
+/// hook.
+#[cfg(test)]
+pub(crate) fn self_binary_test_env_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Sets the process-global `MEDIAPM_SELF_BINARY_DIR` hook while the env lock is
+/// held. All mutations of this env var must go through this helper.
+#[cfg(test)]
+pub(crate) fn set_self_binary_test_env_dir(dir: &Path, _guard: &std::sync::MutexGuard<'_, ()>) {
+    // SAFETY: process-global env mutation; serialized by `self_binary_test_env_lock`.
+    unsafe { std::env::set_var("MEDIAPM_SELF_BINARY_DIR", dir) };
+}
+
+/// Creates 3 fake self-binary fixtures once per test process. No env mutation.
+#[cfg(test)]
+fn create_self_binary_test_fixtures() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = std::env::temp_dir().join("mediapm-test-self-binaries");
+        let _ = std::fs::create_dir_all(&base);
+        let macos_arch = host_self_binary_arch();
+        for (name, bytes) in [
+            ("mediapm-linux-x86_64".to_string(), b"linux-self-binary".as_slice()),
+            (format!("mediapm-macos-{macos_arch}"), b"macos-self-binary".as_slice()),
+            ("mediapm-windows-x86_64.exe".to_string(), b"windows-self-binary".as_slice()),
+        ] {
+            let path = base.join(name);
+            if !path.exists() {
+                std::fs::write(&path, bytes).expect("write self-binary fixture");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&path, perms).expect("chmod");
+                }
+            }
+        }
+        base
+    })
+    .clone()
+}
+
+/// Test helper: ensures 3 fake self-binary fixtures exist and points the
+/// process-global `MEDIAPM_SELF_BINARY_DIR` hook at them while holding the
+/// env lock.
+///
+/// T8 (D12) requires provisioning to resolve all 3 platform binaries. Existing
+/// sync tests that provision self-payload tools need this hook. The dir is
+/// created once per test process and the env var is set while serialized.
+#[cfg(test)]
+pub(crate) fn ensure_self_binary_test_fixtures() -> std::path::PathBuf {
+    let guard =
+        self_binary_test_env_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = create_self_binary_test_fixtures();
+    set_self_binary_test_env_dir(&dir, &guard);
+    dir
+}
+
+#[cfg(test)]
+mod tests_self_binary;

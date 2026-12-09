@@ -225,6 +225,7 @@ async fn reconcile_media_tagger_latest(
     state: &MediaPmState,
     cache_root: &std::path::Path,
 ) -> ToolSyncReport {
+    super::ensure_self_binary_test_fixtures();
     let workspace_cas = super::open_workspace_cas_store(paths).await.expect("open workspace cas");
     let mut desired_tools = BTreeMap::new();
     desired_tools.insert(
