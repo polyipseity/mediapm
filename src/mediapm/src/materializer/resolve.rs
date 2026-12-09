@@ -1568,6 +1568,10 @@ mod tests {
     /// from the same public functions the executor calls. The later step is
     /// stamped newer, so a resolver that cannot tell the two instances apart
     /// prefers it for both steps — which is what the demo's broken run did.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "test helper builds a full two-step recorded state inline"
+    )]
     async fn state_recorded_by_the_worker(
         cas: &FileSystemCas,
     ) -> (NickelDocument, mediapm_conductor::WorkflowSpec, ConductorState) {

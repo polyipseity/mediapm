@@ -344,20 +344,15 @@ async fn apply_acoustid(
     state: &mut ResolutionState,
 ) -> anyhow::Result<()> {
     let hint = fetch.lookup_acoustid().await?;
-    if !identifiers.musicbrainz_recording_id.is_none() {
-        if let Some(recording_mbid) = hint.recording_mbid {
-            set_field(
-                &mut state.recording_mbid,
-                recording_mbid,
-                LadderLevel::AcoustId,
-                "recording",
-            )?;
-        }
+    if !identifiers.musicbrainz_recording_id.is_none()
+        && let Some(recording_mbid) = hint.recording_mbid
+    {
+        set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::AcoustId, "recording")?;
     }
-    if !identifiers.musicbrainz_release_id.is_none() {
-        if let Some(release_mbid) = hint.release_mbid {
-            set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
-        }
+    if !identifiers.musicbrainz_release_id.is_none()
+        && let Some(release_mbid) = hint.release_mbid
+    {
+        set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
     }
     Ok(())
 }
@@ -1488,7 +1483,10 @@ fn resolve_track_slot(
         return;
     };
 
-    let explicit_track = identifiers.musicbrainz_track_id.as_explicit().map(|v| v.as_str());
+    let explicit_track = identifiers
+        .musicbrainz_track_id
+        .as_explicit()
+        .map(crate::config::source_types::Mbid::as_str);
     if let Some(track_mbid) = explicit_track {
         if let Some(track) = find_track_by_track_mbid(release, track_mbid) {
             if let Some(track_recording) = track.recording_mbid.as_deref()
@@ -2317,7 +2315,6 @@ mod tests {
     ///
     /// Each case pins the highest-contributing identifier source and expects the
     /// ladder to resolve the same full recording/release/release_group triple.
-    #[expect(clippy::too_many_lines, reason = "table-driven ladder coverage")]
     #[tokio::test]
     async fn ladder_is_table_driven_over_fake_fetch() {
         struct Case {

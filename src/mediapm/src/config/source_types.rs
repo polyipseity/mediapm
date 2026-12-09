@@ -343,11 +343,12 @@ impl<'de> serde::Deserialize<'de> for Iswc {
 /// use deterministic lookups and hydration but never calls an autodetection
 /// service. `Required` means the ladder must resolve the field or fail naming
 /// it. `Explicit` pins the value supplied by config.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum IdentifierIntent<T> {
     /// No value and no resolution.
     None,
     /// Resolve when possible without autodetection services.
+    #[default]
     Infer,
     /// The field must be resolved.
     Required,
@@ -398,12 +399,6 @@ impl<T> IdentifierIntent<T> {
             Self::Required => Some("required"),
             Self::Explicit(_) => Option::None,
         }
-    }
-}
-
-impl<T> Default for IdentifierIntent<T> {
-    fn default() -> Self {
-        Self::Infer
     }
 }
 
@@ -883,12 +878,12 @@ mod tests {
 
     #[test]
     fn identifier_intent_round_trips_all_forms_for_other_types() {
-        let isrc = Isrc::parse("USRC17607839").expect("valid ISRC");
-        let discid = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("valid discid");
-        let iswc = Iswc::parse("T-034.524.680-1").expect("valid ISWC");
+        let isrc_val = Isrc::parse("USRC17607839").expect("valid ISRC");
+        let discid_val = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("valid discid");
+        let work_code = Iswc::parse("T-034.524.680-1").expect("valid ISWC");
 
-        let isrc_intent: IdentifierIntent<Isrc> = isrc.as_str().parse().expect("parse");
-        assert_eq!(isrc_intent, IdentifierIntent::Explicit(isrc.clone()));
+        let isrc_parsed: IdentifierIntent<Isrc> = isrc_val.as_str().parse().expect("parse");
+        assert_eq!(isrc_parsed, IdentifierIntent::Explicit(isrc_val.clone()));
         assert_eq!("none".parse::<IdentifierIntent<Isrc>>().unwrap(), IdentifierIntent::None);
         assert_eq!("infer".parse::<IdentifierIntent<Isrc>>().unwrap(), IdentifierIntent::Infer);
         assert_eq!(
@@ -896,56 +891,56 @@ mod tests {
             IdentifierIntent::Required
         );
 
-        let discid_intent: IdentifierIntent<DiscId> = discid.as_str().parse().expect("parse");
-        assert_eq!(discid_intent, IdentifierIntent::Explicit(discid.clone()));
-        let iswc_intent: IdentifierIntent<Iswc> = iswc.as_str().parse().expect("parse");
-        assert_eq!(iswc_intent, IdentifierIntent::Explicit(iswc.clone()));
+        let discid_parsed: IdentifierIntent<DiscId> = discid_val.as_str().parse().expect("parse");
+        assert_eq!(discid_parsed, IdentifierIntent::Explicit(discid_val.clone()));
+        let work_parsed: IdentifierIntent<Iswc> = work_code.as_str().parse().expect("parse");
+        assert_eq!(work_parsed, IdentifierIntent::Explicit(work_code.clone()));
 
-        let json =
-            serde_json::to_string(&IdentifierIntent::Explicit(iswc.clone())).expect("serialize");
+        let json = serde_json::to_string(&IdentifierIntent::Explicit(work_code.clone()))
+            .expect("serialize");
         let decoded: IdentifierIntent<Iswc> = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(decoded, IdentifierIntent::Explicit(iswc));
+        assert_eq!(decoded, IdentifierIntent::Explicit(work_code));
     }
 
     /// T4 acceptance: parse/format both directions for all four forms on every
-    /// identifier field type (MBID, ISRC, DiscId, ISWC).
+    /// identifier field type (MBID, ISRC, `DiscId`, ISWC).
     #[test]
     fn identifier_intent_round_trips_all_four_forms_for_every_identifier_type() {
-        fn assert_round_trip<T>(text: &str, expected: IdentifierIntent<T>)
+        fn assert_round_trip<T>(text: &str, expected: &IdentifierIntent<T>)
         where
             T: std::str::FromStr<Err = String> + AsRef<str> + PartialEq + std::fmt::Debug + Clone,
         {
             let parsed: IdentifierIntent<T> = text.parse().expect("parse");
-            assert_eq!(parsed, expected, "parse mismatch for {text}");
+            assert_eq!(&parsed, expected, "parse mismatch for {text}");
             assert_eq!(parsed.as_str(), text, "as_str mismatch for {text}");
             let json = serde_json::to_string(&parsed).expect("serialize");
             let decoded: IdentifierIntent<T> = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(decoded, expected, "serde round-trip mismatch for {text}");
+            assert_eq!(&decoded, expected, "serde round-trip mismatch for {text}");
         }
 
         let mbid = Mbid::parse("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae").expect("mbid");
-        assert_round_trip("none", IdentifierIntent::<Mbid>::None);
-        assert_round_trip("infer", IdentifierIntent::<Mbid>::Infer);
-        assert_round_trip("required", IdentifierIntent::<Mbid>::Required);
-        assert_round_trip(mbid.as_str(), IdentifierIntent::Explicit(mbid.clone()));
+        assert_round_trip("none", &IdentifierIntent::<Mbid>::None);
+        assert_round_trip("infer", &IdentifierIntent::<Mbid>::Infer);
+        assert_round_trip("required", &IdentifierIntent::<Mbid>::Required);
+        assert_round_trip(mbid.as_str(), &IdentifierIntent::Explicit(mbid.clone()));
 
-        let isrc = Isrc::parse("USRC17607839").expect("isrc");
-        assert_round_trip("none", IdentifierIntent::<Isrc>::None);
-        assert_round_trip("infer", IdentifierIntent::<Isrc>::Infer);
-        assert_round_trip("required", IdentifierIntent::<Isrc>::Required);
-        assert_round_trip(isrc.as_str(), IdentifierIntent::Explicit(isrc.clone()));
+        let isrc_val = Isrc::parse("USRC17607839").expect("isrc");
+        assert_round_trip("none", &IdentifierIntent::<Isrc>::None);
+        assert_round_trip("infer", &IdentifierIntent::<Isrc>::Infer);
+        assert_round_trip("required", &IdentifierIntent::<Isrc>::Required);
+        assert_round_trip(isrc_val.as_str(), &IdentifierIntent::Explicit(isrc_val.clone()));
 
-        let discid = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid");
-        assert_round_trip("none", IdentifierIntent::<DiscId>::None);
-        assert_round_trip("infer", IdentifierIntent::<DiscId>::Infer);
-        assert_round_trip("required", IdentifierIntent::<DiscId>::Required);
-        assert_round_trip(discid.as_str(), IdentifierIntent::Explicit(discid.clone()));
+        let discid_val = DiscId::parse("XzPS7vW.HPHsYemQh0HBUGr8vuU-").expect("discid");
+        assert_round_trip("none", &IdentifierIntent::<DiscId>::None);
+        assert_round_trip("infer", &IdentifierIntent::<DiscId>::Infer);
+        assert_round_trip("required", &IdentifierIntent::<DiscId>::Required);
+        assert_round_trip(discid_val.as_str(), &IdentifierIntent::Explicit(discid_val.clone()));
 
-        let iswc = Iswc::parse("T-034.524.680-1").expect("iswc");
-        assert_round_trip("none", IdentifierIntent::<Iswc>::None);
-        assert_round_trip("infer", IdentifierIntent::<Iswc>::Infer);
-        assert_round_trip("required", IdentifierIntent::<Iswc>::Required);
-        assert_round_trip(iswc.as_str(), IdentifierIntent::Explicit(iswc.clone()));
+        let work_code = Iswc::parse("T-034.524.680-1").expect("iswc");
+        assert_round_trip("none", &IdentifierIntent::<Iswc>::None);
+        assert_round_trip("infer", &IdentifierIntent::<Iswc>::Infer);
+        assert_round_trip("required", &IdentifierIntent::<Iswc>::Required);
+        assert_round_trip(work_code.as_str(), &IdentifierIntent::Explicit(work_code.clone()));
     }
 
     #[test]
@@ -965,7 +960,7 @@ mod tests {
         assert!(ids.discid.is_infer());
         assert!(ids.iswc.is_infer());
         assert!(ids.is_empty());
-        assert!(ids.set_field_names().is_empty());
+        assert_eq!(ids.set_field_names(), Vec::<&str>::new());
     }
 
     #[test]

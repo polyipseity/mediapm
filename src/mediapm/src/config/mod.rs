@@ -680,8 +680,7 @@ impl Serialize for MaxConcurrentCallsOverride {
         S: serde::Serializer,
     {
         match self {
-            Self::Inherit => serializer.serialize_none(),
-            Self::Set(None) => serializer.serialize_none(), // explicit unlimited; field presence handled by caller
+            Self::Inherit | Self::Set(None) => serializer.serialize_none(), // explicit unlimited; field presence handled by caller
             Self::Set(Some(n)) => serializer.serialize_u64(*n as u64),
         }
     }

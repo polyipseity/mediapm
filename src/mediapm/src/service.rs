@@ -725,10 +725,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// Returns [`MediaPmError::Io`] if the file cannot be read,
     /// [`MediaPmError::Workflow`] if the bytes cannot be stored or the media
     /// id already exists, and the metadata probe's error when ffprobe fails.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "add_local_source_with_position takes explicit options; grouping would be more disruptive now"
-    )]
     pub async fn add_local_source_with_position(
         &mut self,
         path: &Path,

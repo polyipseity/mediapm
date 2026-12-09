@@ -234,16 +234,12 @@ impl SelfBinaryPlatform {
 /// macOS uses the host architecture (synthesis-time arch baking), so the
 /// matrix is resolved at runtime rather than baked to one arch.
 fn host_self_binary_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "aarch64",
-        "x86_64" => "x86_64",
-        _ => std::env::consts::ARCH,
-    }
+    std::env::consts::ARCH
 }
 
 /// The supported self-binary platform matrix (D12).
 ///
-/// `macos` uses the host architecture; linux and windows are fixed to x86_64.
+/// `macos` uses the host architecture; linux and windows are fixed to `x86_64`.
 fn self_binary_platforms() -> [SelfBinaryPlatform; 3] {
     let macos_arch = host_self_binary_arch();
     [
@@ -313,7 +309,7 @@ fn target_profile_from_exe(exe: &Path) -> Option<String> {
     }
     // Fall back: treat the component after target as the profile name (custom
     // profiles like `release-lto` are also valid directory names).
-    if !after.is_empty() { Some(after) } else { None }
+    if after.is_empty() { None } else { Some(after) }
 }
 
 /// Returns the `target/` directory containing `current_exe()`, if any.

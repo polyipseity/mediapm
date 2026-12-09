@@ -815,13 +815,13 @@ fn parse_media_add_identifier_intents(
 ) -> anyhow::Result<mediapm::config::MediaIdentifiers> {
     fn parse_intent<T>(
         name: &str,
-        value: &Option<String>,
+        value: Option<&String>,
         default: mediapm::config::IdentifierIntent<T>,
     ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
     where
         T: std::str::FromStr<Err = String>,
     {
-        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        match value.map(String::as_str).map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => v
                 .parse::<mediapm::config::IdentifierIntent<T>>()
                 .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
@@ -832,27 +832,31 @@ fn parse_media_add_identifier_intents(
     let identifiers = mediapm::config::MediaIdentifiers {
         musicbrainz_recording_id: parse_intent(
             "musicbrainz-recording-id",
-            &args.musicbrainz_recording_id,
+            args.musicbrainz_recording_id.as_ref(),
             mediapm::config::IdentifierIntent::Required,
         )?,
         musicbrainz_release_id: parse_intent(
             "musicbrainz-release-id",
-            &args.musicbrainz_release_id,
+            args.musicbrainz_release_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
         musicbrainz_release_group_id: parse_intent(
             "musicbrainz-release-group-id",
-            &args.musicbrainz_release_group_id,
+            args.musicbrainz_release_group_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
         musicbrainz_track_id: parse_intent(
             "musicbrainz-track-id",
-            &args.musicbrainz_track_id,
+            args.musicbrainz_track_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
-        isrc: parse_intent("isrc", &args.isrc, mediapm::config::IdentifierIntent::Infer)?,
-        discid: parse_intent("discid", &args.discid, mediapm::config::IdentifierIntent::Infer)?,
-        iswc: parse_intent("iswc", &args.iswc, mediapm::config::IdentifierIntent::Infer)?,
+        isrc: parse_intent("isrc", args.isrc.as_ref(), mediapm::config::IdentifierIntent::Infer)?,
+        discid: parse_intent(
+            "discid",
+            args.discid.as_ref(),
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        iswc: parse_intent("iswc", args.iswc.as_ref(), mediapm::config::IdentifierIntent::Infer)?,
     };
     identifiers.validate_required_producible().map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(identifiers)
@@ -933,13 +937,13 @@ fn media_tool_media_tagger_options(
 ) -> anyhow::Result<mediapm::builtins::media_tagger::InternalMediaTaggerOptions> {
     fn parse_intent<T>(
         name: &str,
-        value: Option<String>,
+        value: Option<&String>,
         default: mediapm::config::IdentifierIntent<T>,
     ) -> anyhow::Result<mediapm::config::IdentifierIntent<T>>
     where
         T: std::str::FromStr<Err = String>,
     {
-        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        match value.map(String::as_str).map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => v
                 .parse::<mediapm::config::IdentifierIntent<T>>()
                 .map_err(|e| anyhow::anyhow!("--{name}: {e}")),
@@ -950,27 +954,31 @@ fn media_tool_media_tagger_options(
     let identifiers = mediapm::config::MediaIdentifiers {
         musicbrainz_recording_id: parse_intent(
             "musicbrainz-recording-id",
-            args.musicbrainz_recording_id,
+            args.musicbrainz_recording_id.as_ref(),
             mediapm::config::IdentifierIntent::Required,
         )?,
         musicbrainz_release_id: parse_intent(
             "musicbrainz-release-id",
-            args.musicbrainz_release_id,
+            args.musicbrainz_release_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
         musicbrainz_release_group_id: parse_intent(
             "musicbrainz-release-group-id",
-            args.musicbrainz_release_group_id,
+            args.musicbrainz_release_group_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
         musicbrainz_track_id: parse_intent(
             "musicbrainz-track-id",
-            args.musicbrainz_track_id,
+            args.musicbrainz_track_id.as_ref(),
             mediapm::config::IdentifierIntent::Infer,
         )?,
-        isrc: parse_intent("isrc", args.isrc, mediapm::config::IdentifierIntent::Infer)?,
-        discid: parse_intent("discid", args.discid, mediapm::config::IdentifierIntent::Infer)?,
-        iswc: parse_intent("iswc", args.iswc, mediapm::config::IdentifierIntent::Infer)?,
+        isrc: parse_intent("isrc", args.isrc.as_ref(), mediapm::config::IdentifierIntent::Infer)?,
+        discid: parse_intent(
+            "discid",
+            args.discid.as_ref(),
+            mediapm::config::IdentifierIntent::Infer,
+        )?,
+        iswc: parse_intent("iswc", args.iswc.as_ref(), mediapm::config::IdentifierIntent::Infer)?,
     };
     identifiers.validate_required_producible().map_err(|e| anyhow::anyhow!("{e}"))?;
 

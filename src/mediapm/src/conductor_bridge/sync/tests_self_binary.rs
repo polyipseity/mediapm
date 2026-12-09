@@ -103,9 +103,6 @@ fn per_platform_table_drives_content_map_and_os_exec_paths_from_one_source() {
 
 #[tokio::test]
 async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exec_paths() {
-    let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
@@ -116,7 +113,12 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
 
     // Point the resolver at our fixture dir. The hook is process-global, so
     // keep the scope tight and always restore it.
-    super::set_self_binary_test_env_dir(&bin_dir, &guard);
+    {
+        let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::set_self_binary_test_env_dir(&bin_dir, &guard);
+    }
 
     let cas_dir = tmp.path().join("cas");
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
@@ -125,7 +127,12 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     let payload = provision_self_binary_payload(&cas).await.expect("provisions");
     // Restore the default fixture dir so other tests keep working.
     let default = super::create_self_binary_test_fixtures();
-    super::set_self_binary_test_env_dir(&default, &guard);
+    {
+        let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::set_self_binary_test_env_dir(&default, &guard);
+    }
 
     assert_eq!(payload.content_map.len(), 3, "one entry per platform: {:?}", payload.content_map);
     assert_eq!(

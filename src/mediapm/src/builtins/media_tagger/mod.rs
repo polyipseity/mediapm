@@ -1410,8 +1410,7 @@ async fn run_internal_media_tagger_impl(
         resolved_input.as_deref(),
         env_pairs,
         &media_tagger_cache,
-    )
-    .await?;
+    )?;
 
     let media_facts = probe_media_facts(resolved_input.as_deref(), env_pairs).await;
 
@@ -1773,7 +1772,7 @@ impl resolve::ResolutionFetch for RuntimeResolutionFetch {
     }
 }
 
-async fn prepare_acoustid_lookup(
+fn prepare_acoustid_lookup(
     options: &InternalMediaTaggerOptions,
     resolved_input: Option<&Path>,
     env_pairs: &[(String, String)],
