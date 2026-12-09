@@ -181,7 +181,7 @@ async fn the_synthesized_apply_step_consumes_the_source_content() {
     assert_eq!(
         apply_step.inputs.get(&ffmpeg_input_content_name(0)).and_then(|b| match b {
             mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-            _ => None,
+            mediapm_conductor::InputBinding::Vec(_) => None,
         }),
         Some(format!("${{external_data.{source_hash}}}").as_str()),
         "the source input is the media's own variant",

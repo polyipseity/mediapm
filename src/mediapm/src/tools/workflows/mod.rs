@@ -1998,7 +1998,7 @@ mod tests {
         assert_eq!(
             rsgain_export.inputs.get("action").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("export_ffmetadata")
         );
@@ -2006,7 +2006,7 @@ mod tests {
         assert_eq!(
             rsgain_apply.inputs.get("action").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("apply_ffmetadata")
         );
@@ -2018,7 +2018,7 @@ mod tests {
         assert_eq!(
             ffmpeg_step.inputs.get("output_path_0").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("output-0.mkv"),
             "ffmpeg step must bind sandbox output path for slot 0"
@@ -2126,7 +2126,7 @@ mod tests {
         assert_eq!(
             metadata.inputs.get("ffmpeg_bin").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("ffmpeg")
         );
@@ -2138,7 +2138,7 @@ mod tests {
         assert_eq!(
             apply.inputs.get("container").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("mp4")
         );
@@ -2187,14 +2187,14 @@ mod tests {
         assert_eq!(
             step.inputs.get("hash").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(AAA_HASH)
         );
         assert_eq!(
             step.inputs.get("kind").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("cas_hash")
         );
@@ -2262,7 +2262,7 @@ mod tests {
         assert_eq!(
             step.inputs.get(&ffmpeg::ffmpeg_input_content_name(0)).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(format!("${{external_data.{AAA_HASH}}}").as_str()),
             "the step binds the stored hash rather than a step output",
@@ -2388,7 +2388,7 @@ mod tests {
         assert_eq!(
             workflow.steps[2].inputs.get("input_content_0").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("${step_output.step-0-0-yt-dlp-downloaded-to-downloaded.primary}")
         );
@@ -2543,28 +2543,28 @@ mod tests {
         assert_eq!(
             description_step.inputs.get("write_description").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
             description_step.inputs.get("write_info_json").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
         assert_eq!(
             info_json_step.inputs.get("write_info_json").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
             info_json_step.inputs.get("write_description").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
@@ -2593,21 +2593,21 @@ mod tests {
         assert_eq!(
             step.inputs.get("write_thumbnail").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
             step.inputs.get("write_description").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
         assert_eq!(
             step.inputs.get("write_info_json").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
@@ -2714,21 +2714,21 @@ mod tests {
         assert_eq!(
             step.inputs.get("write_subs").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
             step.inputs.get("sub_langs").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("en")
         );
         assert_eq!(
             step.inputs.get("skip_download").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
@@ -2870,7 +2870,7 @@ mod tests {
         assert_eq!(
             step.inputs.get("hash").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(AAA_HASH),
             "the declaration roots the payload; it must not change what the step is given",

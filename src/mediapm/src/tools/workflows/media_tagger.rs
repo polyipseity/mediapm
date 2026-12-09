@@ -1033,7 +1033,7 @@ mod tests {
         assert_eq!(
             inputs.get("cache_dir").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must be the inherited env ref (R48)"
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(
             inputs.get("auth_file").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("${env.MEDIAPM_AUTH_FILE}"),
             "auth_file must be the inherited env ref (R51), not a literal path"
@@ -1092,7 +1092,7 @@ mod tests {
         assert_eq!(
             inputs.get("cache_dir").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "cache_dir must remain the inherited env ref even when user sets option (R48)"
@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!(
             inputs.get("cache_dir").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("${env.MEDIAPM_TAGGER_CACHE_DIR}"),
             "generated step input must bind cache_dir as the env ref, not a literal path"
@@ -1253,14 +1253,14 @@ mod tests {
         assert_eq!(
             inputs.get("codec_copy").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("true")
         );
         assert_eq!(
             inputs.get("vn").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("false")
         );
@@ -1276,7 +1276,7 @@ mod tests {
         assert_eq!(
             inputs.get(&ffmpeg_input_content_name(0)).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(source_binding),
             "the source keeps the binding its producer resolved",
@@ -1284,7 +1284,7 @@ mod tests {
         assert_eq!(
             inputs.get(&ffmpeg_output_path_input_name(0)).and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some(ffmpeg_output_file_path(0).as_str()),
             "the output path is the slot-0 file the apply capture matches",
@@ -1564,7 +1564,7 @@ mod tests {
         assert_eq!(
             inputs.get("container").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                _ => None,
+                mediapm_conductor::InputBinding::Vec(_) => None,
             }),
             Some("mp4")
         );
