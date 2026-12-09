@@ -88,9 +88,10 @@ fn collect_input_hash(value: &str, hashes: &mut BTreeSet<Hash>) {
 /// Tracks CAS hash usage across managed tool content maps.
 ///
 /// Each call to [`record`](Self::record) adds a description entry for the
-/// given hash.  Multiple descriptions for the same hash are accumulated
-/// and joined at [`finalize`](Self::finalize) time.  The tracker is consumed
-/// to produce the final `external_data` map.
+/// given hash.  Multiple descriptions for the same hash are accumulated,
+/// deduplicated preserving first-seen order, and joined at
+/// [`finalize`](Self::finalize) time.  The tracker is consumed to produce the
+/// final `external_data` map.
 pub(crate) struct DataUsageTracker {
     usages: BTreeMap<Hash, Vec<String>>,
 }
@@ -129,18 +130,25 @@ impl DataUsageTracker {
 
     /// Consume the tracker and produce the `external_data` map.
     ///
-    /// Descriptions for the same hash are joined with `"; "` separator.
-    /// `save_mode` is always [`OutputSaveMode::Saved`] for managed tool
-    /// content.
+    /// Duplicate descriptions are collapsed preserving first-seen order, then
+    /// distinct descriptions are joined with a newline. `save_mode` is always
+    /// [`OutputSaveMode::Saved`] for managed tool content.
     #[must_use]
     pub(crate) fn finalize(self) -> BTreeMap<Hash, ExternalDataEntry> {
         self.usages
             .into_iter()
             .map(|(hash, descs)| {
-                let description = if descs.len() == 1 {
-                    descs.into_iter().next().unwrap()
+                let mut seen = BTreeSet::new();
+                let mut unique = Vec::new();
+                for desc in descs {
+                    if seen.insert(desc.clone()) {
+                        unique.push(desc);
+                    }
+                }
+                let description = if unique.len() == 1 {
+                    unique.into_iter().next().unwrap()
                 } else {
-                    descs.join("; ")
+                    unique.join("\n")
                 };
                 (
                     hash,
@@ -366,7 +374,24 @@ mod tests {
         let map = tracker.finalize();
         assert_eq!(map.len(), 1);
         let entry = map.get(&hash).expect("hash should exist");
-        assert_eq!(entry.description.as_deref(), Some("first description; second description"));
+        assert_eq!(entry.description.as_deref(), Some("first description\nsecond description"));
+    }
+
+    /// Duplicate descriptions collapse, preserving the first-seen order of the
+    /// distinct fragments (D19/R78).
+    #[test]
+    fn duplicate_descriptions_for_same_hash_collapse_preserving_order() {
+        let mut tracker = DataUsageTracker::new();
+        let hash = Hash::from([0u8; 32]);
+        tracker.record(hash, "first");
+        tracker.record(hash, "second");
+        tracker.record(hash, "first");
+        tracker.record(hash, "third");
+        tracker.record(hash, "second");
+        let map = tracker.finalize();
+        assert_eq!(map.len(), 1);
+        let entry = map.get(&hash).expect("hash should exist");
+        assert_eq!(entry.description.as_deref(), Some("first\nsecond\nthird"));
     }
 
     #[test]
@@ -401,6 +426,32 @@ mod tests {
         tracker.remove(&hash);
         let map = tracker.finalize();
         assert!(map.is_empty());
+    }
+
+    /// A newline-joined description round-trips through the Nickel multiline
+    /// document form (D19): the emitter uses `m%%"…"%%` strings which carry
+    /// newlines.
+    #[test]
+    fn newline_joined_description_round_trips_through_nickel_multiline_form() {
+        let mut tracker = DataUsageTracker::new();
+        let hash = Hash::from([7u8; 32]);
+        tracker.record(hash, "first fragment");
+        tracker.record(hash, "second fragment");
+        let entry = tracker.finalize().remove(&hash).expect("entry");
+        let description = entry.description.clone().expect("description");
+        assert_eq!(description, "first fragment\nsecond fragment");
+
+        let mut document = NickelDocument::default();
+        document.external_data.insert(hash, entry);
+        let encoded = mediapm_conductor::encode_document(document).expect("encode");
+        let encoded_text = String::from_utf8(encoded.clone()).expect("utf8");
+        assert!(
+            encoded_text.contains("m%%\""),
+            "multiline description should use Nickel multiline string form: {encoded_text}"
+        );
+        let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
+        let decoded_entry = decoded.external_data.get(&hash).expect("decoded entry");
+        assert_eq!(decoded_entry.description.as_deref(), Some("first fragment\nsecond fragment"));
     }
 
     #[test]

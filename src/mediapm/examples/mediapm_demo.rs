@@ -74,9 +74,9 @@ use mediapm::config::versions::{RuntimeBoundaryDeviations, runtime_boundary};
 use mediapm::{
     AddInsertPosition, ConfigPayloadStaging, ConfigVersionSpec, HierarchyNode, HierarchyNodeKind,
     HierarchyPath, MediaMetadataValue, MediaPmService, MediaRuntimeStorage, MediaSourceSpec,
-    MediaStep, MediaStepTool, OutputSaveConfig, OutputVariantValue, PlaylistFormat,
-    PlaylistItemRef, PlaylistOutputMode, SanitizeNamesConfig, ToolRequirement, TransformInputValue,
-    YtDlpOutputKind, YtDlpOutputVariantConfig, example_isolation, load_mediapm_document,
+    MediaStep, MediaStepTool, OutputVariantValue, PlaylistFormat, PlaylistItemRef,
+    PlaylistOutputMode, SanitizeNamesConfig, ToolRequirement, TransformInputValue, YtDlpOutputKind,
+    YtDlpOutputVariantConfig, example_isolation, load_mediapm_document,
     load_mediapm_state_document, save_mediapm_document,
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
@@ -528,9 +528,6 @@ fn configure_document_for_local_tool_chain(
                 "scratch".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
-                    // No hierarchy entry links this variant, so the conductor's GC
-                    // reclaims the bytes once this step's instance is superseded.
-                    save: OutputSaveConfig::Bool(false),
                     ..Default::default()
                 }),
             )]),
@@ -546,8 +543,6 @@ fn configure_document_for_local_tool_chain(
                 "video_untagged".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
-                    // Materialized as the demo's untagged media leaf.
-                    save: OutputSaveConfig::Full,
                     ..Default::default()
                 }),
             )]),
@@ -1283,6 +1278,28 @@ mod tests {
         );
     }
 
+    fn assert_no_legacy_demo_keys(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in ["use_genres", "save", "musicbrainz_identity"] {
+                    assert!(
+                        !map.contains_key(key),
+                        "demo config must not contain legacy key '{key}'"
+                    );
+                }
+                for child in map.values() {
+                    assert_no_legacy_demo_keys(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    assert_no_legacy_demo_keys(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Proves the offline demo states the save policy its own hierarchy asks
     /// for, and shows both decisions: the variant the library links keeps its
     /// bytes whole, and the scratch variant nothing links is not kept at all.
@@ -1317,6 +1334,9 @@ mod tests {
 
         let document = mediapm::load_mediapm_document(&workspace_root.join("mediapm.ncl"))
             .expect("reload the offline demo document");
+        let document_json =
+            serde_json::to_value(&document).expect("serialize offline demo document as JSON");
+        assert_no_legacy_demo_keys(&document_json);
         let counts =
             mediapm::demo_hierarchy_spec::assert_demo_saves_what_the_hierarchy_materializes(
                 &document,

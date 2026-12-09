@@ -833,8 +833,10 @@ impl MediaStepTool {
     #[must_use]
     pub const fn is_impure(self) -> bool {
         match self {
-            Self::YtDlp | Self::Import | Self::MediaTagger => true,
-            Self::Ffmpeg | Self::Rsgain => false,
+            // `import` is pure: its cas_hash/file/folder/fetch inputs are
+            // captured, so the output is reproducible from declared inputs.
+            Self::YtDlp | Self::MediaTagger => true,
+            Self::Import | Self::Ffmpeg | Self::Rsgain => false,
         }
     }
 }

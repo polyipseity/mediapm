@@ -4,7 +4,8 @@
 //! - it exposes API contracts and execution helpers for conductor dispatch, and
 //! - it can run independently via its binary target (`src/main.rs`).
 //!
-//! `import` is an impure source-ingestion builtin with one `kind` selector:
+//! `import` is a pure source-ingestion builtin in the conductor tool model, with
+//! one `kind` selector:
 //! - `kind=file`: read one file and emit its bytes,
 //! - `kind=folder`: read one directory and emit folder payload bytes as
 //!   uncompressed ZIP,
@@ -58,8 +59,8 @@ pub const META: BuiltinMeta = BuiltinMeta {
     tool_id: "builtins.import@v1",
     tool_name: "import",
     tool_version: "v1",
-    is_impure: true,
-    summary: "import builtin that ingests file/folder/fetch/cas_hash sources into pure bytes",
+    is_impure: false,
+    summary: "import builtin that ingests file/folder/fetch/cas_hash sources into bytes",
 };
 
 /// Returns one deterministic descriptor map for this crate.

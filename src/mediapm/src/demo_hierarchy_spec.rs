@@ -60,75 +60,57 @@ pub struct DemoSavePolicyCounts {
     pub unsaved: usize,
 }
 
-/// Checks that every step output variant a demo document declares states the
-/// save policy its own hierarchy asks for.
+/// Checks that demo output variants do not state `save` and that the real
+/// save resolver yields the expected pinned resolved modes.
 ///
-/// A demo document demonstrates as much as it configures: the save policy
-/// decides what the conductor keeps, and a reader has to see that decision
-/// without tracing `auto` through the hierarchy. So every declared variant names
-/// its mode, and a variant the hierarchy materializes names
-/// [`OutputSaveConfig::Full`], because the library links to that object and
-/// `Full` keeps the blob whole instead of storing it as a delta.
-///
-/// A variant the hierarchy does *not* materialize is the other half of the
-/// demonstration: it must be explicit and must not be `Full`, because nothing in
-/// the library links to it. `false` says the collector reclaims the bytes once
-/// the producing instance is superseded; `true` says the bytes are kept even
-/// though nothing reads them. Each demo holds at least one variant in each half —
-/// a `Full` one and a `false` one — so both decisions are visible in the document
-/// a user reads.
-///
-/// The document is read from disk after the demo wrote it, so the check sees the
-/// document a user gets rather than the value the builder held: an omitted
-/// `save` comes back as [`OutputSaveConfig::Auto`], which is what makes
-/// "declares nothing" a failure rather than a default.
+/// A demo document demonstrates the default policy: it emits no `save` key, so
+/// every variant deserializes as [`OutputSaveConfig::Auto`]. The resolved mode
+/// is then computed through the same resolver the workflow synthesizer uses,
+/// and the resulting counts are pinned (D21/R77).
 ///
 /// # Errors
 ///
 /// Returns a message naming the media, the step index and the variant when a
-/// variant relies on the default policy, when a materialized variant is not
-/// `Full`, when an unmaterialized variant is `Full`, when the document declares
-/// no variant at all, and when it declares no `Full` variant or no `false` one —
-/// an empty half of the demonstration is the failure this check exists to catch.
+/// variant states a save policy (demos emit no defaults), when the document
+/// declares no variant at all, when it declares no `Full` variant or no
+/// unsaved (`false`) variant after resolution, or when hierarchy resolution
+/// fails.
 pub fn assert_demo_saves_what_the_hierarchy_materializes(
     document: &MediaPmDocument,
 ) -> Result<DemoSavePolicyCounts, String> {
+    use mediapm_conductor::SaveMode;
+
+    use crate::tools::workflows::{AutoSaveContext, resolve_variant_save};
+
     let materialized = hierarchy_consumed_variants(document)
         .map_err(|error| format!("demo document hierarchy does not resolve: {error}"))?;
     let empty = BTreeSet::new();
     let mut counts = DemoSavePolicyCounts { variants: 0, full: 0, unsaved: 0 };
 
     for (media_id, source) in &document.media {
-        let consumed = materialized.get(media_id).unwrap_or(&empty);
+        let consumed = materialized.get(media_id).cloned().unwrap_or_else(|| empty.clone());
+        let context = AutoSaveContext::new(consumed.clone(), source.steps.len().checked_sub(1));
         for (step_index, step) in source.steps.iter().enumerate() {
             for (variant_name, variant) in &step.output_variants {
                 let declared = variant.declared_save();
-                if declared == OutputSaveConfig::Auto {
+                if declared != OutputSaveConfig::Auto {
                     return Err(format!(
-                        "media '{media_id}' variant '{variant_name}' (step {step_index}) relies on \
-                         the default save policy; state the mode the demo keeps"
+                        "media '{media_id}' variant '{variant_name}' (step {step_index}) states \
+                         save = {declared:?}; demos emit no defaults, so omit save"
                     ));
                 }
-                let materialized_here = consumed.contains(variant_name);
-                if materialized_here && declared != OutputSaveConfig::Full {
-                    return Err(format!(
-                        "media '{media_id}' variant '{variant_name}' (step {step_index}) is \
-                         materialized by the demo hierarchy and declares {declared:?}; a \
-                         materialized variant is Full"
-                    ));
-                }
-                if !materialized_here && declared == OutputSaveConfig::Full {
-                    return Err(format!(
-                        "media '{media_id}' variant '{variant_name}' (step {step_index}) is not \
-                         materialized by the demo hierarchy and declares Full; a variant nothing \
-                         links to states true (kept anyway) or false (reclaimable)"
-                    ));
-                }
+                let resolved = resolve_variant_save(
+                    declared,
+                    variant_name,
+                    step_index,
+                    &context,
+                    step.tool.is_impure(),
+                );
                 counts.variants += 1;
-                if materialized_here {
+                if resolved == SaveMode::Full {
                     counts.full += 1;
                 }
-                if declared == OutputSaveConfig::Bool(false) {
+                if resolved == SaveMode::False {
                     counts.unsaved += 1;
                 }
             }
@@ -141,15 +123,16 @@ pub fn assert_demo_saves_what_the_hierarchy_materializes(
     }
     if counts.full == 0 {
         return Err(format!(
-            "demo document materializes no declared variant ({} declared), so it never shows \
+            "demo document resolves no Full variant ({} declared), so it never shows \
              bytes the library keeps",
             counts.variants
         ));
     }
     if counts.unsaved == 0 {
         return Err(format!(
-            "demo document declares no variant with save = false ({} declared), so it never shows \
-             bytes nothing keeps; declare one the hierarchy does not consume",
+            "demo document resolves no unsaved variant ({} declared), so it never shows \
+             bytes nothing keeps; include one the hierarchy does not consume and a pure \
+             non-final step does not preserve",
             counts.variants
         ));
     }

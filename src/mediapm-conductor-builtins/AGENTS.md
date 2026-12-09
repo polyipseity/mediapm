@@ -14,7 +14,7 @@
 | `echo` | pure | `message`, `output` pass-through |
 | `fs` | impure | `operation` read/write/remove/copy/move/list, `path/source/destination`; sandbox checks |
 | `archive` | pure | `action` pack/unpack/repack/transform; contiguous `find_N/replace_N`, `filter` glob, `mode` text/binary |
-| `import` | impure | `source`, `dest`; URL/file/glob/dir into CAS |
+| `import` | pure | `kind` + `path`/`url`/`hash`/`expected_hash`; source ingest into bytes (deterministic given declared inputs) |
 | `export` | impure | `cas_hash`, `dest`; CAS to file/dir/glob/URL |
 
 ## Invariants

@@ -4,11 +4,21 @@ Crate: `mediapm-conductor-builtin-import`
 
 ## Parameters
 
-- `source: String` (required): file path, directory, glob, or URL.
-- `dest: String`: CAS URI or path. `timeout_secs: String`: URL import timeout (default 300).
+- `kind: String` (required): `file`, `folder`, `fetch`, or `cas_hash`.
+- `kind=file|folder`: `path` required; optional `path_mode=relative|absolute`
+  (`relative` default, resolved under import root).
+- `kind=fetch`: `url` and `expected_hash` (`blake3:<64 lowercase hex>`) required.
+- `kind=cas_hash`: `hash` (`blake3:<64 lowercase hex>`) required.
 
 ## Contract
 
-- Impure: network/filesystem reads; output is CAS hash.
-- Content-addressed: same content -> same hash; cached entries not re-imported.
-- URL imports enforce configurable timeout; slow sources fail gracefully.
+- Pure in conductor tool model: output bytes are determined by declared
+  args/inputs (including CAS hash/path/pinned fetch hash). External sources may
+  change outside declared inputs; callers needing freshness must change inputs or
+  invalidate.
+- Rejects unknown args, missing required args, invalid path/hash/URL modes before
+  side effects where possible.
+- `file` reads bytes; `folder` emits deterministic uncompressed ZIP bytes; `fetch`
+  returns bytes only after integrity check; `cas_hash` resolves through caller
+  resolver.
+- API/CLI parity: same args/inputs produce same bytes/errors.

@@ -192,8 +192,8 @@ fn replace_three_step_source(
 /// identity includes its options and resolved inputs, but a re-executed step
 /// that produces identical output bytes does not invalidate dependents whose
 /// resolved inputs therefore remain unchanged. Editing step 2 re-executes step
-/// 2 while the impure import (step 1) and downstream step 3 stay cached here
-/// because the stub copies bytes verbatim and step 2's output hash is unchanged.
+/// 2 while the import (step 1) and downstream step 3 stay cached here because
+/// the stub copies bytes verbatim and step 2's output hash is unchanged.
 #[tokio::test]
 async fn a_step_option_change_re_executes_only_the_changed_step_when_bytes_are_unchanged()
 -> Result<(), MediaPmError> {
@@ -247,7 +247,7 @@ async fn a_step_option_change_re_executes_only_the_changed_step_when_bytes_are_u
     );
     assert_eq!(
         third.cached_steps, 2,
-        "the impure import (step 1) and the downstream step 3 (unchanged inputs) must remain cached: {third:?}"
+        "the import (step 1) and the downstream step 3 (unchanged inputs) must remain cached: {third:?}"
     );
 
     service.shutdown().await.expect("service shutdown");
@@ -406,16 +406,16 @@ async fn mount_ffmpeg_updated_build(mock: &mediapm_test_support::MockUpstream) {
     }
 }
 
-/// Invalidating the last step must not make the impure import step's output
+/// Invalidating the last step must not make the import step's output
 /// unreadable after GC.
 ///
-/// The impure `import` step (step 1) produces bytes the workflow needs; its
-/// recorded output must remain CAS-readable even when a later step is
-/// invalidated and GC runs, because a cached impure step's output is still a
-/// live dependency of the workflow state.
+/// The `import` step (step 1) produces bytes the workflow needs; its recorded
+/// output must remain CAS-readable even when a later step is invalidated and GC
+/// runs, because a cached step's output is still a live dependency of the
+/// workflow state.
 #[tokio::test]
-async fn invalidating_the_last_step_preserves_the_impure_import_output_in_cas()
--> Result<(), MediaPmError> {
+async fn invalidating_the_last_step_preserves_the_import_output_in_cas() -> Result<(), MediaPmError>
+{
     let (_mock, _seams) = stub_upstreams().await;
     let mut runtime = MediaRuntimeStorage::default();
     runtime.tools.insert("ffmpeg".to_string(), mediapm::ToolRequirement::default());
@@ -464,19 +464,16 @@ async fn invalidating_the_last_step_preserves_the_impure_import_output_in_cas()
     );
     assert_eq!(
         rerun.cached_steps, 2,
-        "the impure import and the unchanged middle step must remain cached: {rerun:?}"
+        "the import and the unchanged middle step must remain cached: {rerun:?}"
     );
 
-    // GC must not reclaim the impure import step's output while it remains
-    // reachable as a recorded workflow dependency.
+    // GC must not reclaim the import step's output while it remains reachable as
+    // a recorded workflow dependency.
     service.conductor().run_gc().await?;
 
     let cas = service.conductor().cas().clone();
     let readable = cas.get(import_output_hash).await.is_ok();
-    assert!(
-        readable,
-        "the impure import output ({import_output_hash}) must remain CAS-readable after GC"
-    );
+    assert!(readable, "the import output ({import_output_hash}) must remain CAS-readable after GC");
 
     // Sanity: the import instance is still present in state.
     let state_after = conductor_state_on_disk(service.paths());
@@ -487,7 +484,7 @@ async fn invalidating_the_last_step_preserves_the_impure_import_output_in_cas()
                 .iter()
                 .any(|s| s.step_id.contains("import") && s.step_id.contains("primary"))
         }),
-        "the impure import instance must still be recorded after rerun and GC"
+        "the import instance must still be recorded after rerun and GC"
     );
 
     service.shutdown().await.expect("service shutdown");

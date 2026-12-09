@@ -90,8 +90,8 @@ fn impure_classification_matches_every_tool_builder() {
         .get(registration.builtin_id)
         .expect("registering the builtins inserts every production entry");
     assert_eq!(
-        spec.runtime.impure,
-        Some(MediaStepTool::Import.is_impure()),
+        spec.effective_impure(),
+        MediaStepTool::Import.is_impure(),
         "the import builtin registration and the classifier disagree about purity"
     );
 }

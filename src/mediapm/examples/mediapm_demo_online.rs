@@ -190,10 +190,9 @@ use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaMetadataValue,
     MediaMetadataValueCandidate, MediaMetadataVariantBinding, MediaPmDocument, MediaPmService,
     MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool, OutputCaptureKind,
-    OutputSaveConfig, OutputVariantValue, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode,
-    SanitizeNamesConfig, ToolRequirement, TransformInputValue, YtDlpOutputKind,
-    YtDlpOutputVariantConfig, example_isolation, load_mediapm_document,
-    load_mediapm_state_document, save_mediapm_document,
+    OutputVariantValue, PlaylistFormat, PlaylistItemRef, PlaylistOutputMode, SanitizeNamesConfig,
+    ToolRequirement, TransformInputValue, YtDlpOutputKind, YtDlpOutputVariantConfig,
+    example_isolation, load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, ToolKindSpec, ToolSpec, decode_document};
@@ -1350,7 +1349,6 @@ fn configure_document_for_online_demo(
     // gates CAA fetch/embedding; see media_tagger options). The online route
     // leaves `save_images_to_tags` at the tagger default.
     let mut media_tagger_options = BTreeMap::from([
-        ("musicbrainz_identity".to_string(), TransformInputValue::String("explicit".to_string())),
         (
             "musicbrainz_recording_id".to_string(),
             TransformInputValue::String(DEMO_MEDIA_TAGGER_RECORDING_MBID.to_string()),
@@ -1361,7 +1359,6 @@ fn configure_document_for_online_demo(
         ),
         ("write_images".to_string(), TransformInputValue::String("none".to_string())),
         ("write_tags".to_string(), TransformInputValue::String("all".to_string())),
-        ("use_genres".to_string(), TransformInputValue::String("true".to_string())),
     ]);
     if let Some(endpoint) = musicbrainz_endpoint {
         media_tagger_options.insert(
@@ -1392,8 +1389,6 @@ fn configure_document_for_online_demo(
                     "video".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Primary,
-                        // Materialized as the tagged media leaf.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1401,8 +1396,6 @@ fn configure_document_for_online_demo(
                     "subtitles".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Subtitles,
-                        // Materialized under `sidecars/subtitles/`.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1417,8 +1410,6 @@ fn configure_document_for_online_demo(
                         // selected subtitle as one file bound directly, with no synthesized
                         // ZIP member.
                         langs: "en".to_string(),
-                        // Materialized under `sidecars/` and at the media root.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1426,8 +1417,6 @@ fn configure_document_for_online_demo(
                     "thumbnails".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Thumbnails,
-                        // Materialized under `sidecars/thumbnails/`.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1435,8 +1424,6 @@ fn configure_document_for_online_demo(
                     "description".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Description,
-                        // Materialized under `sidecars/` and at the media root.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1444,8 +1431,6 @@ fn configure_document_for_online_demo(
                     "infojson".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Infojson,
-                        // Materialized under `sidecars/` and at the media root.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1453,8 +1438,6 @@ fn configure_document_for_online_demo(
                     "links".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Links,
-                        // Materialized under `sidecars/links/`.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1462,8 +1445,6 @@ fn configure_document_for_online_demo(
                     "archive".to_string(),
                     OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                         kind: YtDlpOutputKind::Archive,
-                        // Materialized under `sidecars/archive.txt`.
-                        save: OutputSaveConfig::Full,
                         ..Default::default()
                     }),
                 ),
@@ -1491,8 +1472,6 @@ fn configure_document_for_online_demo(
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
                     extension: "mkv".to_string(),
-                    // Materialized as the untagged media leaf.
-                    save: OutputSaveConfig::Full,
                     ..Default::default()
                 }),
             )]),
@@ -1506,12 +1485,6 @@ fn configure_document_for_online_demo(
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
                     extension: "mp4".to_string(),
-                    // No hierarchy entry links this variant, so nothing in the
-                    // library asks the store to keep its bytes: the conductor's GC
-                    // reclaims them once this step's instance is superseded. It is
-                    // the demo's unsaved capture, produced from the untagged video
-                    // by ffmpeg alone so the demonstration needs no network.
-                    save: OutputSaveConfig::Bool(false),
                     ..Default::default()
                 }),
             )]),
@@ -1524,8 +1497,6 @@ fn configure_document_for_online_demo(
                 "video".to_string(),
                 OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
                     kind: YtDlpOutputKind::Primary,
-                    // Materialized as the tagged media leaf.
-                    save: OutputSaveConfig::Full,
                     ..Default::default()
                 }),
             )]),
@@ -1539,8 +1510,6 @@ fn configure_document_for_online_demo(
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "output_content".to_string(),
                     extension: "mkv".to_string(),
-                    // Materialized as the tagged media leaf, redefined by this step.
-                    save: OutputSaveConfig::Full,
                     ..Default::default()
                 }),
             )]),
@@ -6592,6 +6561,28 @@ mod tests {
         );
     }
 
+    fn assert_no_legacy_demo_keys(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in ["use_genres", "save", "musicbrainz_identity"] {
+                    assert!(
+                        !map.contains_key(key),
+                        "demo config must not contain legacy key '{key}'"
+                    );
+                }
+                for child in map.values() {
+                    assert_no_legacy_demo_keys(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    assert_no_legacy_demo_keys(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Proves the online demo states the save policy its own hierarchy asks
     /// for, variant by variant, and shows both decisions: every variant the
     /// library links keeps its bytes whole, and the preview variant nothing
@@ -6611,6 +6602,9 @@ mod tests {
 
         let document = mediapm::load_mediapm_document(&workspace_root.join("mediapm.ncl"))
             .expect("reload the online demo document");
+        let document_json =
+            serde_json::to_value(&document).expect("serialize online demo document as JSON");
+        assert_no_legacy_demo_keys(&document_json);
         let counts =
             mediapm::demo_hierarchy_spec::assert_demo_saves_what_the_hierarchy_materializes(
                 &document,

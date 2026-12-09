@@ -136,10 +136,10 @@ pub const ALL_BUILTINS: &[BuiltinRegistration] = &[
         id: mediapm_conductor_builtin_import::TOOL_ID,
         name: mediapm_conductor_builtin_import::TOOL_NAME,
         builtin_id: mediapm_conductor_builtin_import::TOOL_BUILTIN_ID,
-        is_impure: true,
+        is_impure: false,
         inputs: IMPORT_BUILTIN_INPUTS,
         test_only: false,
-        summary: "import builtin that ingests file/folder/fetch/cas_hash sources into pure bytes",
+        summary: "import builtin that ingests file/folder/fetch/cas_hash sources into bytes",
     },
     #[cfg(any(test, feature = "test-builtins"))]
     BuiltinRegistration {
