@@ -27,7 +27,10 @@ use crate::error::MediaPmError;
 
 use super::definition::ToolDefinition;
 use super::spec::{TokenSpec, assemble_tool_spec, command_option_tokens_for_tool};
-use super::yt_dlp_inputs::{resolve_step_output_binding, yt_dlp_variant_inputs};
+use super::yt_dlp_inputs::{
+    resolve_step_output_binding, yt_dlp_managed_ffmpeg_location_selector,
+    yt_dlp_managed_js_runtimes_selector, yt_dlp_variant_inputs,
+};
 use super::{
     AutoSaveContext, FfmpegSlotLimits, VariantProducer, media_step_id, resolve_variant_save,
     step_option_input_bindings, variant_to_output_capture_spec,
@@ -590,6 +593,19 @@ fn build_yt_dlp_default_input_defaults() -> BTreeMap<String, InputBinding> {
     for (key, value) in YT_DLP_INPUT_DEFAULTS {
         defaults.insert(key.to_string(), InputBinding::String(value.to_string()));
     }
+    // Companion tool locations are preset defaults (D20): every yt-dlp invocation
+    // needs the deno JS runtime for modern YouTube extraction, and ffmpeg_location
+    // is harmless to pass unconditionally. Binding them as defaults (not per-step
+    // inputs) keeps synthesized steps small while resolution yields the same
+    // selector strings on every OS.
+    defaults.insert(
+        "js_runtimes".to_string(),
+        InputBinding::String(yt_dlp_managed_js_runtimes_selector()),
+    );
+    defaults.insert(
+        "ffmpeg_location".to_string(),
+        InputBinding::String(yt_dlp_managed_ffmpeg_location_selector()),
+    );
     defaults
 }
 
@@ -1021,5 +1037,194 @@ mod tests {
             spec.runtime.max_retries, 0,
             "the generated spec must carry the same retry policy, otherwise a skipped or serialized tool reverts to the default"
         );
+    }
+
+    /// D20: the companion selectors live in the preset `default_inputs` and the
+    /// synthesized yt-dlp step binds neither key.
+    #[test]
+    fn yt_dlp_companion_selectors_are_default_inputs_not_step_bindings() {
+        use crate::config::output_types::ResolvedStepVariantFlow;
+        use crate::config::{
+            MediaStep, MediaStepTool, OutputVariantValue, YtDlpOutputKind, YtDlpOutputVariantConfig,
+        };
+        use crate::tools::workflows::AutoSaveContext;
+        use mediapm_conductor::WorkflowSpec;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (spec, _runtime) = build_yt_dlp_spec(BTreeMap::new(), &BTreeMap::new()).into_parts();
+        let defaults = &spec.default_inputs;
+        let ffmpeg_loc = match defaults.get("ffmpeg_location") {
+            Some(mediapm_conductor::InputBinding::String(value)) => value.as_str(),
+            other => panic!("ffmpeg_location default must be a string, got {other:?}"),
+        };
+        let js_runtimes = match defaults.get("js_runtimes") {
+            Some(mediapm_conductor::InputBinding::String(value)) => value.as_str(),
+            other => panic!("js_runtimes default must be a string, got {other:?}"),
+        };
+        assert!(
+            ffmpeg_loc.contains("deps/ffmpeg/linux/ffmpeg"),
+            "ffmpeg_location default must keep linux selector: {ffmpeg_loc}"
+        );
+        assert!(
+            ffmpeg_loc.contains(&format!(
+                "deps/ffmpeg/macos/{}/ffmpeg",
+                mediapm_conductor::tools::provider::host_arch_label()
+            )),
+            "ffmpeg_location default must keep macos selector: {ffmpeg_loc}"
+        );
+        assert!(
+            ffmpeg_loc.contains("deps/ffmpeg/windows/ffmpeg.exe"),
+            "ffmpeg_location default must keep windows selector: {ffmpeg_loc}"
+        );
+        assert!(
+            js_runtimes.starts_with("deno:"),
+            "js_runtimes default must keep deno: prefix: {js_runtimes}"
+        );
+        assert!(js_runtimes.contains("deps/deno/linux/deno"));
+        assert!(js_runtimes.contains("deps/deno/macos/deno"));
+        assert!(js_runtimes.contains("deps/deno/windows/deno.exe"));
+
+        let mut workflow = WorkflowSpec::default();
+        let step = MediaStep {
+            tool: MediaStepTool::YtDlp,
+            input_variants: Vec::new(),
+            output_variants: BTreeMap::from([(
+                "downloaded".to_string(),
+                OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
+                    kind: YtDlpOutputKind::Primary,
+                    ..YtDlpOutputVariantConfig::default()
+                }),
+            )]),
+            options: BTreeMap::new(),
+        };
+        let mappings = vec![ResolvedStepVariantFlow {
+            input: "downloaded".to_string(),
+            output: "downloaded".to_string(),
+        }];
+        let mut variant_producers = BTreeMap::new();
+        let context = AutoSaveContext::new(BTreeSet::new(), Some(0));
+
+        synthesize_yt_dlp_step(
+            &mut workflow,
+            "media-a",
+            0,
+            &step,
+            &mappings,
+            "yt-dlp",
+            &BTreeMap::new(),
+            &mut variant_producers,
+            &context,
+        )
+        .expect("primary step synthesis");
+
+        let step_spec = workflow.steps.first().expect("generated step");
+        assert!(
+            !step_spec.inputs.contains_key("ffmpeg_location"),
+            "synthesized yt-dlp step must not bind ffmpeg_location (D20 default input)"
+        );
+        assert!(
+            !step_spec.inputs.contains_key("js_runtimes"),
+            "synthesized yt-dlp step must not bind js_runtimes (D20 default input)"
+        );
+    }
+
+    /// D20: a representative yt-dlp step's instance-key material is unchanged
+    /// by moving companion selectors from per-step bindings to preset defaults.
+    /// Resolution merges tool defaults for undeclared bindings, so the same
+    /// selector strings contribute the same key material.
+    #[test]
+    fn yt_dlp_companion_default_inputs_preserve_instance_key_material() {
+        use crate::config::output_types::ResolvedStepVariantFlow;
+        use crate::config::{
+            MediaStep, MediaStepTool, OutputVariantValue, YtDlpOutputKind, YtDlpOutputVariantConfig,
+        };
+        use crate::tools::workflows::AutoSaveContext;
+        use mediapm_conductor::instance_key::{
+            derive_instance_key, key_material_for_tool, merge_step_input_bindings,
+        };
+        use mediapm_conductor::instance_key_secret::ResolvedSecretMode;
+        use mediapm_conductor::{SaveMode, ToolKindSpec, WorkflowSpec};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let (spec, _runtime) = build_yt_dlp_spec(BTreeMap::new(), &BTreeMap::new()).into_parts();
+        let ToolKindSpec::Executable { command, env_vars, .. } = spec.kind.clone() else {
+            panic!("expected executable tool kind");
+        };
+
+        let mut workflow = WorkflowSpec::default();
+        let step = MediaStep {
+            tool: MediaStepTool::YtDlp,
+            input_variants: Vec::new(),
+            output_variants: BTreeMap::from([(
+                "downloaded".to_string(),
+                OutputVariantValue::YtDlp(YtDlpOutputVariantConfig {
+                    kind: YtDlpOutputKind::Primary,
+                    ..YtDlpOutputVariantConfig::default()
+                }),
+            )]),
+            options: BTreeMap::new(),
+        };
+        let mappings = vec![ResolvedStepVariantFlow {
+            input: "downloaded".to_string(),
+            output: "downloaded".to_string(),
+        }];
+        let mut variant_producers = BTreeMap::new();
+        let context = AutoSaveContext::new(BTreeSet::new(), Some(0));
+        synthesize_yt_dlp_step(
+            &mut workflow,
+            "media-a",
+            0,
+            &step,
+            &mappings,
+            "yt-dlp",
+            &BTreeMap::new(),
+            &mut variant_producers,
+            &context,
+        )
+        .expect("primary step synthesis");
+        let step_spec = workflow.steps.first().expect("generated step");
+
+        let mode = ResolvedSecretMode::Unkeyed;
+        let merged_new = merge_step_input_bindings(&step_spec.inputs, &spec);
+
+        // Old shape: companion selectors were explicit per-step bindings (no
+        // defaults providing them). The merge result is the same binding map.
+        let mut old_inputs = step_spec.inputs.clone();
+        old_inputs.insert(
+            "js_runtimes".to_string(),
+            mediapm_conductor::InputBinding::String(yt_dlp_managed_js_runtimes_selector()),
+        );
+        old_inputs.insert(
+            "ffmpeg_location".to_string(),
+            mediapm_conductor::InputBinding::String(yt_dlp_managed_ffmpeg_location_selector()),
+        );
+        let mut spec_without_companion_defaults = spec.clone();
+        spec_without_companion_defaults.default_inputs.remove("js_runtimes");
+        spec_without_companion_defaults.default_inputs.remove("ffmpeg_location");
+        let merged_old = merge_step_input_bindings(&old_inputs, &spec_without_companion_defaults);
+
+        assert_eq!(
+            merged_old, merged_new,
+            "merged step input bindings must be identical when companions move from step inputs to preset defaults"
+        );
+
+        // Key material is derived from the raw binding source for deterministic
+        // context-only templates; using the merged binding text as both raw and
+        // resolved is sufficient to prove identical material for identical maps.
+        let resolved: BTreeMap<String, Vec<u8>> =
+            merged_new.iter().map(|(k, v)| (k.clone(), v.as_bytes().to_vec())).collect();
+        let material_new =
+            key_material_for_tool(&command, &resolved, &merged_new, &env_vars, &mode);
+        let material_old =
+            key_material_for_tool(&command, &resolved, &merged_old, &env_vars, &mode);
+        let key_new = derive_instance_key("media-a-0-yt-dlp", &material_new, mode.clone());
+        let key_old = derive_instance_key("media-a-0-yt-dlp", &material_old, mode);
+        assert_eq!(
+            key_new, key_old,
+            "moving companion selectors from step inputs to preset defaults must not change instance-key material (D20)"
+        );
+
+        // Sanity: the step still produces a real primary output capture.
+        assert_eq!(step_spec.outputs.get("primary").map(|o| o.save), Some(SaveMode::True));
     }
 }
