@@ -470,8 +470,9 @@ const MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS: &[&str] = &[
 /// Options on [`STEP_OPTION_INPUT_SKIP_LIST`] and
 /// [`MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS`] are handled by synthesizers and are
 /// never bound as raw tool inputs. `leading_args` and `trailing_args` are
-/// argument lists: their whitespace-separated value becomes a list binding,
-/// matching the `string_list` kind those inputs declare.
+/// argument lists: a JSON string array is parsed as-is so quoted arguments keep
+/// their spaces, and any other text is whitespace-split, matching the
+/// `string_list` kind those inputs declare.
 pub(crate) fn step_option_input_bindings(
     step: &MediaStep,
 ) -> Vec<(String, mediapm_conductor::InputBinding)> {
@@ -487,15 +488,23 @@ pub(crate) fn step_option_input_bindings(
                 TransformInputValue::String(s) => s.clone(),
             };
             let binding = if k == INPUT_LEADING_ARGS || k == INPUT_TRAILING_ARGS {
-                mediapm_conductor::InputBinding::Vec(
-                    value.split_whitespace().map(ToString::to_string).collect(),
-                )
+                mediapm_conductor::InputBinding::Vec(parse_argument_list(&value))
             } else {
                 mediapm_conductor::InputBinding::String(value)
             };
             (k.clone(), binding)
         })
         .collect()
+}
+
+/// Parses one `leading_args`/`trailing_args` option value into argument tokens.
+///
+/// A JSON string array (the `string_list` convention) is authoritative and
+/// preserves arguments that contain spaces; anything else falls back to
+/// whitespace splitting for plain command-line strings.
+fn parse_argument_list(value: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(value)
+        .unwrap_or_else(|_| value.split_whitespace().map(ToString::to_string).collect())
 }
 
 /// Resolves ffmpeg slot limits from the mediapm document's ffmpeg tool
@@ -2377,6 +2386,44 @@ mod tests {
             Some(&mediapm_conductor::InputBinding::Vec(vec![
                 "--limit-rate".to_string(),
                 "1M".to_string()
+            ]))
+        );
+    }
+
+    #[test]
+    fn step_option_bindings_parse_json_argument_arrays() {
+        let step = media_step(
+            MediaStepTool::YtDlp,
+            vec![],
+            vec![],
+            vec![("trailing_args", r#"["--title","My Song"]"#)],
+        );
+        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            bindings.get("trailing_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--title".to_string(),
+                "My Song".to_string()
+            ]))
+        );
+    }
+
+    #[test]
+    fn step_option_bindings_fall_back_on_malformed_json_arguments() {
+        let step = media_step(
+            MediaStepTool::YtDlp,
+            vec![],
+            vec![],
+            vec![("leading_args", r#"["--flag", "unterminated"#)],
+        );
+        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            bindings.get("leading_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "[\"--flag\",".to_string(),
+                "\"unterminated".to_string()
             ]))
         );
     }

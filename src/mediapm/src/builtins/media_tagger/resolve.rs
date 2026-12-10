@@ -344,6 +344,10 @@ async fn apply_acoustid(
     state: &mut ResolutionState,
 ) -> anyhow::Result<()> {
     let hint = fetch.lookup_acoustid().await?;
+    // Deliberate precedence rule: a resolved value wins over an AcoustID hint
+    // even though `LadderLevel` ranks AcoustId highest, and explicit intent
+    // always wins. AcoustID only fills fields that are still unresolved, so a
+    // disagreeing hint is dropped instead of raised as a conflict.
     if !identifiers.musicbrainz_recording_id.is_none()
         && state.recording_mbid.is_none()
         && let Some(recording_mbid) = hint.recording_mbid
@@ -2725,6 +2729,31 @@ mod tests {
             state.release_mbid.as_ref().map(|field| field.value.as_str()),
             Some(rel_hint.as_str()),
             "an unresolvable release hint may still fill the field"
+        );
+    }
+
+    #[tokio::test]
+    async fn acoustid_hint_does_not_overwrite_inferred_identifier() {
+        let (rec_id, rec_hint, _rel_hint, _track) = ids();
+        let fetch = FakeFetch::default()
+            .with_acoustid(AcoustIdHint { recording_mbid: Some(rec_hint), release_mbid: None });
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Infer,
+            ..MediaIdentifiers::default()
+        };
+        let mut state = ResolutionState {
+            recording_mbid: Some(FieldSource::new(rec_id.clone(), LadderLevel::DiscId)),
+            ..ResolutionState::default()
+        };
+
+        apply_acoustid(&identifiers, &fetch, &mut state)
+            .await
+            .expect("an AcoustID hint must not conflict with an already-resolved identifier");
+
+        assert_eq!(
+            state.recording_mbid.as_ref().map(|field| field.value.as_str()),
+            Some(rec_id.as_str()),
+            "an inferred recording must win over a disagreeing AcoustID hint"
         );
     }
 
