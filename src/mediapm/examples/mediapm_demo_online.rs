@@ -147,7 +147,9 @@
 //! cargo test-pkg mediapm demo_hierarchy_golden
 //! cargo test-pkg mediapm demo_online_hierarchy_materialization
 //! # The offline path, which the embedded test runs: the full pipeline against the
-//! # stub chain, no network.
+//! # stub chain, no network. The sync executes the media-tagger payload, so on a
+//! # clean target build the binary first: `cargo build -p mediapm`
+//! # (`cargo test-pkg` builds every target and needs no extra step).
 //! cargo test-pkg mediapm --example mediapm_demo_online main_is_exercised
 //! # The same path as a binary; the shared example roots resolve the workspace
 //! # and user-level tool cache unless `--workspace-root`/`--cache-root` are given.
@@ -4687,6 +4689,16 @@ async fn main() -> ExampleResult<()> {
 /// Runs the demo with an explicit argv, so tests can select a route without
 /// depending on the process-global harness argv.
 async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
+    // A tool sync provisions the `mediapm` executable itself for every
+    // platform, which an example never cross-builds: the host gets the binary
+    // cargo built beside this example, the others marked placeholders under a
+    // temp root. The env lock serializes the one write against other examples.
+    let _self_binaries = {
+        let _env_lock = mediapm::example_isolation::lock_process_env();
+        mediapm_example_support::install_self_binary_payloads(
+            &mediapm::self_binary_spec::platforms(),
+        )
+    };
     // `auth` is the one subcommand of the demo entry point. Flags before it
     // select the auth file, so the shared auth command and the online route
     // resolve the same path. It is gated because the API it dispatches into

@@ -61,6 +61,11 @@
 //! The explicit `cargo run --example` run resolves its workspace and user-level
 //! tool cache through the shared example roots; embedded tests stay isolated
 //! via `MEDIAPM_EXAMPLE_OUTPUT_ROOT` and `MEDIAPM_EXAMPLE_CACHE_ROOT`.
+//!
+//! `main_is_exercised` runs a real tool sync, which executes the `mediapm`
+//! binary as the media-tagger payload. Build it first on a clean target:
+//! `cargo build -p mediapm`. A `cargo test-pkg` / `test-all` run builds every
+//! target and needs no extra step.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -1023,6 +1028,16 @@ async fn main() -> ExampleResult<()> {
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
     println!("workspace root: {}", roots.workspace_root.display());
 
+    // A tool sync provisions the `mediapm` executable itself for every
+    // platform, which an example never cross-builds: the host gets the binary
+    // cargo built beside this example, the others marked placeholders under a
+    // temp root. The env lock serializes the one write against other examples.
+    let _self_binaries = {
+        let _env_lock = mediapm::example_isolation::lock_process_env();
+        mediapm_example_support::install_self_binary_payloads(
+            &mediapm::self_binary_spec::platforms(),
+        )
+    };
     let paths = generate_demo_outputs(true, &roots).await?;
     println!("generated outputs root: {}", paths.output_root.display());
     println!("generated workspace root: {}", paths.workspace_root.display());

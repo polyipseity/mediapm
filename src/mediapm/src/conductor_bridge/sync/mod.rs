@@ -196,11 +196,11 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
 /// triples, and the build command reported on a miss. `content_map` and
 /// `os_exec_paths` are derived from it together so they cannot disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SelfBinaryPlatform {
+pub(crate) struct SelfBinaryPlatform {
     /// Conductor OS label (`linux`/`macos`/`windows`).
-    os: &'static str,
+    pub(crate) os: &'static str,
     /// Architecture label used in the release-layout sibling name.
-    arch: &'static str,
+    pub(crate) arch: &'static str,
     /// Rust target triple used in the development-layout path.
     target_triple: &'static str,
     /// Executable suffix (`""` or `".exe"`).
@@ -219,7 +219,7 @@ impl SelfBinaryPlatform {
     }
 
     /// Release-layout sibling name (`mediapm-<os>-<arch>[.exe]`).
-    fn release_name(self) -> String {
+    pub(crate) fn release_name(self) -> String {
         format!("mediapm-{}-{}{}", self.os, self.arch, self.exe_suffix)
     }
 
@@ -240,7 +240,7 @@ fn host_self_binary_arch() -> &'static str {
 /// The supported self-binary platform matrix (D12).
 ///
 /// `macos` uses the host architecture; linux and windows are fixed to `x86_64`.
-fn self_binary_platforms() -> [SelfBinaryPlatform; 3] {
+pub(crate) fn self_binary_platforms() -> [SelfBinaryPlatform; 3] {
     let macos_arch = host_self_binary_arch();
     [
         SelfBinaryPlatform {
@@ -2947,28 +2947,40 @@ pub(crate) fn set_self_binary_test_env_dir(dir: &Path, _guard: &std::sync::Mutex
 }
 
 /// Creates 3 fake self-binary fixtures once per test process. No env mutation.
+///
+/// The fixture root is a fresh `mediapm-output-*` directory owned by a static,
+/// so it is unique to this process: two nextest processes can never share a
+/// path and read each other's half-written fixture. Every fixture is created
+/// with `create_new`, which refuses an existing path (including a symlink)
+/// rather than following it.
 #[cfg(test)]
 fn create_self_binary_test_fixtures() -> std::path::PathBuf {
+    use std::io::Write;
+    /// The fixture root, held for the process lifetime.
+    static ROOT: std::sync::OnceLock<mediapm_utils::temp::ManagedTempDir> =
+        std::sync::OnceLock::new();
+    /// The same root as a plain path, handed back to every caller.
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let base = std::env::temp_dir().join("mediapm-test-self-binaries");
-        let _ = std::fs::create_dir_all(&base);
-        let macos_arch = host_self_binary_arch();
-        for (name, bytes) in [
-            ("mediapm-linux-x86_64".to_string(), b"linux-self-binary".as_slice()),
-            (format!("mediapm-macos-{macos_arch}"), b"macos-self-binary".as_slice()),
-            ("mediapm-windows-x86_64.exe".to_string(), b"windows-self-binary".as_slice()),
-        ] {
-            let path = base.join(name);
-            if !path.exists() {
-                std::fs::write(&path, bytes).expect("write self-binary fixture");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-                    perms.set_mode(0o755);
-                    std::fs::set_permissions(&path, perms).expect("chmod");
-                }
+        let root = ROOT.get_or_init(|| {
+            mediapm_utils::temp::output_dir().expect("create self-binary fixture dir")
+        });
+        let base = root.path().to_path_buf();
+        for platform in self_binary_platforms() {
+            let path = base.join(platform.release_name());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .expect("create self-binary fixture");
+            file.write_all(format!("{}-self-binary", platform.os).as_bytes())
+                .expect("write self-binary fixture");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::symlink_metadata(&path).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&path, perms).expect("chmod");
             }
         }
         base

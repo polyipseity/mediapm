@@ -154,34 +154,6 @@ fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
     }
 }
 
-/// Creates the 3 per-platform self-binary fixtures required by T8 (D12).
-///
-/// The all-platform sync provisions self-payload tools, which now require a
-/// real mediapm binary for every supported platform. The test hook points
-/// provisioning at this fixture dir so the test stays hermetic.
-fn write_self_binary_fixtures(dir: &std::path::Path) {
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "aarch64",
-        _ => "x86_64",
-    };
-    for (name, bytes) in [
-        ("mediapm-linux-x86_64".to_string(), b"linux-self-binary".as_slice()),
-        (format!("mediapm-macos-{arch}"), b"macos-self-binary".as_slice()),
-        ("mediapm-windows-x86_64.exe".to_string(), b"windows-self-binary".as_slice()),
-    ] {
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).expect("write self-binary fixture");
-        #[cfg(unix)]
-        {
-            let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&path, perms).expect("chmod");
-        }
-    }
-}
-
 /// A full sync provisions downloaded tools for every OS slot and provisions
 /// self-payload media-tool builtins as executable payload tools.
 #[tokio::test]
@@ -189,20 +161,14 @@ async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
 -> Result<(), mediapm::MediaPmError> {
     let (_mock, _seams) = mock_all_managed_tools().await;
 
-    let self_bin_dir = mediapm_utils::temp::output_dir().expect("self-binary fixture dir");
-    write_self_binary_fixtures(self_bin_dir.path());
-    // SAFETY: process-global hook; this integration test binary runs this test
-    // as an isolated process invocation in practice, and the value is removed
-    // before returning. The hook is hermetic (points at a temp dir).
-    unsafe { std::env::set_var("MEDIAPM_SELF_BINARY_DIR", self_bin_dir.path()) };
-
+    // `service_with_cache` installs the hermetic self-binary fixtures the
+    // self-payload tools resolve; this test never removes the process-global
+    // hook, because sibling tests in this binary run in parallel and read it.
     let (mut service, _root, _cache_root) = service_with_cache(all_managed_tools_storage()).await?;
     let sync_result = service
         .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
         .await;
 
-    // Always clean up the process-global hook and shut down the service.
-    unsafe { std::env::remove_var("MEDIAPM_SELF_BINARY_DIR") };
     sync_result?;
     let doc = read_generated_doc(&service);
     assert_every_downloaded_tool_covers_every_os(&doc);
