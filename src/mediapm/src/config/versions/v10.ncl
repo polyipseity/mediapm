@@ -34,9 +34,29 @@ let EnumV10 = fun allowed =>
   )
 in
 
-# ||| Non-negative integer contract (guards fractional floats like 2.5).
+# ||| Integer contract (guards fractional floats like 2.5).
 let IntegerNumberV10 = std.contract.from_predicate (
   fun value => std.is_number value && std.number.is_integer value
+)
+in
+
+# ||| Positive integer contract: one or more.
+let PositiveIntegerV10 = std.contract.from_predicate (
+  fun value => std.is_number value && std.number.is_integer value && value >= 1
+)
+in
+
+# ||| Nullable count contract: `null` means unlimited, otherwise a positive
+# ||| integer. Mirrors conductor's `NullableCountV6`.
+let NullableCountV10 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  PositiveIntegerV10,
+]
+in
+
+# ||| Non-negative integer contract: zero or more.
+let NonNegativeIntegerV10 = std.contract.from_predicate (
+  fun value => std.is_number value && std.number.is_integer value && value >= 0
 )
 in
 
@@ -132,8 +152,8 @@ let ToolRuntimeOverrideV10 = {
   impure | Bool | optional,
   inherited_env_vars | Array String | default = [],
   # null = unlimited (conductor meaning); positive integer = cap.
-  max_concurrent_calls | std.contract.any_of [std.contract.from_predicate (fun v => v == null), IntegerNumberV10] | optional,
-  max_retries | IntegerNumberV10 | optional,
+  max_concurrent_calls | NullableCountV10 | optional,
+  max_retries | NonNegativeIntegerV10 | optional,
 }
 in
 

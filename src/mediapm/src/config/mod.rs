@@ -960,6 +960,35 @@ mod tests {
     use mediapm_cas::VerifyTriggerStrategy;
 
     #[test]
+    fn v10_contract_rejects_invalid_tool_runtime_counts() {
+        for (field, value) in
+            [("max_concurrent_calls", "0"), ("max_concurrent_calls", "-1"), ("max_retries", "-1")]
+        {
+            let source = format!(
+                r#"{{ version = 10, tools = {{ "t" = {{ runtime = {{ {field} = {value} }} }} }} }}"#
+            );
+            let Err(error) = versions::validate_v10_document(&source) else {
+                panic!("{field} = {value} must be rejected by the v10 contract")
+            };
+            assert!(error.to_string().contains(field), "error should name {field}: {error}");
+        }
+
+        for (field, value) in [
+            ("max_concurrent_calls", "null"),
+            ("max_concurrent_calls", "4"),
+            ("max_retries", "0"),
+            ("max_retries", "3"),
+        ] {
+            let source = format!(
+                r#"{{ version = 10, tools = {{ "t" = {{ runtime = {{ {field} = {value} }} }} }} }}"#
+            );
+            versions::validate_v10_document(&source).unwrap_or_else(|_| {
+                panic!("{field} = {value} must stay valid in the v10 contract")
+            });
+        }
+    }
+
+    #[test]
     fn config_to_verify_strategies_rejects_empty_verify_on_read() {
         let mut storage = MediaRuntimeStorage::default();
         storage.verification.verify_on_read.clear();
