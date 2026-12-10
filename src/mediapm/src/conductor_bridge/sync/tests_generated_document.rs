@@ -334,10 +334,6 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
     assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
-    eprintln!(
-        "DEBUG raw saved file:\n{}",
-        std::fs::read_to_string(&paths.conductor_generated_ncl).unwrap()
-    );
     assert_eq!(
         document.runtime.instance_key_secret,
         mediapm_conductor::config::InstanceKeySecretConfig {

@@ -2,6 +2,7 @@
 
 use super::*;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn write_fake_binary(path: &Path, contents: &[u8]) {
@@ -9,9 +10,12 @@ fn write_fake_binary(path: &Path, contents: &[u8]) {
         std::fs::create_dir_all(parent).expect("mkdir");
     }
     std::fs::write(path, contents).expect("write fake binary");
-    let mut perms = std::fs::metadata(path).expect("meta").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(path, perms).expect("chmod");
+    #[cfg(unix)]
+    {
+        let mut perms = std::fs::metadata(path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).expect("chmod");
+    }
 }
 
 #[test]

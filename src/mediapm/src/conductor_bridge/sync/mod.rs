@@ -2193,10 +2193,6 @@ pub(crate) const TEST_SECRET_POLICY: MediapmSecretPolicy =
 /// the next boot. Force switches are never written: they belong to the
 /// invocation, not to either document.
 pub(crate) fn stamp_secret_policy(document: &mut NickelDocument, policy: MediapmSecretPolicy) {
-    eprintln!(
-        "DEBUG stamp_secret_policy: use_secret={} require_generated={}",
-        policy.use_secret, policy.require_generated_format
-    );
     document.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
         use_secret: policy.use_secret,
         require_generated_format: policy.require_generated_format,
@@ -2773,7 +2769,6 @@ pub(crate) async fn reconcile_desired_tools(
         // adds. The external-data invariant can reject a merge of it against a
         // user document that names a hash only the media plan declares; the
         // reader's next attempt succeeds once the second save lands.
-        eprintln!("DEBUG before save: secret={:?}", generated_doc.runtime.instance_key_secret);
         save_conductor_generated_document(paths, &generated_doc)?;
 
         // 6. Prune filesystem tool directories not in the active set. The

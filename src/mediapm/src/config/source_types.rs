@@ -594,6 +594,16 @@ impl MediaIdentifiers {
             && !self.iswc.is_explicit()
     }
 
+    /// Returns true when the record equals [`MediaIdentifiers::default`].
+    ///
+    /// The save path skips the field only for this record: `none` and
+    /// `required` are intents a caller set deliberately, so they must be
+    /// written even though they carry no explicit identifier value.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Returns the names of identifier fields that carry explicit values.
     #[must_use]
     pub fn set_field_names(&self) -> Vec<&'static str> {
@@ -674,7 +684,7 @@ pub struct MediaSourceSpec {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub artist: String,
     /// Explicit identifiers / identifier intents for this media source.
-    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_empty")]
+    #[serde(default, skip_serializing_if = "MediaIdentifiers::is_default")]
     pub identifiers: MediaIdentifiers,
     /// Metadata keyed by attribute name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -941,6 +951,31 @@ mod tests {
         assert_round_trip("infer", &IdentifierIntent::<Iswc>::Infer);
         assert_round_trip("required", &IdentifierIntent::<Iswc>::Required);
         assert_round_trip(work_code.as_str(), &IdentifierIntent::Explicit(work_code.clone()));
+    }
+
+    #[test]
+    fn non_explicit_identifier_intents_survive_save_and_reload() {
+        let spec = MediaSourceSpec {
+            identifiers: MediaIdentifiers {
+                isrc: IdentifierIntent::None,
+                ..MediaIdentifiers::default()
+            },
+            ..MediaSourceSpec::default()
+        };
+        let json = serde_json::to_string(&spec).expect("serialize");
+        assert!(
+            json.contains("\"isrc\":\"none\""),
+            "a `none` intent is not a pinned value but still has to be saved: {json}"
+        );
+        let reloaded: MediaSourceSpec = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(reloaded.identifiers, spec.identifiers);
+        assert!(reloaded.identifiers.isrc.is_none(), "`none` must survive the round trip");
+
+        let default_json = serde_json::to_string(&MediaSourceSpec::default()).expect("serialize");
+        assert!(
+            !default_json.contains("identifiers"),
+            "the default record stays omitted: {default_json}"
+        );
     }
 
     #[test]

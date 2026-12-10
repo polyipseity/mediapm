@@ -160,6 +160,7 @@ fn assert_self_payload_tools_have_payload(doc: &NickelDocument) {
 /// real mediapm binary for every supported platform. The test hook points
 /// provisioning at this fixture dir so the test stays hermetic.
 fn write_self_binary_fixtures(dir: &std::path::Path) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let arch = match std::env::consts::ARCH {
         "aarch64" => "aarch64",
@@ -172,9 +173,12 @@ fn write_self_binary_fixtures(dir: &std::path::Path) {
     ] {
         let path = dir.join(name);
         std::fs::write(&path, bytes).expect("write self-binary fixture");
-        let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).expect("chmod");
+        #[cfg(unix)]
+        {
+            let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).expect("chmod");
+        }
     }
 }
 

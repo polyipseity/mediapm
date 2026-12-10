@@ -3,7 +3,7 @@
 //! [`env_registry`] is this crate's own slice: the provider seams, the
 //! provisioning and fetch concurrency knobs, the shared HTTP timeout,
 //! media-tagger's binary override, the progress debug sink and the
-//! test/example-only isolation roots. [`composed_env_registry`] is what the runtime root renders:
+//! test/example-only isolation roots and self-binary fixture hook. [`composed_env_registry`] is what the runtime root renders:
 //! conductor's table first (design B1 ordering), this crate's beside it,
 //! and the `mediapm-cli` clap readers when the `cli` feature is on, all
 //! through [`compose_env_registry`]'s first-wins dedup, so a name two
@@ -23,8 +23,9 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry
 /// `MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN` (`builtins/media_tagger/mod.rs`),
 /// `MEDIAPM_UPDATE_FIXTURES`
 /// (`materializer/resolve.rs`, cfg(test)) and the example-isolation roots
-/// (`example_isolation.rs`) and the five conductor-owned instance-key
-/// switches are read under `src/mediapm/src`, while
+/// (`example_isolation.rs`), the self-binary fixture hook
+/// (`conductor_bridge/sync/mod.rs`, read by integration tests) and the five
+/// conductor-owned instance-key switches are read under `src/mediapm/src`, while
 /// `MEDIAPM_SOURCE_FETCH_CONCURRENCY` is read only by `mediapm-conductor`'s
 /// provider (`tools/provider/mod.rs`) and `MEDIAPM_PROGRESS_DEBUG` only by
 /// `mediapm-utils` (`progress/inner/debug.rs`). Names shared with
@@ -117,6 +118,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::TestOnly,
         },
         EnvVarEntry {
+            name: "MEDIAPM_SELF_BINARY_DIR",
+            default: "",
+            doc: "test-only: directory of hermetic self-binary fixtures for sync provisioning tests.",
+            group: EnvVarGroup::TestOnly,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
             doc: "Use a conductor-owned secret for instance-key derivation.",
@@ -193,6 +200,7 @@ mod tests {
             "MEDIAPM_UPDATE_FIXTURES",
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",
+            "MEDIAPM_SELF_BINARY_DIR",
         ] {
             assert!(
                 names.contains(&expected),
