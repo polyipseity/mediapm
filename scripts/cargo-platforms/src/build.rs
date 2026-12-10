@@ -1,0 +1,677 @@
+//! Status and build/stage logic for the platform matrix.
+//!
+//! Every platform fact comes from [`mediapm_platforms::PLATFORMS`]: this
+//! module only decides where a platform's binary is expected, which cargo
+//! recipe produces it on this host, and whether the staged sibling the
+//! provisioner resolves exists.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use mediapm_platforms::Platform;
+use serde::Serialize;
+
+use crate::tools::{self, CrossTool, PackageManager, Tool};
+
+/// Cargo profile the status check and the default build look at.
+pub const DEFAULT_PROFILE: &str = "release";
+
+/// Where a platform's build stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// The staged sibling exists next to the other target binaries.
+    Present,
+    /// The toolchain is available but nothing has been staged yet.
+    Missing,
+    /// A tool the platform's recipe needs is not installed.
+    Unavailable,
+}
+
+impl State {
+    /// Lowercase label used by the table and the JSON output.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Missing => "missing",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// One row of `cargo platforms status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusRow {
+    /// Conductor OS label from the matrix.
+    pub os: &'static str,
+    /// Architecture label from the matrix.
+    pub arch: &'static str,
+    /// Rust target triple from the matrix.
+    pub triple: &'static str,
+    /// Whether the staged sibling exists and whether it could be built.
+    pub state: State,
+    /// Staged sibling path when it exists.
+    pub path: Option<PathBuf>,
+    /// What is wrong when the row is not `present`.
+    pub reason: Option<String>,
+}
+
+impl fmt::Display for StatusRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:<11} {:<7} {:<6} {}", self.state.label(), self.os, self.arch, self.triple)?;
+        if let Some(path) = &self.path {
+            write!(f, "  {}", path.display())?;
+        }
+        if let Some(reason) = &self.reason {
+            write!(f, "  {reason}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What this host offers the build recipes.
+#[derive(Debug, Clone)]
+pub struct Host {
+    /// Matrix entry matching this host, when the host is a supported platform.
+    pub platform: Option<Platform>,
+    /// Cross-build tools resolved on `PATH`.
+    pub tools: BTreeSet<Tool>,
+    /// Package manager used only to phrase install hints.
+    pub manager: Option<PackageManager>,
+}
+
+impl Host {
+    /// Probes this process's environment for the supported platform and tools.
+    #[must_use]
+    pub fn detect() -> Self {
+        let path = std::env::var_os("PATH");
+        // An absent PATH resolves no tools; that is the truthful answer, not a
+        // default standing in for a real value.
+        let path = path.as_deref().unwrap_or_default();
+        Self {
+            platform: host_platform(),
+            tools: tools::present_tools(path),
+            manager: tools::detect_package_manager(path),
+        }
+    }
+}
+
+/// The matrix entry that matches this host's OS and architecture.
+fn host_platform() -> Option<Platform> {
+    mediapm_platforms::PLATFORMS.into_iter().find(|platform| {
+        platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH
+    })
+}
+
+/// Whether `platform` is the one this host builds without a `--target`.
+fn is_host(platform: Platform, host: Option<Platform>) -> bool {
+    host.is_some_and(|host| host.target_triple == platform.target_triple)
+}
+
+/// The extra toolchain `platform` needs when built from this host.
+///
+/// The matrix owns the platform set; this match only maps a platform's OS
+/// label to the recipe that OS needs, and the host entry needs none.
+#[must_use]
+pub fn cross_tool(platform: Platform, host: Option<Platform>) -> Option<CrossTool> {
+    if is_host(platform, host) {
+        return None;
+    }
+    match platform.os {
+        "linux" => Some(CrossTool::Zigbuild),
+        "windows" => Some(CrossTool::Xwin),
+        _ => None,
+    }
+}
+
+/// Where a platform's staged sibling lives.
+#[must_use]
+pub fn staged_path(target_dir: &Path, profile: &str, platform: Platform) -> PathBuf {
+    target_dir.join(profile).join(platform.release_name())
+}
+
+/// Where cargo writes `platform`'s binary before staging.
+///
+/// Host builds land directly under the profile directory; `--target` builds
+/// nest under the target triple.
+#[must_use]
+pub fn source_path(
+    target_dir: &Path,
+    profile: &str,
+    platform: Platform,
+    host: Option<Platform>,
+) -> PathBuf {
+    let executable = format!("mediapm{}", platform.exe_suffix);
+    if is_host(platform, host) {
+        target_dir.join(profile).join(executable)
+    } else {
+        target_dir.join(platform.target_triple).join(profile).join(executable)
+    }
+}
+
+/// One cargo invocation and where its binary lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildPlan {
+    /// Platform this plan builds.
+    pub platform: Platform,
+    /// Program to spawn (`cargo`).
+    pub program: String,
+    /// Arguments passed to the program.
+    pub args: Vec<String>,
+    /// Binary cargo writes.
+    pub source: PathBuf,
+    /// Sibling name the provisioner resolves.
+    pub staged: PathBuf,
+}
+
+impl BuildPlan {
+    /// The command line, for diagnostics and tests.
+    #[must_use]
+    pub fn command_line(&self) -> String {
+        std::iter::once(self.program.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The cargo recipe for one platform.
+#[must_use]
+pub fn plan(
+    platform: Platform,
+    target_dir: &Path,
+    profile: &str,
+    host: Option<Platform>,
+) -> BuildPlan {
+    let mut args = Vec::new();
+    match cross_tool(platform, host) {
+        Some(CrossTool::Zigbuild) => {
+            args.push("zigbuild".to_owned());
+            args.extend(["--target".to_owned(), platform.target_triple.to_owned()]);
+        }
+        Some(CrossTool::Xwin) => {
+            args.push("xwin".to_owned());
+            args.push("build".to_owned());
+            args.extend(["--target".to_owned(), platform.target_triple.to_owned()]);
+        }
+        None => {
+            args.push("build".to_owned());
+            if !is_host(platform, host) {
+                args.extend(["--target".to_owned(), platform.target_triple.to_owned()]);
+            }
+        }
+    }
+    // Select the package explicitly: this is a virtual workspace, so a bare
+    // `cargo build` would build every member (cwd-dependent, slow, and a cross
+    // build could fail on an unrelated member before mediapm is produced).
+    args.extend([
+        "-p".to_owned(),
+        "mediapm".to_owned(),
+        "--bin".to_owned(),
+        "mediapm".to_owned(),
+        "--profile".to_owned(),
+        profile.to_owned(),
+    ]);
+    BuildPlan {
+        platform,
+        program: "cargo".to_owned(),
+        args,
+        source: source_path(target_dir, profile, platform, host),
+        staged: staged_path(target_dir, profile, platform),
+    }
+}
+
+/// Executes one [`BuildPlan`].
+pub trait Runner {
+    /// Runs the plan's cargo command and checks the binary appeared.
+    ///
+    /// # Errors
+    ///
+    /// Returns the command line and the underlying failure when cargo cannot
+    /// be spawned, exits non-zero, or exits successfully without producing
+    /// the expected binary.
+    fn run(&self, plan: &BuildPlan) -> Result<()>;
+}
+
+/// The real runner: spawns cargo with inherited stdio.
+#[derive(Debug, Clone, Copy)]
+pub struct ProcessRunner;
+
+impl Runner for ProcessRunner {
+    fn run(&self, plan: &BuildPlan) -> Result<()> {
+        let status = Command::new(&plan.program)
+            .args(&plan.args)
+            .status()
+            .with_context(|| format!("running `{}`", plan.command_line()))?;
+        if !status.success() {
+            bail!("`{}` failed with {status}", plan.command_line());
+        }
+        if !plan.source.is_file() {
+            bail!("`{}` succeeded but {} is missing", plan.command_line(), plan.source.display());
+        }
+        Ok(())
+    }
+}
+
+/// Narrows the matrix to the requested OS labels.
+///
+/// An empty request selects every platform. An unknown label is an error
+/// naming the supported ones rather than a silently ignored filter.
+///
+/// # Errors
+///
+/// Returns an error for a label no matrix entry carries.
+pub fn select(targets: &[String], platforms: &[Platform]) -> Result<Vec<Platform>> {
+    if targets.is_empty() {
+        return Ok(platforms.to_vec());
+    }
+    let mut selected = Vec::new();
+    for target in targets {
+        let platform = platforms
+            .iter()
+            .copied()
+            .find(|platform| platform.os == target.as_str())
+            .with_context(|| {
+                let supported = platforms.iter().map(|platform| platform.os).collect::<Vec<_>>();
+                format!("unknown target `{target}`; supported targets: {}", supported.join(", "))
+            })?;
+        if !selected.contains(&platform) {
+            selected.push(platform);
+        }
+    }
+    Ok(selected)
+}
+
+/// Fails when a selected platform's cross toolchain is incomplete.
+///
+/// Checks every requested platform before any build starts, so a request can
+/// never produce a partial set of siblings.
+///
+/// # Errors
+///
+/// Returns an error naming every missing tool and its install command.
+pub fn check_tools(selected: &[Platform], host: &Host) -> Result<()> {
+    let mut problems = Vec::new();
+    for &platform in selected {
+        let Some(cross) = cross_tool(platform, host.platform) else {
+            continue;
+        };
+        let missing = cross
+            .required()
+            .iter()
+            .copied()
+            .filter(|tool| !host.tools.contains(tool))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "{}/{}: {}",
+                platform.os,
+                platform.arch,
+                tools::missing_reason(&missing, host.manager)
+            ));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    bail!("cannot build every requested platform:\n  {}", problems.join("\n  "))
+}
+
+/// Copies a built binary to the sibling name the provisioner resolves.
+fn stage(plan: &BuildPlan) -> Result<()> {
+    let parent = plan
+        .staged
+        .parent()
+        .with_context(|| format!("{} has no parent directory", plan.staged.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    std::fs::copy(&plan.source, &plan.staged).with_context(|| {
+        format!("copying {} to {}", plan.source.display(), plan.staged.display())
+    })?;
+    Ok(())
+}
+
+/// Builds every selected platform, staging unless `stage` is false.
+///
+/// All toolchain checks run before the first cargo invocation.
+///
+/// # Errors
+///
+/// Returns an error when a tool is missing, a recipe fails, or staging fails.
+pub fn build(
+    selected: &[Platform],
+    target_dir: &Path,
+    profile: &str,
+    stage_output: bool,
+    host: &Host,
+    runner: &dyn Runner,
+) -> Result<Vec<PathBuf>> {
+    check_tools(selected, host)?;
+    let mut staged = Vec::new();
+    for &platform in selected {
+        let plan = plan(platform, target_dir, profile, host.platform);
+        runner.run(&plan)?;
+        if stage_output {
+            stage(&plan)?;
+            staged.push(plan.staged);
+        }
+    }
+    Ok(staged)
+}
+
+/// Reports every matrix platform's staged sibling and toolchain state.
+#[must_use]
+pub fn status_rows(
+    platforms: &[Platform],
+    target_dir: &Path,
+    profile: &str,
+    host: &Host,
+) -> Vec<StatusRow> {
+    platforms
+        .iter()
+        .map(|&platform| {
+            let path = staged_path(target_dir, profile, platform);
+            if path.is_file() {
+                return StatusRow {
+                    os: platform.os,
+                    arch: platform.arch,
+                    triple: platform.target_triple,
+                    state: State::Present,
+                    path: Some(path),
+                    reason: None,
+                };
+            }
+            let missing = cross_tool(platform, host.platform).map_or_else(Vec::new, |cross| {
+                cross.required().iter().copied().filter(|tool| !host.tools.contains(tool)).collect()
+            });
+            let (state, reason) = if missing.is_empty() {
+                (
+                    State::Missing,
+                    format!("not staged; run `cargo platforms build --targets {}`", platform.os),
+                )
+            } else {
+                (State::Unavailable, tools::missing_reason(&missing, host.manager))
+            };
+            StatusRow {
+                os: platform.os,
+                arch: platform.arch,
+                triple: platform.target_triple,
+                state,
+                path: None,
+                reason: Some(reason),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use anyhow::Result;
+    use mediapm_platforms::PLATFORMS;
+
+    use super::{
+        BuildPlan, Host, Runner, State, StatusRow, build, plan, select, source_path, staged_path,
+        status_rows,
+    };
+    use crate::tools::{PackageManager, Tool};
+
+    /// Every tool the cross recipes can need.
+    const ALL_TOOLS: [Tool; 4] = [Tool::Zigbuild, Tool::Zig, Tool::Xwin, Tool::Clang];
+
+    /// A host whose matrix entry is macOS and whose PATH carries `tools`.
+    fn host_with(tools: &[Tool]) -> Host {
+        Host {
+            platform: Some(PLATFORMS[1]),
+            tools: tools.iter().copied().collect(),
+            manager: Some(PackageManager::Brew),
+        }
+    }
+
+    /// A runner that records each command and writes the expected binary.
+    #[derive(Default)]
+    struct RecordingRunner {
+        commands: RefCell<Vec<String>>,
+    }
+
+    impl RecordingRunner {
+        fn commands(&self) -> Vec<String> {
+            self.commands.borrow().clone()
+        }
+    }
+
+    impl Runner for RecordingRunner {
+        fn run(&self, plan: &BuildPlan) -> Result<()> {
+            self.commands.borrow_mut().push(plan.command_line());
+            if let Some(parent) = plan.source.parent() {
+                std::fs::create_dir_all(parent).expect("source directory");
+            }
+            std::fs::write(&plan.source, b"fake").expect("source binary");
+            Ok(())
+        }
+    }
+
+    fn target_dir() -> mediapm_utils::temp::ManagedTempDir {
+        mediapm_utils::temp::output_dir().expect("temp dir")
+    }
+
+    // Staging uses the sibling name, so a test can look it up without
+    // repeating the matrix's naming rule.
+    fn staged_file(target: &Path, platform: mediapm_platforms::Platform) -> std::path::PathBuf {
+        staged_path(target, "release", platform)
+    }
+
+    #[test]
+    fn status_reports_present_when_the_sibling_exists() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        let platform = PLATFORMS[0];
+        let staged = staged_file(&target, platform);
+        std::fs::create_dir_all(staged.parent().expect("parent")).expect("create");
+        std::fs::write(&staged, b"staged").expect("write");
+
+        let rows = status_rows(&[platform], &target, "release", &host_with(&ALL_TOOLS));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, State::Present);
+        assert_eq!(rows[0].path.as_deref(), Some(staged.as_path()));
+        assert_eq!(rows[0].os, "linux");
+    }
+
+    #[test]
+    fn status_reports_missing_when_the_toolchain_but_not_the_binary_exists() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        let rows = status_rows(&[PLATFORMS[0]], &target, "release", &host_with(&ALL_TOOLS));
+        assert_eq!(rows[0].state, State::Missing);
+        assert!(
+            rows[0]
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("cargo platforms build"))
+        );
+    }
+
+    #[test]
+    fn status_reports_unavailable_naming_the_absent_tool() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        // zigbuild is installed, zig is not.
+        let rows = status_rows(&[PLATFORMS[0]], &target, "release", &host_with(&[Tool::Zigbuild]));
+        assert_eq!(rows[0].state, State::Unavailable);
+        let reason = rows[0].reason.as_deref().expect("reason");
+        assert!(reason.contains("zig"), "{reason}");
+        assert!(reason.contains("brew install zig"), "{reason}");
+    }
+
+    #[test]
+    fn status_json_rows_carry_the_documented_fields() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        let rows = status_rows(&[PLATFORMS[2]], &target, "release", &host_with(&ALL_TOOLS));
+        let value = serde_json::to_value(&rows).expect("serializes");
+        let row = &value[0];
+        assert_eq!(row["os"], "windows");
+        assert_eq!(row["arch"], "x86_64");
+        assert_eq!(row["triple"], "x86_64-pc-windows-msvc");
+        assert_eq!(row["state"], "missing");
+        assert!(row["path"].is_null());
+        assert!(row["reason"].is_string());
+    }
+
+    #[test]
+    fn status_table_names_state_platform_and_triple() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        let rows = status_rows(&[PLATFORMS[2]], &target, "release", &host_with(&ALL_TOOLS));
+        let row: &StatusRow = &rows[0];
+        let table = row.to_string();
+        assert!(table.starts_with("missing     windows x86_64"), "{table}");
+        assert!(table.contains("x86_64-pc-windows-msvc"), "{table}");
+    }
+
+    #[test]
+    fn host_recipe_builds_in_the_profile_directory() {
+        let dir = target_dir();
+        let target = dir.path();
+        let host = host_with(&ALL_TOOLS);
+        let macos = plan(PLATFORMS[1], target, "release", host.platform);
+        assert_eq!(macos.source, target.join("release/mediapm"));
+        assert_eq!(macos.command_line(), "cargo build -p mediapm --bin mediapm --profile release");
+        assert_eq!(macos.staged, staged_file(target, PLATFORMS[1]));
+    }
+
+    #[test]
+    fn cross_recipes_name_their_target_and_toolchain() {
+        let dir = target_dir();
+        let target = dir.path();
+        let host = host_with(&ALL_TOOLS);
+        let linux = plan(PLATFORMS[0], target, "release", host.platform);
+        assert_eq!(linux.source, target.join("x86_64-unknown-linux-gnu/release/mediapm"));
+        assert_eq!(
+            linux.command_line(),
+            "cargo zigbuild --target x86_64-unknown-linux-gnu -p mediapm --bin mediapm --profile release"
+        );
+        let windows = plan(PLATFORMS[2], target, "release", host.platform);
+        assert_eq!(windows.source, target.join("x86_64-pc-windows-msvc/release/mediapm.exe"));
+        assert_eq!(
+            windows.command_line(),
+            "cargo xwin build --target x86_64-pc-windows-msvc -p mediapm --bin mediapm --profile release"
+        );
+    }
+
+    #[test]
+    fn every_recipe_selects_the_mediapm_package_and_binary() {
+        let dir = target_dir();
+        let host = host_with(&ALL_TOOLS);
+        for platform in PLATFORMS {
+            let plan = plan(platform, dir.path(), "release", host.platform);
+            assert!(
+                plan.args.windows(2).any(|pair| pair[0] == "-p" && pair[1] == "mediapm"),
+                "{} lacks the package selection: {}",
+                platform.os,
+                plan.command_line()
+            );
+            assert!(
+                plan.args.windows(2).any(|pair| pair[0] == "--bin" && pair[1] == "mediapm"),
+                "{} lacks the binary selection: {}",
+                platform.os,
+                plan.command_line()
+            );
+        }
+    }
+
+    #[test]
+    fn source_paths_follow_the_target_layout() {
+        let dir = target_dir();
+        let target = dir.path();
+        let host = host_with(&ALL_TOOLS);
+        assert_eq!(
+            source_path(target, "debug", PLATFORMS[1], host.platform),
+            target.join("debug/mediapm")
+        );
+        assert_eq!(
+            source_path(target, "debug", PLATFORMS[2], host.platform),
+            target.join("x86_64-pc-windows-msvc/debug/mediapm.exe")
+        );
+    }
+
+    #[test]
+    fn build_stages_the_sibling_name_for_every_matrix_platform() {
+        let dir = target_dir();
+        let target = dir.path();
+        let runner = RecordingRunner::default();
+        let staged = build(&PLATFORMS, target, "release", true, &host_with(&ALL_TOOLS), &runner)
+            .expect("builds");
+        assert_eq!(staged.len(), PLATFORMS.len());
+        for platform in PLATFORMS {
+            let file = staged_file(target, platform);
+            assert_eq!(
+                file.file_name().and_then(std::ffi::OsStr::to_str),
+                Some(platform.release_name().as_str())
+            );
+            assert_eq!(std::fs::read(&file).expect("staged binary"), b"fake");
+        }
+        assert_eq!(runner.commands().len(), PLATFORMS.len());
+    }
+
+    #[test]
+    fn targets_restrict_the_build_to_the_named_platform() {
+        let dir = target_dir();
+        let target = dir.path();
+        let runner = RecordingRunner::default();
+        let selected = select(&["linux".to_owned()], &PLATFORMS).expect("selects");
+        assert_eq!(selected, [PLATFORMS[0]]);
+        build(&selected, target, "release", true, &host_with(&ALL_TOOLS), &runner).expect("builds");
+        assert!(staged_file(target, PLATFORMS[0]).is_file());
+        assert!(!staged_file(target, PLATFORMS[1]).exists());
+        assert!(!staged_file(target, PLATFORMS[2]).exists());
+        assert_eq!(runner.commands().len(), 1);
+        assert!(runner.commands()[0].contains("zigbuild"));
+    }
+
+    #[test]
+    fn no_stage_builds_without_copying() {
+        let dir = target_dir();
+        let target = dir.path();
+        let runner = RecordingRunner::default();
+        let staged =
+            build(&[PLATFORMS[0]], target, "release", false, &host_with(&ALL_TOOLS), &runner)
+                .expect("builds");
+        assert_eq!(staged.len(), 0);
+        assert_eq!(runner.commands().len(), 1);
+        assert!(!staged_file(target, PLATFORMS[0]).exists());
+    }
+
+    #[test]
+    fn missing_tool_fails_before_any_build_and_reports_install_lines() {
+        let dir = target_dir();
+        let target = dir.path();
+        let runner = RecordingRunner::default();
+        let error =
+            build(&[PLATFORMS[0]], target, "release", true, &host_with(&[Tool::Zigbuild]), &runner)
+                .expect_err("zig is missing");
+        let message = format!("{error:#}");
+        assert!(message.contains("zig"), "{message}");
+        assert!(message.contains("brew install zig"), "{message}");
+        assert!(runner.commands().is_empty(), "no partial build");
+        assert!(!staged_file(target, PLATFORMS[0]).exists());
+    }
+
+    #[test]
+    fn unknown_target_is_refused_with_the_supported_labels() {
+        let error = select(&["mac".to_owned()], &PLATFORMS).expect_err("unknown");
+        let message = format!("{error:#}");
+        assert!(message.contains("unknown target `mac`"), "{message}");
+        assert!(message.contains("linux, macos, windows"), "{message}");
+    }
+
+    #[test]
+    fn empty_target_list_selects_the_whole_matrix() {
+        assert_eq!(select(&[], &PLATFORMS).expect("all"), PLATFORMS);
+    }
+}

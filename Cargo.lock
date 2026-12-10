@@ -426,6 +426,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cargo-platforms"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mediapm-platforms",
+ "mediapm-utils",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cargo-run-bin"
 version = "1.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
