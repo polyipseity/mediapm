@@ -35,9 +35,9 @@ pub mod example_isolation;
 ///
 /// A tool sync provisions the `mediapm` binary itself for every supported
 /// platform, so a harness that runs a sync needs a stand-in for each
-/// release-layout sibling. The matrix in `conductor_bridge::sync` stays the
-/// single source of truth for which platforms those are; this module only
-/// re-shapes it for callers outside the crate.
+/// release-layout sibling. [`mediapm_platforms`] stays the single source of
+/// truth for which platforms those are; this module only re-shapes it for
+/// callers outside the crate.
 #[doc(hidden)]
 pub mod self_binary_spec {
     /// The supported platforms, in matrix order.
@@ -48,7 +48,7 @@ pub mod self_binary_spec {
     /// (`mediapm-<os>-<arch>[.exe]`).
     #[must_use]
     pub fn platforms() -> Vec<(&'static str, &'static str, String)> {
-        crate::conductor_bridge::sync::self_binary_platforms()
+        mediapm_platforms::PLATFORMS
             .into_iter()
             .map(|platform| (platform.os, platform.arch, platform.release_name()))
             .collect()

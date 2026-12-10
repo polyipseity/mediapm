@@ -37,6 +37,7 @@ use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, PayloadStaging, ToolRuntime, ToolSpec,
 };
+use mediapm_platforms::{PLATFORMS, Platform};
 
 use crate::config::ToolRecheck;
 use crate::tools::dependency::DependencyTypes;
@@ -189,89 +190,11 @@ fn recheck_permits_reuse(recheck: ToolRecheck, deployed_at: mediapm_utils::Times
     }
 }
 
-/// One supported self-binary target platform (D12/R79).
-///
-/// The matrix is the single source of truth for content-map keys, OS exec
-/// selector values, release-layout sibling names, development-layout target
-/// triples, and the build command reported on a miss. `content_map` and
-/// `os_exec_paths` are derived from it together so they cannot disagree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SelfBinaryPlatform {
-    /// Conductor OS label (`linux`/`macos`/`windows`).
-    pub(crate) os: &'static str,
-    /// Architecture label used in the release-layout sibling name.
-    pub(crate) arch: &'static str,
-    /// Rust target triple used in the development-layout path.
-    target_triple: &'static str,
-    /// Executable suffix (`""` or `".exe"`).
-    exe_suffix: &'static str,
-}
-
-impl SelfBinaryPlatform {
-    /// Flat content-map key / OS-prefixed payload path (`{os}/mediapm[.exe]`).
-    fn content_key(self) -> String {
-        format!("{}/mediapm{}", self.os, self.exe_suffix)
-    }
-
-    /// OS exec selector value (the executable name, without the OS prefix).
-    fn exec_name(self) -> String {
-        format!("mediapm{}", self.exe_suffix)
-    }
-
-    /// Release-layout sibling name (`mediapm-<os>-<arch>[.exe]`).
-    pub(crate) fn release_name(self) -> String {
-        format!("mediapm-{}-{}{}", self.os, self.arch, self.exe_suffix)
-    }
-
-    /// Exact cross-build command for this platform.
-    fn build_command(self) -> String {
-        format!("cargo build --release --target {}", self.target_triple)
-    }
-}
-
-/// Returns the host architecture label used by the self-binary matrix.
-///
-/// macOS uses the host architecture (synthesis-time arch baking), so the
-/// matrix is resolved at runtime rather than baked to one arch.
-fn host_self_binary_arch() -> &'static str {
-    std::env::consts::ARCH
-}
-
-/// The supported self-binary platform matrix (D12).
-///
-/// `macos` uses the host architecture; linux and windows are fixed to `x86_64`.
-pub(crate) fn self_binary_platforms() -> [SelfBinaryPlatform; 3] {
-    let macos_arch = host_self_binary_arch();
-    [
-        SelfBinaryPlatform {
-            os: "linux",
-            arch: "x86_64",
-            target_triple: "x86_64-unknown-linux-gnu",
-            exe_suffix: "",
-        },
-        SelfBinaryPlatform {
-            os: "macos",
-            arch: macos_arch,
-            target_triple: match macos_arch {
-                "aarch64" => "aarch64-apple-darwin",
-                _ => "x86_64-apple-darwin",
-            },
-            exe_suffix: "",
-        },
-        SelfBinaryPlatform {
-            os: "windows",
-            arch: "x86_64",
-            target_triple: "x86_64-pc-windows-msvc",
-            exe_suffix: ".exe",
-        },
-    ]
-}
-
 /// A resolved self-binary source for one platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedSelfBinary {
     /// The platform this binary targets.
-    platform: SelfBinaryPlatform,
+    platform: Platform,
     /// Filesystem path to the binary bytes.
     source_path: std::path::PathBuf,
 }
@@ -336,7 +259,7 @@ fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
 /// A missing platform is a hard error naming both candidate paths and the
 /// exact build command.
 fn resolve_self_binary_for_platform(
-    platform: SelfBinaryPlatform,
+    platform: Platform,
     current_exe: &Path,
 ) -> Result<ResolvedSelfBinary, ProvisionFailure> {
     let installed =
@@ -375,7 +298,7 @@ fn resolve_self_binary_for_platform(
 fn resolve_self_binary_platforms(
     current_exe: &Path,
 ) -> Result<Vec<ResolvedSelfBinary>, ProvisionFailure> {
-    self_binary_platforms()
+    PLATFORMS
         .into_iter()
         .map(|platform| resolve_self_binary_for_platform(platform, current_exe))
         .collect()
@@ -2966,7 +2889,7 @@ fn create_self_binary_test_fixtures() -> std::path::PathBuf {
             mediapm_utils::temp::output_dir().expect("create self-binary fixture dir")
         });
         let base = root.path().to_path_buf();
-        for platform in self_binary_platforms() {
+        for platform in PLATFORMS {
             let path = base.join(platform.release_name());
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

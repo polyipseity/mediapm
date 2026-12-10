@@ -18,6 +18,7 @@ members = [
 	"src/mediapm-conductor-builtins/fs",
 	"src/mediapm-conductor-builtins/import",
 	"src/mediapm-example-support",
+	"src/mediapm-platforms",
 	"src/mediapm-utils",
 	"src/mediapm-winjob",
 	"src/mediapm-test-support",

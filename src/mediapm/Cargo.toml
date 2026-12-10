@@ -69,6 +69,7 @@ mediapm-cas = { path = "../mediapm-cas", default-features = false }
 # The definition the binary parses with. Optional, because it is reachable only
 # from the `cli`-gated binary and the two conversions the library hosts.
 mediapm-cli = { path = "../mediapm-cli", default-features = false, optional = true }
+mediapm-platforms = { path = "../mediapm-platforms", default-features = false }
 mediapm-utils = { workspace = true, features = ["nickel", "progress", "report"] }
 mkv-element = { workspace = true, optional = true }
 # The conductor's tool-presets surface is not optional for this crate: the config

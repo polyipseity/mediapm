@@ -2162,6 +2162,7 @@ dependencies = [
  "mediapm-conductor",
  "mediapm-conductor-cli",
  "mediapm-example-support",
+ "mediapm-platforms",
  "mediapm-test-support",
  "mediapm-utils",
  "mkv-element",
@@ -2356,6 +2357,10 @@ dependencies = [
  "mediapm-cli",
  "mediapm-utils",
 ]
+
+[[package]]
+name = "mediapm-platforms"
+version = "0.0.0"
 
 [[package]]
 name = "mediapm-test-support"

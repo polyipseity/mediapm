@@ -1,0 +1,12 @@
+[package]
+name = "mediapm-platforms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Shared platform matrix for mediapm self-binary provisioning and cross-build tooling"
+
+[lints]
+workspace = true

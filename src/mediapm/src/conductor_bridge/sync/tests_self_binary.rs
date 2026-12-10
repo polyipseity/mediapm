@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use mediapm_platforms::host_macos_arch;
+
 fn write_fake_binary(path: &Path, contents: &[u8]) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("mkdir");
@@ -27,7 +29,7 @@ fn installed_layout_discovers_mediapm_os_arch_siblings() {
     let current_exe = bin_dir.join("mediapm");
     write_fake_binary(&current_exe, b"host");
 
-    let macos_arch = host_self_binary_arch();
+    let macos_arch = host_macos_arch();
     let macos_name = format!("mediapm-macos-{macos_arch}");
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-bytes");
     write_fake_binary(&bin_dir.join(&macos_name), b"macos-bytes");
@@ -50,7 +52,7 @@ fn development_layout_discovers_target_triple_profile_binaries() {
     let current_exe = tmp.path().join("target/debug/deps/some_test");
     write_fake_binary(&current_exe, b"host-test");
 
-    let macos_arch = host_self_binary_arch();
+    let macos_arch = host_macos_arch();
     let macos_triple = match macos_arch {
         "aarch64" => "aarch64-apple-darwin",
         _ => "x86_64-apple-darwin",
@@ -74,7 +76,7 @@ fn missing_platform_errors_naming_both_candidates_and_build_command() {
     let current_exe = tmp.path().join("target/release/mediapm");
     write_fake_binary(&current_exe, b"host");
     // Provide only linux and macos; windows missing.
-    let macos_arch = host_self_binary_arch();
+    let macos_arch = host_macos_arch();
     let macos_name = format!("mediapm-macos-{macos_arch}");
     let bin_dir = tmp.path().join("target/release");
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux");
@@ -93,7 +95,7 @@ fn missing_platform_errors_naming_both_candidates_and_build_command() {
 
 #[test]
 fn per_platform_table_drives_content_map_and_os_exec_paths_from_one_source() {
-    let platforms = self_binary_platforms();
+    let platforms = PLATFORMS;
     assert_eq!(platforms.len(), 3);
     assert_eq!(platforms[0].content_key(), "linux/mediapm");
     assert_eq!(platforms[0].exec_name(), "mediapm");
@@ -110,7 +112,7 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    let macos_arch = host_self_binary_arch();
+    let macos_arch = host_macos_arch();
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-payload");
     write_fake_binary(&bin_dir.join(format!("mediapm-macos-{macos_arch}")), b"macos-payload");
     write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
