@@ -389,9 +389,6 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
         includes.push("release-group-level-rels");
     }
     if shape.release_ars || shape.track_ars {
-        includes.push("recording-level-rels");
-    }
-    if shape.release_ars || shape.track_ars {
         includes.extend([
             "artist-rels",
             "recording-rels",
@@ -403,7 +400,10 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
         ]);
     }
     if shape.track_ars {
-        includes.push("work-level-rels");
+        // Track relations are recording-level: Picard adds
+        // `recording-level-rels` inside its `track_ars` block only
+        // (scripts/picard-parity/vendored/picard/album.py:969-975).
+        includes.extend(["recording-level-rels", "work-level-rels"]);
     }
     // `cover-art-archive` is intentionally not requested as a MusicBrainz release
     // inc: MusicBrainz ws/2 rejects it as an invalid inc parameter for the
@@ -4002,6 +4002,40 @@ mod tests {
         );
     }
 
+    /// `recording-level-rels` is a recording-level include: Picard adds it only
+    /// inside its `track_ars` block, never for release relations alone
+    /// (scripts/picard-parity/vendored/picard/album.py:969-975).
+    #[test]
+    fn release_includes_requests_recording_level_rels_only_for_track_ars() {
+        let base = MusicBrainzFetchShape {
+            include_extended_tags: false,
+            release_ars: false,
+            track_ars: false,
+            endpoint: "https://musicbrainz.org/ws/2".to_string(),
+            include_user_genres: false,
+            include_user_ratings: false,
+            include_user_collections: false,
+            include_user_tags: false,
+            use_genres: false,
+            only_my_genres: false,
+            include_cover_art_archive: false,
+            include_work_details: false,
+        };
+        let release_only =
+            release_includes(&MusicBrainzFetchShape { release_ars: true, ..base.clone() });
+        assert!(
+            !release_only.contains(&"recording-level-rels"),
+            "release_ars alone must not fetch recording-level-rels; got {release_only:?}"
+        );
+
+        let track = release_includes(&MusicBrainzFetchShape { track_ars: true, ..base });
+        let count = track.iter().filter(|inc| **inc == "recording-level-rels").count();
+        assert_eq!(
+            count, 1,
+            "track_ars must request recording-level-rels exactly once; got {track:?}"
+        );
+    }
+
     /// MusicBrainz ws/2 rejects `cover-art-archive` as a release inc parameter
     /// (400 Bad Request), so it must never be requested as a release inc even
     /// when cover art is selected.
@@ -4396,6 +4430,77 @@ mod tests {
         assert!(
             tags.iter().any(|(k, v)| k == "composer" && v == "Composer Person"),
             "track_ars relation composer tag must be observable; got {tags:?}"
+        );
+    }
+
+    /// The same composer arriving as a recording relation and as a work
+    /// relation is emitted once, and relation tags land before work tags: the
+    /// dedupe keeps the first insertion, so `insert_relation_tags` must run
+    /// before `insert_work_tags` for the recording-level value to win.
+    #[test]
+    fn relation_tags_are_inserted_before_work_tags() {
+        let composer = serde_json::json!({
+            "type": "composer",
+            "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+            "direction": "backward",
+            "artist": {
+                "id": "22222222-2222-2222-2222-222222222222",
+                "name": "Composer Person",
+                "sort-name": "Person, Composer"
+            }
+        });
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "relations": [
+                    composer.clone(),
+                    {
+                        "type": "performance",
+                        "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                        "direction": "forward",
+                        "work": {
+                            "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                            "title": "Work Title",
+                            "relations": [composer]
+                        }
+                    }
+                ]
+            }))
+            .expect("recording with recording and work composer relations"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let cfg = GenreConfig {
+            use_genres: false,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: false,
+            standalone_artist_genres: true,
+        };
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+            .expect("tags");
+        let position = |key: &str, value: &str| {
+            tags.iter()
+                .position(|(tag_key, tag_value)| tag_key == key && tag_value == value)
+                .unwrap_or_else(|| panic!("missing {key}={value}; got {tags:?}"))
+        };
+        let composer_entries =
+            tags.iter().filter(|(key, value)| key == "composer" && value == "Composer Person");
+        assert_eq!(
+            composer_entries.count(),
+            1,
+            "recording and work composer relations must dedupe; got {tags:?}"
+        );
+        assert!(
+            position("composer", "Composer Person")
+                < position("musicbrainz_workid", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            "insert_relation_tags must run before insert_work_tags; got {tags:?}"
         );
     }
 
