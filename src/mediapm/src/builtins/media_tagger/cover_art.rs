@@ -1415,8 +1415,8 @@ mod tests {
     /// no rows. Every later lookup in `read_json_payload` /
     /// `read_bytes_payload` is served from the mutex-guarded in-memory index
     /// that `new` populated, so no *other* file read exists. The reader that
-    /// this test drives is therefore precisely a cache instance constructed
-    /// while another instance is rewriting the file.
+    /// this test drives is therefore precisely a load of that file while
+    /// another instance is rewriting it.
     ///
     /// # Why a lost row is data loss, not a miss
     ///
@@ -1441,10 +1441,10 @@ mod tests {
     ///
     /// # How the overlap is forced
     ///
-    /// A rewriting thread performs the index write back to back while a
-    /// constructing thread builds a fresh cache for the whole rewrite window,
-    /// which is the same "drive the racing operation explicitly instead of
-    /// waiting for it" shape as
+    /// A rewriting thread performs the index write back to back while the
+    /// reader thread samples [`load_media_tagger_cache_index`] for the whole
+    /// rewrite window, which is the same "drive the racing operation
+    /// explicitly instead of waiting for it" shape as
     /// `index_rewrite_never_hides_a_live_reference_from_the_prune_scan` in
     /// `mediapm-conductor`'s `cache.rs`: no sleeps, and the reader is required
     /// to have sampled while the writer was still running, so the race cannot
@@ -1452,17 +1452,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader() {
         /// Safety valve for the rewriting thread. It stops as soon as the
-        /// constructing thread is done, so a reader that fails early cannot
-        /// leave the rewriting thread running.
+        /// reader thread is done, so a reader that fails early cannot leave
+        /// the rewriting thread running.
         const MAX_REWRITES: u64 = 4096;
-        /// Constructions still taken after the writer finished, so a writer
-        /// that outran the reader cannot leave the race unobserved.
+        /// Reads still taken after the writer finished, so a writer that
+        /// outran the reader cannot leave the race unobserved.
         const MIN_READS: usize = 8;
 
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
-        // The writer only rewrites the index file; it must not hold the CAS
-        // lock because the reader below opens fresh caches on the same
-        // directory (R46: one handle per run).
+        // The writer only rewrites the index file and holds no CAS handle, so
+        // nothing in this test contends for the store's directory lock.
         let writer_cache = MediaTaggerHttpCache {
             store_dir: Some(root.path().join("store")),
             index_path: Some(root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME)),
@@ -1509,21 +1508,22 @@ mod tests {
             let mut reads = 0usize;
             let mut reads_during_rewrites = 0usize;
             while !writer.is_finished() || reads < MIN_READS {
-                // `new()` is async (R46) but this loop runs inside a synchronous
-                // std::thread::scope closure on a multi-thread tokio worker.
-                let reader = tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(MediaTaggerHttpCache::new(
-                        Some(root.path().to_path_buf()),
-                        CacheExpiryPolicy::from_seconds(60),
-                        true,
-                    ))
-                })
-                .expect("cache");
+                // The reader under test is `load_media_tagger_cache_index`, the
+                // file's only reader: `MediaTaggerHttpCache::new` calls it once
+                // and every later lookup is served from memory. Sampling it
+                // directly keeps the race on the file itself. Constructing a
+                // whole cache instead would open a CAS handle per iteration, and
+                // that churn contends for the store's directory lock (a
+                // fail-fast `flock`) with unrelated tests running in this
+                // process, turning a file-atomicity test into a lock-scheduling
+                // one.
+                let loaded = load_media_tagger_cache_index(
+                    &root.path().join(MEDIA_TAGGER_CACHE_INDEX_FILE_NAME),
+                );
                 reads += 1;
                 if !writer.is_finished() {
                     reads_during_rewrites += 1;
                 }
-                let loaded = reader.index.lock().expect("reader index lock");
                 if !loaded.entries.contains_key(&live_key) {
                     missed += 1;
                 }
