@@ -4449,12 +4449,14 @@ struct DemoArgs {
     online: bool,
     /// `--skip-auth-preflight`: let an online run proceed without checking both logins first.
     skip_auth_preflight: bool,
+    /// `--no-cross-build`: stage no shims for the other platforms.
+    no_cross_build: bool,
     /// `--timeout-secs <N>`: overall deadline in seconds; `None` means the default.
     timeout_secs: Option<u64>,
 }
 
 /// The demo's entire route grammar: the shared example flags plus `--online`,
-/// `--skip-auth-preflight`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
+/// `--skip-auth-preflight`, `--no-cross-build`, `--auth-file <path>`, and `--timeout-secs <seconds>`.
 ///
 /// All argv validation happens here — parse, don't validate — so `main` wires a
 /// parsed structure instead of re-checking strings. Every error names the
@@ -4478,6 +4480,7 @@ where
         match arg.to_string_lossy().as_ref() {
             "--online" => parsed.online = true,
             "--skip-auth-preflight" => parsed.skip_auth_preflight = true,
+            "--no-cross-build" => parsed.no_cross_build = true,
             "--keep" => parsed.example.keep = true,
             "--workspace-root" => {
                 let value = flag_value(&mut iter, "--workspace-root", "<dir>")?;
@@ -4506,7 +4509,7 @@ where
             }
             other => {
                 return Err(format!(
-                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
+                    "mediapm_demo_online accepts `--online`, `--skip-auth-preflight`, `--no-cross-build`, `--auth-file` <path> and `--timeout-secs` <seconds>, plus the shared `--workspace-root`, `--cache-root` and `--keep` flags, but was invoked with '{other}'; something dispatched into the demo in place of the mediapm CLI — check what named this binary as its executable"
                 )
                 .into());
             }
@@ -4689,16 +4692,6 @@ async fn main() -> ExampleResult<()> {
 /// Runs the demo with an explicit argv, so tests can select a route without
 /// depending on the process-global harness argv.
 async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
-    // A tool sync provisions the `mediapm` executable itself for every
-    // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked placeholders under a
-    // temp root. The env lock serializes the one write against other examples.
-    let _self_binaries = {
-        let _env_lock = mediapm::example_isolation::lock_process_env();
-        mediapm_example_support::install_self_binary_payloads(
-            &mediapm::self_binary_spec::platforms(),
-        )
-    };
     // `auth` is the one subcommand of the demo entry point. Flags before it
     // select the auth file, so the shared auth command and the online route
     // resolve the same path. It is gated because the API it dispatches into
@@ -4726,6 +4719,23 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
     println!("workspace root: {}", roots.workspace_root.display());
+
+    // A tool sync provisions the `mediapm` executable itself for every
+    // platform, which an example never cross-builds: the host gets the binary
+    // cargo built beside this example, the others marked shims under the cache
+    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
+    // provisioner's own hard error instead. The env lock serializes the write
+    // against other examples.
+    let preflight = {
+        let _env_lock = example_isolation::lock_process_env();
+        mediapm_example_support::platform_binaries::ensure_self_binaries(
+            &roots.cache_root,
+            mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
+                args.no_cross_build,
+            ),
+        )?
+    };
+    mediapm_example_support::platform_binaries::print_preflight_report(&preflight);
 
     // The route has exactly one selector now: `--online`. A bare invocation is
     // the stub chain, so a run has to ask for the real upstream by name
@@ -6045,6 +6055,14 @@ mod tests {
             .expect("`--skip-auth-preflight` must parse");
         assert!(args.skip_auth_preflight, "the flag must reach the preflight decision");
         assert!(!args.online, "the opt-out says nothing about the route");
+    }
+
+    /// The owner can opt out of staging cross-platform shims explicitly.
+    #[test]
+    fn parse_demo_args_accepts_the_cross_build_opt_out() {
+        let args = super::parse_demo_args([std::ffi::OsString::from("--no-cross-build")])
+            .expect("`--no-cross-build` must parse");
+        assert!(args.no_cross_build, "the flag must reach the preflight options");
     }
 
     /// `--auth-file` carries its value as the next token and reaches resolution.

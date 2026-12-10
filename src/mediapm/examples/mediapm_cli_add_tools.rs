@@ -23,6 +23,7 @@ use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, OutputSaveMode, ToolKindSpec, ToolRuntime, ToolSpec,
     config::ExternalDataEntry, decode_document, encode_document,
 };
+use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 
 const TOOL_NAMES: [&str; 6] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd", "media-tagger"];
@@ -38,6 +39,9 @@ struct AddToolsCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
+    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
+    #[arg(long)]
+    no_cross_build: bool,
 }
 
 /// Runtime storage for example runs, using the resolved user-level cache root.
@@ -199,14 +203,18 @@ async fn main() -> ExampleResult<()> {
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked placeholders under a
-    // temp root. The env lock serializes the one write against other examples.
-    let _self_binaries = {
+    // cargo built beside this example, the others marked shims under the cache
+    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
+    // provisioner's own hard error instead. The env lock serializes the write
+    // against other examples.
+    let preflight = {
         let _env_lock = mediapm::example_isolation::lock_process_env();
-        mediapm_example_support::install_self_binary_payloads(
-            &mediapm::self_binary_spec::platforms(),
-        )
+        platform_binaries::ensure_self_binaries(
+            &roots.cache_root,
+            PreflightOptions::from_flag(cli.no_cross_build),
+        )?
     };
+    platform_binaries::print_preflight_report(&preflight);
     run_add_tools_example(&roots).await?;
     let tool_ids = TOOL_NAMES.iter().map(|name| tool_id_for(name)).collect::<Vec<_>>();
 
@@ -319,9 +327,11 @@ mod tests {
             "/tmp/tools-cache",
             "--auth-file",
             "/tmp/tools-auth.json",
+            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
+        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(args.example.workspace_root, Some(PathBuf::from("/tmp/tools-workspace")));
         assert_eq!(args.example.cache_root, Some(PathBuf::from("/tmp/tools-cache")));
         assert_eq!(args.example.auth_file, Some(PathBuf::from("/tmp/tools-auth.json")));

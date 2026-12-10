@@ -28,6 +28,9 @@ pub struct ProgressArgs {
     /// Terminal height in rows; absent means the scenario's own height.
     #[arg(long, value_name = "ROWS", value_parser = parse_height)]
     pub height: Option<u16>,
+    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
+    #[arg(long)]
+    pub no_cross_build: bool,
 }
 
 /// Read this process's argv, keeping the examples' best-effort behaviour.

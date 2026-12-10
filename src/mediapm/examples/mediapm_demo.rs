@@ -86,6 +86,7 @@ use mediapm::{
 };
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, decode_document, encode_document};
+use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
 use same_file::is_same_file;
 use serde::Serialize;
@@ -171,6 +172,9 @@ struct DemoCli {
     /// Roots and retention, shared by every example.
     #[command(flatten)]
     example: ExampleArgs,
+    /// Stage no shims for the other platforms; `MEDIAPM_SKIP_CROSS_BUILD` does the same.
+    #[arg(long)]
+    no_cross_build: bool,
 }
 
 /// Runtime storage for demo runs, using the resolved user-level cache root.
@@ -1030,14 +1034,18 @@ async fn main() -> ExampleResult<()> {
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
-    // cargo built beside this example, the others marked placeholders under a
-    // temp root. The env lock serializes the one write against other examples.
-    let _self_binaries = {
+    // cargo built beside this example, the others marked shims under the cache
+    // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
+    // provisioner's own hard error instead. The env lock serializes the write
+    // against other examples.
+    let preflight = {
         let _env_lock = mediapm::example_isolation::lock_process_env();
-        mediapm_example_support::install_self_binary_payloads(
-            &mediapm::self_binary_spec::platforms(),
-        )
+        platform_binaries::ensure_self_binaries(
+            &roots.cache_root,
+            PreflightOptions::from_flag(cli.no_cross_build),
+        )?
     };
+    platform_binaries::print_preflight_report(&preflight);
     let paths = generate_demo_outputs(true, &roots).await?;
     println!("generated outputs root: {}", paths.output_root.display());
     println!("generated workspace root: {}", paths.workspace_root.display());
@@ -1668,9 +1676,11 @@ mod tests {
             "/tmp/demo-cache",
             "--auth-file",
             "/tmp/demo-auth.json",
+            "--no-cross-build",
         ])
         .expect("shared flags must parse");
         assert!(args.example.keep, "--keep must reach the roots helper");
+        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert_eq!(
             args.example.workspace_root,
             Some(std::path::PathBuf::from("/tmp/demo-workspace"))

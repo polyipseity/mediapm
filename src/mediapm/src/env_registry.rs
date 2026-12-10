@@ -3,7 +3,8 @@
 //! [`env_registry`] is this crate's own slice: the provider seams, the
 //! provisioning and fetch concurrency knobs, the shared HTTP timeout,
 //! media-tagger's binary override, the progress debug sink and the
-//! test/example-only isolation roots and self-binary fixture hook. [`composed_env_registry`] is what the runtime root renders:
+//! test/example-only isolation roots and self-binary fixture hook, and the
+//! example preflight opt-out. [`composed_env_registry`] is what the runtime root renders:
 //! conductor's table first (design B1 ordering), this crate's beside it,
 //! and the `mediapm-cli` clap readers when the `cli` feature is on, all
 //! through [`compose_env_registry`]'s first-wins dedup, so a name two
@@ -124,6 +125,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::TestOnly,
         },
         EnvVarEntry {
+            name: "MEDIAPM_SKIP_CROSS_BUILD",
+            default: "",
+            doc: "test-only: examples stage no cross-platform self-binary shims when set.",
+            group: EnvVarGroup::TestOnly,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             default: "true",
             doc: "Use a conductor-owned secret for instance-key derivation.",
@@ -201,6 +208,7 @@ mod tests {
             "MEDIAPM_EXAMPLE_OUTPUT_ROOT",
             "MEDIAPM_EXAMPLE_CACHE_ROOT",
             "MEDIAPM_SELF_BINARY_DIR",
+            "MEDIAPM_SKIP_CROSS_BUILD",
         ] {
             assert!(
                 names.contains(&expected),

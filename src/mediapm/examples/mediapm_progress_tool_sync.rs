@@ -82,6 +82,20 @@ fn main() {
     // redirected capture stays byte-for-byte comparable.
     eprintln!("workspace root: {}", roots.workspace_root.display());
 
+    // Stage the self-binary payload set the same way the syncing examples do,
+    // so this screen stays reproducible on a host with no cross toolchain.
+    let preflight = {
+        let _env_lock = mediapm::example_isolation::lock_process_env();
+        mediapm_example_support::platform_binaries::ensure_self_binaries(
+            &roots.cache_root,
+            mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
+                args.no_cross_build,
+            ),
+        )
+        .expect("stage platform binaries")
+    };
+    mediapm_example_support::platform_binaries::print_preflight_report(&preflight);
+
     let scenario = tool_sync::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
     let config = support::cli::screen_config(&args, &scenario);
     // Without an explicit height this is the same call a transcript is captured
@@ -348,11 +362,13 @@ mod tests {
             "50",
             "--height",
             "40",
+            "--no-cross-build",
         ])
         .expect("shared and screen flags must parse in one parser");
         assert_eq!(args.scenario, Some(ScenarioName::Dense));
         assert_eq!(args.width, Some(50));
         assert_eq!(args.height, Some(40));
+        assert!(args.no_cross_build, "--no-cross-build must reach the preflight");
         assert!(args.example.keep, "--keep must reach the roots helper");
         assert_eq!(
             args.example.workspace_root,

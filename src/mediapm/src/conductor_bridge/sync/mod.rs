@@ -332,6 +332,14 @@ async fn provision_self_binary_payload(
     }
 }
 
+/// First line of an example-only shim payload.
+///
+/// `mediapm-example-support`'s `platform_binaries::SHIM_HEADER` writes it, and no
+/// real `mediapm` binary starts with it. A shim reaches this provisioner only
+/// when an example staged one for the host platform, which must fail loudly
+/// instead of executing text as an executable.
+const EXAMPLE_SHIM_HEADER: &[u8] = b"mediapm-shim v1";
+
 async fn provision_self_binary_payload_from_exe(
     workspace_cas: &FileSystemCas,
     current_exe: &Path,
@@ -349,6 +357,19 @@ async fn provision_self_binary_payload_from_exe(
                 entry.source_path.display(),
             )),
         })?;
+        let is_host = entry.platform.os == std::env::consts::OS
+            && entry.platform.arch == std::env::consts::ARCH;
+        if is_host && bytes.starts_with(EXAMPLE_SHIM_HEADER) {
+            return Err(ProvisionFailure {
+                phase: ProvisionPhase::Fetch,
+                source: MediaPmError::Workflow(format!(
+                    "example shim invoked as an executable; run `cargo platforms build` to build the real mediapm binary for {}/{} at '{}'",
+                    entry.platform.os,
+                    entry.platform.arch,
+                    entry.source_path.display(),
+                )),
+            });
+        }
         let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
             phase: ProvisionPhase::Process,
             source: MediaPmError::Workflow(format!(

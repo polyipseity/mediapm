@@ -10,6 +10,7 @@ description = "Shared flags, roots, and auth parsing for mediapm examples"
 [dependencies]
 clap = { workspace = true, features = ["derive", "env"] }
 mediapm-cli = { path = "../mediapm-cli", default-features = false }
+mediapm-platforms = { path = "../mediapm-platforms", default-features = false }
 mediapm-utils = { path = "../mediapm-utils", default-features = false }
 
 [lints]

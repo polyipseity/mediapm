@@ -10,7 +10,7 @@ Crate: `mediapm-example-support`
 - `Drop` removes only roots this struct created; caller-supplied roots survive untouched. `--keep` prints only the roots it created and leaves them for the caller.
 - `ExampleRoots::resolve_without_auth(args, manifest_dir)` resolves roots the same way, ignores `--auth-file`, `MEDIAPM_AUTH_FILE`, and repo discovery, and sets `auth_file` to `<workspace_root>/.mediapm/auth.json`.
 - `auth::AuthArgs` parses `mediapm auth <action> <service>` with `mediapm_cli`'s enums. `into_parts()` yields `(offline, AuthCommand)`; dispatch belongs to `mediapm::auth::cli`.
-- `self_binary::install_self_binary_payloads(platforms)` sets `MEDIAPM_SELF_BINARY_DIR`: host is the real `mediapm`, others placeholders (`cargo build -p mediapm` first). `platforms` is `mediapm`'s matrix.
+- `ensure_self_binaries(root, opts)` sets `MEDIAPM_SELF_BINARY_DIR`: host is real `mediapm`, others `mediapm-shim v1` (build `mediapm` first); `--no-cross-build`/`MEDIAPM_SKIP_CROSS_BUILD` opt out.
 
 ## Boundaries
 

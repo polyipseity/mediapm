@@ -191,3 +191,35 @@ fn two_platform_map_is_refused() {
         .collect::<Vec<_>>();
     assert_eq!(missing, vec!["windows"], "a two-platform map must be detected as missing a slot");
 }
+
+/// A shim staged for the host platform must never be executed as the payload.
+#[tokio::test]
+async fn host_platform_shim_is_refused_as_an_executable() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_exe = bin_dir.join("mediapm");
+    write_fake_binary(&fake_exe, b"host");
+    for platform in PLATFORMS {
+        let path = bin_dir.join(platform.release_name());
+        let host = platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH;
+        let contents = if host {
+            format!("mediapm-shim v1\nos={}\narch={}\n", platform.os, platform.arch)
+        } else {
+            format!("{}-payload", platform.os)
+        };
+        write_fake_binary(&path, contents.as_bytes());
+    }
+
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let error = provision_self_binary_payload_from_exe(&cas, &fake_exe)
+        .await
+        .expect_err("a host shim must be refused before it can run");
+    let message = error.source.to_string();
+
+    assert!(message.contains("example shim invoked as an executable"), "names the shim: {message}");
+    assert!(message.contains("cargo platforms build"), "names the fix: {message}");
+}

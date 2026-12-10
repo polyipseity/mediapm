@@ -7,12 +7,13 @@
 mod args;
 pub mod auth;
 mod error;
+pub mod platform_binaries;
 mod roots;
-pub mod self_binary;
+mod self_binary;
 
 pub use args::ExampleArgs;
 pub use error::ExampleResult;
 pub use roots::{
     AUTH_FILE_ENV, CACHE_ROOT_ENV, ExampleRoots, OUTPUT_ROOT_ENV, resolve_example_auth_file,
 };
-pub use self_binary::{SELF_BINARY_DIR_ENV, install_self_binary_payloads};
+pub use self_binary::SELF_BINARY_DIR_ENV;
