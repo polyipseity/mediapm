@@ -451,12 +451,10 @@ impl Drop for RestoreEnv {
 
 #[tokio::test]
 async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
-    async fn assert_callback_port(
-        mock: &MockAuthServer,
-        endpoints: AuthEndpoints,
-        args: &[&str],
-        expected_port: u16,
-    ) {
+    // The requested port is held for the whole test, so the login has to fail
+    // at the bind instead of racing another process for it. The bind error
+    // names the port, which is what proves the flag or the env var reached it.
+    async fn assert_callback_port_reaches_bind(port: u16, args: &[&str]) {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let auth_file = dir.path().join("auth.json");
         let mut auth = AuthFile::default();
@@ -476,9 +474,15 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
             mediapm_cli::AuthCommand::Login { callback_port, .. } => *callback_port,
             _ => panic!("expected a login command"),
         };
-        let endpoints = AuthRuntime::with_endpoints(endpoints);
-        let browser = FakeBrowser::default();
-        endpoints
+        // The bind fails before any endpoint is contacted, so these addresses
+        // only have to be well formed, and no probe picks them.
+        let overrides = AuthRuntime::with_endpoints(AuthEndpoints {
+            musicbrainz_base: reqwest::Url::parse("http://127.0.0.1:1").expect("loopback URL"),
+            acoustid_base: reqwest::Url::parse("http://127.0.0.1:1/v2/lookup")
+                .expect("loopback URL"),
+            callback_port: None,
+        });
+        let error = overrides
             .run(
                 service,
                 action,
@@ -490,48 +494,28 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
                     callback_port,
                 },
                 &runtime,
-                browser.opener(),
+                |_| Ok(()),
             )
             .await
-            .expect("mocked login");
-        browser.join();
-        let redirect_uri = mock
-            .last_authorize_redirect_uri()
-            .expect("the authorize request must record a redirect URI");
-        let redirect = reqwest::Url::parse(&redirect_uri).expect("redirect URI parses");
-        assert_eq!(
-            redirect.port(),
-            Some(expected_port),
-            "the authorize request must carry the requested callback port: {redirect_uri}"
+            .expect_err("the held port must make the login fail at the bind");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("127.0.0.1:{port}")),
+            "the bind failure must name the requested callback port {port}: {message}"
         );
     }
 
-    let flag_port = {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
-        let port = listener.local_addr().expect("local addr").port();
-        drop(listener);
-        port
-    };
-    let flag_port_arg = flag_port.to_string();
-    let flag_mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
-    assert_callback_port(
-        &flag_mock,
-        AuthEndpoints {
-            musicbrainz_base: flag_mock.musicbrainz_base_url(),
-            acoustid_base: flag_mock.acoustid_base_url(),
-            callback_port: None,
-        },
-        &["mediapm", "auth", "login", "musicbrainz", "--callback-port", &flag_port_arg],
-        flag_port,
+    // One bind serves both cases: nothing is dropped and re-bound, so another
+    // process cannot take the port between the probe and the login.
+    let held = TcpListener::bind(("127.0.0.1", 0)).expect("bind the requested port");
+    let held_port = held.local_addr().expect("held address").port();
+    let held_port_arg = held_port.to_string();
+    assert_callback_port_reaches_bind(
+        held_port,
+        &["mediapm", "auth", "login", "musicbrainz", "--callback-port", &held_port_arg],
     )
     .await;
 
-    let env_port = {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
-        let port = listener.local_addr().expect("local addr").port();
-        drop(listener);
-        port
-    };
     let _env_lock = mediapm::example_isolation::lock_process_env();
     let previous = std::env::var_os(mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV);
     // SAFETY: this test holds the process env lock, so no other test observes
@@ -539,20 +523,10 @@ async fn cli_login_dispatches_the_callback_port_flag_and_the_env_var() {
     unsafe {
         std::env::set_var(
             mediapm::auth::musicbrainz::MUSICBRAINZ_CALLBACK_PORT_ENV,
-            env_port.to_string(),
+            held_port.to_string(),
         );
     }
     let _restore = RestoreEnv(previous);
-    let env_mock = MockAuthServer::start().await.with_client_credentials(CLIENT_ID, CLIENT_SECRET);
-    assert_callback_port(
-        &env_mock,
-        AuthEndpoints {
-            musicbrainz_base: env_mock.musicbrainz_base_url(),
-            acoustid_base: env_mock.acoustid_base_url(),
-            callback_port: None,
-        },
-        &["mediapm", "auth", "login", "musicbrainz"],
-        env_port,
-    )
-    .await;
+    assert_callback_port_reaches_bind(held_port, &["mediapm", "auth", "login", "musicbrainz"])
+        .await;
 }

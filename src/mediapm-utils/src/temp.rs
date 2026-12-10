@@ -485,30 +485,22 @@ mod tests {
         assert_eq!(inner.to_string(), "injected removal error");
     }
 
-    /// A removal that exhausts its retry budget keeps the underlying OS error.
+    /// A removal that fails keeps the underlying OS error.
     ///
     /// The formatted message names the attempt count and budget, but callers
-    /// and diagnostics still need the original `raw_os_error()` through the
-    /// source chain.
-    #[cfg(unix)]
+    /// and diagnostics still need the original error, its kind, and its
+    /// `raw_os_error()` through the source chain. A regular file where a
+    /// directory belongs is the portable failure: every platform refuses that
+    /// removal with its own OS error, so the chain is pinned on Windows CI too,
+    /// where a locked Unix parent cannot be staged.
     #[test]
     fn removal_failure_keeps_the_underlying_os_error() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = output_dir().expect("output dir");
-        let parent = root.path().join("locked-parent");
-        let victim = parent.join("sandbox");
-        fs::create_dir_all(victim.join("nested")).expect("create the victim tree");
-        fs::write(victim.join("nested").join("payload"), b"payload").expect("write payload");
+        let not_a_directory = root.path().join("regular-file");
+        fs::write(&not_a_directory, b"payload").expect("write the stand-in for a directory");
 
-        let mut parent_permissions = fs::metadata(&parent).expect("parent metadata").permissions();
-        parent_permissions.set_readonly(true);
-        fs::set_permissions(&parent, parent_permissions).expect("lock the parent");
-
-        let error = remove_dir_all_with_retry(&victim).expect_err("locked parent must fail");
-
-        let permissions = std::fs::Permissions::from_mode(0o755);
-        fs::set_permissions(&parent, permissions).expect("unlock the parent for cleanup");
+        let error = remove_dir_all_with_retry(&not_a_directory)
+            .expect_err("a regular file cannot be removed as a directory");
 
         let message = error.to_string();
         let expected =
@@ -525,6 +517,12 @@ mod tests {
         assert!(
             inner.raw_os_error().is_some(),
             "the underlying OS error code must remain reachable through the source chain: {inner:?}"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            inner.kind(),
+            io::ErrorKind::NotADirectory,
+            "the file stands where a directory belongs, so the OS answers ENOTDIR: {inner:?}"
         );
     }
 
