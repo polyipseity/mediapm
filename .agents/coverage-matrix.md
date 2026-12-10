@@ -1863,6 +1863,13 @@ Test names below come from the task reports for this slice. A by-design row name
 | --- | --- | --- |
 | R26: controller closes every open item without asking per item; reports the push command each round (owner pushes) | No runtime test (process rule, no runtime code path). Evidence: plan decision `~/.pi/agent/memory/session/plan-2026-12-06T041634-ci-green-tag-block-target-and-metadata-parity.md:78` (R26) + owner-push process rule | [by-design] |
 
+## Controller process (2026-12-10)
+
+| Spec item | Test(s) | Status |
+| --- | --- | --- |
+| A16: the `plan-2026-12-04` ledger had no final whole-branch review | No runtime test (process rule). Evidence: final review verdicts in `.superpowers/sdd/plan-2026-12-10T073515-platform-builds-and-deferral-closure/progress.md` (broad review parts 1-2, scoped re-reviews, final verdict Clean) | [by-design] |
+| A17: the `plan-2026-12-08T104939` ledger had no final review/closure entry | No runtime test (process rule). Evidence: final review verdicts in `.superpowers/sdd/plan-2026-12-10T073515-platform-builds-and-deferral-closure/progress.md` (broad review parts 1-2, scoped re-reviews, final verdict Clean) | [by-design] |
+
 ## Accepted-by-design tradeoffs and the 2026-12-10 sweep (B1-B10)
 
 The 2026-12-10 repository sweep named ten accepted tradeoffs and thirteen stale entries. Each B row records the tradeoff with the evidence that stands in for a test; each C entry was deleted with its closer recorded in the slice ledger.
