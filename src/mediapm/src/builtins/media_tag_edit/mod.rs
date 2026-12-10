@@ -99,7 +99,9 @@ impl TagName {
             return Err("tag name must not be empty".to_owned());
         }
         #[cfg(feature = "media-tagger")]
-        if let Some(key) = crate::builtins::media_tagger::tags::TagKey::from_token(trimmed) {
+        if let Some(key) = crate::builtins::media_tagger::tags::TagKey::from_token(trimmed)
+            && key.as_str().eq_ignore_ascii_case(trimmed)
+        {
             return Ok(Self::Known(key.as_str().to_owned()));
         }
         Ok(Self::Passthrough(trimmed.to_owned()))
@@ -777,6 +779,18 @@ mod delete_tags_tests {
 
         let passthrough = TagName::parse_token("SOMETHING_CUSTOM").expect("passthrough");
         assert_eq!(passthrough.as_str(), "SOMETHING_CUSTOM");
+    }
+
+    #[test]
+    fn delete_tags_dynamic_performer_key_matches_itself() {
+        // `performer:guitar` belongs to the dynamic performer family; it must
+        // stay a passthrough so exact-name deletion still matches the real key.
+        let name = TagName::parse_token("performer:guitar").expect("token");
+        assert_eq!(name.as_str(), "performer:guitar");
+
+        let names = DeleteTags::parse("performer:guitar").expect("dynamic performer key");
+        assert!(names.matches("performer:guitar"));
+        assert!(!names.matches("performer:piano"));
     }
 
     #[tokio::test]

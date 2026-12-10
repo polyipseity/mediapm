@@ -1821,6 +1821,140 @@ pub(super) fn build_ffmetadata_map(
     Ok(entries)
 }
 
+/// Picard prefix attributes moved in front of a performer noun
+/// (scripts/picard-parity/vendored/picard/mbjson.py `_PREFIX_ATTRS`).
+const PERFORMER_PREFIX_ATTRIBUTES: [&str; 4] = ["guest", "additional", "minor", "solo"];
+
+/// Picard's `_parse_attributes` for `vocal`/`instrument`/`performer` relations
+/// (scripts/picard-parity/vendored/picard/mbjson.py:188-210).
+///
+/// Prefix attributes lead the name, remaining attributes are nouns joined as
+/// `a, b and c`, and a blank noun falls back to `vocals`/`instruments` for the
+/// vocal/instrument relation types.
+fn performer_attribute_suffix(attributes: &[String], relation_type: &str) -> String {
+    let mut prefixes: Vec<&str> = Vec::new();
+    let mut nouns: Vec<&str> = Vec::new();
+    for attribute in attributes {
+        let attribute = attribute.as_str();
+        if PERFORMER_PREFIX_ATTRIBUTES.contains(&attribute) {
+            prefixes.push(attribute);
+        } else {
+            nouns.push(attribute);
+        }
+    }
+    let nouns = match nouns.as_slice() {
+        [] => match relation_type {
+            "instrument" => "instruments".to_owned(),
+            "vocal" => "vocals".to_owned(),
+            _ => String::new(),
+        },
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    format!("{} {nouns}", prefixes.join(" ")).trim().to_owned()
+}
+
+/// Pushes `(key, value)` when the value has non-whitespace content.
+fn push_non_empty(pairs: &mut Vec<(String, String)>, key: TagKey, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() {
+        pairs.push((key.as_str().to_owned(), value.to_owned()));
+    }
+}
+
+/// Picard tag key/value pairs for one artist relation
+/// (scripts/picard-parity/vendored/picard/mbjson.py:224-271).
+///
+/// Performer-family relations render the dynamic `performer:<attributes>` key.
+/// Composer, lyricist, and writer relations also emit their sort-name
+/// companion tag (and, for composer, the MusicBrainz artist id).
+fn artist_relation_tags(
+    relation: &musicbrainz_rs::entity::relations::Relation,
+) -> Vec<(String, String)> {
+    let musicbrainz_rs::entity::relations::RelationContent::Artist(artist) = &relation.content
+    else {
+        return Vec::new();
+    };
+    let attributes = relation.attributes.as_deref().unwrap_or_default();
+    let relation_type = relation.relation_type.as_str();
+    let mut pairs = Vec::new();
+    if matches!(relation_type, "vocal" | "instrument" | "performer") {
+        let suffix = performer_attribute_suffix(attributes, relation_type);
+        pairs.push((TagKey::performer_key(&suffix), artist.name.clone()));
+        return pairs;
+    }
+    let tag_key = match relation_type {
+        "composer" => TagKey::Composer,
+        "lyricist" | "librettist" => TagKey::Lyricist,
+        "writer" => TagKey::Writer,
+        "chorus master" => {
+            pairs.push((TagKey::performer_key("chorus master"), artist.name.clone()));
+            return pairs;
+        }
+        "concertmaster" => {
+            pairs.push((TagKey::performer_key("concertmaster"), artist.name.clone()));
+            return pairs;
+        }
+        "performing orchestra" => {
+            pairs.push((TagKey::performer_key("orchestra"), artist.name.clone()));
+            return pairs;
+        }
+        "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => TagKey::Arranger,
+        "producer" => TagKey::Producer,
+        "remixer" => TagKey::Remixer,
+        "conductor" => TagKey::Conductor,
+        "mix" => TagKey::Mixer,
+        "engineer" | "audio" | "sound" | "live sound" => TagKey::Engineer,
+        "mix-DJ" => TagKey::DjMixer,
+        "audio director" | "video director" => TagKey::Director,
+        _ => return pairs,
+    };
+    pairs.push((tag_key.as_str().to_owned(), artist.name.clone()));
+    match tag_key {
+        TagKey::Composer => {
+            push_non_empty(&mut pairs, TagKey::ComposerSort, &artist.sort_name);
+            push_non_empty(&mut pairs, TagKey::MusicbrainzComposerId, &artist.id);
+        }
+        TagKey::Lyricist => push_non_empty(&mut pairs, TagKey::LyricistSort, &artist.sort_name),
+        TagKey::Writer => push_non_empty(&mut pairs, TagKey::WriterSort, &artist.sort_name),
+        _ => {}
+    }
+    pairs
+}
+
+/// Pushes one tag pair when absent and within the ffmetadata entry cap.
+fn push_unique_tag(entries: &mut Vec<(String, String)>, key: &str, value: &str) {
+    if entries.len() >= super::MAX_FLATTENED_METADATA_ENTRIES {
+        return;
+    }
+    if value.trim().is_empty() {
+        return;
+    }
+    if entries
+        .iter()
+        .any(|(existing_key, existing_value)| existing_key == key && existing_value == value)
+    {
+        return;
+    }
+    entries.push((key.to_owned(), value.to_owned()));
+}
+
+/// Applies one artist relation's Picard tags, filtered by `write_tags`.
+fn apply_artist_relation(
+    entries: &mut Vec<(String, String)>,
+    write_tags: &WriteTags,
+    relation: &musicbrainz_rs::entity::relations::Relation,
+) {
+    for (key, value) in artist_relation_tags(relation) {
+        let Some(tag_key) = TagKey::from_token(&key) else {
+            continue;
+        };
+        if write_tags.writes(tag_key) {
+            push_unique_tag(entries, &key, &value);
+        }
+    }
+}
+
 /// I23: observable path for track/release relation tags. Maps simple
 /// artist-recording and artist-release relations present in the payload to
 /// Picard-compatible tag names. The mapping is intentionally minimal (common
@@ -1831,58 +1965,16 @@ fn insert_relation_tags(
     payload: &MusicBrainzPayload,
     write_tags: &WriteTags,
 ) {
-    fn relation_artist_name(
-        relation: &musicbrainz_rs::entity::relations::Relation,
-    ) -> Option<&str> {
-        match &relation.content {
-            musicbrainz_rs::entity::relations::RelationContent::Artist(artist) => {
-                Some(artist.name.as_str())
-            }
-            _ => None,
-        }
-    }
-
-    let mut apply_artist_relation = |relation: &musicbrainz_rs::entity::relations::Relation| {
-        let Some(artist_name) = relation_artist_name(relation) else {
-            return;
-        };
-        let tag_key = match relation.relation_type.as_str() {
-            "composer" => TagKey::Composer,
-            "lyricist" => TagKey::Lyricist,
-            "writer" => TagKey::Writer,
-            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => {
-                TagKey::Arranger
-            }
-            "producer" => TagKey::Producer,
-            "remixer" => TagKey::Remixer,
-            "conductor" => TagKey::Conductor,
-            "mix" => TagKey::Mixer,
-            "engineer" | "audio" | "sound" | "live sound" => TagKey::Engineer,
-            "mix-DJ" => TagKey::DjMixer,
-            "audio director" | "video director" => TagKey::Director,
-            _ => return,
-        };
-        if !write_tags.writes(tag_key) {
-            return;
-        }
-        let tag_name = tag_key.as_str();
-        let already_present =
-            entries.iter().any(|(key, value)| key == tag_name && value == artist_name);
-        if !already_present {
-            entries.push((tag_name.to_string(), artist_name.to_string()));
-        }
-    };
-
     if let Some(relations) = payload.recording.relations.as_ref() {
         for relation in relations {
-            apply_artist_relation(relation);
+            apply_artist_relation(entries, write_tags, relation);
         }
     }
     if let Some(release) = payload.release.as_ref()
         && let Some(relations) = release.relations.as_ref()
     {
         for relation in relations {
-            apply_artist_relation(relation);
+            apply_artist_relation(entries, write_tags, relation);
         }
     }
 }
@@ -1897,70 +1989,13 @@ fn insert_relation_tags(
 /// - `~workcomment` from work disambiguation
 ///
 /// Also descends into work relations so artist-work relation tags (e.g. writer,
-/// composer, lyricist) are emitted when work-level relation data is present.
-#[expect(
-    clippy::too_many_lines,
-    reason = "work tag mapping is a linear field-by-field translation"
-)]
+/// composer, lyricist) are emitted when work-level relation data is present,
+/// but only for a `performance` relation (Picard `mbjson.py:274-280`).
 fn insert_work_tags(
     entries: &mut Vec<(String, String)>,
     payload: &MusicBrainzPayload,
     write_tags: &WriteTags,
 ) {
-    fn relation_artist_name(
-        relation: &musicbrainz_rs::entity::relations::Relation,
-    ) -> Option<&str> {
-        match &relation.content {
-            musicbrainz_rs::entity::relations::RelationContent::Artist(artist) => {
-                Some(artist.name.as_str())
-            }
-            _ => None,
-        }
-    }
-
-    fn push_unique(entries: &mut Vec<(String, String)>, key: &str, value: &str) {
-        if value.trim().is_empty() {
-            return;
-        }
-        if entries
-            .iter()
-            .any(|(existing_key, existing_value)| existing_key == key && existing_value == value)
-        {
-            return;
-        }
-        entries.push((key.to_string(), value.to_string()));
-    }
-
-    fn apply_artist_relation(
-        entries: &mut Vec<(String, String)>,
-        write_tags: &WriteTags,
-        relation: &musicbrainz_rs::entity::relations::Relation,
-    ) {
-        let Some(artist_name) = relation_artist_name(relation) else {
-            return;
-        };
-        let tag_key = match relation.relation_type.as_str() {
-            "composer" => TagKey::Composer,
-            "lyricist" => TagKey::Lyricist,
-            "writer" => TagKey::Writer,
-            "arranger" | "instrument arranger" | "orchestrator" | "vocal arranger" => {
-                TagKey::Arranger
-            }
-            "producer" => TagKey::Producer,
-            "remixer" => TagKey::Remixer,
-            "conductor" => TagKey::Conductor,
-            "mix" => TagKey::Mixer,
-            "engineer" | "audio" | "sound" | "live sound" => TagKey::Engineer,
-            "mix-DJ" => TagKey::DjMixer,
-            "audio director" | "video director" => TagKey::Director,
-            _ => return,
-        };
-        if !write_tags.writes(tag_key) {
-            return;
-        }
-        push_unique(entries, tag_key.as_str(), artist_name);
-    }
-
     let Some(relations) = payload.recording.relations.as_ref() else {
         return;
     };
@@ -1972,23 +2007,23 @@ fn insert_work_tags(
         };
 
         if write_tags.writes(TagKey::MusicbrainzWorkId) {
-            push_unique(entries, TagKey::MusicbrainzWorkId.as_str(), &work.id);
+            push_unique_tag(entries, TagKey::MusicbrainzWorkId.as_str(), &work.id);
         }
         if write_tags.writes(TagKey::Work) {
-            push_unique(entries, TagKey::Work.as_str(), &work.title);
+            push_unique_tag(entries, TagKey::Work.as_str(), &work.title);
         }
         if write_tags.writes(TagKey::Language) {
             if let Some(languages) = work.languages.as_ref() {
                 for language in languages {
                     let trimmed = language.trim();
                     if !trimmed.is_empty() {
-                        push_unique(entries, TagKey::Language.as_str(), trimmed);
+                        push_unique_tag(entries, TagKey::Language.as_str(), trimmed);
                     }
                 }
             } else if let Some(language) = work.language.as_ref() {
                 let trimmed = language.trim();
                 if !trimmed.is_empty() {
-                    push_unique(entries, TagKey::Language.as_str(), trimmed);
+                    push_unique_tag(entries, TagKey::Language.as_str(), trimmed);
                 }
             }
         }
@@ -1998,7 +2033,7 @@ fn insert_work_tags(
             for iswc in iswcs {
                 let trimmed = iswc.trim();
                 if !trimmed.is_empty() {
-                    push_unique(entries, TagKey::Iswc.as_str(), trimmed);
+                    push_unique_tag(entries, TagKey::Iswc.as_str(), trimmed);
                 }
             }
         }
@@ -2007,12 +2042,15 @@ fn insert_work_tags(
         {
             let trimmed = comment.trim();
             if !trimmed.is_empty() {
-                push_unique(entries, TagKey::WorkComment.as_str(), trimmed);
+                push_unique_tag(entries, TagKey::WorkComment.as_str(), trimmed);
             }
         }
 
-        // Descend into work-level artist relations (requires work-level-rels).
-        if let Some(work_relations) = work.relations.as_ref() {
+        // Picard descends into a work's relations only for a performance
+        // relation (scripts/picard-parity/vendored/picard/mbjson.py:274-280).
+        if relation.relation_type == "performance"
+            && let Some(work_relations) = work.relations.as_ref()
+        {
             for work_relation in work_relations {
                 apply_artist_relation(entries, write_tags, work_relation);
             }
@@ -4358,6 +4396,281 @@ mod tests {
         assert!(
             tags.iter().any(|(k, v)| k == "composer" && v == "Composer Person"),
             "track_ars relation composer tag must be observable; got {tags:?}"
+        );
+    }
+
+    /// Adds the required relation `type-id` to every relation node so test JSON
+    /// stays focused on the fields under test.
+    fn with_relation_type_ids(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(with_relation_type_ids).collect())
+            }
+            serde_json::Value::Object(mut map) => {
+                if map.contains_key("type") && !map.contains_key("type-id") {
+                    map.insert(
+                        "type-id".to_owned(),
+                        serde_json::json!("00000000-0000-0000-0000-000000000000"),
+                    );
+                }
+                serde_json::Value::Object(
+                    map.into_iter()
+                        .map(|(key, item)| (key, with_relation_type_ids(item)))
+                        .collect(),
+                )
+            }
+            other => other,
+        }
+    }
+
+    /// Builds a minimal payload whose recording carries `relations`.
+    fn payload_with_recording_relations(relations: serde_json::Value) -> MusicBrainzPayload {
+        MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "relations": with_relation_type_ids(relations),
+            }))
+            .expect("recording with relations"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        }
+    }
+
+    fn plain_genre_config() -> GenreConfig {
+        GenreConfig {
+            use_genres: false,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: false,
+            folksonomy_tags: false,
+            standalone_artist_genres: true,
+        }
+    }
+
+    fn tag_values(tags: &[(String, String)], name: &str) -> Vec<String> {
+        tags.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
+    }
+
+    fn artist_node(id: &str, name: &str, sort_name: &str) -> serde_json::Value {
+        serde_json::json!({ "id": id, "name": name, "sort-name": sort_name })
+    }
+
+    /// Picard `_parse_attributes` (mbjson.py:188-210): prefix attributes lead,
+    /// nouns are joined, and vocal/instrument default their blank noun.
+    #[test]
+    fn performer_relations_emit_picard_attribute_suffixed_keys() {
+        let payload = payload_with_recording_relations(serde_json::json!([
+            {
+                "type": "performer",
+                "direction": "backward",
+                "attributes": ["guitar"],
+                "artist": artist_node("a1", "Guitar Person", "Person, Guitar")
+            },
+            {
+                "type": "performer",
+                "direction": "backward",
+                "attributes": ["guest", "piano"],
+                "artist": artist_node("a2", "Piano Person", "Person, Piano")
+            },
+            {
+                "type": "instrument",
+                "direction": "backward",
+                "artist": artist_node("a3", "Instrument Person", "Person, Instrument")
+            },
+            {
+                "type": "vocal",
+                "direction": "backward",
+                "attributes": ["solo", "tenor"],
+                "artist": artist_node("a4", "Vocal Person", "Person, Vocal")
+            }
+        ]));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "performer:guitar"), ["Guitar Person"]);
+        assert_eq!(tag_values(&tags, "performer:guest piano"), ["Piano Person"]);
+        assert_eq!(tag_values(&tags, "performer:instruments"), ["Instrument Person"]);
+        assert_eq!(tag_values(&tags, "performer:solo tenor"), ["Vocal Person"]);
+    }
+
+    #[test]
+    fn mix_dj_relation_with_attributes_emits_djmixer() {
+        let payload = payload_with_recording_relations(serde_json::json!([{
+            "type": "mix-DJ",
+            "direction": "backward",
+            "attributes": ["medium 1"],
+            "artist": artist_node("a1", "DJ Person", "Person, DJ")
+        }]));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "djmixer"), ["DJ Person"]);
+    }
+
+    #[test]
+    fn composer_relation_emits_sort_name_and_composer_id() {
+        let payload = payload_with_recording_relations(serde_json::json!([{
+            "type": "composer",
+            "direction": "backward",
+            "artist": artist_node("c0ffee00-0000-0000-0000-000000000000", "Composer Person", "Person, Composer")
+        }]));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "composer"), ["Composer Person"]);
+        assert_eq!(tag_values(&tags, "composersort"), ["Person, Composer"]);
+        assert_eq!(
+            tag_values(&tags, "musicbrainz_composerid"),
+            ["c0ffee00-0000-0000-0000-000000000000"]
+        );
+    }
+
+    #[test]
+    fn lyricist_and_writer_relations_emit_sort_names() {
+        let payload = payload_with_recording_relations(serde_json::json!([
+            {
+                "type": "lyricist",
+                "direction": "backward",
+                "artist": artist_node("a1", "Lyricist Person", "Person, Lyricist")
+            },
+            {
+                "type": "writer",
+                "direction": "backward",
+                "artist": artist_node("a2", "Writer Person", "Person, Writer")
+            }
+        ]));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "lyricist"), ["Lyricist Person"]);
+        assert_eq!(tag_values(&tags, "~lyricistsort"), ["Person, Lyricist"]);
+        assert_eq!(tag_values(&tags, "writer"), ["Writer Person"]);
+        assert_eq!(tag_values(&tags, "~writersort"), ["Person, Writer"]);
+    }
+
+    /// Picard `_relations_to_metadata_target_type_work` (mbjson.py:274-280)
+    /// descends into a work's relations only for the `performance` type.
+    #[test]
+    fn work_relation_descent_requires_performance_type() {
+        let work_relation = |relation_type: &str| {
+            serde_json::json!({
+                "type": relation_type,
+                "direction": "forward",
+                "work": {
+                    "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "title": "Work Title",
+                    "relations": [{
+                        "type": "writer",
+                        "direction": "backward",
+                        "artist": artist_node("a2", "Writer Person", "Person, Writer")
+                    }]
+                }
+            })
+        };
+        let tags_for = |relation_type: &str| {
+            let payload =
+                payload_with_recording_relations(serde_json::json!([work_relation(relation_type)]));
+            build_ffmetadata_map(
+                &payload,
+                &WriteTags::parse("all").unwrap(),
+                true,
+                &plain_genre_config(),
+            )
+            .expect("tags")
+        };
+        let medley = tags_for("medley");
+        assert_eq!(tag_values(&medley, "work"), ["Work Title"]);
+        assert!(
+            tag_values(&medley, "writer").is_empty(),
+            "non-performance work relations must not be descended into; got {medley:?}"
+        );
+        assert_eq!(tag_values(&tags_for("performance"), "writer"), ["Writer Person"]);
+    }
+
+    /// Repeated performer keys are separate `(key, value)` entries and must
+    /// survive ffmetadata escaping and parsing unchanged.
+    #[test]
+    fn multi_valued_performer_tags_survive_ffmetadata_round_trip() {
+        let payload = payload_with_recording_relations(serde_json::json!([
+            {
+                "type": "performer",
+                "direction": "backward",
+                "attributes": ["guitar"],
+                "artist": artist_node("a1", "Guitar Person", "Person, Guitar")
+            },
+            {
+                "type": "performer",
+                "direction": "backward",
+                "attributes": ["piano"],
+                "artist": artist_node("a2", "Piano Person", "Person, Piano")
+            }
+        ]));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "performer:guitar"), ["Guitar Person"]);
+        assert_eq!(tag_values(&tags, "performer:piano"), ["Piano Person"]);
+
+        let rendered = crate::builtins::media_tag_edit::ffmetadata::render(&tags);
+        let parsed = crate::builtins::media_tag_edit::ffmetadata::parse_global_only(&rendered)
+            .expect("round-trip parse");
+        assert_eq!(parsed, tags, "multi-valued performer tags must round-trip");
+    }
+
+    #[test]
+    fn relation_tags_respect_the_entry_cap() {
+        let relations: Vec<serde_json::Value> = (0..1_100)
+            .map(|index| {
+                serde_json::json!({
+                    "type": "performer",
+                    "direction": "backward",
+                    "attributes": [format!("instrument {index}")],
+                    "artist": artist_node(
+                        &format!("{index:08x}-0000-0000-0000-000000000000"),
+                        &format!("Artist {index}"),
+                        "Sort Name"
+                    )
+                })
+            })
+            .collect();
+        let payload = payload_with_recording_relations(serde_json::Value::Array(relations));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert!(
+            tags.len() <= crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
+            "relation tags must stay within the {} entry cap, got {}",
+            crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
+            tags.len()
         );
     }
 }

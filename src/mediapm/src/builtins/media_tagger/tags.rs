@@ -115,6 +115,18 @@ pub enum TagKey {
     Engineer,
     DjMixer,
     Director,
+    /// Dynamic Picard `performer:<attributes>` family (`mbjson.py:238-241`). The
+    /// suffix comes from relation attributes; render the full key with
+    /// [`TagKey::performer_key`].
+    Performer,
+    /// Picard `composersort` companion of a composer relation (`mbjson.py:264-266`).
+    ComposerSort,
+    /// Picard `musicbrainz_composerid` companion of a composer relation (`mbjson.py:264-266`).
+    MusicbrainzComposerId,
+    /// Picard `~lyricistsort` companion of a lyricist relation (`mbjson.py:267-268`).
+    LyricistSort,
+    /// Picard `~writersort` companion of a writer relation (`mbjson.py:269-270`).
+    WriterSort,
 }
 
 impl TagKey {
@@ -191,6 +203,11 @@ impl TagKey {
         TagKey::Engineer,
         TagKey::DjMixer,
         TagKey::Director,
+        TagKey::Performer,
+        TagKey::ComposerSort,
+        TagKey::MusicbrainzComposerId,
+        TagKey::LyricistSort,
+        TagKey::WriterSort,
     ];
 
     /// Parses a tag key token (case-insensitive where appropriate; we match the exact ffmetadata key strings).
@@ -268,8 +285,25 @@ impl TagKey {
             "engineer" => Some(TagKey::Engineer),
             "djmixer" => Some(TagKey::DjMixer),
             "director" => Some(TagKey::Director),
+            "composersort" => Some(TagKey::ComposerSort),
+            "musicbrainz_composerid" => Some(TagKey::MusicbrainzComposerId),
+            "~lyricistsort" => Some(TagKey::LyricistSort),
+            "~writersort" => Some(TagKey::WriterSort),
+            token if token == "performer" || token.starts_with("performer:") => {
+                Some(TagKey::Performer)
+            }
             _ => None,
         }
+    }
+
+    /// Renders the dynamic Picard performer key for one attribute suffix.
+    ///
+    /// The suffix is Picard's `_parse_attributes` result (`mbjson.py:188-210`), so
+    /// `guitar` becomes `performer:guitar` and an empty suffix keeps Picard's
+    /// literal trailing colon (`performer:`).
+    #[must_use]
+    pub fn performer_key(suffix: &str) -> String {
+        format!("{}:{suffix}", TagKey::Performer.as_str())
     }
 
     /// Returns the ffmetadata tag key string for this variant.
@@ -347,6 +381,11 @@ impl TagKey {
             TagKey::Engineer => "engineer",
             TagKey::DjMixer => "djmixer",
             TagKey::Director => "director",
+            TagKey::Performer => "performer",
+            TagKey::ComposerSort => "composersort",
+            TagKey::MusicbrainzComposerId => "musicbrainz_composerid",
+            TagKey::LyricistSort => "~lyricistsort",
+            TagKey::WriterSort => "~writersort",
         }
     }
 
@@ -431,7 +470,12 @@ impl TagKey {
             | TagKey::Mixer
             | TagKey::Engineer
             | TagKey::DjMixer
-            | TagKey::Director => false,
+            | TagKey::Director
+            | TagKey::Performer
+            | TagKey::ComposerSort
+            | TagKey::MusicbrainzComposerId
+            | TagKey::LyricistSort
+            | TagKey::WriterSort => false,
         }
     }
 
@@ -514,7 +558,12 @@ impl TagKey {
             | TagKey::Mixer
             | TagKey::Engineer
             | TagKey::DjMixer
-            | TagKey::Director => false,
+            | TagKey::Director
+            | TagKey::Performer
+            | TagKey::ComposerSort
+            | TagKey::MusicbrainzComposerId
+            | TagKey::LyricistSort
+            | TagKey::WriterSort => false,
         }
     }
 }
@@ -684,7 +733,12 @@ impl WriteTags {
             | TagKey::Mixer
             | TagKey::Engineer
             | TagKey::DjMixer
-            | TagKey::Director => selected,
+            | TagKey::Director
+            | TagKey::Performer
+            | TagKey::ComposerSort
+            | TagKey::MusicbrainzComposerId
+            | TagKey::LyricistSort
+            | TagKey::WriterSort => selected,
         }
     }
 
@@ -739,6 +793,29 @@ mod tests {
         for key in TagKey::ALL {
             assert!(all.writes(*key), "all should write {key}");
         }
+    }
+
+    #[test]
+    fn picard_relation_companion_keys_are_in_the_vocabulary() {
+        // Composer/lyricist/writer companion tags and the dynamic performer
+        // family (scripts/picard-parity/vendored/picard/mbjson.py:224-271).
+        for (token, expected) in [
+            ("composersort", "composersort"),
+            ("musicbrainz_composerid", "musicbrainz_composerid"),
+            ("~lyricistsort", "~lyricistsort"),
+            ("~writersort", "~writersort"),
+        ] {
+            let key = TagKey::from_token(token).unwrap_or_else(|| panic!("token {token}"));
+            assert_eq!(key.as_str(), expected, "token {token}");
+            let all = WriteTags::parse("all").expect("all");
+            assert!(all.writes(key), "default write_tags should write {token}");
+        }
+        assert_eq!(
+            TagKey::from_token("performer:guitar"),
+            TagKey::from_token("performer"),
+            "the dynamic performer suffix parses to the performer family"
+        );
+        assert!(TagKey::from_token("performer").is_some(), "performer family is in the vocabulary");
     }
 
     #[test]
