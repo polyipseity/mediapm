@@ -17,9 +17,9 @@ use super::{
     DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
     DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
     DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
-    DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS, InternalMediaTaggerOptions, MetadataSelection,
-    run_internal_media_tagger,
+    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_STANDALONE_ARTIST_GENRES,
+    DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+    InternalMediaTaggerOptions, MetadataSelection, run_internal_media_tagger,
 };
 const DEFAULT_INCLUDE_USER_GENRES: bool = true;
 const DEFAULT_INCLUDE_USER_RATINGS: bool = true;
@@ -145,6 +145,11 @@ pub(crate) fn options_from_args(
         use_genres: flag(args, "use_genres", DEFAULT_USE_GENRES)?,
         only_my_genres: flag(args, "only_my_genres", DEFAULT_ONLY_MY_GENRES)?,
         artists_genres: flag(args, "artists_genres", DEFAULT_ARTISTS_GENRES)?,
+        standalone_artist_genres: flag(
+            args,
+            "standalone_artist_genres",
+            DEFAULT_STANDALONE_ARTIST_GENRES,
+        )?,
         folksonomy_tags: flag(args, "folksonomy_tags", DEFAULT_FOLKSONOMY_TAGS)?,
         max_genres: number(args, "max_genres", DEFAULT_MAX_GENRES)?,
         min_genre_usage: number(args, "min_genre_usage", DEFAULT_MIN_GENRE_USAGE)?,
@@ -434,6 +439,22 @@ mod tests {
         let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
             .expect("options");
         assert_eq!(opts.cache_dir, None);
+    }
+
+    #[test]
+    fn standalone_artist_genres_defaults_to_true() {
+        let opts = options_from_args(&BTreeMap::new(), None, PathBuf::from("out.ffmeta"), None)
+            .expect("options");
+        assert!(opts.standalone_artist_genres, "default must keep the fallback (store more)");
+    }
+
+    #[test]
+    fn standalone_artist_genres_false_is_parsed() {
+        let mut args = BTreeMap::new();
+        args.insert("standalone_artist_genres".to_string(), "false".to_string());
+        let opts =
+            options_from_args(&args, None, PathBuf::from("out.ffmeta"), None).expect("options");
+        assert!(!opts.standalone_artist_genres, "explicit false must reach the pipeline option");
     }
 
     #[test]

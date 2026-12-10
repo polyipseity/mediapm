@@ -1070,6 +1070,11 @@ pub(super) struct GenreConfig {
     /// Whether artist genres are used as fallback when track/album/release-group
     /// sources are empty (Picard `artists_genres`).
     pub(super) artists_genres: bool,
+    /// Whether a recording with no release keeps the track-artist genre
+    /// fallback. Picard has none (`track.py` guards the album branch with
+    /// `elif self.album:`), so `false` matches Picard exactly; `true` stores
+    /// more by keeping standalone-recording artist genres.
+    pub(super) standalone_artist_genres: bool,
     /// Whether folksonomy tags are used as the merged genre source (Picard
     /// `folksonomy_tags`).
     pub(super) folksonomy_tags: bool,
@@ -1307,6 +1312,12 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
             }
         }
 
+        // The fallback gate counts only entity sources, matching Picard
+        // (`track.py` `_merge_folksonomy_tags` merges track/album/release-group
+        // genres before testing emptiness). User genres merge afterwards and
+        // must not suppress the fallback.
+        let has_entity_source = !counts.is_empty();
+
         // User data maps to the corresponding source kind (Picard mbjson mapping).
         if folksonomy {
             for (name, _count) in &payload.recording_user_data.user_tags {
@@ -1324,11 +1335,9 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
             }
         }
 
-        let has_entity_source = !counts.is_empty();
         if !has_entity_source && genre_config.artists_genres {
             // I22: Picard artist-genres fallback chain (track.py _merge_folksonomy_tags):
             // VA album artist -> track artists; non-VA album -> album artists.
-            // For standalone recordings (no release), keep the track-artist fallback.
             let release_artist_credit =
                 payload.release.as_ref().and_then(|r| r.artist_credit.as_deref());
             if release_artist_is_various_artists(release_artist_credit) {
@@ -1339,7 +1348,10 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
                 );
             } else if let Some(release) = payload.release.as_ref() {
                 add_artist_credit_genres(&mut counts, release.artist_credit.as_deref(), folksonomy);
-            } else {
+            } else if genre_config.standalone_artist_genres {
+                // Intentional divergence: Picard has no standalone fallback
+                // (`elif self.album:`), while mediapm keeps the track-artist
+                // genres for release-less recordings by default (store more).
                 add_artist_credit_genres(
                     &mut counts,
                     payload.recording.artist_credit.as_deref(),
@@ -2598,6 +2610,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2672,6 +2685,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2703,6 +2717,7 @@ mod tests {
                 join_genres: "; ".to_string(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2734,6 +2749,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2768,6 +2784,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2816,6 +2833,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: true,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -2898,6 +2916,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3003,6 +3022,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3085,6 +3105,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3137,6 +3158,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3183,6 +3205,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3215,6 +3238,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3242,6 +3266,7 @@ mod tests {
             genres_filter: String::new(),
             join_genres: String::new(),
             artists_genres: false,
+            standalone_artist_genres: true,
             folksonomy_tags,
         };
 
@@ -3312,6 +3337,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3360,6 +3386,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3391,6 +3418,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3417,6 +3445,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3449,6 +3478,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3507,6 +3537,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3537,6 +3568,7 @@ mod tests {
                 join_genres: String::new(),
                 artists_genres: false,
                 folksonomy_tags: false,
+                standalone_artist_genres: true,
             },
         )
         .expect("tags");
@@ -3579,6 +3611,7 @@ mod tests {
             join_genres: String::new(),
             artists_genres: true,
             folksonomy_tags: false,
+            standalone_artist_genres: true,
         };
         let tags =
             build_ffmetadata_map(&empty_payload, &WriteTags::parse("all").unwrap(), true, &cfg)
@@ -3602,6 +3635,106 @@ mod tests {
         assert_eq!(genre_values(&tags), vec!["Rock"]);
     }
 
+    /// A user genre is not an entity source. Picard's gate counts only track,
+    /// album, and release-group genres (`track.py` `_merge_folksonomy_tags`),
+    /// so a user genre must not suppress the artist-genre fallback.
+    #[test]
+    fn user_genres_do_not_suppress_artist_genre_fallback() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "genres": [],
+                "artist-credit": [{
+                    "name": "Artist",
+                    "artist": {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Artist",
+                        "sort-name": "Artist",
+                        "genres": [{"name": "electronic", "count": 5}]
+                    }
+                }]
+            }))
+            .expect("recording"),
+            release: None,
+            recording_user_data: MusicBrainzUserData {
+                user_genres: vec![("user genre".to_string(), 1)],
+                user_tags: vec![],
+                user_rating: None,
+                user_collections: vec![],
+            },
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let cfg = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: true,
+            standalone_artist_genres: true,
+            folksonomy_tags: false,
+        };
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
+            .expect("tags");
+        assert_eq!(
+            genre_values(&tags),
+            vec!["Electronic", "User Genre"],
+            "the user genre must merge with, not suppress, the artist fallback"
+        );
+    }
+
+    /// The standalone-recording fallback is a documented mediapm divergence:
+    /// it defaults on (store more) and can be disabled for Picard-exact output.
+    #[test]
+    fn standalone_artist_genres_option_controls_release_less_fallback() {
+        let payload = MusicBrainzPayload {
+            recording: serde_json::from_value(serde_json::json!({
+                "id": "11111111-1111-1111-1111-111111111111",
+                "title": "Song",
+                "genres": [],
+                "artist-credit": [{
+                    "name": "Artist",
+                    "artist": {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Artist",
+                        "sort-name": "Artist",
+                        "genres": [{"name": "electronic", "count": 5}]
+                    }
+                }]
+            }))
+            .expect("recording"),
+            release: None,
+            recording_user_data: MusicBrainzUserData::default(),
+            release_user_data: MusicBrainzUserData::default(),
+        };
+        let keep = GenreConfig {
+            use_genres: true,
+            only_my_genres: false,
+            max_genres: 5,
+            min_genre_usage: 0,
+            genres_filter: String::new(),
+            join_genres: String::new(),
+            artists_genres: true,
+            standalone_artist_genres: true,
+            folksonomy_tags: false,
+        };
+        let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &keep)
+            .expect("tags");
+        assert_eq!(genre_values(&tags), vec!["Electronic"], "default keeps the fallback");
+
+        let suppress = GenreConfig { standalone_artist_genres: false, ..keep };
+        let tags =
+            build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &suppress)
+                .expect("tags");
+        assert_eq!(
+            genre_values(&tags),
+            [] as [&str; 0],
+            "disabling the option matches Picard: no release means no artist fallback"
+        );
+    }
+
     /// I22: artists_genres fallback chain must be Picard-exact:
     /// VA album artist -> track artists; non-VA album -> album artists.
     /// Source: Picard `track.py` `_merge_folksonomy_tags` uses
@@ -3619,6 +3752,7 @@ mod tests {
             join_genres: String::new(),
             artists_genres: true,
             folksonomy_tags: false,
+            standalone_artist_genres: true,
         };
 
         // VA case: album artist is Various Artists; fallback must use track artists only.
@@ -3737,6 +3871,7 @@ mod tests {
             join_genres: String::new(),
             artists_genres: false,
             folksonomy_tags: true,
+            standalone_artist_genres: true,
         };
         let tags =
             build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &folksonomy)
@@ -3972,6 +4107,7 @@ mod tests {
             join_genres: String::new(),
             artists_genres: false,
             folksonomy_tags: false,
+            standalone_artist_genres: true,
         };
 
         let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
@@ -4098,6 +4234,10 @@ mod tests {
                 .get("artists_genres")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            // The parity fixture is Picard's own option set, which has no
+            // standalone-recording fallback; keep mediapm's extra fallback off
+            // so the comparison stays Picard-exact.
+            standalone_artist_genres: false,
             folksonomy_tags: config
                 .get("folksonomy_tags")
                 .and_then(serde_json::Value::as_bool)
@@ -4211,6 +4351,7 @@ mod tests {
             join_genres: String::new(),
             artists_genres: false,
             folksonomy_tags: false,
+            standalone_artist_genres: true,
         };
         let tags = build_ffmetadata_map(&payload, &WriteTags::parse("all").unwrap(), true, &cfg)
             .expect("tags");

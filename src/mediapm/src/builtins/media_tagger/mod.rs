@@ -102,6 +102,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -174,6 +175,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -255,6 +257,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -319,6 +322,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -384,6 +388,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -469,6 +474,7 @@ mod tests {
                 only_my_genres: DEFAULT_ONLY_MY_GENRES,
                 artists_genres: DEFAULT_ARTISTS_GENRES,
                 folksonomy_tags: DEFAULT_FOLKSONOMY_TAGS,
+                standalone_artist_genres: DEFAULT_STANDALONE_ARTIST_GENRES,
                 max_genres: DEFAULT_MAX_GENRES,
                 min_genre_usage: DEFAULT_MIN_GENRE_USAGE,
                 genres_filter: DEFAULT_GENRES_FILTER.to_string(),
@@ -1087,6 +1093,14 @@ pub const DEFAULT_ONLY_MY_GENRES: bool = false;
 ///
 /// Picard default: `artists_genres = false`. mediapm defaults to `true` (D15).
 pub const DEFAULT_ARTISTS_GENRES: bool = true;
+/// Managed default for keeping the artist-genre fallback on release-less
+/// recordings.
+///
+/// Picard only falls back for album tracks (`track.py`
+/// `_merge_folksonomy_tags`: `elif self.album:`), so it never reads a
+/// standalone recording's artist genres. mediapm defaults to `true` to store
+/// more; set `standalone_artist_genres = false` for Picard-exact behavior.
+pub const DEFAULT_STANDALONE_ARTIST_GENRES: bool = true;
 /// Managed default for using folksonomy tags as genre source.
 ///
 /// Picard default: `folksonomy_tags = false`. mediapm defaults to `true` (D15).
@@ -1247,6 +1261,9 @@ pub struct InternalMediaTaggerOptions {
     /// Whether artist genres are used as a fallback when track, album, and
     /// release-group genre sources are empty.
     pub artists_genres: bool,
+    /// Whether a recording with no release keeps the track-artist genre
+    /// fallback; `false` matches Picard, which only falls back for album tracks.
+    pub standalone_artist_genres: bool,
     /// Whether folksonomy tags are used as the merged genre source.
     pub folksonomy_tags: bool,
     /// Maximum number of genre tags to emit.
@@ -1638,6 +1655,7 @@ async fn run_internal_media_tagger_impl(
             genres_filter: options.genres_filter.clone(),
             join_genres: options.join_genres.clone(),
             artists_genres: options.artists_genres,
+            standalone_artist_genres: options.standalone_artist_genres,
             folksonomy_tags: options.folksonomy_tags,
         },
     )
@@ -2210,6 +2228,12 @@ mod divergences {
             "Mediapm uses artist genre fallback by default (D15).",
         ),
         (
+            "DEFAULT_STANDALONE_ARTIST_GENRES",
+            "true",
+            "(n/a)",
+            "Mediapm keeps standalone-recording artist genres; Picard only falls back for album tracks. Intentional divergence, documented option.",
+        ),
+        (
             "DEFAULT_FOLKSONOMY_TAGS",
             "true",
             "false",
@@ -2257,6 +2281,7 @@ mod divergences {
             ("DEFAULT_ENABLE_RATINGS", DEFAULT_ENABLE_RATINGS.to_string()),
             ("DEFAULT_TRACK_ARS", DEFAULT_TRACK_ARS.to_string()),
             ("DEFAULT_ARTISTS_GENRES", DEFAULT_ARTISTS_GENRES.to_string()),
+            ("DEFAULT_STANDALONE_ARTIST_GENRES", DEFAULT_STANDALONE_ARTIST_GENRES.to_string()),
             ("DEFAULT_FOLKSONOMY_TAGS", DEFAULT_FOLKSONOMY_TAGS.to_string()),
             ("DEFAULT_USE_GENRES", DEFAULT_USE_GENRES.to_string()),
         ]);
@@ -2352,6 +2377,7 @@ mod divergences {
         const { assert!(DEFAULT_ENABLE_RATINGS) };
         const { assert!(DEFAULT_TRACK_ARS) };
         const { assert!(DEFAULT_ARTISTS_GENRES) };
+        const { assert!(DEFAULT_STANDALONE_ARTIST_GENRES) };
         const { assert!(DEFAULT_FOLKSONOMY_TAGS) };
     }
 }

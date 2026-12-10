@@ -387,6 +387,7 @@ pub async fn run_media_tagger_sandbox(
     }
     set_bool(&mut map, "use_genres", args.use_genres);
     set_bool(&mut map, "artists_genres", args.artists_genres);
+    set_bool(&mut map, "standalone_artist_genres", args.standalone_artist_genres);
     set_bool(&mut map, "folksonomy_tags", args.folksonomy_tags);
     set(&mut map, "min_genre_usage", args.min_genre_usage.to_string());
     set(&mut map, "max_genres", args.max_genres.to_string());

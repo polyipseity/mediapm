@@ -80,6 +80,10 @@ mod defaults {
     pub const DEFAULT_ONLY_MY_GENRES: bool = false;
     /// Managed default for using artist genres as fallback.
     pub const DEFAULT_ARTISTS_GENRES: bool = true;
+    /// Managed default for keeping the artist-genre fallback on release-less
+    /// recordings (mediapm divergence from Picard, which only falls back for
+    /// album tracks).
+    pub const DEFAULT_STANDALONE_ARTIST_GENRES: bool = true;
     /// Managed default for using folksonomy tags as genre source.
     pub const DEFAULT_FOLKSONOMY_TAGS: bool = true;
     /// Managed default maximum number of genre tags.
@@ -101,8 +105,8 @@ use defaults::{
     DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
     DEFAULT_GENRES_FILTER, DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
     DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES,
-    DEFAULT_WRITE_IMAGES,
+    DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_STANDALONE_ARTIST_GENRES,
+    DEFAULT_TRACK_ARS, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
 };
 
 /// `mediapm` orchestration CLI.
@@ -617,6 +621,10 @@ pub struct InternalMediaTaggerArgs {
     /// Use artist genres as a fallback when track/album/release-group genres are empty.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_ARTISTS_GENRES)]
     pub artists_genres: bool,
+    /// Keep the artist-genre fallback for recordings with no release (mediapm
+    /// divergence; false matches Picard).
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_STANDALONE_ARTIST_GENRES)]
+    pub standalone_artist_genres: bool,
     /// Use folksonomy tags as the merged genre source.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = DEFAULT_FOLKSONOMY_TAGS)]
     pub folksonomy_tags: bool,

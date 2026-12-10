@@ -652,8 +652,9 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
         DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS, DEFAULT_GENRES_FILTER,
         DEFAULT_JOIN_GENRES, DEFAULT_MAX_GENRES, DEFAULT_MIN_GENRE_USAGE,
         DEFAULT_MUSICBRAINZ_ENDPOINT, DEFAULT_ONLY_MY_GENRES, DEFAULT_PRESERVE_EXISTING_IMAGES,
-        DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_TRACK_ARS, DEFAULT_USE_CACHE,
-        DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+        DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS, DEFAULT_STANDALONE_ARTIST_GENRES,
+        DEFAULT_TRACK_ARS, DEFAULT_USE_CACHE, DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES,
+        DEFAULT_WRITE_TAGS,
     };
 
     let mut defaults = BTreeMap::new();
@@ -691,6 +692,7 @@ fn build_media_tagger_default_inputs() -> BTreeMap<String, mediapm_conductor::In
     insert("save_images_to_tags", DEFAULT_SAVE_IMAGES_TO_TAGS.to_string());
     insert("use_genres", DEFAULT_USE_GENRES.to_string());
     insert("artists_genres", DEFAULT_ARTISTS_GENRES.to_string());
+    insert("standalone_artist_genres", DEFAULT_STANDALONE_ARTIST_GENRES.to_string());
     insert("folksonomy_tags", DEFAULT_FOLKSONOMY_TAGS.to_string());
     insert("use_cache", DEFAULT_USE_CACHE.to_string());
     insert("write_images", DEFAULT_WRITE_IMAGES.to_string());
@@ -764,6 +766,7 @@ pub(crate) fn build_media_tagger_spec(
         "save_images_to_tags",
         "use_genres",
         "artists_genres",
+        "standalone_artist_genres",
         "folksonomy_tags",
         "write_images",
         "write_tags",
@@ -1103,8 +1106,8 @@ mod tests {
     #[test]
     fn media_tagger_spec_defaults_match_constants_and_omit_cache_dir_literal() {
         use crate::builtins::media_tagger::{
-            DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_USE_CACHE, DEFAULT_USE_GENRES,
-            DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
+            DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_STANDALONE_ARTIST_GENRES, DEFAULT_USE_CACHE,
+            DEFAULT_USE_GENRES, DEFAULT_WRITE_IMAGES, DEFAULT_WRITE_TAGS,
         };
 
         let spec =
@@ -1131,6 +1134,13 @@ mod tests {
             spec.default_inputs.get("use_genres"),
             Some(&mediapm_conductor::InputBinding::String(DEFAULT_USE_GENRES.to_string())),
             "use_genres default must come from the constant"
+        );
+        assert_eq!(
+            spec.default_inputs.get("standalone_artist_genres"),
+            Some(&mediapm_conductor::InputBinding::String(
+                DEFAULT_STANDALONE_ARTIST_GENRES.to_string()
+            )),
+            "standalone_artist_genres default must come from the constant (D9: presets carry defaults)"
         );
         assert_eq!(
             spec.default_inputs.get("use_cache"),

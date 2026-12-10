@@ -1026,6 +1026,7 @@ fn media_tool_media_tagger_options(
         use_genres: args.use_genres,
         only_my_genres: args.only_my_genres,
         artists_genres: args.artists_genres,
+        standalone_artist_genres: args.standalone_artist_genres,
         folksonomy_tags: args.folksonomy_tags,
         max_genres: args.max_genres,
         min_genre_usage: args.min_genre_usage,
