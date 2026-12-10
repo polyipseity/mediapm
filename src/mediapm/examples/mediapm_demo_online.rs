@@ -2135,6 +2135,39 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     Ok((workflow_id, workflow.steps.len()))
 }
 
+/// Asserts the generated conductor document carries the offline tagger pins.
+///
+/// `write_images="none"` keeps the demo text-only on both routes, and the
+/// offline route forces `save_images_to_tags="false"` because there is no mock
+/// Cover Art Archive. A pin that stopped at `mediapm.ncl` would leave the
+/// document the conductor actually runs unpinned.
+#[cfg(test)]
+fn assert_offline_demo_tagger_generated_inputs(machine: &NickelDocument) -> ExampleResult<()> {
+    let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
+    let workflow = machine
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == workflow_id)
+        .ok_or_else(|| format!("generated document is missing workflow '{workflow_id}'"))?;
+    let step = workflow
+        .steps
+        .iter()
+        .find(|step| media_tool_id_from_conductor_tool_id(&step.tool) == Some("media-tagger"))
+        .ok_or_else(|| format!("generated workflow '{workflow_id}' has no media-tagger step"))?;
+    for (name, expected) in [("write_images", "none"), ("save_images_to_tags", "false")] {
+        match step.inputs.get(name) {
+            Some(mediapm_conductor::InputBinding::String(value)) if value == expected => {}
+            other => {
+                return Err(format!(
+                    "generated media-tagger input '{name}' must be '{expected}' but observed {other:?}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn bytes_look_like_matroska(bytes: &[u8]) -> bool {
     // Matroska/WebM containers begin with the EBML header marker.
     bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
@@ -6882,6 +6915,14 @@ mod tests {
                 < super::DEMO_OVERALL_TIMEOUT_SECS,
             "RPC budget must stay below the demo's overall cap"
         );
+
+        // The pins live in `mediapm.ncl`, but the conductor runs the generated
+        // document: assert they survive into it.
+        let generated =
+            super::load_machine(&roots.output_root().join("mediapm.conductor.generated.ncl"))
+                .expect("the offline run writes the generated conductor document");
+        super::assert_offline_demo_tagger_generated_inputs(&generated)
+            .expect("the generated document keeps the offline tagger pins");
 
         // The default path ran a full sync, which is what the run prints as
         // `sync executed: true`. The manifest records the idempotency re-run's

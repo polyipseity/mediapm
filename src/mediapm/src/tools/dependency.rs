@@ -293,12 +293,20 @@ mod tests {
     #[test]
     fn known_dependency_type_returns_flags() {
         assert_eq!(known_dependency_type("yt-dlp", "ffmpeg"), Some(DependencyTypes::SAME_STEP));
+        assert_eq!(known_dependency_type("rsgain", "sd"), Some(DependencyTypes::CROSS_STEP));
+        assert_eq!(known_dependency_type("yt-dlp", "sd"), None);
+    }
+
+    // The `media-tagger` arm of `known_dependency_type_for_tool` is behind
+    // `feature = "media-tagger"`, so this assertion runs only when the arm is
+    // compiled in.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn known_dependency_type_returns_media_tagger_flags() {
         assert_eq!(
             known_dependency_type("media-tagger", "ffmpeg"),
             Some(DependencyTypes::CROSS_STEP)
         );
-        assert_eq!(known_dependency_type("rsgain", "sd"), Some(DependencyTypes::CROSS_STEP));
-        assert_eq!(known_dependency_type("yt-dlp", "sd"), None);
     }
 
     #[cfg(feature = "media-tagger")]

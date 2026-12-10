@@ -457,6 +457,38 @@ mod tests {
         assert!(!opts.standalone_artist_genres, "explicit false must reach the pipeline option");
     }
 
+    /// Asserts the shared command-mapping rejection names `key` and tells the
+    /// caller to remove it.
+    fn assert_retired_command_option_is_rejected(key: &str) {
+        let mut args = BTreeMap::new();
+        args.insert(key.to_string(), "value".to_string());
+        let error = options_from_args(&args, None, PathBuf::from("out.ffmeta"), None)
+            .expect_err("retired command option must be rejected");
+        let message = format!("{error:#}");
+        assert!(message.contains(key), "message must name {key}: {message}");
+        assert!(message.contains("remove it"), "message must say to remove {key}: {message}");
+    }
+
+    #[test]
+    fn retired_option_args_is_rejected_by_name() {
+        assert_retired_command_option_is_rejected("option_args");
+    }
+
+    #[test]
+    fn retired_leading_args_is_rejected_by_name() {
+        assert_retired_command_option_is_rejected("leading_args");
+    }
+
+    #[test]
+    fn retired_trailing_args_is_rejected_by_name() {
+        assert_retired_command_option_is_rejected("trailing_args");
+    }
+
+    #[test]
+    fn retired_enable_acoustid_is_rejected_by_name() {
+        assert_retired_command_option_is_rejected("enable_acoustid");
+    }
+
     #[test]
     fn retired_write_all_tags_is_rejected_with_replacement() {
         let mut args = BTreeMap::new();
