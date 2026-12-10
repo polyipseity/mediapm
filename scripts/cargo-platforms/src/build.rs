@@ -27,7 +27,8 @@ pub enum State {
     Present,
     /// The toolchain is available but nothing has been staged yet.
     Missing,
-    /// A tool the platform's recipe needs is not installed.
+    /// The platform cannot be built here: a required tool is not installed,
+    /// or the platform has no recipe from this host.
     Unavailable,
 }
 
@@ -126,6 +127,22 @@ pub fn cross_tool(platform: Platform, host: Option<Platform>) -> Option<CrossToo
         "windows" => Some(CrossTool::Xwin),
         _ => None,
     }
+}
+
+/// Why no recipe can build `platform` from this host, or `None` when one exists.
+///
+/// A platform is buildable when it is the host itself or when its OS has a cross
+/// recipe. The matrix's macOS entry has no cross toolchain, so requesting it from
+/// another host can never succeed and must be refused before any build starts.
+#[must_use]
+fn unavailable_reason(platform: Platform, host: Option<Platform>) -> Option<String> {
+    if is_host(platform, host) || cross_tool(platform, host).is_some() {
+        return None;
+    }
+    Some(format!(
+        "{}/{}: no cross-build recipe from this host; build it on a {} host",
+        platform.os, platform.arch, platform.os
+    ))
 }
 
 /// Where a platform's staged sibling lives.
@@ -286,17 +303,24 @@ pub fn select(targets: &[String], platforms: &[Platform]) -> Result<Vec<Platform
     Ok(selected)
 }
 
-/// Fails when a selected platform's cross toolchain is incomplete.
+/// Fails when a selected platform cannot be built on this host.
 ///
 /// Checks every requested platform before any build starts, so a request can
-/// never produce a partial set of siblings.
+/// never produce a partial set of siblings. A platform is refused when it has
+/// no recipe from this host at all (a non-host macOS entry) or when the recipe's
+/// cross toolchain is incomplete.
 ///
 /// # Errors
 ///
-/// Returns an error naming every missing tool and its install command.
+/// Returns an error naming every unbuildable platform and every missing tool
+/// with its install command.
 pub fn check_tools(selected: &[Platform], host: &Host) -> Result<()> {
     let mut problems = Vec::new();
     for &platform in selected {
+        if let Some(reason) = unavailable_reason(platform, host.platform) {
+            problems.push(reason);
+            continue;
+        }
         let Some(cross) = cross_tool(platform, host.platform) else {
             continue;
         };
@@ -384,16 +408,29 @@ pub fn status_rows(
                     reason: None,
                 };
             }
-            let missing = cross_tool(platform, host.platform).map_or_else(Vec::new, |cross| {
-                cross.required().iter().copied().filter(|tool| !host.tools.contains(tool)).collect()
-            });
-            let (state, reason) = if missing.is_empty() {
-                (
-                    State::Missing,
-                    format!("not staged; run `cargo platforms build --targets {}`", platform.os),
-                )
+            let (state, reason) = if let Some(reason) = unavailable_reason(platform, host.platform)
+            {
+                (State::Unavailable, reason)
             } else {
-                (State::Unavailable, tools::missing_reason(&missing, host.manager))
+                let missing = cross_tool(platform, host.platform).map_or_else(Vec::new, |cross| {
+                    cross
+                        .required()
+                        .iter()
+                        .copied()
+                        .filter(|tool| !host.tools.contains(tool))
+                        .collect()
+                });
+                if missing.is_empty() {
+                    (
+                        State::Missing,
+                        format!(
+                            "not staged; run `cargo platforms build --targets {}`",
+                            platform.os
+                        ),
+                    )
+                } else {
+                    (State::Unavailable, tools::missing_reason(&missing, host.manager))
+                }
             };
             StatusRow {
                 os: platform.os,
@@ -506,6 +543,26 @@ mod tests {
         let reason = rows[0].reason.as_deref().expect("reason");
         assert!(reason.contains("zig"), "{reason}");
         assert!(reason.contains("brew install zig"), "{reason}");
+    }
+
+    #[test]
+    fn status_reports_unavailable_for_a_platform_with_no_recipe_from_this_host() {
+        let dir = target_dir();
+        let target = dir.path().join("target");
+        let host = Host {
+            platform: Some(PLATFORMS[0]),
+            tools: ALL_TOOLS.into_iter().collect(),
+            manager: Some(PackageManager::Brew),
+        };
+
+        let rows = status_rows(&[PLATFORMS[1]], &target, "release", &host);
+        assert_eq!(rows[0].state, State::Unavailable);
+        let reason = rows[0].reason.as_deref().expect("reason");
+        assert!(reason.contains("macos"), "the reason names the platform: {reason}");
+        assert!(
+            reason.contains("no cross-build recipe"),
+            "the reason names the missing recipe: {reason}"
+        );
     }
 
     #[test]
@@ -660,6 +717,30 @@ mod tests {
         assert!(message.contains("brew install zig"), "{message}");
         assert!(runner.commands().is_empty(), "no partial build");
         assert!(!staged_file(target, PLATFORMS[0]).exists());
+    }
+
+    #[test]
+    fn non_host_macos_request_is_refused_before_any_build_or_staging() {
+        let dir = target_dir();
+        let target = dir.path();
+        let runner = RecordingRunner::default();
+        let host = Host {
+            platform: Some(PLATFORMS[0]),
+            tools: ALL_TOOLS.into_iter().collect(),
+            manager: Some(PackageManager::Brew),
+        };
+
+        let error = build(&[PLATFORMS[0], PLATFORMS[1]], target, "release", true, &host, &runner)
+            .expect_err("macOS has no cross recipe from a Linux host");
+        let message = format!("{error:#}");
+        assert!(message.contains("macos"), "the error names the platform: {message}");
+        assert!(message.contains("no cross-build recipe"), "the error names the reason: {message}");
+        assert!(runner.commands().is_empty(), "the preflight runs before any build");
+        assert!(!staged_file(target, PLATFORMS[0]).exists(), "no earlier platform is staged");
+        assert!(
+            !staged_file(target, PLATFORMS[1]).exists(),
+            "the unbuildable platform is not staged"
+        );
     }
 
     #[test]
