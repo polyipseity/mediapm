@@ -321,9 +321,7 @@ fn build_media_tagger_metadata_inputs(
         INPUT_CONTENT.to_string(),
         InputBinding::String(input_binding.to_string()),
     )]);
-    inputs.extend(
-        step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
-    );
+    inputs.extend(step_option_input_bindings(step));
     // Consumed by this synthesizer, never forwarded to media-tagger.
     inputs.remove("ffmpeg_version");
     inputs.remove("output_container");

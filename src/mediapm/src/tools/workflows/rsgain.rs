@@ -223,7 +223,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
         ]);
         for (key, value) in step_option_input_bindings(step) {
             if key != INPUT_RSGAIN_INPUT_EXTENSION {
-                rsgain_inputs.insert(key, InputBinding::String(value));
+                rsgain_inputs.insert(key, value);
             }
         }
 

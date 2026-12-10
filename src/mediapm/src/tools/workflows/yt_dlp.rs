@@ -99,9 +99,7 @@ pub(crate) fn synthesize_yt_dlp_step(
         let source_uri =
             step_option_scalar(step, "uri").map_or_else(String::new, ToString::to_string);
         inputs.insert(INPUT_SOURCE_URL.to_string(), InputBinding::String(source_uri));
-        inputs.extend(
-            step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
-        );
+        inputs.extend(step_option_input_bindings(step));
 
         // Always inject format if not explicitly provided.
         inputs

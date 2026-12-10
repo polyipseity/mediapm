@@ -92,9 +92,7 @@ pub(crate) fn synthesize_ffmpeg_step(
         }
     }
 
-    inputs.extend(
-        step_option_input_bindings(step).into_iter().map(|(k, v)| (k, InputBinding::String(v))),
-    );
+    inputs.extend(step_option_input_bindings(step));
 
     let mut outputs = BTreeMap::new();
     let mut pending_variant_updates = Vec::new();

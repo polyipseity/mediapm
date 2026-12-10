@@ -33,6 +33,7 @@ use mediapm_conductor::{
     WorkflowStepSpec,
 };
 
+use crate::conductor_bridge::constants::{INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS};
 use crate::conductor_bridge::documents::save_conductor_generated_document;
 use crate::conductor_bridge::sync::{ToolDeployments, find_active_tool_spec};
 pub(crate) use crate::conductor_bridge::tool_runtime::FfmpegSlotLimits;
@@ -464,12 +465,16 @@ const MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS: &[&str] = &[
     "iswc",
 ];
 
-/// Returns step-option input bindings as `(input_key, value_string)` entries.
+/// Returns step-option input bindings as `(input_key, binding)` entries.
 ///
 /// Options on [`STEP_OPTION_INPUT_SKIP_LIST`] and
 /// [`MEDIA_TAGGER_IDENTIFIER_OPTION_KEYS`] are handled by synthesizers and are
-/// never bound as raw tool inputs.
-pub(crate) fn step_option_input_bindings(step: &MediaStep) -> Vec<(String, String)> {
+/// never bound as raw tool inputs. `leading_args` and `trailing_args` are
+/// argument lists: their whitespace-separated value becomes a list binding,
+/// matching the `string_list` kind those inputs declare.
+pub(crate) fn step_option_input_bindings(
+    step: &MediaStep,
+) -> Vec<(String, mediapm_conductor::InputBinding)> {
     step.options
         .iter()
         .filter(|(key, _)| {
@@ -481,7 +486,14 @@ pub(crate) fn step_option_input_bindings(step: &MediaStep) -> Vec<(String, Strin
             let value = match v {
                 TransformInputValue::String(s) => s.clone(),
             };
-            (k.clone(), value)
+            let binding = if k == INPUT_LEADING_ARGS || k == INPUT_TRAILING_ARGS {
+                mediapm_conductor::InputBinding::Vec(
+                    value.split_whitespace().map(ToString::to_string).collect(),
+                )
+            } else {
+                mediapm_conductor::InputBinding::String(value)
+            };
+            (k.clone(), binding)
         })
         .collect()
 }
@@ -2333,8 +2345,40 @@ mod tests {
         );
         let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
 
-        assert_eq!(bindings.get("merge_output_format").map(String::as_str), Some("mkv"));
-        assert_eq!(bindings.get("no_playlist").map(String::as_str), Some("true"));
+        assert_eq!(
+            bindings.get("merge_output_format"),
+            Some(&mediapm_conductor::InputBinding::String("mkv".to_string()))
+        );
+        assert_eq!(
+            bindings.get("no_playlist"),
+            Some(&mediapm_conductor::InputBinding::String("true".to_string()))
+        );
+    }
+
+    #[test]
+    fn step_option_bindings_split_argument_lists() {
+        let step = media_step(
+            MediaStepTool::YtDlp,
+            vec![],
+            vec![],
+            vec![("leading_args", "--no-config --verbose"), ("trailing_args", "--limit-rate 1M")],
+        );
+        let bindings = step_option_input_bindings(&step).into_iter().collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            bindings.get("leading_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--no-config".to_string(),
+                "--verbose".to_string()
+            ]))
+        );
+        assert_eq!(
+            bindings.get("trailing_args"),
+            Some(&mediapm_conductor::InputBinding::Vec(vec![
+                "--limit-rate".to_string(),
+                "1M".to_string()
+            ]))
+        );
     }
 
     #[test]
