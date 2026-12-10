@@ -580,15 +580,15 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v6_migration.validate_document_v6"),
+        mod_source.contains("validate_document = v7_migration.validate_document_v7"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v6_migration.envelope_contract_v6"),
+        mod_source.contains("envelope_contract = v7_migration.envelope_contract_v7"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6]"),
+        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7]"),
         "mod.ncl must name every version the build carries a contract for"
     );
 }
@@ -782,7 +782,7 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
 
     let first = encode_document(doc).expect("encode");
     let text = String::from_utf8(first.clone()).expect("encoded document is UTF-8");
-    assert!(text.contains("version = 6"), "the encoder writes the active schema marker: {text}");
+    assert!(text.contains("version = 7"), "the encoder writes the active schema marker: {text}");
     assert!(
         text.contains("payload_staging = \"hard_link\""),
         "the encoder has to write a strategy the default does not already give: {text}"
