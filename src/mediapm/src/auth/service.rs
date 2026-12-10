@@ -878,17 +878,21 @@ mod tests {
         );
     }
 
-    /// Styled rendering degrades to the plain rendering when colour is
-    /// disabled.
+    /// Styled rendering keeps the plain text and only adds ANSI around it.
+    ///
+    /// Colour is enabled for the assertion, so this is not the tautology of
+    /// comparing two renderings that `console` has already flattened: the SGR
+    /// sequences are stripped before the comparison, and the label must be the
+    /// bold span.
     ///
     /// `nextest` runs each test in its own process, so the global console
     /// colour switch cannot leak to a sibling.
     #[test]
-    fn render_styled_strips_to_the_plain_rendering() {
+    fn render_styled_adds_ansi_structure_around_the_plain_rendering() {
         let previous_stdout = console::colors_enabled();
         let previous_stderr = console::colors_enabled_stderr();
-        console::set_colors_enabled(false);
-        console::set_colors_enabled_stderr(false);
+        console::set_colors_enabled(true);
+        console::set_colors_enabled_stderr(true);
 
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![AuthReportEntry {
@@ -900,11 +904,24 @@ mod tests {
 
         let plain = outcome.render_plain();
         let styled = outcome.render_styled();
+        // Rendered while colour is enabled: outside that window `console`
+        // degrades the expected span to the bare label and the check below
+        // would pass for any output that merely contains the label.
+        let styled_label = console::style(AuthServiceId::MusicBrainz.label()).bold().to_string();
 
         console::set_colors_enabled(previous_stdout);
         console::set_colors_enabled_stderr(previous_stderr);
 
-        assert_eq!(styled, plain);
+        assert_ne!(styled, plain, "colour is enabled, so styling must apply: {styled:?}");
+        assert_eq!(
+            console::strip_ansi_codes(&styled).as_ref(),
+            plain.as_str(),
+            "styling must add ANSI only, never change the text: {styled:?}"
+        );
+        assert!(
+            styled.contains(&styled_label),
+            "the service label must be the bold span {styled_label:?}: {styled:?}"
+        );
     }
 
     /// Styled rendering adds ANSI escapes for the service label when colour is

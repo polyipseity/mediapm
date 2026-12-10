@@ -98,10 +98,10 @@ async fn acoustid_login_status_logout_use_the_configured_auth_file() {
                 styled.contains('\u{1b}'),
                 "offline status must keep report styling rather than flatten to a message: {styled}"
             );
-            assert_ne!(
-                styled,
-                report.render_plain(),
-                "offline status must preserve styling: {styled}"
+            assert_eq!(
+                console::strip_ansi_codes(&styled).as_ref(),
+                report.render_plain().as_str(),
+                "offline status must style the report without changing its text: {styled}"
             );
         }
         other @ AuthOutcome::Message(_) => {
@@ -185,10 +185,10 @@ async fn acoustid_status_offline_keeps_the_report_unwrapped() {
                 styled.contains('\u{1b}'),
                 "offline status must keep report styling rather than flatten to a message: {styled}"
             );
-            assert_ne!(
-                styled,
-                report.render_plain(),
-                "offline status must preserve styling: {styled}"
+            assert_eq!(
+                console::strip_ansi_codes(&styled).as_ref(),
+                report.render_plain().as_str(),
+                "offline status must style the report without changing its text: {styled}"
             );
         }
         other @ AuthOutcome::Message(_) => {
