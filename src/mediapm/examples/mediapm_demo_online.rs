@@ -835,8 +835,9 @@ fn reset_output_root(
 }
 
 /// Artifact-path lines printed when a run fails. A line is emitted only when
-/// its subject exists on disk.
-fn failure_root_messages(output_root: &Path, _failing_stage: &str) -> Vec<String> {
+/// its subject exists on disk, so a missing artifact is absent rather than
+/// reported as a placeholder.
+fn failure_root_messages(output_root: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     if output_root.exists() {
         lines.push(format!("[demo_online] output root: {}", output_root.display()));
@@ -862,12 +863,11 @@ thread_local! {
 fn report_failure_output_root(
     output_root: &Path,
     fallback_output: &mut Option<mediapm_utils::temp::ManagedTempDir>,
-    failing_stage: &str,
 ) {
     if let Some(guard) = fallback_output.take() {
         std::mem::forget(guard);
     }
-    let lines = failure_root_messages(output_root, failing_stage);
+    let lines = failure_root_messages(output_root);
     #[cfg(test)]
     FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().extend(lines.iter().cloned()));
     for line in lines {
@@ -4195,11 +4195,7 @@ async fn run_online_demo(
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
         let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
-            report_failure_output_root(
-                &roots.workspace_root,
-                &mut fallback_output,
-                "output root reset",
-            );
+            report_failure_output_root(&roots.workspace_root, &mut fallback_output);
         })?;
         output_root = reset_root;
         fallback_output = reset_fallback;
@@ -4406,7 +4402,7 @@ async fn run_online_demo(
     let (paths, probe_cache_file) = match outcome {
         Ok(values) => values,
         Err(error) => {
-            report_failure_output_root(&output_root, &mut fallback_output, "online demo run");
+            report_failure_output_root(&output_root, &mut fallback_output);
             return Err(error);
         }
     };
@@ -4421,11 +4417,7 @@ async fn run_online_demo(
     // binding, answered by the stub chain's PATH `ffprobe` offline and the
     // host's online.
     if !probe_cache_file.is_file() {
-        report_failure_output_root(
-            &output_root,
-            &mut fallback_output,
-            "metadata cache persistence",
-        );
+        report_failure_output_root(&output_root, &mut fallback_output);
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -5042,18 +5034,11 @@ mod tests {
                     "failing run must leave the durable default root on disk"
                 );
 
-                let expected = super::failure_root_messages(&durable_root, "online demo run");
+                let expected = super::failure_root_messages(&durable_root);
                 assert_eq!(
-                    expected[0],
-                    format!("[demo_online] output root: {}", durable_root.display())
-                );
-                assert!(
-                    expected.iter().all(|line| !line.contains("retained")),
-                    "artifacts always stay; no special-case retained wording: {expected:?}"
-                );
-                assert!(
-                    expected.iter().all(|line| !line.contains("(if ")),
-                    "a line whose subject does not exist is not printed: {expected:?}"
+                    expected,
+                    vec![format!("[demo_online] output root: {}", durable_root.display())],
+                    "a run that fails before writing artifacts names the output root only"
                 );
                 super::FAILURE_ROOT_LINES.with(|buf| {
                     let emitted = buf.borrow();
@@ -5097,32 +5082,39 @@ mod tests {
     }
 
     #[test]
-    fn failure_messages_name_the_stage_and_the_output_root() {
+    fn failure_messages_name_only_the_artifacts_that_exist() {
         let root = mediapm_utils::temp::output_dir().expect("temp dir");
-        let messages = super::failure_root_messages(root.path(), "online demo run");
-        assert_eq!(messages[0], format!("[demo_online] output root: {}", root.path().display()));
-        assert!(
-            messages.iter().all(|line| !line.contains("retained")),
-            "artifacts always stay; the run must not present it as a special case: {messages:?}"
+        let messages = super::failure_root_messages(root.path());
+        assert_eq!(
+            messages,
+            vec![format!("[demo_online] output root: {}", root.path().display())],
+            "an empty root names the output root and no placeholder artifact"
         );
-        assert!(
-            messages.iter().all(|line| !line.contains("(if ")),
-            "a line whose subject does not exist is not printed: {messages:?}"
+
+        std::fs::write(root.path().join("manifest.json"), b"{}").expect("seed manifest");
+        std::fs::create_dir(root.path().join("media")).expect("seed media root");
+        assert_eq!(
+            super::failure_root_messages(root.path()),
+            vec![
+                format!("[demo_online] output root: {}", root.path().display()),
+                format!("[demo_online] manifest: {}", root.path().join("manifest.json").display()),
+                format!("[demo_online] hierarchy root: {}", root.path().join("media").display()),
+            ],
+            "each artifact line appears exactly when its subject exists"
         );
     }
 
     #[test]
     fn failure_messages_omit_missing_manifest_and_media_paths() {
         let root = mediapm_utils::temp::output_dir().expect("temp dir");
-        let messages = super::failure_root_messages(root.path(), "online demo run");
+        let messages = super::failure_root_messages(root.path());
         assert_eq!(
-            messages.len(),
-            1,
+            messages,
+            vec![format!("[demo_online] output root: {}", root.path().display())],
             "only the existing output root should be named: {messages:?}"
         );
-        assert!(messages[0].contains("output root:"));
         let missing = root.path().join("missing-root");
-        let missing_messages = super::failure_root_messages(&missing, "online demo run");
+        let missing_messages = super::failure_root_messages(&missing);
         assert!(
             missing_messages.is_empty(),
             "no line should be printed when no subject exists: {missing_messages:?}"
@@ -6812,6 +6804,10 @@ mod tests {
     impl MainRunEnv {
         /// Installs the two roots, then runs `configure` for the run's knobs while
         /// the process env lock is still held.
+        ///
+        /// The guard is built before `configure` runs, so a panicking
+        /// configuration still restores every variable through [`Drop`] instead
+        /// of leaving the process environment pointing at dropped temp roots.
         fn install(configure: impl FnOnce(&parking_lot::ReentrantMutexGuard<'static, ()>)) -> Self {
             let artifact = mediapm_utils::temp::output_dir().expect("create temp artifact root");
             let cache = mediapm_utils::temp::cache_dir().expect("create temp cache root");
@@ -6831,8 +6827,9 @@ mod tests {
                 std::env::set_var(example_isolation::CACHE_ROOT_ENV, cache.path());
                 std::env::remove_var(mediapm_example_support::AUTH_FILE_ENV);
             }
-            configure(&env_lock);
-            Self { artifact, _cache: cache, previous, _env_lock: env_lock }
+            let installed = Self { artifact, _cache: cache, previous, _env_lock: env_lock };
+            configure(&installed._env_lock);
+            installed
         }
 
         /// The artifact root the run writes into.
@@ -6853,6 +6850,36 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A panicking `configure` must not leak the installed roots: the guard is
+    /// already alive when it runs, so its `Drop` restores every variable before
+    /// the unwind leaves the test.
+    #[test]
+    fn main_run_env_restores_the_environment_when_configure_panics() {
+        let names = [
+            example_isolation::OUTPUT_ROOT_ENV,
+            example_isolation::CACHE_ROOT_ENV,
+            mediapm_example_support::AUTH_FILE_ENV,
+            super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV,
+            super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV,
+        ];
+        let _env_lock = example_isolation::lock_process_env();
+        let before: Vec<(&str, Option<std::ffi::OsString>)> =
+            names.iter().map(|name| (*name, std::env::var_os(name))).collect();
+
+        let result = std::panic::catch_unwind(|| {
+            let _ = MainRunEnv::install(|_env_lock| panic!("configure failed"));
+        });
+
+        assert!(result.is_err(), "the configuration panic must propagate");
+        for (name, value) in before {
+            assert_eq!(
+                std::env::var_os(name),
+                value,
+                "{name} must be restored after a failed configuration"
+            );
         }
     }
 

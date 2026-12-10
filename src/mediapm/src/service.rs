@@ -2119,6 +2119,51 @@ mod tests {
         assert!(service.shutdown_state.is_complete());
     }
 
+    /// A struct literal bypasses the validating deserializer, so the service
+    /// entry point re-checks the identifier intents it is handed.
+    ///
+    /// D5: `MediaSourceSpec`'s `Deserialize` impl rejects a `required` intent on
+    /// an identifier no resolution rung can produce, but a caller can build the
+    /// same invalid value field by field. The invariant has to hold for that
+    /// value too, which is why this constructs the spec directly instead of
+    /// decoding it.
+    #[tokio::test]
+    async fn add_media_source_with_position_rejects_a_d5_invalid_struct_literal_source() {
+        use crate::config::{IdentifierIntent, MediaIdentifiers};
+
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let mut service = MediaPmService::new_fs_at(dir.path()).await.expect("service opens");
+        let source = MediaSourceSpec {
+            identifiers: MediaIdentifiers {
+                isrc: IdentifierIntent::Required,
+                ..MediaIdentifiers::default()
+            },
+            ..MediaSourceSpec::default()
+        };
+        let uri = Url::parse("https://example.invalid/media").expect("a valid media uri");
+
+        let error = service
+            .add_media_source_with_position(
+                &source,
+                "media".to_string(),
+                &uri,
+                None,
+                None,
+                AddInsertPosition::End,
+                false,
+            )
+            .expect_err("a required non-producible identifier must be rejected");
+        match error {
+            MediaPmError::Workflow(message) => assert!(
+                message.contains("isrc"),
+                "the rejection must name the invalid identifier: {message}"
+            ),
+            other => panic!("expected a workflow validation error, got {other:?}"),
+        }
+
+        service.shutdown().await.expect("service shutdown");
+    }
+
     /// Dropping an unquieted service reports the missing awaited shutdown.
     ///
     /// The panic is caught here so the assertion can name the remedy the
