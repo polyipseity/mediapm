@@ -795,6 +795,7 @@ fn apply_payload_with_deletions(
                 default_flag: None,
                 other_children: Vec::new(),
             });
+            report.written += 1;
         }
     }
     Ok(())
@@ -2436,6 +2437,7 @@ mod tests {
             "Matroska writes multi-value entries as repeated SimpleTags"
         );
         assert!(report.dropped.is_empty(), "lossless Matroska write drops nothing");
+        assert_eq!(report.written, 4, "two ARTIST and two ISRC SimpleTags are written");
         assert_eq!(
             matroska::read(&path).expect("read").get("ARTIST"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])

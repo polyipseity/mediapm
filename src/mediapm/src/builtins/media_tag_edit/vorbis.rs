@@ -162,6 +162,7 @@ fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut Ta
         }
         for value in &entry.values {
             tag.push(entry.name.clone(), value.clone());
+            report.written += 1;
         }
     }
 }
@@ -200,6 +201,7 @@ mod tests {
             "FLAC writes multi-value entries as repeated Vorbis comments"
         );
         assert!(report.dropped.is_empty(), "lossless FLAC write drops nothing");
+        assert_eq!(report.written, 5, "three ARTIST and two ISRC values are written");
         let read_back = vorbis::read(&path).expect("read");
         assert_eq!(
             read_back.get("ARTIST"),

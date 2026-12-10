@@ -156,6 +156,7 @@ fn apply_payload(
         let atom = Atom::from_collection(ident, data)
             .ok_or_else(|| anyhow!("tag '{}' has no values", entry.name))?;
         ilst.replace_atom(atom);
+        report.written += entry.values.len();
     }
     Ok(())
 }
@@ -245,6 +246,7 @@ mod tests {
             "MP4 writes multi-value entries as repeated ilst data atoms"
         );
         assert!(report.dropped.is_empty(), "lossless MP4 write drops nothing");
+        assert_eq!(report.written, 4, "two \u{a9}ART and two \u{a9}gen values are written");
         let read_back = mp4::read(&path).expect("read");
         assert_eq!(
             read_back.get("\u{a9}ART"),

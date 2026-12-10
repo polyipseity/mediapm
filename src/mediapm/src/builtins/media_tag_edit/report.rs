@@ -7,6 +7,14 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TagEditReport {
+    /// Number of (key, value) tag entries written to the output file.
+    ///
+    /// Counted where each backend writes its final map: one per value a
+    /// container stores as its own entry, and one per entry a backend joins
+    /// into a single container field. Cover art is written outside the tag map
+    /// and is not counted.
+    #[serde(default)]
+    pub written: usize,
     /// Tag names that were written as repeated container fields.
     pub repeated: Vec<String>,
     /// Tag names whose multiple values were joined into one container field.
@@ -31,6 +39,7 @@ mod tests {
     #[test]
     fn report_json_shape_is_stable() {
         let report = TagEditReport {
+            written: 2,
             repeated: vec!["ARTIST".to_owned()],
             joined: vec!["GENRE".to_owned()],
             dropped: vec![("COVER".to_owned(), "unsupported".to_owned())],
@@ -40,11 +49,41 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
+                "written": 2,
                 "repeated": ["ARTIST"],
                 "joined": ["GENRE"],
                 "dropped": [["COVER", "unsupported"]],
                 "stale_crc_elements": ["Tags"]
             })
         );
+    }
+
+    /// The counts are what a workflow reads from the captured report, so they
+    /// must survive the JSON step-output round trip, dropped entries included.
+    #[test]
+    fn counts_survive_the_captured_report_json_round_trip() {
+        let report = TagEditReport {
+            written: 3,
+            repeated: vec!["ARTIST".to_owned()],
+            dropped: vec![("COVER".to_owned(), "unsupported".to_owned())],
+            ..TagEditReport::default()
+        };
+        let captured = serde_json::to_vec_pretty(&report).expect("serialize the captured report");
+        let read_back: TagEditReport =
+            serde_json::from_slice(&captured).expect("read the captured report");
+        let captured = String::from_utf8(captured).expect("the captured report is UTF-8 JSON");
+        assert_eq!(read_back.written, 3, "written count survives: {captured}");
+        assert_eq!(read_back.repeated, vec!["ARTIST".to_owned()]);
+        assert_eq!(read_back.dropped, vec![("COVER".to_owned(), "unsupported".to_owned())]);
+    }
+
+    /// A report captured before `written` existed still decodes, as zero.
+    #[test]
+    fn an_older_captured_report_decodes_with_a_zero_written_count() {
+        let read_back: TagEditReport = serde_json::from_str(
+            r#"{"repeated":[],"joined":[],"dropped":[],"stale_crc_elements":[]}"#,
+        )
+        .expect("an older captured report decodes");
+        assert_eq!(read_back.written, 0);
     }
 }

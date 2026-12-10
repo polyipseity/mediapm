@@ -159,7 +159,7 @@ async fn sandbox_apply(
 
 #[cfg(feature = "media-tag-edit")]
 async fn sandbox_export_ffmetadata(sandbox: &Path, input_path: PathBuf) -> anyhow::Result<()> {
-    let document =
+    let exported =
         tokio::task::spawn_blocking(move || media_tag_edit::export_ffmetadata(&input_path))
             .await
             .map_err(|error| anyhow::anyhow!("media-tag-edit export task panicked: {error}"))??;
@@ -169,10 +169,11 @@ async fn sandbox_export_ffmetadata(sandbox: &Path, input_path: PathBuf) -> anyho
             .await
             .with_context(|| format!("creating output directory '{}'", parent.display()))?;
     }
-    tokio::fs::write(&output_path, document)
+    tokio::fs::write(&output_path, exported.document)
         .await
         .with_context(|| format!("writing ffmetadata output '{}'", output_path.display()))?;
-    write_report(sandbox, &TagEditReport::default()).await?;
+    let report = TagEditReport { written: exported.written, ..TagEditReport::default() };
+    write_report(sandbox, &report).await?;
     Ok(())
 }
 

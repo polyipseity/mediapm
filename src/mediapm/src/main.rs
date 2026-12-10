@@ -1113,7 +1113,7 @@ async fn run_media_tool_media_tag_edit(args: InternalMediaTagEditArgs) -> anyhow
             tokio::task::spawn_blocking(move || media_tag_edit::export_ffmetadata(&input))
                 .await
                 .map_err(|error| anyhow::anyhow!("media-tag-edit export task panicked: {error}"))??;
-        tokio::fs::write(output, document)
+        tokio::fs::write(output, document.document)
             .await
             .with_context(|| format!("writing ffmetadata '{output}'"))?;
         return Ok(());

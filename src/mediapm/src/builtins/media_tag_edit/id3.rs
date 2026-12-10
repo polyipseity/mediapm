@@ -190,6 +190,7 @@ fn apply_payload(
                 joined,
             );
             tag.insert(Frame::Text(frame));
+            report.written += 1;
         } else {
             if entry.values.len() > 1 {
                 report.repeated.push(entry.name.clone());
@@ -204,6 +205,7 @@ fn apply_payload(
                 value,
             );
             tag.insert(Frame::Text(frame));
+            report.written += entry.values.len();
         }
     }
 }
@@ -254,6 +256,7 @@ mod tests {
             "ID3v2.4 writes multi-value entries as native null-separated lists"
         );
         assert!(report.dropped.is_empty(), "lossless ID3v2.4 write drops nothing");
+        assert_eq!(report.written, 2, "both TPE1 values are written");
         assert_eq!(
             id3::read(&path).expect("read").get("TPE1"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
@@ -283,6 +286,7 @@ mod tests {
             "ID3v2.3 joins multi-value entries instead of repeating them"
         );
         assert!(report.dropped.is_empty(), "ID3v2.3 join drops nothing");
+        assert_eq!(report.written, 1, "the joined frame is one written entry");
         assert_eq!(
             id3::read(&path).expect("read").get("TPE1"),
             Some(&["Sonny Rollins; Sonny Stitt".to_string()][..])

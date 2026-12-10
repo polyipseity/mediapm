@@ -362,22 +362,35 @@ pub fn read_tag_payload(input: &Path) -> anyhow::Result<TagPayload> {
     }
 }
 
+/// An exported ffmetadata document and the number of tag entries it holds.
+///
+/// The count is the number of (key, value) pairs rendered into the document, so
+/// a report can state what the export actually wrote instead of a placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedFfmetadata {
+    /// Rendered ffmetadata document.
+    pub document: String,
+    /// Number of (key, value) tag entries rendered into the document.
+    pub written: usize,
+}
+
 /// Exports the container's tags as a lossless ffmetadata document.
 ///
 /// The document preserves repeated keys as repeated entries and escapes
-/// metadata values in ffmetadata format.
+/// metadata values in ffmetadata format. The returned count is the number of
+/// entries rendered, one per (key, value) pair.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read or its container is unsupported.
-pub fn export_ffmetadata(input: &Path) -> anyhow::Result<String> {
+pub fn export_ffmetadata(input: &Path) -> anyhow::Result<ExportedFfmetadata> {
     let payload = read_tag_payload(input)?;
     let pairs: Vec<(String, String)> = payload
         .entries
         .iter()
         .flat_map(|entry| entry.values.iter().map(move |value| (entry.name.clone(), value.clone())))
         .collect();
-    Ok(ffmetadata::render(&pairs))
+    Ok(ExportedFfmetadata { document: ffmetadata::render(&pairs), written: pairs.len() })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,7 +600,8 @@ mod tests {
         .expect("write replaygain tags");
 
         // Export (media-tag-edit export_ffmetadata).
-        let exported = super::export_ffmetadata(&rsgain_output).expect("export ffmetadata");
+        let exported =
+            super::export_ffmetadata(&rsgain_output).expect("export ffmetadata").document;
 
         // sd rewrites (same patterns as the rsgain workflow): REPLAYGAIN_ lowercased;
         // R128_ stays canonical.
@@ -646,6 +660,61 @@ mod tests {
             written.get("replaygain_reference_loudness"),
             Some(&["89.0 dB".to_string()][..])
         );
+    }
+
+    /// The export action's captured report counts the entries it wrote, so a
+    /// reader of the step output never sees a placeholder zero.
+    #[tokio::test]
+    async fn export_action_reports_the_entries_it_wrote() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let sandbox = dir.path();
+        let input = sandbox.join("input/content.flac");
+        std::fs::create_dir_all(input.parent().expect("input parent")).expect("input dir");
+        testutil::write_silent_flac(&input);
+        let seeded = payload::TagPayload::from_pairs(vec![
+            ("ARTIST".into(), "Sonny Rollins".into()),
+            ("ARTIST".into(), "Sonny Stitt".into()),
+            ("TITLE".into(), "Eternal Triangle".into()),
+        ]);
+        vorbis::write(&input, &seeded, &super::DeleteTags::default()).expect("seed tags");
+        let expected: usize = super::read_tag_payload(&input)
+            .expect("read seeded tags")
+            .entries
+            .iter()
+            .map(|entry| entry.values.len())
+            .sum();
+        assert!(expected >= 3, "the seed wrote at least its three values: {expected}");
+
+        let args = mediapm_cli::InternalMediaTagEditArgs {
+            sandbox: Some(sandbox.display().to_string()),
+            input_content: Some("input/content.flac".to_string()),
+            cover_art_content: None,
+            action: Some("export_ffmetadata".to_string()),
+            ffmetadata_content: None,
+            metadata: None,
+            input: None,
+            payload: None,
+            ffmetadata: None,
+            output: None,
+            export: false,
+            tag_name_policy: "strict".to_string(),
+            delete_tags: None,
+            delete_stream_tags: None,
+        };
+        crate::builtins::cli::run_media_tag_edit_sandbox(&args).await.expect("export runs");
+
+        let report_json = std::fs::read_to_string(sandbox.join("output/report.json"))
+            .expect("the export writes a report");
+        let report: super::report::TagEditReport =
+            serde_json::from_str(&report_json).expect("the report is readable JSON");
+        let document = std::fs::read_to_string(sandbox.join("output/tagged"))
+            .expect("the export writes its document");
+        let exported = super::ffmetadata::parse_global_only(&document).expect("parse export");
+        assert_eq!(
+            report.written, expected,
+            "every (key, value) entry was exported, not a placeholder zero: {report_json}"
+        );
+        assert_eq!(report.written, exported.len(), "the report counts what the document holds");
     }
 }
 
