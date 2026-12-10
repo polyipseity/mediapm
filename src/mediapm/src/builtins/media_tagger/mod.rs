@@ -717,6 +717,40 @@ mod tests {
         assert!(!one_second.is_fresh(98, 100));
     }
 
+    /// Protects D14 gate deferral: preparing the lazy lookup must not run the
+    /// AcoustID gate, so a non-AcoustID rung can still resolve a Required field.
+    #[tokio::test]
+    async fn prepare_acoustid_lookup_defers_gate_until_lookup_runs() {
+        let cache = MediaTaggerHttpCache::new(None, CacheExpiryPolicy::from_seconds(60), false)
+            .await
+            .expect("cache");
+        let identifiers = crate::config::MediaIdentifiers {
+            musicbrainz_recording_id: crate::config::IdentifierIntent::Infer,
+            musicbrainz_release_id: crate::config::IdentifierIntent::Required,
+            ..crate::config::MediaIdentifiers::default()
+        };
+
+        let lookup = prepare_acoustid_lookup(
+            &identifiers,
+            "http://127.0.0.1:9",
+            false,
+            None,
+            None,
+            &[],
+            &cache,
+        )
+        .expect("a required field must arm the lazy lookup without running the gate");
+
+        let error = lookup
+            .lookup_acoustid()
+            .await
+            .expect_err("the gate must fail only when the lookup actually runs");
+        assert!(
+            error.to_string().contains("logged-in features for AcoustID are disabled"),
+            "expected the deferred gate failure, got: {error:#}"
+        );
+    }
+
     /// Protects media-tagger JSON cache persistence so the raw archive
     /// response is reused after transient upstream failures.
     #[tokio::test]
@@ -1406,11 +1440,14 @@ async fn run_internal_media_tagger_impl(
     };
 
     let acoustid_lookup = prepare_acoustid_lookup(
-        &options,
+        &options.identifiers,
+        &options.acoustid_endpoint,
+        options.enable_logged_in_features_acoustid,
+        options.auth_file.as_deref(),
         resolved_input.as_deref(),
         env_pairs,
         &media_tagger_cache,
-    )?;
+    );
 
     let media_facts = probe_media_facts(resolved_input.as_deref(), env_pairs).await;
 
@@ -1681,9 +1718,96 @@ struct RuntimeResolutionFetch {
 struct AcoustIdLazyLookup {
     endpoint: String,
     cache: MediaTaggerHttpCache,
-    credential: AcoustIdCredential,
-    resolved_input: PathBuf,
+    resolved_input: Option<PathBuf>,
     env_pairs: Vec<(String, String)>,
+    enable_logged_in_features: bool,
+    auth_file: Option<PathBuf>,
+    recording_identifier_is_none: bool,
+    unresolved_required: Vec<&'static str>,
+}
+
+impl AcoustIdLazyLookup {
+    /// Runs the AcoustID gate, fingerprinting, and lookup on demand.
+    ///
+    /// The gate lives here rather than in [`prepare_acoustid_lookup`] so a
+    /// non-AcoustID rung (discid/isrc/iswc) can satisfy a Required field
+    /// without AcoustID prerequisites ever being checked.
+    async fn lookup_acoustid(&self) -> anyhow::Result<resolve::AcoustIdHint> {
+        let names = self.unresolved_required.join(", ");
+        if self.recording_identifier_is_none {
+            bail!(
+                "required identifier(s) {names} could not be resolved because AcoustID lookup is unavailable when musicbrainz_recording_id is 'none'"
+            );
+        }
+
+        let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
+        let acoustid_gate_outcome = resolve_gate(
+            self.enable_logged_in_features,
+            Need::Required("AcoustID identification"),
+            GateLabels {
+                service: "AcoustID",
+                disabled_flag: "--enable-logged-in-features-acoustid",
+                missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
+            },
+            || {
+                let credential = self.auth_file.as_deref().and_then(|path| {
+                    match crate::auth::acoustid::credentials(path) {
+                        Ok(credential) => credential,
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "could not read AcoustID credentials from the auth file"
+                            );
+                            None
+                        }
+                    }
+                });
+                let state =
+                    if credential.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
+                acoustid_credential.set(credential);
+                state
+            },
+        );
+        let acoustid_credential = match acoustid_gate_outcome {
+            GateOutcome::Use => acoustid_credential
+                .into_inner()
+                .context("AcoustID gate returned Use but no credential was captured")?,
+            GateOutcome::Dropped { .. } => {
+                unreachable!("required AcoustID gate cannot produce a dropped outcome")
+            }
+            GateOutcome::Fail { message } => {
+                bail!(
+                    "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: {message}"
+                );
+            }
+        };
+
+        let Some(resolved_input) = self.resolved_input.as_deref() else {
+            bail!(
+                "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: input media is required for AcoustID autodetection"
+            );
+        };
+
+        let fingerprint_payload = decode_and_fingerprint_audio(resolved_input, &self.env_pairs)
+            .await
+            .context("decoding media for fingerprinting")?;
+        let match_result = lookup_acoustid_match(
+            &self.endpoint,
+            &acoustid_credential.api_key,
+            &acoustid_credential.user_api_key,
+            &fingerprint_payload.fingerprint,
+            fingerprint_payload.duration_seconds,
+            &self.cache,
+        )
+        .await
+        .with_context(|| {
+            format!("resolving recording identity through AcoustID endpoint '{}'", self.endpoint)
+        })?;
+        Ok(resolve::AcoustIdHint {
+            recording_mbid: match_result.recording_mbid,
+            release_mbid: match_result.release_mbid,
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -1743,29 +1867,8 @@ impl resolve::ResolutionFetch for RuntimeResolutionFetch {
                 let Some(lookup) = lookup else {
                     return Ok::<Option<resolve::AcoustIdHint>, anyhow::Error>(None);
                 };
-                let fingerprint_payload =
-                    decode_and_fingerprint_audio(&lookup.resolved_input, &lookup.env_pairs)
-                        .await
-                        .context("decoding media for fingerprinting")?;
-                let match_result = lookup_acoustid_match(
-                    &lookup.endpoint,
-                    &lookup.credential.api_key,
-                    &lookup.credential.user_api_key,
-                    &fingerprint_payload.fingerprint,
-                    fingerprint_payload.duration_seconds,
-                    &lookup.cache,
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "resolving recording identity through AcoustID endpoint '{}'",
-                        lookup.endpoint
-                    )
-                })?;
-                Ok(Some(resolve::AcoustIdHint {
-                    recording_mbid: match_result.recording_mbid,
-                    release_mbid: match_result.release_mbid,
-                }))
+                let hint = lookup.lookup_acoustid().await?;
+                Ok(Some(hint))
             })
             .await?;
         hint.clone().context("AcoustID lookup was not performed")
@@ -1773,112 +1876,60 @@ impl resolve::ResolutionFetch for RuntimeResolutionFetch {
 }
 
 fn prepare_acoustid_lookup(
-    options: &InternalMediaTaggerOptions,
+    identifiers: &crate::config::MediaIdentifiers,
+    acoustid_endpoint: &str,
+    enable_logged_in_features_acoustid: bool,
+    auth_file: Option<&Path>,
     resolved_input: Option<&Path>,
     env_pairs: &[(String, String)],
     cache: &MediaTaggerHttpCache,
-) -> anyhow::Result<Option<AcoustIdLazyLookup>> {
+) -> Option<AcoustIdLazyLookup> {
     // D14: AcoustID runs only when at least one Required field remains
     // unresolved after non-AcoustID rungs. Infer never calls AcoustID.
     // resolve.rs is the authoritative gate; it calls lookup_acoustid() only
-    // when D14 holds. We precompute (make the lazy lookup available) whenever
-    // any Required field exists that might still be unresolved after non-AcoustID
-    // rungs, so the resolver can call it. The actual fingerprint/lookup happens
-    // lazily only if the resolver calls lookup_acoustid().
+    // when D14 holds. We arm the lazy lookup whenever any Required field exists
+    // that might still be unresolved after non-AcoustID rungs. The gate,
+    // credential, and input checks run inside the lazy lookup, so a discid/isrc/
+    // iswc rung can resolve the field first.
     let unresolved_required: Vec<&'static str> = [
         (
             "musicbrainz_recording_id",
-            options.identifiers.musicbrainz_recording_id.is_required()
-                && options.identifiers.musicbrainz_recording_id.as_explicit().is_none(),
+            identifiers.musicbrainz_recording_id.is_required()
+                && identifiers.musicbrainz_recording_id.as_explicit().is_none(),
         ),
         (
             "musicbrainz_release_id",
-            options.identifiers.musicbrainz_release_id.is_required()
-                && options.identifiers.musicbrainz_release_id.as_explicit().is_none(),
+            identifiers.musicbrainz_release_id.is_required()
+                && identifiers.musicbrainz_release_id.as_explicit().is_none(),
         ),
         (
             "musicbrainz_release_group_id",
-            options.identifiers.musicbrainz_release_group_id.is_required()
-                && options.identifiers.musicbrainz_release_group_id.as_explicit().is_none(),
+            identifiers.musicbrainz_release_group_id.is_required()
+                && identifiers.musicbrainz_release_group_id.as_explicit().is_none(),
         ),
         (
             "musicbrainz_track_id",
-            options.identifiers.musicbrainz_track_id.is_required()
-                && options.identifiers.musicbrainz_track_id.as_explicit().is_none(),
+            identifiers.musicbrainz_track_id.is_required()
+                && identifiers.musicbrainz_track_id.as_explicit().is_none(),
         ),
     ]
     .into_iter()
     .filter_map(|(name, unresolved)| unresolved.then_some(name))
     .collect();
     if unresolved_required.is_empty() {
-        return Ok(None);
-    }
-    // D14: when AcoustID is needed for a Required unresolved field but
-    // prerequisites are unavailable, name the unresolved field.
-    if options.identifiers.musicbrainz_recording_id.is_none() {
-        let names = unresolved_required.join(", ");
-        bail!(
-            "required identifier(s) {names} could not be resolved because AcoustID lookup is unavailable when musicbrainz_recording_id is 'none'"
-        );
+        return None;
     }
 
-    let acoustid_credential = std::cell::Cell::new(None::<AcoustIdCredential>);
-    let acoustid_gate_outcome = resolve_gate(
-        options.enable_logged_in_features_acoustid,
-        Need::Required("AcoustID identification"),
-        GateLabels {
-            service: "AcoustID",
-            disabled_flag: "--enable-logged-in-features-acoustid",
-            missing_login_hint: "no AcoustID login is available (run 'mediapm auth login acoustid')",
-        },
-        || {
-            let credential = options.auth_file.as_deref().and_then(|path| {
-                match crate::auth::acoustid::credentials(path) {
-                    Ok(credential) => credential,
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "could not read AcoustID credentials from the auth file"
-                        );
-                        None
-                    }
-                }
-            });
-            let state =
-                if credential.is_some() { AuthState::LoggedIn } else { AuthState::LoggedOut };
-            acoustid_credential.set(credential);
-            state
-        },
-    );
-    let acoustid_credential = match acoustid_gate_outcome {
-        GateOutcome::Use => acoustid_credential
-            .into_inner()
-            .context("AcoustID gate returned Use but no credential was captured")?,
-        GateOutcome::Dropped { .. } => {
-            unreachable!("required AcoustID gate cannot produce a dropped outcome")
-        }
-        GateOutcome::Fail { message } => {
-            let names = unresolved_required.join(", ");
-            bail!(
-                "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: {message}"
-            );
-        }
-    };
-
-    let Some(resolved_input_path) = resolved_input else {
-        let names = unresolved_required.join(", ");
-        bail!(
-            "required identifier(s) {names} could not be resolved because AcoustID lookup was not performed: input media is required for AcoustID autodetection"
-        );
-    };
-
-    Ok(Some(AcoustIdLazyLookup {
-        endpoint: options.acoustid_endpoint.clone(),
+    Some(AcoustIdLazyLookup {
+        endpoint: acoustid_endpoint.to_string(),
         cache: cache.clone(),
-        credential: acoustid_credential,
-        resolved_input: resolved_input_path.to_path_buf(),
+        resolved_input: resolved_input.map(Path::to_path_buf),
         env_pairs: env_pairs.to_vec(),
-    }))
+        enable_logged_in_features: enable_logged_in_features_acoustid,
+        auth_file: auth_file.map(Path::to_path_buf),
+        recording_identifier_is_none: identifiers.musicbrainz_recording_id.is_none(),
+        unresolved_required,
+    })
 }
 
 async fn probe_media_facts(

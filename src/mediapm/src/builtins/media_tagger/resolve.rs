@@ -345,11 +345,13 @@ async fn apply_acoustid(
 ) -> anyhow::Result<()> {
     let hint = fetch.lookup_acoustid().await?;
     if !identifiers.musicbrainz_recording_id.is_none()
+        && state.recording_mbid.is_none()
         && let Some(recording_mbid) = hint.recording_mbid
     {
         set_field(&mut state.recording_mbid, recording_mbid, LadderLevel::AcoustId, "recording")?;
     }
     if !identifiers.musicbrainz_release_id.is_none()
+        && state.release_mbid.is_none()
         && let Some(release_mbid) = hint.release_mbid
     {
         set_field(&mut state.release_mbid, release_mbid, LadderLevel::AcoustId, "release")?;
@@ -2658,6 +2660,72 @@ mod tests {
         assert_eq!(resolution.recording.id, rec_id);
         assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id));
         assert_eq!(resolution.release_group.as_ref().map(|rg| rg.id.as_str()), Some(rg_id));
+    }
+
+    #[tokio::test]
+    async fn required_release_resolves_via_discid_without_acoustid() {
+        let rec_id = "11111111-1111-1111-1111-111111111111";
+        let rel_id = "22222222-2222-2222-2222-222222222222";
+        let rg_id = "33333333-3333-3333-3333-333333333333";
+        let track_id = "44444444-4444-4444-4444-444444444444";
+        let discid = "XzPS7vW.HPHsYemQh0HBUGr8vuU-";
+        let mut rel = release_with_media(rel_id, "Release", rec_id, track_id);
+        rel.release_group = Some(release_group(rg_id, "RG"));
+        let fetch = FakeFetch::default()
+            .with_discid(discid, vec![rel.clone()])
+            .with_recording(recording_with_releases(
+                rec_id,
+                "Rec",
+                vec![release(rel_id, "Release")],
+            ))
+            .with_release(rel)
+            .with_release_group(release_group(rg_id, "RG"));
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Infer,
+            musicbrainz_release_id: IdentifierIntent::Required,
+            discid: IdentifierIntent::Explicit(DiscId::parse(discid).expect("discid")),
+            ..MediaIdentifiers::default()
+        };
+
+        let resolution =
+            resolve_identity(&identifiers, &MediaFacts::default(), &fetch).await.expect("resolve");
+
+        assert_eq!(resolution.release.as_ref().map(|r| r.id.as_str()), Some(rel_id));
+        let calls = fetch.calls.lock().unwrap().clone();
+        assert!(
+            !calls.iter().any(|call| call == "acoustid"),
+            "discid must satisfy the required release before AcoustID: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn acoustid_hint_does_not_overwrite_explicit_identifier() {
+        let (rec_id, rec_hint, rel_hint, _track) = ids();
+        let fetch = FakeFetch::default().with_acoustid(AcoustIdHint {
+            recording_mbid: Some(rec_hint.clone()),
+            release_mbid: Some(rel_hint.clone()),
+        });
+        let identifiers = MediaIdentifiers {
+            musicbrainz_recording_id: IdentifierIntent::Explicit(mbid(&rec_id)),
+            ..MediaIdentifiers::default()
+        };
+        let mut state = ResolutionState::default();
+        apply_explicit_identifiers(&identifiers, &mut state);
+
+        apply_acoustid(&identifiers, &fetch, &mut state)
+            .await
+            .expect("an AcoustID hint must not conflict with an explicit identifier");
+
+        assert_eq!(
+            state.recording_mbid.as_ref().map(|field| field.value.as_str()),
+            Some(rec_id.as_str()),
+            "explicit recording must win over the AcoustID hint"
+        );
+        assert_eq!(
+            state.release_mbid.as_ref().map(|field| field.value.as_str()),
+            Some(rel_hint.as_str()),
+            "an unresolvable release hint may still fill the field"
+        );
     }
 
     #[tokio::test]
