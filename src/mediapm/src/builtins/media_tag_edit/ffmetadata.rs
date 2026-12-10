@@ -18,9 +18,9 @@ use anyhow::{Context as _, bail};
 /// Maximum number of entries one ffmetadata document may carry.
 ///
 /// The tag payload is a line-oriented transport consumed by ffmpeg's metadata
-/// demuxer, so the document is bounded by entry count as well as by per-value
-/// length. A merged map above this ceiling is rejected at the write boundary
-/// rather than truncated, which would silently drop tags.
+/// demuxer, so the document is bounded by entry count. A document above this
+/// ceiling is rejected rather than truncated, which would silently drop tags.
+/// Every boundary that renders a document enforces the limit.
 pub const MAX_FFMETADATA_ENTRIES: usize = 1_024;
 
 /// Parses a global ffmetadata document into ordered `(key, value)` pairs.
@@ -149,13 +149,13 @@ pub fn write_document(output_path: &Path, metadata_map: &[(String, String)]) -> 
 
 /// Rejects a document that carries more than [`MAX_FFMETADATA_ENTRIES`] entries.
 ///
-/// The count is checked at the final write boundary so every producer, including
-/// a merge of preserved and generated tags, is bounded by the same limit.
+/// Every boundary that renders a document calls this, so the write path and the
+/// export path are bounded by the same limit.
 ///
 /// # Errors
 ///
 /// Returns an error naming the limit and the actual entry count when exceeded.
-fn ensure_entry_count_within_limit(entries: &[(String, String)]) -> anyhow::Result<()> {
+pub(crate) fn ensure_entry_count_within_limit(entries: &[(String, String)]) -> anyhow::Result<()> {
     if entries.len() > MAX_FFMETADATA_ENTRIES {
         bail!(
             "ffmetadata document contains {} entries, exceeding the {MAX_FFMETADATA_ENTRIES}-entry limit",

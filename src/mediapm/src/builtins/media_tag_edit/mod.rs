@@ -384,7 +384,8 @@ pub struct ExportedFfmetadata {
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be read or its container is unsupported.
+/// Returns an error if the file cannot be read, its container is unsupported,
+/// or the document would exceed [`ffmetadata::MAX_FFMETADATA_ENTRIES`].
 pub fn export_ffmetadata(input: &Path) -> anyhow::Result<ExportedFfmetadata> {
     let payload = read_tag_payload(input)?;
     let pairs: Vec<(String, String)> = payload
@@ -392,6 +393,9 @@ pub fn export_ffmetadata(input: &Path) -> anyhow::Result<ExportedFfmetadata> {
         .iter()
         .flat_map(|entry| entry.values.iter().map(move |value| (entry.name.clone(), value.clone())))
         .collect();
+    // The exported document is consumed by ffmpeg's metadata demuxer, so the
+    // same transport limit the write path enforces applies here as well.
+    ffmetadata::ensure_entry_count_within_limit(&pairs)?;
     Ok(ExportedFfmetadata { document: ffmetadata::render(&pairs), written: pairs.len() })
 }
 
@@ -466,6 +470,40 @@ mod tests {
         MediaTagEditOptions, TagNamePolicy, cover_art, payload, run_media_tag_edit, testutil,
         vorbis,
     };
+
+    /// An export above the transport entry ceiling fails loudly instead of
+    /// returning an unbounded ffmetadata document.
+    #[test]
+    fn export_rejects_a_payload_above_the_entry_limit() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let input = dir.path().join("over-limit.flac");
+        testutil::write_silent_flac(&input);
+        let pairs = (0..=super::ffmetadata::MAX_FFMETADATA_ENTRIES)
+            .map(|index| (format!("KEY_{index}"), "value".to_owned()))
+            .collect::<Vec<_>>();
+        vorbis::write(
+            &input,
+            &payload::TagPayload::from_pairs(pairs),
+            &super::DeleteTags::default(),
+        )
+        .expect("seed tags");
+        let seeded: usize = super::read_tag_payload(&input)
+            .expect("read seeded tags")
+            .entries
+            .iter()
+            .map(|entry| entry.values.len())
+            .sum();
+        assert!(seeded > super::ffmetadata::MAX_FFMETADATA_ENTRIES, "the seed is over the limit");
+
+        let error =
+            super::export_ffmetadata(&input).expect_err("an export above the entry limit fails");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&format!("{seeded} entries")),
+            "the error names the entry count: {message}"
+        );
+        assert!(message.contains("1024"), "the error names the entry limit: {message}");
+    }
 
     #[test]
     fn tag_name_policy_parses_displays_and_rejects_unknown_values() {
