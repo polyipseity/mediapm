@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use clap::Parser;
-use mediapm_conductor::{ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec};
+use mediapm_conductor::{ToolKindSpec, ToolRuntime, ToolSpec};
 use mediapm_example_support::ExampleArgs;
 
 pub(crate) use mediapm_example_support::{ExampleResult, ExampleRoots};
@@ -32,15 +32,16 @@ pub(crate) fn write_text_file(path: &Path, content: &str) -> ExampleResult<()> {
 }
 
 /// Builds the shared `echo@v1` tool spec used by all conductor examples.
+///
+/// A builtin tool spec declares no `inputs`/`default_inputs`: the builtin
+/// registry owns its input contract, and the config contract rejects a spec
+/// that restates it.
 pub(crate) fn echo_tool() -> ToolSpec {
     ToolSpec {
         version: None,
         kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".into() },
         name: "echo".into(),
-        inputs: BTreeMap::from([(
-            "text".into(),
-            ToolInputSpec { kind: ToolInputKind::String, required: false },
-        )]),
+        inputs: BTreeMap::new(),
         default_inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         runtime: ToolRuntime::default(),
