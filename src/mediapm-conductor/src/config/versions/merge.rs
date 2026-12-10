@@ -57,8 +57,8 @@ pub(super) fn load_source(path: &Path) -> Result<SourceDocument, ConductorError>
         path: path.to_path_buf(),
         source,
     })?;
-    let envelope = super::decode_document_envelope(&bytes)?;
-    Ok(SourceDocument { path: path.to_path_buf(), envelope })
+    let (source_version, envelope) = super::decode_document_envelope(&bytes)?;
+    Ok(SourceDocument { path: path.to_path_buf(), envelope, source_version })
 }
 
 /// Copies human-readable fields from the old wire envelope onto the outgoing
@@ -100,6 +100,12 @@ pub(super) struct SourceDocument {
     pub path: PathBuf,
     /// The parsed latest-schema wire envelope.
     pub envelope: NickelEnvelopeLatest,
+    /// Schema version the source document was written in.
+    ///
+    /// Kept so the v6->v7 Rust-side migration can run after merging, when a
+    /// tool declaration and a step binding from different documents are
+    /// visible together.
+    pub source_version: u32,
 }
 
 /// A conflict between two source documents during merge.
@@ -154,6 +160,11 @@ pub(super) fn merge_documents(docs: &[SourceDocument]) -> Result<NickelDocument,
     let mut state = MergeState::new();
     for source in docs {
         state.merge_source(source);
+    }
+    // A v6 document may declare a tool's input kind while another v6 document
+    // binds it, so the kind-driven migration runs once on the merged envelope.
+    if docs.iter().any(|source| source.source_version == 6) {
+        super::apply_v6_to_v7_migration_pass(&mut state.merged)?;
     }
     state.finish()
 }
@@ -448,8 +459,16 @@ mod tests {
         };
 
         let doc = merge_documents(&[
-            SourceDocument { path: PathBuf::from("a.ncl"), envelope: env_staging },
-            SourceDocument { path: PathBuf::from("b.ncl"), envelope: env_platform },
+            SourceDocument {
+                path: PathBuf::from("a.ncl"),
+                envelope: env_staging,
+                source_version: NICKEL_VERSION_LATEST,
+            },
+            SourceDocument {
+                path: PathBuf::from("b.ncl"),
+                envelope: env_platform,
+                source_version: NICKEL_VERSION_LATEST,
+            },
         ])
         .expect("merge succeeds");
 
@@ -547,7 +566,11 @@ mod tests {
 
     /// Wraps an envelope in a `SourceDocument` under a dummy path.
     fn source(path: &str, envelope: NickelEnvelopeLatest) -> SourceDocument {
-        SourceDocument { path: PathBuf::from(path), envelope }
+        SourceDocument {
+            path: PathBuf::from(path),
+            envelope,
+            source_version: NICKEL_VERSION_LATEST,
+        }
     }
 
     /// Builds a minimal builtin-tool wire entry.

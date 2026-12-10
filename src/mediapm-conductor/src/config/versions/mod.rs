@@ -371,6 +371,19 @@ fn apply_v6_to_v7_migration_pass(
 /// Evaluates a Nickel config source to the latest envelope and applies Rust-side
 /// migration post-passes for v6 source documents (R71/R73, v6->v7).
 fn envelope_from_source(source: &str) -> Result<v_latest::NickelEnvelopeLatest, ConductorError> {
+    Ok(envelope_from_source_with_version(source)?.1)
+}
+
+/// Evaluates a Nickel config source and returns its source schema version
+/// alongside the latest envelope.
+///
+/// The version is returned because multi-document loading defers the v6->v7
+/// Rust-side pass until after merging: a v6 tool declaration and a v6 step
+/// binding may live in different documents, so only the merged envelope knows
+/// the declared input kind.
+fn envelope_from_source_with_version(
+    source: &str,
+) -> Result<(u32, v_latest::NickelEnvelopeLatest), ConductorError> {
     let source_version = super::nickel_io::evaluate_source_version(source)?;
     let mut envelope: v_latest::NickelEnvelopeLatest =
         evaluate_document_source(source, "configuration document")?;
@@ -379,11 +392,12 @@ fn envelope_from_source(source: &str) -> Result<v_latest::NickelEnvelopeLatest, 
     if source_version == 6 {
         apply_v6_to_v7_migration_pass(&mut envelope)?;
     }
-    Ok(envelope)
+    Ok((source_version, envelope))
 }
 
 /// Decodes bytes through the embedded Nickel migration wrapper into the raw
-/// latest-schema wire envelope, WITHOUT applying boundary defaults.
+/// latest-schema wire envelope and its source schema version, WITHOUT applying
+/// boundary defaults.
 ///
 /// This preserves field presence (which fields were explicitly written in the
 /// source document) for callers that must distinguish explicit from implicit
@@ -397,11 +411,11 @@ fn envelope_from_source(source: &str) -> Result<v_latest::NickelEnvelopeLatest, 
 /// evaluation/migration fails.
 pub(crate) fn decode_document_envelope(
     bytes: &[u8],
-) -> Result<v_latest::NickelEnvelopeLatest, ConductorError> {
+) -> Result<(u32, v_latest::NickelEnvelopeLatest), ConductorError> {
     let source = std::str::from_utf8(bytes).map_err(|err| {
         ConductorError::Serialization(format!("document source is not valid UTF-8: {err}"))
     })?;
-    envelope_from_source(source)
+    envelope_from_source_with_version(source)
 }
 
 /// Evaluates one Nickel document source to schema v1 through the embedded
@@ -1086,6 +1100,58 @@ mod tests {
     }
 
     #[test]
+    fn v6_split_document_string_list_binding_migrates_after_merge() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let generated = dir.path().join("conductor.generated.ncl");
+        let user = dir.path().join("conductor.ncl");
+        std::fs::write(
+            &generated,
+            r#"{
+                version = 6,
+                tools = {
+                    "t" = {
+                        kind = "executable",
+                        name = "t",
+                        command = ["true"],
+                        inputs = { "args" = { kind = "string_list", required = true } },
+                    },
+                },
+            }"#,
+        )
+        .expect("write generated document");
+        std::fs::write(
+            &user,
+            r#"{
+                version = 6,
+                workflows = [
+                    {
+                        name = "default",
+                        steps = [
+                            {
+                                id = "s1",
+                                tool = "t",
+                                inputs = { "args" = "[\"--flag\",\"value\"]" },
+                            },
+                        ],
+                    },
+                ],
+            }"#,
+        )
+        .expect("write user document");
+
+        let doc = merge_document_sources(&[generated, user])
+            .expect("a split v6 setup must migrate the list binding after merge");
+        assert_eq!(
+            doc.workflows[0].steps[0].inputs.get("args"),
+            Some(&crate::config::InputBinding::Vec(vec![
+                "--flag".to_string(),
+                "value".to_string()
+            ])),
+            "string_list binding declared in another document must become an array"
+        );
+    }
+
+    #[test]
     fn v6_to_v7_migration_rejects_option_args() {
         let source = r#"{
             version = 6,
@@ -1346,13 +1412,13 @@ mod tests {
             br#"{
             version = 7,
             tools = {
-                "imp" = { kind = "builtin", name = "import", builtin_id = "import@v1" },
+                "imp" = { kind = "builtin", name = "fs", builtin_id = "fs@v1" },
             },
             workflows = [],
         }"#,
         )
-        .expect("import builtin doc should load");
-        let impure = impure_doc.tools.get("imp").expect("import tool");
+        .expect("fs builtin doc should load");
+        let impure = impure_doc.tools.get("imp").expect("fs tool");
         assert_eq!(impure.runtime.impure, None, "omitted impure stays absent");
         assert!(impure.effective_impure(), "omitted impure on impure builtin must resolve impure");
         let unified = impure_doc.to_unified();
@@ -1389,8 +1455,8 @@ mod tests {
             tools = {
                 "imp" = {
                     kind = "builtin",
-                    name = "import",
-                    builtin_id = "import@v1",
+                    name = "fs",
+                    builtin_id = "fs@v1",
                     runtime = { impure = false },
                 },
             },
