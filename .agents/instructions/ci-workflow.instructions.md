@@ -6,5 +6,5 @@ applyTo: ".github/workflows/**/*.yml, .github/workflows/**/*.yaml"
 
 # CI workflow
 
-- `.github/workflows/ci.yml` is the CI source of truth; edit it, not other files, unless named.
-- `cfg(windows)` stays in `windows-sys`-only `mediapm-winjob` so the `x86_64-pc-windows-msvc` clippy check covers it on every host. No Windows FFI in cross-platform crates.
+- `.github/workflows/ci.yml` is the CI source of truth; edit it, not other files. Its `mediapm-platforms` bundle is the release artifact set.
+- `cfg(windows)` stays in `windows-sys`-only `mediapm-winjob` so the msvc clippy check covers it; no Windows FFI elsewhere.

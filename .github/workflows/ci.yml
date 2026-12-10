@@ -124,6 +124,112 @@ jobs:
       - name: Build project
         run: cargo --locked build-all
 
+  # All-platform bundle, part 1: one native release build per OS.
+  #
+  # `cargo platforms` owns the layout (src/mediapm-platforms): each leg builds
+  # only the platform it runs on, so no cross toolchain is needed, and stages
+  # the sibling name `mediapm-<os>-<arch>[.exe]` the provisioner resolves. The
+  # `build` job above is untouched: this job produces artifacts, it does not
+  # re-run the checks.
+  platform-bundle:
+    name: "Platform bundle (${{ matrix.platform }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          cache: false
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-platform-bundle
+          cache-on-failure: true
+
+      - name: Build and stage ${{ matrix.platform }} in release
+        run: cargo --locked run --package cargo-platforms -- build --targets ${{ matrix.platform }}
+
+      - name: Upload ${{ matrix.platform }} binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: platform-${{ matrix.platform }}
+          path: target/release/mediapm-${{ matrix.platform }}-*
+          if-no-files-found: error
+
+  # All-platform bundle, part 2: one artifact set with the three binaries.
+  #
+  # A missing or unexpected file fails the job before anything is uploaded, so
+  # a partial bundle is never published. The macOS architecture is whatever its
+  # runner was (the matrix derives it from the host), so it is matched by
+  # prefix, printed, and recorded under its resolved name.
+  assemble:
+    name: "Assemble platform bundle"
+    needs: platform-bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download platform binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: platform-*
+          path: bundle
+          merge-multiple: true
+
+      - name: Verify the three names and write checksums
+        shell: bash
+        working-directory: bundle
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(mediapm-*)
+          for name in mediapm-linux-x86_64 mediapm-windows-x86_64.exe; do
+            if [ ! -f "$name" ]; then
+              echo "error: missing $name" >&2
+              ls -la >&2
+              exit 1
+            fi
+          done
+          macos=()
+          for file in "${files[@]}"; do
+            case "$file" in
+              mediapm-macos-*) macos+=("$file") ;;
+            esac
+          done
+          if [ "${#macos[@]}" -ne 1 ]; then
+            echo "error: expected exactly one mediapm-macos-* binary, found ${#macos[@]}" >&2
+            ls -la >&2
+            exit 1
+          fi
+          if [ "${#files[@]}" -ne 3 ]; then
+            echo "error: expected exactly three binaries, found ${#files[@]}" >&2
+            ls -la >&2
+            exit 1
+          fi
+          echo "macOS binary: ${macos[0]}"
+          sha256sum "${files[@]}" > checksums.txt
+          cat checksums.txt
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mediapm-platforms
+          path: bundle/
+          if-no-files-found: error
+
   # Release: the profile the shipped artifacts are built in.
   #
   # Why this is its own job rather than a step in `build`: the completion
