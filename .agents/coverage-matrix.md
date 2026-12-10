@@ -1647,7 +1647,6 @@ Step instance identity is derived from the step's logical tool name and key mate
 | Item | Status | Test |
 | --- | --- | --- |
 | `sample-av.mp4` is the artifact the README's ffmpeg 8.1.1 command produces: brand, compatible brands, both sample entries, libavformat muxer string, and the documented comment tag | [covered] | `the_sample_av_fixture_carries_its_recipe_markers` (integration, `src/mediapm/tests/int/media_fixture.rs`) |
-| Every platform-gate exclusion states a reason that describes its target (the shared `ring`/`blake3` reason stays target-neutral) | [covered] | `every_exclusion_carries_a_reason`, `the_shared_exclusion_reason_names_no_single_target` (unit, `scripts/test-runner/src/platform.rs`) |
 
 ## Picard 3.0.4 parity gate (2026-11-26)
 
@@ -1863,3 +1862,21 @@ Test names below come from the task reports for this slice. A by-design row name
 | Spec item | Test(s) | Status |
 | --- | --- | --- |
 | R26: controller closes every open item without asking per item; reports the push command each round (owner pushes) | No runtime test (process rule, no runtime code path). Evidence: plan decision `~/.pi/agent/memory/session/plan-2026-12-06T041634-ci-green-tag-block-target-and-metadata-parity.md:78` (R26) + owner-push process rule | [by-design] |
+
+## Accepted-by-design tradeoffs and the 2026-12-10 sweep (B1-B10)
+
+The 2026-12-10 repository sweep named ten accepted tradeoffs and thirteen stale entries. Each B row records the tradeoff with the evidence that stands in for a test; each C entry was deleted with its closer recorded in the slice ledger.
+
+| Item | Test(s) or evidence | Status |
+| --- | --- | --- |
+| B1: `remove_dir_all_with_retry` waits a bounded 2.9 s (30 attempts, 100 ms apart) for a transient Windows handle hold, then fails naming the attempts and budget | the budget constants, `RemovalFailed`, and their pinning test in `src/mediapm-utils/src/temp.rs` | [by-design]: the wait is for a handle to drain, never for a live process, and the error carries what was spent |
+| B2: ID3v2.4 multi-value tags are NUL-joined in one frame, a framing owned by lofty | the I28 row above; `id3v24_keeps_multiple_values_in_one_frame` | [by-design]: the dependency belongs to the library's framing, not to us; the round trip pins what we rely on |
+| B3: an empty MP4 value list removes the atom instead of storing an empty one, like the Vorbis/ID3 backends | the I30 row above; `m4a_empty_value_list_removes_the_atom_like_other_backends` | [by-design]: "no value" and "empty value" are one state, and the payload validator rejects empty lists |
+| B4: an attachment file name that is absent or not UTF-8 cannot match the managed-cover pattern, so it is preserved untouched | the I31 row above; `write_attachments_preserves_attachment_with_non_utf8_file_name`; the comment in `attached_file_name` | [by-design]: there is no name to judge, and guessing would delete a user's attachment |
+| B5: managed-cover detection in Matroska is name-pattern based | the I33 row above; `is_managed_cover_file_name` and its two tests | [by-design]: the container has no picture-type field, so no stronger signal exists |
+| B6: writing text tags for a name replaces raw/non-text `SimpleTag`s of that name, while unrelated raw tags survive | the I32 row above; `writing_text_tag_replaces_raw_non_text_simple_tag_with_same_name` | [by-design]: one name keeps one meaning, and untouched raw tags stay lossless |
+| B7: `import` freshness follows declared inputs, so an unchanged path can serve stale bytes | `src/mediapm-conductor-builtins/import/AGENTS.md`: callers needing freshness change inputs or invalidate | [by-design]: purity is the contract; freshness is the caller's input or invalidation decision |
+| B8: agent docs run close to the 100,000 B hard gate (247 B headroom after this slice), so doc edits stay net-neutral or negative | the combined-budget row above; `agent_docs_stay_within_combined_budget` (`tests/scripts/docs_budget.rs`) | [by-design]: the gate is the evidence, and the scarce headroom is what keeps the docs concise |
+| B9: vendored Picard source keeps its upstream TODO | `scripts/picard-parity/vendored/picard/coverart/image.py:293` | [by-design]: it is unmodified reference source under hash verification, so editing it would break the parity provenance |
+| B10: CAS lock contention shows that the store is open elsewhere but cannot name the holder | the lock-file header in `src/mediapm-cas/src/storage/directory_lock.rs` | [by-design]: an advisory `flock` exposes no portable holder identity, and the header is what a lock file can honestly say |
+| Intentional artist-genre divergence: a release-less recording still gets artist genres, and `standalone_artist_genres = false` matches Picard | `standalone_artist_genres_option_controls_release_less_fallback` (unit, `musicbrainz.rs`); `standalone_artist_genres_defaults_to_true`, `standalone_artist_genres_false_is_parsed` (`sandbox.rs`); doc comment in `media_tagger/mod.rs` | [by-design]: the default deliberately stores more than Picard, and the option exposes the exact behavior |
