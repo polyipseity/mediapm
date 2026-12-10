@@ -15,6 +15,14 @@ use std::path::Path;
 
 use anyhow::{Context as _, bail};
 
+/// Maximum number of entries one ffmetadata document may carry.
+///
+/// The tag payload is a line-oriented transport consumed by ffmpeg's metadata
+/// demuxer, so the document is bounded by entry count as well as by per-value
+/// length. A merged map above this ceiling is rejected at the write boundary
+/// rather than truncated, which would silently drop tags.
+pub const MAX_FFMETADATA_ENTRIES: usize = 1_024;
+
 /// Parses a global ffmetadata document into ordered `(key, value)` pairs.
 ///
 /// Entries are returned in document order and repeated keys are preserved.
@@ -115,8 +123,11 @@ fn write_escaped_key(out: &mut String, key: &str) {
 ///
 /// # Errors
 ///
-/// Returns an error when the output directory or file cannot be created.
+/// Returns an error when the document would exceed [`MAX_FFMETADATA_ENTRIES`]
+/// entries, or when the output directory or file cannot be created.
 pub fn write_document(output_path: &Path, metadata_map: &[(String, String)]) -> anyhow::Result<()> {
+    ensure_entry_count_within_limit(metadata_map)?;
+
     let rendered = render(
         &metadata_map
             .iter()
@@ -133,6 +144,24 @@ pub fn write_document(output_path: &Path, metadata_map: &[(String, String)]) -> 
     fs::write(output_path, rendered)
         .with_context(|| format!("writing ffmetadata file '{}'", output_path.display()))?;
 
+    Ok(())
+}
+
+/// Rejects a document that carries more than [`MAX_FFMETADATA_ENTRIES`] entries.
+///
+/// The count is checked at the final write boundary so every producer, including
+/// a merge of preserved and generated tags, is bounded by the same limit.
+///
+/// # Errors
+///
+/// Returns an error naming the limit and the actual entry count when exceeded.
+fn ensure_entry_count_within_limit(entries: &[(String, String)]) -> anyhow::Result<()> {
+    if entries.len() > MAX_FFMETADATA_ENTRIES {
+        bail!(
+            "ffmetadata document contains {} entries, exceeding the {MAX_FFMETADATA_ENTRIES}-entry limit",
+            entries.len()
+        );
+    }
     Ok(())
 }
 
@@ -462,6 +491,43 @@ mod tests {
         let parsed =
             parse_global_only(";FFMETADATA1\na=b\n[CHAPTER]\nx=y\n").expect("parse global only");
         assert_eq!(parsed, vec![("a".to_owned(), "b".to_owned())]);
+    }
+
+    /// A merged map above the entry ceiling fails at the write boundary
+    /// instead of being truncated silently.
+    #[test]
+    fn write_document_rejects_a_merge_above_the_entry_limit() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = dir.path().join("too-many.ffmetadata");
+        let existing = (0..1_020)
+            .map(|index| (format!("existing_{index}"), "value".to_owned()))
+            .collect::<Vec<_>>();
+        let generated = (0..10)
+            .map(|index| (format!("generated_{index}"), "value".to_owned()))
+            .collect::<Vec<_>>();
+        let merged = merge_maps(existing, generated);
+        assert_eq!(merged.len(), 1_030);
+
+        let error = write_document(&path, &merged)
+            .expect_err("a merge above the entry limit must fail the write");
+        assert!(
+            error.to_string().contains("1024"),
+            "the entry-limit error must name the limit, got: {error:#}"
+        );
+        assert!(!path.exists(), "the oversized document must not be written");
+    }
+
+    /// Exactly the entry ceiling is still writable.
+    #[test]
+    fn write_document_accepts_exactly_the_entry_limit() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = dir.path().join("at-limit.ffmetadata");
+        let at_limit = (0..MAX_FFMETADATA_ENTRIES)
+            .map(|index| (format!("k{index}"), "value".to_owned()))
+            .collect::<Vec<_>>();
+
+        write_document(&path, &at_limit).expect("exactly the entry limit must be writable");
+        assert!(path.exists(), "the at-limit document must be written");
     }
 
     /// A generated value displaces an existing differently cased key.
