@@ -8,10 +8,15 @@
 //! platform is a marked shim. [`SELF_BINARY_DIR_ENV`](crate::SELF_BINARY_DIR_ENV)
 //! then points the provisioner at that directory.
 //!
+//! The host platform is [`mediapm_platforms::host`]'s answer, which is `None` on
+//! a host outside the matrix (an `x86_64` macOS host, since the matrix's macOS
+//! payload is fixed to aarch64). Nothing can be the real payload there, so every
+//! platform is staged as a shim.
+//!
 //! A shim carries the [`SHIM_HEADER`] marker and its platform, so a run that
 //! tried to execute a foreign one fails on the header instead of running the
-//! wrong bytes. The consumer in `mediapm` refuses a shim staged for the host
-//! platform; see `provision_self_binary_payload_from_exe`.
+//! wrong bytes. The consumer in `mediapm` refuses a shim staged for a platform
+//! whose OS is the host OS; see `provision_self_binary_payload_from_exe`.
 //!
 //! The host payload must be built first: examples do not get
 //! `CARGO_BIN_EXE_mediapm`, so run `cargo build -p mediapm` (or a command that
@@ -73,8 +78,8 @@ pub struct PreflightReport {
 /// [`SELF_BINARY_DIR_ENV`] hook is set to that directory. The host platform is
 /// a hard link to the `mediapm` binary cargo built beside the running example,
 /// or a copy when a link is impossible (a different filesystem, or a Windows
-/// account without link privilege). Every other platform is a shim whose first
-/// line is [`SHIM_HEADER`].
+/// account without link privilege). Every other platform, and every platform on
+/// a host outside the matrix, is a shim whose first line is [`SHIM_HEADER`].
 ///
 /// An existing file or symlink at a payload name is removed and replaced, never
 /// followed; a directory there is an error. Re-running against the same root is
@@ -133,11 +138,9 @@ pub fn print_preflight_report(report: &PreflightReport) {
     }
 }
 
-/// The matrix entry this process runs on, or `None` on an unsupported host.
+/// The matrix entry this process runs on, or `None` outside the matrix.
 fn host_platform() -> Option<Platform> {
-    PLATFORMS.into_iter().find(|platform| {
-        platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH
-    })
+    mediapm_platforms::host(&PLATFORMS).copied()
 }
 
 /// Removes whatever regular file or symlink sits at `path`, without following it.

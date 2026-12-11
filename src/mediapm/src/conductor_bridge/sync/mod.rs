@@ -336,9 +336,18 @@ async fn provision_self_binary_payload(
 ///
 /// `mediapm-example-support`'s `platform_binaries::SHIM_HEADER` writes it, and no
 /// real `mediapm` binary starts with it. A shim reaches this provisioner only
-/// when an example staged one for the host platform, which must fail loudly
-/// instead of executing text as an executable.
+/// when an example staged one for a platform whose OS is the host OS, which
+/// must fail loudly instead of executing text as an executable.
 const EXAMPLE_SHIM_HEADER: &[u8] = b"mediapm-shim v1";
+
+/// Whether `platform`'s payload is one only this host could run.
+///
+/// The OS alone decides, not the matrix entry: the macOS entry is fixed to
+/// `aarch64`, so an `x86_64` macOS host matches no entry yet still cannot run a
+/// macOS shim.
+fn shim_is_refused(platform: Platform, host_os: &str) -> bool {
+    platform.os == host_os
+}
 
 async fn provision_self_binary_payload_from_exe(
     workspace_cas: &FileSystemCas,
@@ -357,16 +366,18 @@ async fn provision_self_binary_payload_from_exe(
                 entry.source_path.display(),
             )),
         })?;
-        let is_host = entry.platform.os == std::env::consts::OS
-            && entry.platform.arch == std::env::consts::ARCH;
-        if is_host && bytes.starts_with(EXAMPLE_SHIM_HEADER) {
+        if shim_is_refused(entry.platform, std::env::consts::OS)
+            && bytes.starts_with(EXAMPLE_SHIM_HEADER)
+        {
             return Err(ProvisionFailure {
                 phase: ProvisionPhase::Fetch,
                 source: MediaPmError::Workflow(format!(
-                    "example shim invoked as an executable; run `cargo platforms build` to build the real mediapm binary for {}/{} at '{}'",
+                    "example shim invoked as an executable; the {}/{} payload at '{}' must be the real mediapm binary: build it on an {} {} host with `cargo platforms build`",
                     entry.platform.os,
                     entry.platform.arch,
                     entry.source_path.display(),
+                    entry.platform.arch,
+                    entry.platform.os,
                 )),
             });
         }

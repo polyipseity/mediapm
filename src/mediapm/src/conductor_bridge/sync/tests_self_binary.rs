@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use mediapm_platforms::host_macos_arch;
+use mediapm_platforms::PLATFORMS;
 
 fn write_fake_binary(path: &Path, contents: &[u8]) {
     if let Some(parent) = path.parent() {
@@ -29,10 +29,9 @@ fn installed_layout_discovers_mediapm_os_arch_siblings() {
     let current_exe = bin_dir.join("mediapm");
     write_fake_binary(&current_exe, b"host");
 
-    let macos_arch = host_macos_arch();
-    let macos_name = format!("mediapm-macos-{macos_arch}");
+    let macos_name = "mediapm-macos-aarch64";
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-bytes");
-    write_fake_binary(&bin_dir.join(&macos_name), b"macos-bytes");
+    write_fake_binary(&bin_dir.join(macos_name), b"macos-bytes");
     write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-bytes");
 
     let resolved = resolve_self_binary_platforms(&current_exe).expect("resolves");
@@ -52,11 +51,7 @@ fn development_layout_discovers_target_triple_profile_binaries() {
     let current_exe = tmp.path().join("target/debug/deps/some_test");
     write_fake_binary(&current_exe, b"host-test");
 
-    let macos_arch = host_macos_arch();
-    let macos_triple = match macos_arch {
-        "aarch64" => "aarch64-apple-darwin",
-        _ => "x86_64-apple-darwin",
-    };
+    let macos_triple = "aarch64-apple-darwin";
     let linux = tmp.path().join("target/x86_64-unknown-linux-gnu/debug/mediapm");
     let macos = tmp.path().join(format!("target/{macos_triple}/debug/mediapm"));
     let windows = tmp.path().join("target/x86_64-pc-windows-msvc/debug/mediapm.exe");
@@ -76,11 +71,9 @@ fn missing_platform_errors_naming_both_candidates_and_build_command() {
     let current_exe = tmp.path().join("target/release/mediapm");
     write_fake_binary(&current_exe, b"host");
     // Provide only linux and macos; windows missing.
-    let macos_arch = host_macos_arch();
-    let macos_name = format!("mediapm-macos-{macos_arch}");
     let bin_dir = tmp.path().join("target/release");
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux");
-    write_fake_binary(&bin_dir.join(&macos_name), b"macos");
+    write_fake_binary(&bin_dir.join("mediapm-macos-aarch64"), b"macos");
 
     let err = resolve_self_binary_platforms(&current_exe).expect_err("windows missing");
     let msg = err.source.to_string();
@@ -112,9 +105,8 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    let macos_arch = host_macos_arch();
     write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-payload");
-    write_fake_binary(&bin_dir.join(format!("mediapm-macos-{macos_arch}")), b"macos-payload");
+    write_fake_binary(&bin_dir.join("mediapm-macos-aarch64"), b"macos-payload");
     write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
 
     // Point the resolver at our fixture dir. The hook is process-global, so
@@ -192,24 +184,42 @@ fn two_platform_map_is_refused() {
     assert_eq!(missing, vec!["windows"], "a two-platform map must be detected as missing a slot");
 }
 
-/// A shim staged for the host platform must never be executed as the payload.
-#[tokio::test]
-async fn host_platform_shim_is_refused_as_an_executable() {
-    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
-    let bin_dir = tmp.path().join("bin");
-    std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    let fake_exe = bin_dir.join("mediapm");
-    write_fake_binary(&fake_exe, b"host");
+/// Staged payloads for every platform, shimmed where `shim` selects.
+fn write_payload_set(bin_dir: &Path, shim: impl Fn(Platform) -> bool) {
     for platform in PLATFORMS {
         let path = bin_dir.join(platform.release_name());
-        let host = platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH;
-        let contents = if host {
+        let contents = if shim(platform) {
             format!("mediapm-shim v1\nos={}\narch={}\n", platform.os, platform.arch)
         } else {
             format!("{}-payload", platform.os)
         };
         write_fake_binary(&path, contents.as_bytes());
     }
+}
+
+#[test]
+fn a_shim_is_refused_for_any_platform_sharing_the_host_os() {
+    // The macOS entry is fixed to aarch64, so on an x86_64 macOS host no entry
+    // is the host entry yet a macOS shim still cannot run: the OS decides.
+    let macos = PLATFORMS[1];
+    let linux = PLATFORMS[0];
+    let windows = PLATFORMS[2];
+    assert!(shim_is_refused(macos, "macos"), "a macOS shim is refused on a mac");
+    assert!(shim_is_refused(linux, "linux"), "a linux shim is refused on linux");
+    assert!(shim_is_refused(windows, "windows"), "a windows shim is refused on windows");
+    assert!(!shim_is_refused(macos, "linux"), "a macOS shim is payload on linux");
+    assert!(!shim_is_refused(windows, "macos"), "a windows shim is payload on macOS");
+}
+
+/// A shim staged for the host OS must never be executed as the payload.
+#[tokio::test]
+async fn host_os_shim_is_refused_as_an_executable() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_exe = bin_dir.join("mediapm");
+    write_fake_binary(&fake_exe, b"host");
+    write_payload_set(&bin_dir, |platform| platform.os == std::env::consts::OS);
 
     let cas_dir = tmp.path().join("cas");
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
@@ -217,9 +227,33 @@ async fn host_platform_shim_is_refused_as_an_executable() {
 
     let error = provision_self_binary_payload_from_exe(&cas, &fake_exe)
         .await
-        .expect_err("a host shim must be refused before it can run");
+        .expect_err("a host-OS shim must be refused before it can run");
     let message = error.source.to_string();
 
     assert!(message.contains("example shim invoked as an executable"), "names the shim: {message}");
     assert!(message.contains("cargo platforms build"), "names the fix: {message}");
+    assert!(
+        message.contains(&format!("{} host", std::env::consts::OS)),
+        "names the host to build it on: {message}"
+    );
+}
+
+/// A shim staged for a foreign OS is ordinary payload; only the host OS runs it.
+#[tokio::test]
+async fn foreign_os_shim_is_accepted_as_an_executable() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_exe = bin_dir.join("mediapm");
+    write_fake_binary(&fake_exe, b"host");
+    write_payload_set(&bin_dir, |platform| platform.os != std::env::consts::OS);
+
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let payload = provision_self_binary_payload_from_exe(&cas, &fake_exe)
+        .await
+        .expect("a foreign-OS shim is payload, not the running executable");
+    assert_eq!(payload.content_map.len(), 3, "one entry per platform");
 }

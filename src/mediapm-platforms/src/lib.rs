@@ -51,26 +51,29 @@ impl Platform {
     }
 }
 
-/// Returns the host architecture label used by the macOS matrix entry.
+/// Returns the matrix entry this process runs on, or `None` when the host is
+/// outside the matrix.
 ///
-/// macOS uses the host architecture (synthesis-time arch baking), so the
-/// matrix is resolved at runtime rather than baked to one arch.
+/// The matrix is a fixed payload set, never resolved from the host: the macOS
+/// entry is `aarch64`, so an `x86_64` macOS host matches nothing. Callers treat
+/// `None` as "this host owns no payload": every platform is foreign and must be
+/// built or staged elsewhere.
 #[must_use]
-pub const fn host_macos_arch() -> &'static str {
-    std::env::consts::ARCH
+pub fn host(platforms: &[Platform]) -> Option<&Platform> {
+    matched_host(std::env::consts::OS, std::env::consts::ARCH, platforms)
 }
 
-/// Maps a macOS host architecture to its Rust target triple.
-const fn macos_target_triple(arch: &str) -> &'static str {
-    match arch.as_bytes() {
-        b"aarch64" => "aarch64-apple-darwin",
-        _ => "x86_64-apple-darwin",
-    }
+/// The pure lookup behind [`host`], so the outside-the-matrix answer is testable
+/// on any host.
+fn matched_host<'a>(os: &str, arch: &str, platforms: &'a [Platform]) -> Option<&'a Platform> {
+    platforms.iter().find(|platform| platform.os == os && platform.arch == arch)
 }
 
 /// The supported self-binary platform matrix (D12), in stable order.
 ///
-/// `macos` uses the host architecture; linux and windows are fixed to `x86_64`.
+/// Every entry is fixed: linux and windows to `x86_64`, macOS to `aarch64`.
+/// Fixing the arch is what lets one matrix entry describe exactly one payload;
+/// a host outside the set resolves to no entry (see [`host`]).
 pub const PLATFORMS: [Platform; 3] = [
     Platform {
         os: "linux",
@@ -80,8 +83,8 @@ pub const PLATFORMS: [Platform; 3] = [
     },
     Platform {
         os: "macos",
-        arch: std::env::consts::ARCH,
-        target_triple: macos_target_triple(std::env::consts::ARCH),
+        arch: "aarch64",
+        target_triple: "aarch64-apple-darwin",
         exe_suffix: "",
     },
     Platform {
@@ -94,7 +97,7 @@ pub const PLATFORMS: [Platform; 3] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{PLATFORMS, host_macos_arch};
+    use super::{PLATFORMS, host, matched_host};
 
     #[test]
     fn matrix_lists_the_three_supported_platforms_in_order() {
@@ -121,7 +124,7 @@ mod tests {
     #[test]
     fn release_names_carry_os_arch_and_exe_suffix() {
         assert_eq!(PLATFORMS[0].release_name(), "mediapm-linux-x86_64");
-        assert_eq!(PLATFORMS[1].release_name(), format!("mediapm-macos-{}", host_macos_arch()));
+        assert_eq!(PLATFORMS[1].release_name(), "mediapm-macos-aarch64");
         assert_eq!(PLATFORMS[2].release_name(), "mediapm-windows-x86_64.exe");
     }
 
@@ -141,14 +144,33 @@ mod tests {
     }
 
     #[test]
-    fn macos_entry_tracks_the_host_arch() {
+    fn macos_entry_is_the_fixed_aarch64_build() {
         let macos = PLATFORMS[1];
-        assert_eq!(macos.arch, host_macos_arch());
-        let expected_triple = match macos.arch {
-            "aarch64" => "aarch64-apple-darwin",
-            _ => "x86_64-apple-darwin",
-        };
-        assert_eq!(macos.target_triple, expected_triple);
+        assert_eq!(macos.os, "macos");
+        assert_eq!(macos.arch, "aarch64");
+        assert_eq!(macos.target_triple, "aarch64-apple-darwin");
+        assert_eq!(macos.exe_suffix, "");
+    }
+
+    #[test]
+    fn host_detector_finds_the_macos_entry_on_an_arm64_mac() {
+        assert_eq!(matched_host("macos", "aarch64", &PLATFORMS), Some(&PLATFORMS[1]));
+        assert_eq!(matched_host("linux", "x86_64", &PLATFORMS), Some(&PLATFORMS[0]));
+        assert_eq!(matched_host("windows", "x86_64", &PLATFORMS), Some(&PLATFORMS[2]));
+    }
+
+    #[test]
+    fn host_detector_returns_none_for_an_x86_64_mac() {
+        // The macOS payload is fixed to aarch64, so an Intel mac is outside
+        // the matrix rather than silently matched to a payload it cannot run.
+        assert_eq!(matched_host("macos", "x86_64", &PLATFORMS), None);
+        assert_eq!(matched_host("freebsd", "x86_64", &PLATFORMS), None);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn host_detector_resolves_this_arm64_mac_to_the_macos_entry() {
+        assert_eq!(host(&PLATFORMS), Some(&PLATFORMS[1]));
     }
 
     #[test]

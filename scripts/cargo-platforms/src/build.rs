@@ -94,18 +94,11 @@ impl Host {
         // default standing in for a real value.
         let path = path.as_deref().unwrap_or_default();
         Self {
-            platform: host_platform(),
+            platform: mediapm_platforms::host(&mediapm_platforms::PLATFORMS).copied(),
             tools: tools::present_tools(path),
             manager: tools::detect_package_manager(path),
         }
     }
-}
-
-/// The matrix entry that matches this host's OS and architecture.
-fn host_platform() -> Option<Platform> {
-    mediapm_platforms::PLATFORMS.into_iter().find(|platform| {
-        platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH
-    })
 }
 
 /// Whether `platform` is the one this host builds without a `--target`.
@@ -461,10 +454,10 @@ mod tests {
     /// Every tool the cross recipes can need.
     const ALL_TOOLS: [Tool; 4] = [Tool::Zigbuild, Tool::Zig, Tool::Xwin, Tool::Clang];
 
-    /// A host whose matrix entry is macOS and whose PATH carries `tools`.
-    fn host_with(tools: &[Tool]) -> Host {
+    /// A host whose matrix entry is `platform` and whose PATH carries `tools`.
+    fn host_with(platform: mediapm_platforms::Platform, tools: &[Tool]) -> Host {
         Host {
-            platform: Some(PLATFORMS[1]),
+            platform: Some(platform),
             tools: tools.iter().copied().collect(),
             manager: Some(PackageManager::Brew),
         }
@@ -497,6 +490,15 @@ mod tests {
         mediapm_utils::temp::output_dir().expect("temp dir")
     }
 
+    #[test]
+    fn detected_host_is_the_shared_matrix_detector_answer() {
+        assert_eq!(
+            Host::detect().platform,
+            mediapm_platforms::host(&PLATFORMS).copied(),
+            "the host entry must come from the shared matrix, not a local os+arch match"
+        );
+    }
+
     // Staging uses the sibling name, so a test can look it up without
     // repeating the matrix's naming rule.
     fn staged_file(target: &Path, platform: mediapm_platforms::Platform) -> std::path::PathBuf {
@@ -512,7 +514,8 @@ mod tests {
         std::fs::create_dir_all(staged.parent().expect("parent")).expect("create");
         std::fs::write(&staged, b"staged").expect("write");
 
-        let rows = status_rows(&[platform], &target, "release", &host_with(&ALL_TOOLS));
+        let rows =
+            status_rows(&[platform], &target, "release", &host_with(PLATFORMS[1], &ALL_TOOLS));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, State::Present);
         assert_eq!(rows[0].path.as_deref(), Some(staged.as_path()));
@@ -523,7 +526,8 @@ mod tests {
     fn status_reports_missing_when_the_toolchain_but_not_the_binary_exists() {
         let dir = target_dir();
         let target = dir.path().join("target");
-        let rows = status_rows(&[PLATFORMS[0]], &target, "release", &host_with(&ALL_TOOLS));
+        let rows =
+            status_rows(&[PLATFORMS[0]], &target, "release", &host_with(PLATFORMS[1], &ALL_TOOLS));
         assert_eq!(rows[0].state, State::Missing);
         assert!(
             rows[0]
@@ -538,7 +542,12 @@ mod tests {
         let dir = target_dir();
         let target = dir.path().join("target");
         // zigbuild is installed, zig is not.
-        let rows = status_rows(&[PLATFORMS[0]], &target, "release", &host_with(&[Tool::Zigbuild]));
+        let rows = status_rows(
+            &[PLATFORMS[0]],
+            &target,
+            "release",
+            &host_with(PLATFORMS[1], &[Tool::Zigbuild]),
+        );
         assert_eq!(rows[0].state, State::Unavailable);
         let reason = rows[0].reason.as_deref().expect("reason");
         assert!(reason.contains("zig"), "{reason}");
@@ -569,7 +578,8 @@ mod tests {
     fn status_json_rows_carry_the_documented_fields() {
         let dir = target_dir();
         let target = dir.path().join("target");
-        let rows = status_rows(&[PLATFORMS[2]], &target, "release", &host_with(&ALL_TOOLS));
+        let rows =
+            status_rows(&[PLATFORMS[2]], &target, "release", &host_with(PLATFORMS[1], &ALL_TOOLS));
         let value = serde_json::to_value(&rows).expect("serializes");
         let row = &value[0];
         assert_eq!(row["os"], "windows");
@@ -584,7 +594,8 @@ mod tests {
     fn status_table_names_state_platform_and_triple() {
         let dir = target_dir();
         let target = dir.path().join("target");
-        let rows = status_rows(&[PLATFORMS[2]], &target, "release", &host_with(&ALL_TOOLS));
+        let rows =
+            status_rows(&[PLATFORMS[2]], &target, "release", &host_with(PLATFORMS[1], &ALL_TOOLS));
         let row: &StatusRow = &rows[0];
         let table = row.to_string();
         assert!(table.starts_with("missing     windows x86_64"), "{table}");
@@ -595,7 +606,7 @@ mod tests {
     fn host_recipe_builds_in_the_profile_directory() {
         let dir = target_dir();
         let target = dir.path();
-        let host = host_with(&ALL_TOOLS);
+        let host = host_with(PLATFORMS[1], &ALL_TOOLS);
         let macos = plan(PLATFORMS[1], target, "release", host.platform);
         assert_eq!(macos.source, target.join("release/mediapm"));
         assert_eq!(macos.command_line(), "cargo build -p mediapm --bin mediapm --profile release");
@@ -606,7 +617,7 @@ mod tests {
     fn cross_recipes_name_their_target_and_toolchain() {
         let dir = target_dir();
         let target = dir.path();
-        let host = host_with(&ALL_TOOLS);
+        let host = host_with(PLATFORMS[1], &ALL_TOOLS);
         let linux = plan(PLATFORMS[0], target, "release", host.platform);
         assert_eq!(linux.source, target.join("x86_64-unknown-linux-gnu/release/mediapm"));
         assert_eq!(
@@ -624,7 +635,7 @@ mod tests {
     #[test]
     fn every_recipe_selects_the_mediapm_package_and_binary() {
         let dir = target_dir();
-        let host = host_with(&ALL_TOOLS);
+        let host = host_with(PLATFORMS[1], &ALL_TOOLS);
         for platform in PLATFORMS {
             let plan = plan(platform, dir.path(), "release", host.platform);
             assert!(
@@ -646,7 +657,7 @@ mod tests {
     fn source_paths_follow_the_target_layout() {
         let dir = target_dir();
         let target = dir.path();
-        let host = host_with(&ALL_TOOLS);
+        let host = host_with(PLATFORMS[1], &ALL_TOOLS);
         assert_eq!(
             source_path(target, "debug", PLATFORMS[1], host.platform),
             target.join("debug/mediapm")
@@ -662,8 +673,15 @@ mod tests {
         let dir = target_dir();
         let target = dir.path();
         let runner = RecordingRunner::default();
-        let staged = build(&PLATFORMS, target, "release", true, &host_with(&ALL_TOOLS), &runner)
-            .expect("builds");
+        let staged = build(
+            &PLATFORMS,
+            target,
+            "release",
+            true,
+            &host_with(PLATFORMS[1], &ALL_TOOLS),
+            &runner,
+        )
+        .expect("builds");
         assert_eq!(staged.len(), PLATFORMS.len());
         for platform in PLATFORMS {
             let file = staged_file(target, platform);
@@ -683,7 +701,8 @@ mod tests {
         let runner = RecordingRunner::default();
         let selected = select(&["linux".to_owned()], &PLATFORMS).expect("selects");
         assert_eq!(selected, [PLATFORMS[0]]);
-        build(&selected, target, "release", true, &host_with(&ALL_TOOLS), &runner).expect("builds");
+        build(&selected, target, "release", true, &host_with(PLATFORMS[1], &ALL_TOOLS), &runner)
+            .expect("builds");
         assert!(staged_file(target, PLATFORMS[0]).is_file());
         assert!(!staged_file(target, PLATFORMS[1]).exists());
         assert!(!staged_file(target, PLATFORMS[2]).exists());
@@ -696,9 +715,15 @@ mod tests {
         let dir = target_dir();
         let target = dir.path();
         let runner = RecordingRunner::default();
-        let staged =
-            build(&[PLATFORMS[0]], target, "release", false, &host_with(&ALL_TOOLS), &runner)
-                .expect("builds");
+        let staged = build(
+            &[PLATFORMS[0]],
+            target,
+            "release",
+            false,
+            &host_with(PLATFORMS[1], &ALL_TOOLS),
+            &runner,
+        )
+        .expect("builds");
         assert_eq!(staged.len(), 0);
         assert_eq!(runner.commands().len(), 1);
         assert!(!staged_file(target, PLATFORMS[0]).exists());
@@ -709,9 +734,15 @@ mod tests {
         let dir = target_dir();
         let target = dir.path();
         let runner = RecordingRunner::default();
-        let error =
-            build(&[PLATFORMS[0]], target, "release", true, &host_with(&[Tool::Zigbuild]), &runner)
-                .expect_err("zig is missing");
+        let error = build(
+            &[PLATFORMS[0]],
+            target,
+            "release",
+            true,
+            &host_with(PLATFORMS[1], &[Tool::Zigbuild]),
+            &runner,
+        )
+        .expect_err("zig is missing");
         let message = format!("{error:#}");
         assert!(message.contains("zig"), "{message}");
         assert!(message.contains("brew install zig"), "{message}");

@@ -49,14 +49,9 @@ impl Drop for EnvGuard {
     }
 }
 
-/// The matrix entry this test process runs on.
-fn host_platform() -> Platform {
-    PLATFORMS
-        .into_iter()
-        .find(|platform| {
-            platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH
-        })
-        .expect("the test host is one of the supported platforms")
+/// The matrix entry this test process runs on, or `None` outside the matrix.
+fn host_platform() -> Option<Platform> {
+    mediapm_platforms::host(&PLATFORMS).copied()
 }
 
 #[test]
@@ -68,10 +63,17 @@ fn host_platform_is_real_and_the_other_two_are_marked_shims() {
         ensure_self_binaries(root.path(), PreflightOptions::default()).expect("preflight runs");
 
     let host = host_platform();
-    assert_eq!(report.real, vec![host], "exactly the host platform is real");
-    let expected_shims: Vec<Platform> =
-        PLATFORMS.into_iter().filter(|platform| *platform != host).collect();
-    assert_eq!(report.shimmed, expected_shims, "every other platform is shimmed");
+    if let Some(host) = host {
+        assert_eq!(report.real, vec![host], "exactly the host platform is real");
+        let expected_shims: Vec<Platform> =
+            PLATFORMS.into_iter().filter(|platform| *platform != host).collect();
+        assert_eq!(report.shimmed, expected_shims, "every other platform is shimmed");
+    } else {
+        // Documented `None` behaviour: a host outside the matrix (an x86_64
+        // macOS host) owns no payload, so every platform is staged as a shim.
+        assert!(report.real.is_empty(), "an unsupported host has no real payload");
+        assert_eq!(report.shimmed, PLATFORMS.to_vec(), "an unsupported host shims every platform");
+    }
 
     let hook = std::env::var_os(SELF_BINARY_DIR_ENV).expect("the hook points at the payload set");
     let dir = PathBuf::from(hook);
@@ -80,7 +82,7 @@ fn host_platform_is_real_and_the_other_two_are_marked_shims() {
         let path = dir.join(platform.release_name());
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        if platform == host {
+        if host_platform() == Some(platform) {
             assert!(
                 !bytes.starts_with(b"mediapm-shim v1"),
                 "the host payload must be the real binary, not a shim: {}",
@@ -136,10 +138,9 @@ fn skip_reports_nothing_and_writes_nothing() {
 fn an_existing_symlink_is_replaced_not_followed() {
     let _guard = EnvGuard::take();
     let root = output_dir().expect("temp root");
-    let host = host_platform();
     let foreign = PLATFORMS
         .into_iter()
-        .find(|platform| *platform != host)
+        .find(|platform| host_platform() != Some(*platform))
         .expect("a non-host platform exists");
     let dir = root.path().join("self-binaries");
     std::fs::create_dir(&dir).expect("payload dir");
