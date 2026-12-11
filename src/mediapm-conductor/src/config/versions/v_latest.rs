@@ -25,7 +25,7 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 7;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 8;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -200,8 +200,7 @@ impl From<super::super::InputBinding> for InputBindingLatest {
 /// This is the document-level default, and its names mirror the
 /// `PayloadStagingV4` contract in `v4.ncl`: `in_place`, `hard_link`, `copy`. An
 /// absent field means the document states no default, which resolves to
-/// `in_place` — a strategy that is only valid for a tool that names its
-/// `payload_root`. A tool's own field is a [`ConfigPayloadStagingLatest`], whose
+/// `in_place`. A tool's own field is a [`ConfigPayloadStagingLatest`], whose
 /// absent value means `inherit`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,10 +303,6 @@ pub(crate) struct ToolRuntimeLatest {
     /// documented default of three retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) max_retries: Option<usize>,
-    /// Absolute path of the provisioned payload directory, when the document
-    /// names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) payload_root: Option<String>,
     /// How this tool asks for its payload to be staged, when the document
     /// states it. `None` means `inherit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1164,7 +1159,6 @@ fn tool_runtime_from_latest(rt: ToolRuntimeLatest) -> ToolRuntime {
         inherited_env_vars: rt.inherited_env_vars,
         max_concurrent_calls: rt.max_concurrent_calls,
         max_retries: rt.max_retries.unwrap_or(DEFAULT_TOOL_MAX_RETRIES),
-        payload_root: rt.payload_root.unwrap_or_default(),
         payload_staging: rt
             .payload_staging
             .map_or(ConfigPayloadStaging::Inherit, ConfigPayloadStaging::from),
@@ -1198,7 +1192,6 @@ fn tool_runtime_to_latest(rt: ToolRuntime, document_default: PayloadStaging) -> 
         inherited_env_vars: rt.inherited_env_vars,
         max_concurrent_calls: rt.max_concurrent_calls,
         max_retries: (rt.max_retries != DEFAULT_TOOL_MAX_RETRIES).then_some(rt.max_retries),
-        payload_root: (!rt.payload_root.is_empty()).then_some(rt.payload_root),
         payload_staging: (resolved != document_default)
             .then(|| ConfigPayloadStagingLatest::from(resolved)),
     }

@@ -27,6 +27,7 @@ use crate::error::ConductorError;
 use crate::orchestration::protocol::{
     StepExecutionBundle, StepExecutionRequest, UnifiedNickelDocument, UnifiedToolSpec,
 };
+use crate::runtime_env::provisioned_payload_dir;
 use crate::state::ConductorState;
 
 use super::executor::execute_step;
@@ -109,7 +110,10 @@ struct Fixture {
     /// Only the execution-based tests read it, and those drive a `#!/bin/sh`
     /// fixture, so they compile out on Windows.
     runtime_root: PathBuf,
-    /// Directory the provisioner would have filled.
+    /// Tools root handed to the worker as `conductor_tools_dir`.
+    tools_root: PathBuf,
+    /// Directory the provisioner would have filled, derived from `tools_root`
+    /// and the tool id exactly as the worker derives it.
     payload_root: PathBuf,
     /// Store the payload bytes were imported into.
     cas: InMemoryCas,
@@ -120,13 +124,14 @@ impl Fixture {
     async fn with_script() -> Self {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let runtime_root = tmp.path().join("runtime");
-        let payload_root = tmp.path().join("payload");
+        let tools_root = tmp.path().join("tools");
+        let payload_root = provisioned_payload_dir(&tools_root, "script");
         let cas = InMemoryCas::new();
         write_script(&payload_root);
         let script =
             std::fs::read(payload_root.join(script_key())).expect("the fixture script is readable");
         cas.put(Bytes::from(script)).await.expect("import the fixture script");
-        Self { tmp, runtime_root, payload_root, cas }
+        Self { tmp, runtime_root, tools_root, payload_root, cas }
     }
 
     /// The content map that names the fixture script, which is also the payload
@@ -161,6 +166,7 @@ impl Fixture {
 struct HardLinkFixture {
     _tmp: mediapm_utils::temp::ManagedTempDir,
     runtime_root: PathBuf,
+    tools_root: PathBuf,
     cas: InMemoryCas,
     tool: UnifiedToolSpec,
     gate: Arc<DirGate>,
@@ -172,16 +178,18 @@ impl HardLinkFixture {
     fn new() -> Self {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let runtime_root = tmp.path().join("runtime");
-        let payload_root = tmp.path().join("payload");
+        let tools_root = tmp.path().join("tools");
+        let payload_root = provisioned_payload_dir(&tools_root, "script");
         write_script(&payload_root);
         let bytes =
             std::fs::read(payload_root.join(script_key())).expect("the fixture script is readable");
         let hash = Hash::from_content(&bytes);
         let content_map = BTreeMap::from([(script_key(), hash.to_hex())]);
-        let tool = script_tool(content_map, &payload_root, PayloadStaging::HardLink);
+        let tool = script_tool(content_map, PayloadStaging::HardLink);
         Self {
             _tmp: tmp,
             runtime_root,
+            tools_root,
             cas: InMemoryCas::new(),
             tool,
             gate: Arc::new(DirGate::new()),
@@ -233,11 +241,7 @@ fn write_payload_file(payload_root: &Path, key: &str, bytes: &[u8], executable: 
 }
 
 /// Builds the tool spec a fixture runs under `staging`.
-fn script_tool(
-    content_map: BTreeMap<String, String>,
-    payload_root: &Path,
-    staging: PayloadStaging,
-) -> UnifiedToolSpec {
+fn script_tool(content_map: BTreeMap<String, String>, staging: PayloadStaging) -> UnifiedToolSpec {
     UnifiedToolSpec {
         name: "script".to_string(),
         version: None,
@@ -266,7 +270,6 @@ fn script_tool(
             },
         )]),
         tool_content_map: content_map,
-        payload_root: payload_root.to_string_lossy().into_owned(),
         payload_staging: staging,
         builtin_id: None,
     }
@@ -279,13 +282,47 @@ fn script_tool(
 /// sandboxes.
 async fn run_step(
     fixture: &Fixture,
-    mut tool: UnifiedToolSpec,
+    tool: UnifiedToolSpec,
     step_id: &str,
     variant: &str,
 ) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
-    let tool_name = format!("script-{variant}");
-    tool.name = tool_name.clone();
-    let tool_id = format!("{tool_name}@{variant}");
+    run_step_in(fixture, tool, step_id, variant, fixture.runtime_root.clone(), true).await
+}
+
+/// Runs one step without provisioning the fixture payload under its tool id.
+///
+/// The root-validity tests plant a missing, conflicting, or incomplete
+/// directory at the identity the run derives, so the run must not fill it in
+/// first.
+async fn run_step_raw(
+    fixture: &Fixture,
+    tool: UnifiedToolSpec,
+    step_id: &str,
+    variant: &str,
+) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
+    run_step_in(fixture, tool, step_id, variant, fixture.runtime_root.clone(), false).await
+}
+
+/// Runs one step with an explicit `conductor_tmp_dir`.
+///
+/// The payload directory comes from `conductor_tools_dir`, never from a
+/// neighbouring temporary directory, so a test can put the two roots in
+/// unrelated places and still expect the tool to run.
+async fn run_step_in(
+    fixture: &Fixture,
+    tool: UnifiedToolSpec,
+    step_id: &str,
+    variant: &str,
+    conductor_tmp_dir: PathBuf,
+    provision_payload: bool,
+) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
+    let tool_id = format!("{}@{variant}", tool.name);
+    if provision_payload {
+        let target = provisioned_payload_dir(&fixture.tools_root, &tool_id);
+        if !target.exists() {
+            copy_tree(&fixture.payload_root, &target);
+        }
+    }
     let request = StepExecutionRequest {
         unified: Arc::new(UnifiedNickelDocument {
             tools: BTreeMap::from([(tool_id.clone(), tool)]),
@@ -306,7 +343,8 @@ async fn run_step(
         impure_timestamp: None,
         state_snapshot: Arc::new(ConductorState::new_empty()),
         outermost_config_dir: fixture.runtime_root.clone(),
-        conductor_tmp_dir: fixture.runtime_root.clone(),
+        conductor_tmp_dir: conductor_tmp_dir.clone(),
+        conductor_tools_dir: fixture.tools_root.clone(),
         runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
         host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
         step_outputs: Arc::new(BTreeMap::new()),
@@ -317,10 +355,29 @@ async fn run_step(
     let bundle = execute_step(&fixture.cas, request).await?;
     // The sandbox is named for the instance key, so the answer names the tree the
     // run actually used rather than whichever tree a directory scan finds first.
-    let sandbox = fixture.runtime_root.join("sandbox").join(super::sandbox::sanitize_for_path(
+    let sandbox = conductor_tmp_dir.join("sandbox").join(super::sandbox::sanitize_for_path(
         &mediapm_cas::Hash::from_content(bundle.instance_key.to_string().as_bytes()).to_hex(),
     ));
     Ok((bundle, sandbox))
+}
+
+/// Copies a payload tree, preserving file contents and permissions.
+///
+/// A run addresses its tool by the conductor tool id, while the fixture
+/// provisions one payload under `script`. Copying it to the id the run uses
+/// keeps the fixture's tree and the real layout (`<tools>/<tool id>/payload`)
+/// the same shape without provisioning twice.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create the copied payload directory");
+    for entry in std::fs::read_dir(from).expect("the source payload is readable") {
+        let entry = entry.expect("a payload entry is readable");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("the entry type is readable").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy a payload entry");
+        }
+    }
 }
 
 /// Reads the file the fixture script wrote, which is the run's observable
@@ -339,7 +396,7 @@ fn written_output(sandbox: &Path) -> Vec<u8> {
 async fn a_step_executes_the_provisioned_payload() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let tool = script_tool(content_map, &fixture.payload_root, PayloadStaging::InPlace);
+    let tool = script_tool(content_map, PayloadStaging::InPlace);
 
     let (bundle, sandbox) =
         run_step(&fixture, tool, "in-place-step", "in-place").await.expect("the step runs");
@@ -359,6 +416,37 @@ async fn a_step_executes_the_provisioned_payload() {
     );
 }
 
+/// The payload directory is found even when the temporary root is elsewhere.
+///
+/// Deriving the tools root from `conductor_tmp_dir`'s parent would work only
+/// while the two are siblings. This run puts them in unrelated trees, so a
+/// derived path that guessed from the temp root would resolve to a directory
+/// that does not exist and the step would fail.
+#[tokio::test]
+async fn a_tools_root_apart_from_the_tmp_root_is_still_found() {
+    let fixture = Fixture::with_script().await;
+    let content_map = fixture.content_map().await;
+    let tool = script_tool(content_map, PayloadStaging::InPlace);
+    let unrelated = mediapm_utils::temp::output_dir().expect("artifact dir");
+
+    let (_bundle, sandbox) = run_step_in(
+        &fixture,
+        tool,
+        "split-root-step",
+        "split-root",
+        unrelated.path().join("runtime"),
+        true,
+    )
+    .await
+    .expect("the payload is found through the tools root, not the temp root");
+
+    assert_eq!(
+        written_output(&sandbox),
+        ARGUMENT.as_bytes(),
+        "the provisioned payload binary must run from the tools root",
+    );
+}
+
 /// A relative output path stays relative to the sandbox under `in_place`.
 ///
 /// The tool's working directory is the sandbox, not the payload root: a tool
@@ -368,7 +456,7 @@ async fn a_step_executes_the_provisioned_payload() {
 async fn a_relative_output_still_lands_in_the_sandbox() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let tool = script_tool(content_map, &fixture.payload_root, PayloadStaging::InPlace);
+    let tool = script_tool(content_map, PayloadStaging::InPlace);
 
     let (_bundle, sandbox) = run_step(&fixture, tool, "relative-output-step", "relative-output")
         .await
@@ -394,9 +482,16 @@ async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tre
     std::fs::create_dir_all(&sandbox).expect("create the sandbox");
     fixture.gate.close();
 
-    let error = prepare_tool_payload(&fixture.cas, &fixture.tool, &sandbox, &fixture.gate)
-        .await
-        .expect_err("a closed gate must refuse the link");
+    let error = prepare_tool_payload(
+        &fixture.cas,
+        &fixture.tool,
+        "script",
+        &fixture.tools_root,
+        &sandbox,
+        &fixture.gate,
+    )
+    .await
+    .expect_err("a closed gate must refuse the link");
 
     assert!(
         error.to_string().contains("could not link its payload"),
@@ -434,7 +529,7 @@ async fn a_step_records_the_inputs_its_command_stages() {
         .put(Bytes::from_static(b"second-staged-bytes"))
         .await
         .expect("import the second input");
-    let mut tool = script_tool(content_map, &fixture.payload_root, PayloadStaging::InPlace);
+    let mut tool = script_tool(content_map, PayloadStaging::InPlace);
     let mut command_parts = vec![script_key()];
     command_parts.extend(echo_command_parts());
     command_parts.push(format!("${{external_data.{first_hash}:file(inputs/first.bin)}}"));
@@ -463,12 +558,13 @@ async fn a_step_records_the_inputs_its_command_stages() {
 async fn a_hard_linked_payload_shares_the_payload_inode() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let tool = script_tool(content_map, &fixture.payload_root, PayloadStaging::HardLink);
+    let tool = script_tool(content_map, PayloadStaging::HardLink);
 
     let (_bundle, sandbox) =
         run_step(&fixture, tool, "hard-link-step", "hard-link").await.expect("the step runs");
     let staged = sandbox.join(script_key());
-    let provisioned = fixture.payload_root.join(script_key());
+    let provisioned =
+        provisioned_payload_dir(&fixture.tools_root, "script@hard-link").join(script_key());
     // Identity is read from the filesystem, not from a write through the link:
     // overwriting a provisioned executable invalidates its macOS code signature.
     assert!(
@@ -488,7 +584,8 @@ async fn a_hard_linked_payload_shares_the_payload_inode() {
 async fn an_archive_payload_is_unpacked_once() {
     let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
     let runtime_root = tmp.path().join("runtime");
-    let payload_root = tmp.path().join("payload");
+    let tools_root = tmp.path().join("tools");
+    let payload_root = provisioned_payload_dir(&tools_root, "script");
     let cas = InMemoryCas::new();
     let stub_bytes = std::fs::read(mediapm_test_support::stub_tool_path())
         .expect("the stub binary is readable to build a fixture from");
@@ -504,17 +601,17 @@ async fn an_archive_payload_is_unpacked_once() {
     )
     .expect("unpack the payload the provisioner would have unpacked");
     write_payload_file(&payload_root, &script_key(), &stub_bytes, true);
-    let fixture = Fixture { tmp, runtime_root, payload_root, cas };
+    let fixture = Fixture { tmp, runtime_root, tools_root, payload_root, cas };
     let dir_key = format!("{}/", host_platform_dir());
     let content_map = BTreeMap::from([(dir_key, archive_hash.to_hex())]);
 
     for step_id in ["archive-step-a", "archive-step-b"] {
-        let tool =
-            script_tool(content_map.clone(), &fixture.payload_root, PayloadStaging::HardLink);
+        let tool = script_tool(content_map.clone(), PayloadStaging::HardLink);
         let (_bundle, sandbox) =
             run_step(&fixture, tool, step_id, step_id).await.expect("the step runs");
         let staged = sandbox.join(script_key());
-        let provisioned = fixture.payload_root.join(script_key());
+        let run_root = provisioned_payload_dir(&fixture.tools_root, &format!("script@{step_id}"));
+        let provisioned = run_root.join(script_key());
         // File identity is checked without writing through the link: overwriting
         // an executable after macOS has run it invalidates the kernel's
         // code-signature trust, and the next launch is killed with SIGKILL.
@@ -524,12 +621,11 @@ async fn an_archive_payload_is_unpacked_once() {
              the staged and provisioned tools must be one file",
         );
         assert_eq!(written_output(&sandbox), ARGUMENT.as_bytes());
+        let entries = std::fs::read_dir(run_root.join(host_platform_dir()))
+            .expect("the run's payload directory is readable")
+            .count();
+        assert_eq!(entries, 1, "step {step_id} must not add anything to the payload tree");
     }
-
-    let entries = std::fs::read_dir(fixture.payload_root.join(host_platform_dir()))
-        .expect("the payload directory is readable")
-        .count();
-    assert_eq!(entries, 1, "two steps must not add anything to the payload tree");
 }
 
 /// All three strategies produce the same bytes, by the topology each declares.
@@ -552,7 +648,7 @@ async fn payload_staging_matrix() {
             .into_iter()
             .enumerate()
     {
-        let tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
+        let tool = script_tool(content_map.clone(), staging);
         let step_id = format!("matrix-step-{index}");
         let (bundle, sandbox) =
             run_step(&fixture, tool, &step_id, staging.as_str()).await.expect("the step runs");
@@ -563,7 +659,11 @@ async fn payload_staging_matrix() {
                 assert!(!staged.exists(), "in_place writes nothing into the sandbox for the tool");
             }
             PayloadStaging::HardLink => {
-                let provisioned = fixture.payload_root.join(script_key());
+                let provisioned = provisioned_payload_dir(
+                    &fixture.tools_root,
+                    &format!("script@{}", staging.as_str()),
+                )
+                .join(script_key());
                 assert!(
                     same_file::is_same_file(&staged, &provisioned)
                         .expect("both payload paths exist"),
@@ -618,7 +718,7 @@ async fn a_deps_prefixed_payload_stages_under_every_strategy() {
 
     let mut produced: Vec<(PayloadStaging, Vec<u8>)> = Vec::new();
     for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink, PayloadStaging::Copy] {
-        let mut tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
+        let mut tool = script_tool(content_map.clone(), staging);
         tool.command_parts[0].clone_from(&companion_key());
         let step_id = format!("deps-step-{}", staging.as_str());
         let (bundle, sandbox) = run_step(&fixture, tool, &step_id, &step_id)
@@ -632,7 +732,9 @@ async fn a_deps_prefixed_payload_stages_under_every_strategy() {
                 "an in-place step runs the companion where the provisioner put it",
             ),
             PayloadStaging::HardLink => {
-                let provisioned = fixture.payload_root.join(companion_key());
+                let provisioned =
+                    provisioned_payload_dir(&fixture.tools_root, &format!("script@{step_id}"))
+                        .join(companion_key());
                 assert!(
                     same_file::is_same_file(&staged, &provisioned)
                         .expect("both payload paths exist"),
@@ -695,7 +797,8 @@ fn recorded_arguments(sandbox: &Path) -> Vec<String> {
 async fn fixture_with_companions() -> (Fixture, BTreeMap<String, String>) {
     let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
     let runtime_root = tmp.path().join("runtime");
-    let payload_root = tmp.path().join("payload");
+    let tools_root = tmp.path().join("tools");
+    let payload_root = provisioned_payload_dir(&tools_root, "script");
     let cas = InMemoryCas::new();
 
     let stub_bytes = std::fs::read(mediapm_test_support::stub_tool_path())
@@ -717,17 +820,16 @@ async fn fixture_with_companions() -> (Fixture, BTreeMap<String, String>) {
         (companion_dir_key(), archive_hash.to_hex()),
         (companion_binary_key(), deno_hash.to_hex()),
     ]);
-    (Fixture { tmp, runtime_root, payload_root, cas }, content_map)
+    (Fixture { tmp, runtime_root, tools_root, payload_root, cas }, content_map)
 }
 
 /// Builds the tool whose arguments name both companion shapes the way the
 /// yt-dlp spec does: one as a bare path, one inside a `<runtime>:<path>` pair.
 fn companion_argument_tool(
     content_map: BTreeMap<String, String>,
-    payload_root: &Path,
     staging: PayloadStaging,
 ) -> UnifiedToolSpec {
-    let mut tool = script_tool(content_map, payload_root, staging);
+    let mut tool = script_tool(content_map, staging);
     let mut parts = vec![script_key()];
     parts.extend(echo_command_parts());
     parts.extend([
@@ -751,12 +853,14 @@ fn companion_argument_tool(
 #[tokio::test]
 async fn an_in_place_step_names_its_companions_absolutely() {
     let (fixture, content_map) = fixture_with_companions().await;
-    let tool = companion_argument_tool(content_map, &fixture.payload_root, PayloadStaging::InPlace);
+    let tool = companion_argument_tool(content_map, PayloadStaging::InPlace);
     let (bundle, sandbox) = run_step(&fixture, tool, "companions-in-place", "companions-in-place")
         .await
         .expect("the step runs with its companions");
 
-    let root = fixture.payload_root.to_string_lossy().into_owned();
+    let root = provisioned_payload_dir(&fixture.tools_root, "script@companions-in-place")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(
         recorded_arguments(&sandbox),
         vec![
@@ -788,8 +892,7 @@ async fn an_in_place_step_names_its_companions_absolutely() {
 #[tokio::test]
 async fn a_hard_link_step_keeps_its_companion_arguments_relative() {
     let (fixture, content_map) = fixture_with_companions().await;
-    let tool =
-        companion_argument_tool(content_map, &fixture.payload_root, PayloadStaging::HardLink);
+    let tool = companion_argument_tool(content_map, PayloadStaging::HardLink);
     let (_bundle, sandbox) =
         run_step(&fixture, tool, "companions-hard-link", "companions-hard-link")
             .await
@@ -813,6 +916,17 @@ async fn a_hard_link_step_keeps_its_companion_arguments_relative() {
     );
 }
 
+/// The payload root a qualifier writes, spelled the way it writes it.
+///
+/// `pre_qualify_payload_arguments` joins the root and the matched key with a
+/// forward slash, while the root itself comes from `Path` display, so on Windows
+/// it carries backslashes. Deriving the prefix from the same helper keeps the
+/// expectation platform-correct instead of hard-coding a POSIX spelling.
+fn qualified_root(tools_dir: &Path) -> String {
+    let root = provisioned_payload_dir(tools_dir, "script").to_string_lossy().into_owned();
+    root.trim_end_matches(['/', '\\']).to_string()
+}
+
 /// A comma-separated list of companions resolves every member.
 ///
 /// A document may name several paths in one argument, and a comma ends one path
@@ -821,9 +935,8 @@ async fn a_hard_link_step_keeps_its_companion_arguments_relative() {
 #[tokio::test]
 async fn a_comma_separated_list_of_companions_is_fully_qualified() {
     let (_fixture, content_map) = fixture_with_companions().await;
-    let root = Path::new("/payload");
-    let mut tool =
-        companion_argument_tool(content_map, root, crate::config::PayloadStaging::InPlace);
+    let tools_dir = Path::new("/tools");
+    let mut tool = companion_argument_tool(content_map, crate::config::PayloadStaging::InPlace);
     tool.command_parts = vec![
         script_key(),
         "--paths".to_string(),
@@ -831,11 +944,17 @@ async fn a_comma_separated_list_of_companions_is_fully_qualified() {
     ];
 
     let spec = tool.clone();
-    super::sandbox::pre_qualify_payload_arguments(&mut tool.command_parts, &spec);
+    super::sandbox::pre_qualify_payload_arguments(
+        &mut tool.command_parts,
+        &spec,
+        "script",
+        tools_dir,
+    );
 
+    let root = qualified_root(tools_dir);
     assert_eq!(
         tool.command_parts[2],
-        format!("/payload/{},/payload/{}", companion_file_path_key(), companion_binary_key()),
+        format!("{root}/{},{root}/{}", companion_file_path_key(), companion_binary_key()),
         "both members of a separated list name payload entries and both have to resolve",
     );
 }
@@ -849,18 +968,22 @@ async fn a_comma_separated_list_of_companions_is_fully_qualified() {
 #[tokio::test]
 async fn a_directory_that_holds_payload_entries_is_qualified() {
     let (_fixture, content_map) = fixture_with_companions().await;
-    let root = Path::new("/payload");
-    let mut tool =
-        companion_argument_tool(content_map, root, crate::config::PayloadStaging::InPlace);
+    let tools_dir = Path::new("/tools");
+    let mut tool = companion_argument_tool(content_map, crate::config::PayloadStaging::InPlace);
     let directory = format!("deps/ffmpeg/{}", host_platform_dir());
     tool.command_parts = vec![script_key(), "--dir".to_string(), directory.clone()];
 
     let spec = tool.clone();
-    super::sandbox::pre_qualify_payload_arguments(&mut tool.command_parts, &spec);
+    super::sandbox::pre_qualify_payload_arguments(
+        &mut tool.command_parts,
+        &spec,
+        "script",
+        tools_dir,
+    );
 
     assert_eq!(
         tool.command_parts[2],
-        format!("/payload/{directory}"),
+        format!("{}/{directory}", qualified_root(tools_dir)),
         "a directory the payload holds has to resolve under the payload root",
     );
 }
@@ -873,18 +996,22 @@ async fn a_directory_that_holds_payload_entries_is_qualified() {
 #[tokio::test]
 async fn a_backslash_spelled_companion_is_qualified() {
     let (_fixture, content_map) = fixture_with_companions().await;
-    let root = Path::new("/payload");
-    let mut tool =
-        companion_argument_tool(content_map, root, crate::config::PayloadStaging::InPlace);
+    let tools_dir = Path::new("/tools");
+    let mut tool = companion_argument_tool(content_map, crate::config::PayloadStaging::InPlace);
     let spelled = companion_binary_key().replace('/', "\\");
     tool.command_parts = vec![script_key(), "--runtime".to_string(), spelled];
 
     let spec = tool.clone();
-    super::sandbox::pre_qualify_payload_arguments(&mut tool.command_parts, &spec);
+    super::sandbox::pre_qualify_payload_arguments(
+        &mut tool.command_parts,
+        &spec,
+        "script",
+        tools_dir,
+    );
 
     assert_eq!(
         tool.command_parts[2],
-        format!("/payload/{}", companion_binary_key()),
+        format!("{}/{}", qualified_root(tools_dir), companion_binary_key()),
         "a backslash-spelled companion names the same payload entry and has to resolve",
     );
 }
@@ -898,14 +1025,18 @@ async fn a_backslash_spelled_companion_is_qualified() {
 #[tokio::test]
 async fn a_drive_relative_path_is_not_qualified() {
     let (_fixture, content_map) = fixture_with_companions().await;
-    let root = Path::new("/payload");
-    let mut tool =
-        companion_argument_tool(content_map, root, crate::config::PayloadStaging::InPlace);
+    let tools_dir = Path::new("/tools");
+    let mut tool = companion_argument_tool(content_map, crate::config::PayloadStaging::InPlace);
     let drive_relative = format!("C:{}", companion_binary_key());
     tool.command_parts = vec![script_key(), "--runtime".to_string(), drive_relative.clone()];
 
     let spec = tool.clone();
-    super::sandbox::pre_qualify_payload_arguments(&mut tool.command_parts, &spec);
+    super::sandbox::pre_qualify_payload_arguments(
+        &mut tool.command_parts,
+        &spec,
+        "script",
+        tools_dir,
+    );
 
     assert_eq!(
         tool.command_parts[2], drive_relative,
@@ -929,11 +1060,11 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
         .expect("the stub binary is readable to build a fixture from");
 
     for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink, PayloadStaging::Copy] {
-        let tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
+        let tool = script_tool(content_map.clone(), staging);
         let sandbox = fixture.tmp.path().join(format!("sandbox-{}", staging.as_str()));
         std::fs::create_dir_all(&sandbox).expect("create the sandbox");
         let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
-        prepare_tool_payload(&fixture.cas, &tool, &sandbox, &gate)
+        prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
             .await
             .expect("staging a payload root this fixture holds succeeds");
         let staged = sandbox.join(script_key());
@@ -956,61 +1087,106 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
     }
 }
 
-/// A strategy that reads a payload root refuses a document that names no usable
-/// one, naming the tool and the path.
+/// A strategy that reads a payload directory refuses a tool whose derived
+/// directory is not usable, naming the tool and the path.
 ///
-/// The check runs before the step, so the failure says which tool and which path
-/// the document got wrong; a run that fell through to the command would report
-/// "not found" and send the reader to the tool instead of to the document.
+/// The directory is derived from the tools root and the tool id, so the check
+/// runs before the step and the failure says which tool and which path are
+/// wrong; a run that fell through to the command would report "not found" and
+/// send the reader to the tool instead of to the provisioner.
 #[tokio::test]
 async fn strict_a_missing_payload_root_fails_before_execution() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let not_a_directory = fixture.payload_root.join(script_key());
+    let file_tool = "script-file";
 
-    // Each label carries the phrase the pre-execution check emits for that root,
-    // so the assertion cannot be satisfied by a later diagnostic: the resolver
-    // says "is not a file under its payload_root", which none of these match.
-    for (label, root, expected) in [
-        ("empty", String::new(), "records no payload_root"),
-        ("relative", "relative/payload".to_string(), "is not an absolute path"),
-        ("file", not_a_directory.to_string_lossy().into_owned(), "is not a directory"),
+    for (label, tool_name, expected) in [
+        ("missing", "script-missing", "is not a directory"),
+        ("file", file_tool, "is not a directory"),
     ] {
         for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink] {
-            let mut tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
-            tool.payload_root.clone_from(&root);
+            let mut tool = script_tool(content_map.clone(), staging);
+            tool.name = tool_name.to_string();
             let step_id = format!("strict-root-{label}-{}", staging.as_str());
-            let error = run_step(&fixture, tool, &step_id, &step_id)
+            let tool_id = format!("{tool_name}@{step_id}");
+            if label == "file" {
+                let not_a_directory = provisioned_payload_dir(&fixture.tools_root, &tool_id);
+                std::fs::create_dir_all(not_a_directory.parent().expect("the tool directory"))
+                    .expect("create the tool directory");
+                std::fs::write(&not_a_directory, b"not a directory")
+                    .expect("plant a conflicting file");
+            }
+            let error = run_step_raw(&fixture, tool, &step_id, &step_id)
                 .await
-                .expect_err("a strategy that needs a payload root must refuse one it cannot use");
+                .expect_err("a strategy that needs a payload must refuse one it cannot use");
             let message = error.to_string();
             assert!(
-                message.contains("script"),
-                "the {label} root diagnostic for {staging:?} has to name the tool: {message}",
+                message.contains(tool_name),
+                "the {label} diagnostic for {staging:?} has to name the tool: {message}",
             );
             assert!(
-                message.contains("payload_root"),
-                "the {label} root diagnostic for {staging:?} has to name the field: {message}",
+                message.contains("payload directory"),
+                "the {label} diagnostic for {staging:?} has to name the derived directory: {message}",
             );
             assert!(
                 message.contains(expected),
-                "the {label} root diagnostic for {staging:?} has to be the one the check \
+                "the {label} diagnostic for {staging:?} has to be the one the check \
                  before execution emits ('{expected}'): {message}",
             );
             assert!(
                 message.contains(staging.as_str()),
-                "the {label} root diagnostic for {staging:?} has to name the strategy that \
-                 needs the root: {message}",
+                "the {label} diagnostic for {staging:?} has to name the strategy that \
+                 needs the payload: {message}",
             );
-            if !root.is_empty() {
-                assert!(
-                    message.contains(&root),
-                    "the {label} root diagnostic for {staging:?} has to name the path it \
-                     looked at: {message}",
-                );
-            }
         }
     }
+}
+
+/// A tool cannot stage from a payload provisioned under another identity.
+///
+/// The conductor tool id is the key of the tools map, and the provisioner lays
+/// out `<tools>/<sanitized tool id>/payload`. A spec's `name` is a display
+/// field: a document may key a tool as `script@other-key` while its name says
+/// `script`, and the payload that exists under `script` belongs to a different
+/// tool. Reading the name here would silently run the step from that other
+/// tool's tree.
+#[tokio::test]
+async fn a_tool_cannot_stage_from_a_payload_provisioned_under_another_identity() {
+    let fixture = Fixture::with_script().await;
+    let content_map = fixture.content_map().await;
+    let tool = script_tool(content_map, PayloadStaging::InPlace);
+    let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
+    let sandbox = fixture.tmp.path().join("identity-split-sandbox");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+
+    prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
+        .await
+        .expect("the payload under the tool's own id is usable");
+
+    let error = prepare_tool_payload(
+        &fixture.cas,
+        &tool,
+        "script@other-key",
+        &fixture.tools_root,
+        &sandbox,
+        &gate,
+    )
+    .await
+    .expect_err("a payload under another identity must not satisfy this tool");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("script@other-key"),
+        "the refusal names the identity the run addressed: {message}"
+    );
+    assert!(
+        message.contains("is not a directory"),
+        "the refusal names the derived directory as unusable: {message}"
+    );
+    assert!(
+        !message.contains("provisioned under 'script'"),
+        "the refusal must not hint at the other tool's payload: {message}"
+    );
 }
 
 /// A payload root that exists but lacks a declared entry fails the step.
@@ -1022,16 +1198,21 @@ async fn strict_a_missing_payload_root_fails_before_execution() {
 async fn strict_an_incomplete_payload_root_fails_before_execution() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let empty_root = fixture.tmp.path().join("payload-without-the-script");
+    let tool_name = "script-without-the-script";
+    let step_id = "strict-incomplete-root";
+    let variant = "strict-incomplete";
+    let tool_id = format!("{tool_name}@{variant}");
+    let empty_root = provisioned_payload_dir(&fixture.tools_root, &tool_id);
     std::fs::create_dir_all(empty_root.join(host_platform_dir()))
         .expect("create an empty payload root");
 
-    let tool = script_tool(content_map, &empty_root, PayloadStaging::InPlace);
-    let error = run_step(&fixture, tool, "strict-incomplete-root", "strict-incomplete")
+    let mut tool = script_tool(content_map, PayloadStaging::InPlace);
+    tool.name = tool_name.to_string();
+    let error = run_step_raw(&fixture, tool, step_id, variant)
         .await
         .expect_err("a payload root that lacks a declared entry must fail before the step runs");
     let message = error.to_string();
-    assert!(message.contains("script"), "the diagnostic has to name the tool: {message}");
+    assert!(message.contains(tool_name), "the diagnostic has to name the tool: {message}");
     assert!(
         message.contains(&script_key()),
         "the diagnostic has to name the entry that is missing: {message}",
@@ -1065,11 +1246,12 @@ async fn strict_a_missing_deps_entry_fails_before_execution() {
         fixture.cas.put(Bytes::from(stub_bytes)).await.expect("import the companion script");
     let mut content_map = fixture.content_map().await;
     content_map.insert(companion_key(), companion_hash.to_hex());
-    let expected_path = fixture.payload_root.join(companion_key());
-
     for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink] {
-        let tool = script_tool(content_map.clone(), &fixture.payload_root, staging);
+        let tool = script_tool(content_map.clone(), staging);
         let step_id = format!("strict-deps-{}", staging.as_str());
+        let tool_id = format!("script@{step_id}");
+        let expected_path =
+            provisioned_payload_dir(&fixture.tools_root, &tool_id).join(companion_key());
         let error = run_step(&fixture, tool, &step_id, &step_id)
             .await
             .expect_err("a payload root missing a declared companion must fail the step");

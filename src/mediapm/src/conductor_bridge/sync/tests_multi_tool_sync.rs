@@ -454,15 +454,10 @@ async fn sync_parallel_fetch_is_deterministic() {
 
     // --- Assert identical generated-doc bytes ---
     //
-    // Apart from the workspace root: the document names the directory each tool
-    // payload was materialized into, and two workspaces hold the same document
-    // at different paths. Everything else still has to match byte for byte.
-    let doc1_raw = std::fs::read(&paths1.conductor_generated_ncl).expect("read generated doc 1");
-    let doc2_raw = std::fs::read(&paths2.conductor_generated_ncl).expect("read generated doc 2");
-    let doc1 =
-        mediapm_test_support::normalize::normalize_workspace_root(&doc1_raw, &paths1.root_dir);
-    let doc2 =
-        mediapm_test_support::normalize::normalize_workspace_root(&doc2_raw, &paths2.root_dir);
+    // The document records no host path, so two workspaces produce the same
+    // bytes and nothing has to be normalized away before comparing.
+    let doc1 = std::fs::read(&paths1.conductor_generated_ncl).expect("read generated doc 1");
+    let doc2 = std::fs::read(&paths2.conductor_generated_ncl).expect("read generated doc 2");
     assert_eq!(doc1, doc2, "generated-doc bytes differ between runs");
 
     // --- Assert identical bar-operation multisets ---

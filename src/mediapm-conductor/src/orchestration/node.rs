@@ -375,12 +375,14 @@ impl ConductorActorClient {
 pub(crate) async fn spawn_conductor_actor<C>(
     cas: Arc<C>,
     conductor_tmp_dir: PathBuf,
+    conductor_tools_dir: PathBuf,
     runtime_gate: Arc<DirGate>,
 ) -> Result<ConductorActorClient, ConductorError>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
 {
-    let coordinator = WorkflowCoordinator::new(cas, conductor_tmp_dir, runtime_gate);
+    let coordinator =
+        WorkflowCoordinator::new(cas, conductor_tmp_dir, conductor_tools_dir, runtime_gate);
     // Use anonymous spawn to avoid ractor global name registry conflicts
     // when multiple Conductor instances coexist (e.g. in tests).
     let (actor_ref, _handle) = ractor::spawn::<ConductorActor<C>>(coordinator)

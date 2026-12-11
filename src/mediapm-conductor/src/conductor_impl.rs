@@ -170,6 +170,7 @@ where
                 crate::orchestration::node::spawn_conductor_actor(
                     self.cas.clone(),
                     self.storage_paths.conductor_tmp_dir.clone(),
+                    self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
                 )
                 .await
@@ -558,6 +559,8 @@ where
         let config_paths = discover_config_paths(self.storage_paths());
         if !config_paths.is_empty() {
             let merged = versions::merge_document_sources(&config_paths)?;
+            merged
+                .validate_payload_staging_availability(&self.storage_paths.conductor_tools_dir)?;
             if merged.tools.contains_key(name) {
                 return Err(ConductorError::Workflow(format!(
                     "tool '{name}' already exists in a config document"
@@ -978,7 +981,10 @@ where
 fn load_unified_config(
     storage_paths: &RuntimeStoragePaths,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
-    load_unified_config_from_paths(&discover_config_paths(storage_paths))
+    load_unified_config_from_paths(
+        &discover_config_paths(storage_paths),
+        &storage_paths.conductor_tools_dir,
+    )
 }
 
 /// Loads the merged unified configuration from an already-discovered document
@@ -988,8 +994,10 @@ fn load_unified_config(
 /// loaded, so the two cannot come from different discovery passes.
 fn load_unified_config_from_paths(
     config_paths: &[PathBuf],
+    tools_dir: &Path,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
     let merged = versions::merge_document_sources(config_paths)?;
+    merged.validate_payload_staging_availability(tools_dir)?;
     Ok(merged.to_unified())
 }
 
@@ -1003,7 +1011,7 @@ async fn load_unified_config_and_state_async<C: CasApi>(
     config_paths: &[PathBuf],
     runtime_gate: &Arc<DirGate>,
 ) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
-    let unified = load_unified_config_from_paths(config_paths)?;
+    let unified = load_unified_config_from_paths(config_paths, &storage_paths.conductor_tools_dir)?;
     let state =
         load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default();
     Ok((unified, state))

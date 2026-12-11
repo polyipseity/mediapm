@@ -378,6 +378,12 @@ where
     cas: Arc<C>,
     /// Root directory for per-step sandbox trees (`{dir}/sandbox/<instance_key>`).
     conductor_tmp_dir: PathBuf,
+    /// Root under which provisioned tool payloads live.
+    ///
+    /// A step derives its tool's payload directory from this root and the
+    /// conductor tool id, so the coordinator carries the root rather than a
+    /// stamped per-tool path.
+    conductor_tools_dir: PathBuf,
     /// Facade's runtime gate, handed to every step request for leased creation.
     runtime_gate: Arc<DirGate>,
     /// Pool of step-worker actors for concurrent step execution.
@@ -647,8 +653,20 @@ where
 {
     /// Creates a coordinator bound to one CAS implementation.
     #[must_use]
-    pub(crate) fn new(cas: Arc<C>, conductor_tmp_dir: PathBuf, runtime_gate: Arc<DirGate>) -> Self {
-        Self { cas, conductor_tmp_dir, runtime_gate, workers: Vec::new(), supervisor: None }
+    pub(crate) fn new(
+        cas: Arc<C>,
+        conductor_tmp_dir: PathBuf,
+        conductor_tools_dir: PathBuf,
+        runtime_gate: Arc<DirGate>,
+    ) -> Self {
+        Self {
+            cas,
+            conductor_tmp_dir,
+            conductor_tools_dir,
+            runtime_gate,
+            workers: Vec::new(),
+            supervisor: None,
+        }
     }
 
     /// Attaches the supervisor cell (the conductor actor itself) so step
@@ -976,6 +994,7 @@ where
                         state_snapshot: current_state_snapshot,
                         outermost_config_dir: outermost_config_dir.to_path_buf(),
                         conductor_tmp_dir: self.conductor_tmp_dir.clone(),
+                        conductor_tools_dir: self.conductor_tools_dir.clone(),
                         runtime_gate: Arc::clone(&self.runtime_gate),
                         host_builtins: host_builtins.clone(),
                         step_outputs: current_step_outputs,
@@ -2085,7 +2104,6 @@ mod tests {
                 literal_env_vars: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 tool_content_map: BTreeMap::new(),
-                payload_root: String::new(),
                 payload_staging: crate::config::PayloadStaging::Copy,
                 builtin_id: Some("echo@v1".to_string()),
             },
@@ -2128,7 +2146,6 @@ mod tests {
                 literal_env_vars: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 tool_content_map: BTreeMap::new(),
-                payload_root: String::new(),
                 payload_staging: crate::config::PayloadStaging::Copy,
                 builtin_id: Some("echo@v1".to_string()),
             },
@@ -2177,7 +2194,6 @@ mod tests {
                 literal_env_vars: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 tool_content_map: BTreeMap::new(),
-                payload_root: String::new(),
                 payload_staging: crate::config::PayloadStaging::Copy,
                 builtin_id: Some("echo@v1".to_string()),
             },

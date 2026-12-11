@@ -6,10 +6,11 @@
 # - All version files must be present in the workspace alongside mod.ncl.
 let SupportedVersion_pred =
   std.contract.from_predicate (fun value =>
-    value == 1 || value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7
+    value == 1 || value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7 || value == 8
   )
 in
 
+let v8_migration = import "v8.ncl" in
 let v7_migration = import "v7.ncl" in
 let v6_migration = import "v6.ncl" in
 let v5_migration = import "v5.ncl" in
@@ -138,12 +139,40 @@ let migrate_to_fn = fun requested_version =>
         (v2_migration.migrate_v3_to_v2
           (v3_migration.migrate_v4_to_v3
             (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))))
+    else if version == 7 && target == 8 then
+      v8_migration.migrate_v7_to_v8 data
+    else if version == 8 && target == 7 then
+      v8_migration.migrate_v8_to_v7 data
+    else if version == 6 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data)
+    else if version == 8 && target == 6 then
+      v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data)
+    else if version == 5 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data))
+    else if version == 8 && target == 5 then
+      v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data))
+    else if version == 4 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)))
+    else if version == 8 && target == 4 then
+      v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data)))
+    else if version == 3 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))))
+    else if version == 8 && target == 3 then
+      v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data))))
+    else if version == 2 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))))
+    else if version == 8 && target == 2 then
+      v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data)))))
+    else if version == 1 && target == 8 then
+      v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))))
+    else if version == 8 && target == 1 then
+      v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v8_migration.migrate_v8_to_v7 data))))))
     else
       data | UnreachableMigrationPair
 in
 
-let current_version_val = (7 | SupportedVersion_pred) in
-let supported_versions_val = [1, 2, 3, 4, 5, 6, 7] in
+let current_version_val = (8 | SupportedVersion_pred) in
+let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8] in
 
 {
   current_version = current_version_val,
@@ -151,7 +180,7 @@ let supported_versions_val = [1, 2, 3, 4, 5, 6, 7] in
   migrate_to = migrate_to_fn,
   SupportedVersion = SupportedVersion_pred,
   # ||| Unversioned alias for the latest-schema document validator.
-  validate_document = v7_migration.validate_document_v7,
+  validate_document = v8_migration.validate_document_v8,
   # ||| Unversioned alias for the latest-schema envelope contract.
-  envelope_contract = v7_migration.envelope_contract_v7,
+  envelope_contract = v8_migration.envelope_contract_v8,
 }

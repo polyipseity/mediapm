@@ -584,8 +584,8 @@ impl<'de> serde::Deserialize<'de> for ToolRecheck {
 /// Per-tool runtime overrides carried by `mediapm.ncl`.
 ///
 /// Every field is optional; an absent field means "keep the preset/registry
-/// value". `content_map`, `payload_root`, and `payload_staging` are
-/// mediapm-owned and intentionally absent here.
+/// value". `content_map` and `payload_staging` are mediapm-owned and
+/// intentionally absent here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRuntimeOverride {

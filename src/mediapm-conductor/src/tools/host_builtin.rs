@@ -343,7 +343,6 @@ mod tests {
             literal_env_vars: BTreeMap::new(),
             outputs: BTreeMap::new(),
             tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
             payload_staging: crate::config::PayloadStaging::Copy,
             builtin_id: builtin_id.map(str::to_string),
         }

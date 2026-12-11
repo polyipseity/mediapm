@@ -606,7 +606,7 @@ fn parity_conductor_tool_version_is_optional_and_non_empty_in_nickel() {
 /// would fail the contract on the next read, so the encoder cannot emit either.
 /// `runtime` is serialized unconditionally and sorts after `version`, so the
 /// first `version` key in the emitted source is the tool's and the envelope's own
-/// `version = 7` comes last.
+/// `version = 8` comes last.
 #[test]
 fn parity_undeclared_tool_version_serializes_away() {
     let encoded = encode_to_string(document_with_declared_version("probe_tool", None));
@@ -618,7 +618,7 @@ fn parity_undeclared_tool_version_serializes_away() {
          version, got: {encoded}"
     );
     assert!(
-        encoded.contains("version = 7"),
+        encoded.contains("version = 8"),
         "the one version entry must be the envelope's schema marker, got: {encoded}"
     );
 

@@ -374,8 +374,8 @@ fn render_dotenv_quoted_value(value: &str) -> String {
 ///
 /// This is the layout `ProvisionCache::materialize` writes and the generated
 /// dotenv reads: `<tools_base_dir>/<sanitized conductor tool id>/payload`. One
-/// function answers it because a document that stages from a payload root has to
-/// name the same directory the provisioner filled.
+/// function answers it because a step that stages from a payload reads the same
+/// directory the provisioner filled.
 #[must_use]
 pub fn provisioned_payload_dir(tools_base_dir: &Path, conductor_tool_id: &str) -> PathBuf {
     tools_base_dir.join(sanitize_tool_id(conductor_tool_id)).join(PAYLOAD_DIR_NAME)

@@ -73,12 +73,6 @@ pub(crate) struct UnifiedToolSpec {
     pub outputs: BTreeMap<String, OutputCaptureSpec>,
     /// Per-tool content-map entries to materialize into the execution sandbox.
     pub tool_content_map: BTreeMap<String, String>,
-    /// Directory the document says the tool payload lives in, or empty when it
-    /// names none.
-    ///
-    /// `in_place` and `hard_link` read the payload from here; `copy` needs no
-    /// root because it writes the content map into the sandbox instead.
-    pub payload_root: String,
     /// How a step obtains the payload this tool declares.
     ///
     /// The strategy is the document's decision, carried through unchanged, so a
@@ -140,6 +134,12 @@ pub(crate) struct StepExecutionRequest {
     pub outermost_config_dir: PathBuf,
     /// Root path for per-step temporary directories.
     pub conductor_tmp_dir: PathBuf,
+    /// Root under which provisioned tool payloads live.
+    ///
+    /// A tool's payload directory is derived from this root and its conductor
+    /// tool id, so a request carries the root rather than a stamped absolute
+    /// path. The sandbox and the payload checks read it.
+    pub conductor_tools_dir: PathBuf,
     /// Facade's runtime gate, leased by sandbox and content creators.
     pub(crate) runtime_gate: Arc<DirGate>,
     /// Builtin runners the host supplies for this run, shared by every step.
@@ -268,7 +268,6 @@ mod tests {
                 literal_env_vars: BTreeMap::new(),
                 outputs: BTreeMap::new(),
                 tool_content_map: BTreeMap::new(),
-                payload_root: String::new(),
                 payload_staging: PayloadStaging::Copy,
                 builtin_id: None,
             },

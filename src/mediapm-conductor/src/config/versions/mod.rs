@@ -50,6 +50,8 @@ pub(crate) const V5_NCL_SOURCE: &str = include_str!("v5.ncl");
 pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
 /// Source of the v7 Nickel contract.
 pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
+/// Source of the v8 Nickel contract.
+pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -74,6 +76,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v5.ncl", V5_NCL_SOURCE),
         ("v6.ncl", V6_NCL_SOURCE),
         ("v7.ncl", V7_NCL_SOURCE),
+        ("v8.ncl", V8_NCL_SOURCE),
     ]
 }
 
@@ -83,7 +86,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -98,6 +101,7 @@ pub(super) fn resolve_version_contract(
         5 => Ok("v5.ncl"),
         6 => Ok("v6.ncl"),
         7 => Ok("v7.ncl"),
+        8 => Ok("v8.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -129,8 +133,8 @@ pub(super) fn resolve_version_contract(
 /// Returns [`ConductorError::Serialization`] when the source is not valid
 /// UTF-8 or Nickel evaluation/migration fails, and
 /// [`ConductorError::Workflow`] when the resolved document violates the
-/// `content_map` subset `external_data` invariant or stages a payload by a
-/// strategy that needs the root it does not name.
+/// `content_map` subset `external_data` invariant or the payload-staging
+/// invariant.
 ///
 /// A `builtin` spec may name any id: the document layer has no registry to
 /// judge one against, and a host program legitimately names ids this build

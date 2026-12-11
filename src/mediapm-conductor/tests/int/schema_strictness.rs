@@ -580,15 +580,15 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v7_migration.validate_document_v7"),
+        mod_source.contains("validate_document = v8_migration.validate_document_v8"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v7_migration.envelope_contract_v7"),
+        mod_source.contains("envelope_contract = v8_migration.envelope_contract_v8"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7]"),
+        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8]"),
         "mod.ncl must name every version the build carries a contract for"
     );
 }
@@ -716,19 +716,30 @@ fn strict_v4_rejects_an_unknown_document_level_staging_strategy() {
     );
 }
 
-/// The cross-field rule: a strategy that reads the payload root needs one, and
-/// the failure names the tool rather than downgrading to `copy`.
+/// A strategy that reads the payload directory loads from a document that no
+/// longer records one: the directory is derived, not stamped.
+///
+/// The file-system check that a provisioned directory exists is a load-time
+/// concern of the conductor, which knows the tools root; the document layer
+/// keeps only the structural rule.
 #[test]
-fn strict_a_payload_carrying_tool_needs_a_root_for_a_staging_strategy_that_uses_one() {
+fn regression_a_payload_carrying_tool_needs_no_recorded_root() {
     for (document, strategy) in
         [(IN_PLACE_WITHOUT_ROOT_DOC, "in_place"), (HARD_LINK_WITHOUT_ROOT_DOC, "hard_link")]
     {
-        let msg = decode_error(document);
-        assert!(
-            msg.contains("payload_root") && msg.contains(strategy),
-            "the rejection must name the root and the strategy ('{strategy}'): {msg}"
+        let doc = decode_document(document.as_bytes())
+            .expect("a strategy that reads the payload derives its directory");
+        assert_eq!(
+            doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+            if strategy == "in_place" { PayloadStaging::InPlace } else { PayloadStaging::HardLink },
+            "the strategy the document names still applies",
         );
-        assert!(msg.contains("'t'"), "the rejection must name the tool that needs the root: {msg}");
+        let encoded = encode_document(doc).expect("encode");
+        let text = String::from_utf8(encoded).expect("encoded document is UTF-8");
+        assert!(
+            !text.contains("payload_root"),
+            "the directory is derived at use time, so the document carries no host path: {text}"
+        );
     }
 }
 
@@ -740,7 +751,6 @@ fn regression_a_copy_staged_tool_needs_no_payload_root() {
         .expect("a copy-staged tool needs no payload root");
     let runtime = &doc.tools["t"].runtime;
     assert_eq!(runtime.payload_staging, ConfigPayloadStaging::Copy);
-    assert!(runtime.payload_root.is_empty(), "no root was named");
 }
 
 /// Migration ruling: a v2 document keeps the behaviour it had, which is a copy.
@@ -754,11 +764,10 @@ fn regression_a_v2_document_migrates_to_copy() {
         ConfigPayloadStaging::Copy,
         "a v2 document copies its payload, so the migration records that strategy"
     );
-    assert!(runtime.payload_root.is_empty(), "a v2 document names no payload root");
 }
 
 /// The v4 round trip preserves a strategy the default does not already give,
-/// and the root that strategy reads.
+/// and drops the payload root no schema since v8 records.
 #[test]
 fn regression_a_v4_document_round_trips_byte_for_byte() {
     let source = r#"{
@@ -778,19 +787,15 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
     let doc = decode_document(source.as_bytes()).expect("hard-link document must decode");
     let runtime = &doc.tools["t"].runtime;
     assert_eq!(runtime.payload_staging, ConfigPayloadStaging::HardLink);
-    assert_eq!(runtime.payload_root, "/tmp/payloads/t");
 
     let first = encode_document(doc).expect("encode");
     let text = String::from_utf8(first.clone()).expect("encoded document is UTF-8");
-    assert!(text.contains("version = 7"), "the encoder writes the active schema marker: {text}");
+    assert!(text.contains("version = 8"), "the encoder writes the active schema marker: {text}");
     assert!(
         text.contains("payload_staging = \"hard_link\""),
         "the encoder has to write a strategy the default does not already give: {text}"
     );
-    assert!(
-        text.contains("payload_root = \"/tmp/payloads/t\""),
-        "the encoder has to write the root it was given: {text}"
-    );
+    assert!(!text.contains("payload_root"), "the migration drops the recorded root: {text}");
     let second = decode_document(&first).expect("decode the encoded document");
     let reread = &second.tools["t"].runtime;
     assert_eq!(
@@ -798,12 +803,63 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
         ConfigPayloadStaging::HardLink,
         "the encoded document has to read back as the strategy it was encoded from"
     );
-    assert_eq!(
-        reread.payload_root, "/tmp/payloads/t",
-        "the encoded document has to read back as the root it was encoded from"
-    );
     let third = encode_document(second).expect("re-encode");
     assert_eq!(first, third, "encode → decode → encode must be byte-stable");
+}
+
+/// A v7 document that still records a payload root migrates to v8 without it.
+///
+/// The directory is derived at use time, so the migration drops the stamped
+/// host path while keeping the staging decision the document made.
+#[test]
+fn regression_a_v7_payload_root_is_dropped_on_migration_to_v8() {
+    let source = r#"{
+        version = 7,
+        tools = {
+            "t" = {
+                kind = "executable",
+                name = "t",
+                command = ["true"],
+                runtime = {
+                    payload_root = "/tmp/payloads/t",
+                    payload_staging = "hard_link",
+                },
+            },
+        },
+    }"#;
+    let doc = decode_document(source.as_bytes()).expect("a v7 document migrates");
+    assert_eq!(doc.tools["t"].runtime.payload_staging, ConfigPayloadStaging::HardLink);
+
+    let encoded = encode_document(doc).expect("encode");
+    let text = String::from_utf8(encoded).expect("encoded document is UTF-8");
+    assert!(text.contains("version = 8"), "the migration stamps the active schema: {text}");
+    assert!(!text.contains("payload_root"), "the recorded host path is gone: {text}");
+    assert!(
+        text.contains("payload_staging = \"hard_link\""),
+        "the staging decision survives the migration: {text}"
+    );
+}
+
+/// A v8 document that names a payload root is rejected: the field no longer
+/// exists, and the contract is closed.
+#[test]
+fn strict_a_v8_document_rejects_a_payload_root_field() {
+    let source = r#"{
+        version = 8,
+        tools = {
+            "t" = {
+                kind = "executable",
+                name = "t",
+                command = ["true"],
+                runtime = { payload_root = "/tmp/payloads/t" },
+            },
+        },
+    }"#;
+    let msg = decode_error(source);
+    assert!(
+        msg.contains("payload_root"),
+        "the rejection must name the field a reader has to remove: {msg}"
+    );
 }
 
 /// The Nickel names and the serde names are the same three strings, so a
@@ -945,7 +1001,6 @@ fn regression_a_document_naming_no_staging_decision_decodes_as_inheriting_in_pla
     let doc = decode_document(source.as_bytes()).expect("a document staging nothing must decode");
     let runtime = &doc.tools["t"].runtime;
     assert_eq!(runtime.payload_staging, ConfigPayloadStaging::Inherit);
-    assert!(runtime.payload_root.is_empty(), "the document names no root");
     assert_eq!(
         doc.runtime.payload_staging,
         PayloadStaging::InPlace,
@@ -1100,14 +1155,13 @@ fn strict_an_unknown_staging_name_is_rejected_at_both_levels() {
     );
 }
 
-/// A tool with a payload that inherits `in_place` still needs the root it reads.
+/// A tool with a payload that inherits `in_place` reads the derived directory.
 ///
-/// The rule judges the strategy that applies, so a tool cannot escape it by
-/// stating nothing: an absent per-tool value resolves to the default, and the
-/// default here stages in place.
+/// The rule judges the strategy that applies, so a tool that states nothing
+/// resolves to the default, and the default here stages in place.
 #[test]
-fn strict_an_inherited_in_place_tool_still_needs_its_payload_root() {
-    let msg = decode_error(
+fn regression_an_inherited_in_place_tool_derives_its_payload_directory() {
+    let doc = decode_document(
         r#"{
         version = 4,
         tools = {
@@ -1118,15 +1172,13 @@ fn strict_an_inherited_in_place_tool_still_needs_its_payload_root() {
                 runtime = { content_map = { "tool" = "inline description" } },
             },
         },
-    }"#,
-    );
-    assert!(
-        msg.contains("payload_root") && msg.contains("in_place") && msg.contains("'t'"),
-        "the refusal must name the root, the strategy that applies and the tool: {msg}"
-    );
-    assert!(
-        msg.contains("document default"),
-        "the message must say where the strategy came from, so the fix lands in the right place: {msg}"
+    }"#
+        .as_bytes(),
+    )
+    .expect("an inherited in-place tool derives its payload directory");
+    assert_eq!(
+        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        PayloadStaging::InPlace,
     );
 }
 
@@ -1187,8 +1239,8 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
         "the default is written once, on the document: {text}"
     );
     assert!(
-        text.contains("payload_root = \"/tmp/payloads/t\""),
-        "the root the strategy reads still has to be written: {text}"
+        !text.contains("payload_root"),
+        "the root is derived, so the encoder writes none: {text}"
     );
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
@@ -1298,7 +1350,7 @@ fn parity_a_v4_document_migrates_down_to_v1_for_the_version_locked_validator() {
 /// trace of the mismatch would be a generated document the next run discards and
 /// replaces with a full re-provision.
 #[test]
-fn strict_encoding_a_tool_that_stages_without_a_root_is_refused() {
+fn regression_encoding_a_tool_that_stages_in_place_writes_no_root() {
     let mut doc = NickelDocument::default();
     doc.tools.insert(
         "t".to_string(),
@@ -1323,11 +1375,9 @@ fn strict_encoding_a_tool_that_stages_without_a_root_is_refused() {
         },
     );
 
-    let msg = format!("{}", encode_document(doc).expect_err("a rootless in-place tool must fail"));
-    assert!(
-        msg.contains("payload_root") && msg.contains("'t'"),
-        "the refusal must name the field and the tool: {msg}"
-    );
+    let encoded = encode_document(doc).expect("a tool that stages in place encodes");
+    let text = String::from_utf8(encoded).expect("encoded document is UTF-8");
+    assert!(!text.contains("payload_root"), "no root is recorded any more: {text}");
 }
 
 /// An absent strategy means `inherit`, and an absent default means `in_place`,
@@ -1344,11 +1394,6 @@ fn parity_payload_staging_defaults_to_in_place() {
         ToolRuntime::default().payload_staging.resolve(PayloadStaging::InPlace),
         PayloadStaging::InPlace,
         "and inheriting an absent default still stages in place"
-    );
-    assert_eq!(
-        ToolRuntime::default().payload_root.len(),
-        0,
-        "a tool that states no payload root stages from the payload's own tree"
     );
 }
 

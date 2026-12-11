@@ -30,7 +30,7 @@ use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
 use mediapm_conductor::provision::{ProvisionCache, ProvisionedTool, retain_only_tool_dirs};
-use mediapm_conductor::runtime_env::{provisioned_payload_dir, write_generated_dotenv};
+use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
@@ -1028,8 +1028,8 @@ fn ensure_prefixed_tool_alias(
 ///
 /// Merge rules (D18/R): per-field override over preset/registry default;
 /// `inherited_env_vars` union, sorted and deduped; `impure` explicit wins;
-/// `max_concurrent_calls`/`max_retries` override verbatim. `content_map`,
-/// `payload_root`, and `payload_staging` are mediapm-owned and never touched.
+/// `max_concurrent_calls`/`max_retries` override verbatim. `content_map` and
+/// `payload_staging` are mediapm-owned and never touched.
 fn apply_runtime_override(runtime: &mut ToolRuntime, tool_req: &crate::config::ToolRequirement) {
     let o = &tool_req.runtime;
     match o.impure {
@@ -1163,7 +1163,7 @@ fn apply_runtime_override_to_doc_entry(
         return;
     };
     if let Some(entry) = generated_doc.tools.get_mut(&key) {
-        // Reset only overrideable fields; keep mediapm-owned content_map/payload_root/payload_staging.
+        // Reset only overrideable fields; keep mediapm-owned content_map/payload_staging.
         let defaults = ToolRuntime::default();
         entry.runtime.impure = defaults.impure;
         entry.runtime.inherited_env_vars = defaults.inherited_env_vars;
@@ -2290,7 +2290,7 @@ pub(crate) async fn reconcile_desired_tools(
 
     // The staging each tool asks for, keyed by mediapm tool id, because the
     // generated document records one strategy for the whole library and this
-    // map is what lets `stamp_payload_roots` write a tool's own choice instead
+    // map is what lets `stamp_payload_staging` write a tool's own choice instead
     // of overriding every tool with that default. A tool whose requirement
     // states none keeps `inherit`, which is what leaves the library default in
     // force for it.
@@ -2720,11 +2720,10 @@ pub(crate) async fn reconcile_desired_tools(
         )
         .await?;
 
-        // 4c. Record where each payload actually landed and how a step stages it,
-        // so the document names the directory the provisioner filled instead of
-        // one a reader has to reconstruct.
-        stamp_payload_roots(
-            paths,
+        // 4c. Record how a step stages each payload. The directory itself is
+        // derived from the tools root and the tool id when a step runs, so the
+        // document carries the decision only.
+        stamp_payload_staging(
             &mut generated_doc,
             &deployments,
             &live_keys,
@@ -2813,15 +2812,11 @@ pub(crate) async fn reconcile_desired_tools(
     Ok(ToolSyncOutcome { report, payload_guards })
 }
 
-/// Records the provisioned payload directory and the staging choice on the
-/// generated document.
+/// Records the staging choice on the generated document.
 ///
-/// The location belongs to the sync because the sync is what materializes the
-/// payload: writing it here means no reader has to reconstruct the layout from a
-/// tool id, and a payload that was already deployed on a previous run is named
-/// exactly as a freshly provisioned one is. A tool whose payload directory does
-/// not exist keeps no root, and the executor refuses it by name rather than
-/// running whatever happens to be there.
+/// The payload directory is not recorded: it is derived from the tools root and
+/// the conductor tool id when a step runs, so a document written here names no
+/// host path and cannot disagree with the provisioner.
 ///
 /// The staging strategy is the library's to choose, not the sync's: the document
 /// records the library default once, each tool records the choice its
@@ -2829,8 +2824,7 @@ pub(crate) async fn reconcile_desired_tools(
 /// default applies. Writing `in_place` here instead would override every
 /// document that asks for another strategy, which is what made `hard_link`
 /// unreachable from this crate.
-fn stamp_payload_roots(
-    paths: &MediaPmPaths,
+fn stamp_payload_staging(
     generated_doc: &mut NickelDocument,
     deployments: &ToolDeployments,
     live_keys: &[String],
@@ -2839,13 +2833,6 @@ fn stamp_payload_roots(
 ) {
     generated_doc.runtime.payload_staging = library_payload_staging;
     for conductor_tool_id in live_keys {
-        let payload_dir = provisioned_payload_dir(&paths.tools_dir, conductor_tool_id);
-        if !payload_dir.is_dir() {
-            continue;
-        }
-        let Ok(payload_root) = payload_dir.into_os_string().into_string() else {
-            continue;
-        };
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
         };
@@ -2859,7 +2846,6 @@ fn stamp_payload_roots(
             if spec.runtime.content_map.is_empty() {
                 continue;
             }
-            spec.runtime.payload_root.clone_from(&payload_root);
             spec.runtime.payload_staging = staging;
         }
     }

@@ -1,16 +1,15 @@
-//! What the sync records about where a tool's payload lives.
+//! What the sync records about how a tool's payload is staged.
 //!
-//! The executor resolves a payload-relative command under `runtime.payload_root`,
-//! and the whole staging model rests on that root naming the directory the
-//! provisioner actually filled. Nothing else writes it, so the sync's stamp is
-//! the only producer, and an entry left behind by an earlier build is replaced
-//! rather than trusted.
+//! The payload directory itself is derived from the tools root and the tool id
+//! when a step runs, so the sync records only the staging decision. A document
+//! that carried an absolute host path would be a second source of truth that
+//! can disagree with the provisioner.
 
 use mediapm_cas::Hash;
 use mediapm_conductor::state::OutputSaveMode;
 use mediapm_conductor::{
     ConfigPayloadStaging, ExternalDataEntry, NickelDocument, PayloadStaging, ToolKindSpec,
-    ToolRuntime, ToolSpec, decode_document, encode_document, runtime_env::provisioned_payload_dir,
+    ToolRuntime, ToolSpec, decode_document, encode_document,
 };
 use std::collections::BTreeMap;
 
@@ -23,11 +22,7 @@ fn paths_under(root: &std::path::Path) -> MediaPmPaths {
 
 /// Builds a generated document holding one tool spec with a non-empty content
 /// map, keyed by `key`.
-fn document_with_tool(
-    key: &str,
-    staging: ConfigPayloadStaging,
-    payload_root: &str,
-) -> NickelDocument {
+fn document_with_tool(key: &str, staging: ConfigPayloadStaging) -> NickelDocument {
     let mut document = NickelDocument::default();
     document.tools.insert(
         key.to_string(),
@@ -40,7 +35,6 @@ fn document_with_tool(
                     "linux/scripted".to_string(),
                     format!("blake3:{}", blake3::Hash::from([7u8; 32]).to_hex()),
                 )]),
-                payload_root: payload_root.to_string(),
                 payload_staging: staging,
                 ..Default::default()
             },
@@ -50,80 +44,39 @@ fn document_with_tool(
     document
 }
 
-/// The stamp names the provisioned directory and the strategy in the
-/// document, which is the one carrier a step reads.
+/// The stamp records the strategy in the document, which is the one carrier a
+/// step reads.
 ///
 /// The document is what a run executes a tool from, whether the run is this
 /// process or a standalone `mediapm-conductor run`. The sync no longer keeps a
 /// second runtime map beside it: the live set is derived from the document when
 /// a carrier needs it.
 #[test]
-fn regression_stamp_payload_roots_names_the_provisioned_directory() {
-    let root = mediapm_utils::temp::output_dir().expect("workspace root");
-    let paths = paths_under(root.path());
+fn regression_stamp_payload_staging_records_the_choice() {
     let conductor_tool_id = "scripted@blake3:abc";
-    let payload_dir = provisioned_payload_dir(&paths.tools_dir, conductor_tool_id);
-    std::fs::create_dir_all(&payload_dir).expect("provisioned payload dir");
-
-    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy, "");
+    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::InPlace);
     let live_keys = vec![conductor_tool_id.to_string()];
-    let choices = BTreeMap::from([("scripted".to_string(), ConfigPayloadStaging::InPlace)]);
+    // Every value differs from every other one, so a stamp that ignored the
+    // per-tool choice and kept the document or the spec value would fail.
+    let choices = BTreeMap::from([("scripted".to_string(), ConfigPayloadStaging::HardLink)]);
 
-    stamp_payload_roots(
-        &paths,
+    stamp_payload_staging(
         &mut document,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         &live_keys,
         &choices,
-        PayloadStaging::InPlace,
+        PayloadStaging::Copy,
     );
 
-    let expected = payload_dir
-        .to_str()
-        .expect("the payload directory is a UTF-8 path under the temp root")
-        .to_string();
-    assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_root, expected,
-        "the document is what a standalone conductor run reads, so it has to name the root"
-    );
     assert_eq!(
         document.tools[conductor_tool_id].runtime.payload_staging,
-        ConfigPayloadStaging::InPlace,
-        "the tool stated a strategy, so the stamp carries that strategy rather than overriding it"
-    );
-}
-
-/// A tool whose payload directory is absent keeps what its spec builder
-/// declared.
-///
-/// Stamping a root that does not exist would turn a refusal into a wrong
-/// answer: the executor refuses a missing root by name, and it can only do that
-/// when nothing pretended the directory was there.
-#[test]
-fn a_tool_without_a_provisioned_directory_keeps_its_declared_strategy() {
-    let root = mediapm_utils::temp::output_dir().expect("workspace root");
-    let paths = paths_under(root.path());
-    let conductor_tool_id = "scripted@blake3:def";
-
-    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy, "");
-    let live_keys = vec![conductor_tool_id.to_string()];
-
-    stamp_payload_roots(
-        &paths,
-        &mut document,
-        &crate::conductor_bridge::sync::ToolDeployments::empty(),
-        &live_keys,
-        &BTreeMap::new(),
-        PayloadStaging::InPlace,
-    );
-
-    assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_root, "",
-        "nothing stamps a root for a payload that was not provisioned"
+        ConfigPayloadStaging::HardLink,
+        "the tool's choice is stamped over the strategy its spec builder declared"
     );
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_staging,
-        ConfigPayloadStaging::Copy
+        document.runtime.payload_staging,
+        PayloadStaging::Copy,
+        "the library default is recorded once on the document, over the value it held"
     );
 }
 
@@ -149,14 +102,17 @@ async fn regression_a_payload_survives_a_retain_pass_while_the_run_holds_it() {
     let conductor_tool_id = format!("scripted@{hash}");
 
     let content_map = BTreeMap::from([("linux/scripted".to_string(), hash.to_string())]);
-    let mut document = document_with_tool(&conductor_tool_id, ConfigPayloadStaging::InPlace, "");
+    let mut document = document_with_tool(&conductor_tool_id, ConfigPayloadStaging::InPlace);
     document.tools.get_mut(&conductor_tool_id).expect("the spec").runtime.content_map = content_map;
     let live_keys = vec![conductor_tool_id.clone()];
 
     let guards = materialize_active_tool_runtimes(&paths.tools_dir, cas, &document, &live_keys)
         .await
         .expect("materializing the only active tool succeeds");
-    let payload_dir = provisioned_payload_dir(&paths.tools_dir, &conductor_tool_id);
+    let payload_dir = mediapm_conductor::runtime_env::provisioned_payload_dir(
+        &paths.tools_dir,
+        &conductor_tool_id,
+    );
     assert!(payload_dir.is_dir(), "the phase has to materialize the payload it reports on");
 
     let held = retain_only_tool_dirs(paths.tools_dir.clone(), std::collections::HashSet::new())
@@ -176,25 +132,18 @@ async fn regression_a_payload_survives_a_retain_pass_while_the_run_holds_it() {
     assert!(released.is_empty(), "a successful removal is not a warning");
 }
 
-/// A tool with an empty content map is not stamped even when a directory exists
-/// under its id.
+/// A tool with an empty content map is not stamped.
 ///
-/// A zero-payload tool has nothing to execute from a payload root, and giving it
-/// one would make the executor read a directory for a tool that needs none.
+/// A zero-payload tool has nothing to execute from a payload directory, so it
+/// keeps the strategy its builder gave it instead of being handed a decision.
 #[test]
 fn a_tool_without_a_content_map_is_not_stamped() {
-    let root = mediapm_utils::temp::output_dir().expect("workspace root");
-    let paths = paths_under(root.path());
     let conductor_tool_id = "import@v1";
-    let payload_dir = provisioned_payload_dir(&paths.tools_dir, conductor_tool_id);
-    std::fs::create_dir_all(&payload_dir).expect("provisioned payload dir");
-
-    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy, "");
+    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy);
     document.tools.get_mut(conductor_tool_id).expect("the spec").runtime.content_map.clear();
     let live_keys = vec![conductor_tool_id.to_string()];
 
-    stamp_payload_roots(
-        &paths,
+    stamp_payload_staging(
         &mut document,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         &live_keys,
@@ -203,8 +152,39 @@ fn a_tool_without_a_content_map_is_not_stamped() {
     );
 
     assert_eq!(
-        document.tools[conductor_tool_id].runtime.payload_root, "",
-        "a tool with no payload has no payload root"
+        document.tools[conductor_tool_id].runtime.payload_staging,
+        ConfigPayloadStaging::Copy,
+        "a tool with no payload keeps its declared strategy"
+    );
+}
+
+/// A tool's strategy is recorded whether or not its payload directory exists.
+///
+/// The stamp answers "what did the library decide", not "can the decision be
+/// honored": the directory is derived at load and use time from the tools root,
+/// which the sync does not own, so a missing directory is refused by the
+/// conductor's availability check with the path a reader has to provision. A
+/// stamp that silently skipped the decision would leave the document claiming a
+/// strategy nobody chose.
+#[test]
+fn a_tool_without_a_payload_directory_still_gets_its_strategy_stamped() {
+    let conductor_tool_id = "scripted@blake3:def";
+    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Copy);
+    let live_keys = vec![conductor_tool_id.to_string()];
+    let choices = BTreeMap::from([("scripted".to_string(), ConfigPayloadStaging::HardLink)]);
+
+    stamp_payload_staging(
+        &mut document,
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        &live_keys,
+        &choices,
+        PayloadStaging::InPlace,
+    );
+
+    assert_eq!(
+        document.tools[conductor_tool_id].runtime.payload_staging,
+        ConfigPayloadStaging::HardLink,
+        "the stamp records the choice even when no payload directory exists yet"
     );
 }
 
@@ -235,18 +215,14 @@ fn declare_content_map_hashes(document: &mut NickelDocument) {
 }
 
 /// Builds a generated document whose runtime states `document_default` and
-/// whose tools state the staging and payload root each entry names.
-///
-/// A strategy that executes a tool out of the provisioned tree is refused
-/// without a root, so the entries that ask for one carry a root the way a
-/// stamped document does.
+/// whose tools state the staging each entry names.
 fn staged_document(
     document_default: PayloadStaging,
-    tools: &[(&str, ConfigPayloadStaging, u8, &str)],
+    tools: &[(&str, ConfigPayloadStaging, u8)],
 ) -> NickelDocument {
     let mut document = NickelDocument::default();
     document.runtime.payload_staging = document_default;
-    for (key, staging, hash_byte, payload_root) in tools {
+    for (key, staging, hash_byte) in tools {
         let content_map = BTreeMap::from([(
             format!("{key}/bin"),
             format!("blake3:{}", blake3::Hash::from([*hash_byte; 32]).to_hex()),
@@ -260,7 +236,6 @@ fn staged_document(
                 runtime: ToolRuntime {
                     content_map,
                     payload_staging: *staging,
-                    payload_root: (*payload_root).to_string(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -281,19 +256,13 @@ fn staged_document(
 /// strategy for the whole library.
 #[test]
 fn regression_a_hard_link_request_survives_a_sync() {
-    let root = mediapm_utils::temp::output_dir().expect("workspace root");
-    let paths = paths_under(root.path());
     let conductor_tool_id = "scripted@blake3:hard";
-    let payload_dir = provisioned_payload_dir(&paths.tools_dir, conductor_tool_id);
-    std::fs::create_dir_all(&payload_dir).expect("provisioned payload dir");
-
-    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Inherit, "");
+    let mut document = document_with_tool(conductor_tool_id, ConfigPayloadStaging::Inherit);
     declare_content_map_hashes(&mut document);
     let live_keys = vec![conductor_tool_id.to_string()];
     let choices = BTreeMap::from([("scripted".to_string(), ConfigPayloadStaging::HardLink)]);
 
-    stamp_payload_roots(
-        &paths,
+    stamp_payload_staging(
         &mut document,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         &live_keys,
@@ -333,17 +302,11 @@ fn regression_a_hard_link_request_survives_a_sync() {
 /// and the choice happen to agree in every other test.
 #[test]
 fn regression_an_override_is_written_once_in_the_emitted_document() {
-    let root = mediapm_utils::temp::output_dir().expect("workspace root");
-    let paths = paths_under(root.path());
     let overriding = "chosen@blake3:aa";
     let inheriting = "inheriting@blake3:bb";
-    // Only the overriding tool gets a payload directory: the stamp fires per
-    // tool, and a tool without one keeps no root at all.
-    let payload_dir = provisioned_payload_dir(&paths.tools_dir, overriding);
-    std::fs::create_dir_all(&payload_dir).expect("provisioned payload dir");
 
-    let mut document = document_with_tool(overriding, ConfigPayloadStaging::Inherit, "");
-    let second = document_with_tool(inheriting, ConfigPayloadStaging::Inherit, "");
+    let mut document = document_with_tool(overriding, ConfigPayloadStaging::Inherit);
+    let second = document_with_tool(inheriting, ConfigPayloadStaging::Inherit);
     document.tools.extend(second.tools);
     declare_content_map_hashes(&mut document);
 
@@ -353,8 +316,7 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
         ("inheriting".to_string(), ConfigPayloadStaging::Inherit),
     ]);
 
-    stamp_payload_roots(
-        &paths,
+    stamp_payload_staging(
         &mut document,
         &crate::conductor_bridge::sync::ToolDeployments::empty(),
         &live_keys,
@@ -397,7 +359,7 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
 fn regression_a_document_with_no_staging_decision_emits_no_staging_field() {
     let document = staged_document(
         PayloadStaging::InPlace,
-        &[("plain@blake3:cc", ConfigPayloadStaging::Inherit, 3, "/provisioned/plain")],
+        &[("plain@blake3:cc", ConfigPayloadStaging::Inherit, 3)],
     );
 
     let encoded = encode_source(document);
@@ -415,20 +377,34 @@ fn regression_a_document_with_no_staging_decision_emits_no_staging_field() {
     );
 }
 
-/// A `copy`-staged tool needs no payload root, and one that would need it is
-/// refused when the document loads.
+/// No generated document carries a payload root, under any strategy.
 ///
-/// This is the loadability half of the omission rule: copying writes the content
-/// map into the step sandbox, so a directory the provisioner filled is not
-/// required, and a document that asks to copy must not be rejected for lacking
-/// one. It pins the load-time invariant, not the sync: the documents below are
-/// built directly, and what the stamp writes is pinned by
-/// [`regression_an_override_is_written_once_in_the_emitted_document`].
+/// The directory is derived at use time, so an absolute host path in a
+/// machine-managed document would be stale the moment the tools root moves.
+#[test]
+fn regression_a_generated_document_carries_no_payload_root() {
+    for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink, PayloadStaging::Copy] {
+        let document =
+            staged_document(staging, &[("tool@blake3:ff", ConfigPayloadStaging::Inherit, 6)]);
+        let encoded = encode_source(document);
+        assert!(
+            !encoded.contains("payload_root"),
+            "a {staging:?} document names no host path:\n{encoded}"
+        );
+    }
+}
+
+/// A `copy`-staged tool needs no payload directory, and a document that stages
+/// in place loads without a recorded root too.
+///
+/// The file-system half of the rule belongs to the conductor's load, which knows
+/// the tools root; the document layer accepts both strategies and records the
+/// choice. This pins the document boundary, not the sync.
 #[test]
 fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let copying = staged_document(
         PayloadStaging::Copy,
-        &[("copied@blake3:dd", ConfigPayloadStaging::Inherit, 4, "")],
+        &[("copied@blake3:dd", ConfigPayloadStaging::Inherit, 4)],
     );
     let encoded = encode_source(copying);
     let decoded = decode_document(encoded.as_bytes())
@@ -437,12 +413,10 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
 
     let places = staged_document(
         PayloadStaging::InPlace,
-        &[("placed@blake3:ee", ConfigPayloadStaging::Inherit, 5, "")],
+        &[("placed@blake3:ee", ConfigPayloadStaging::Inherit, 5)],
     );
-    let error = encode_document(places)
-        .expect_err("in_place without a payload root is a document that never decided");
-    assert!(
-        format!("{error}").contains("payload_root"),
-        "the refusal names the field a reader has to fill: {error}"
-    );
+    let encoded = encode_source(places);
+    let decoded = decode_document(encoded.as_bytes())
+        .expect("an in-place tool derives its payload directory and loads");
+    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::InPlace);
 }

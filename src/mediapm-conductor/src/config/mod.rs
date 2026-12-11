@@ -422,31 +422,31 @@ impl Default for OutputCaptureSpec {
 
 /// How a step obtains the payload of the tool it executes.
 ///
-/// The payload itself is named by [`ToolRuntime::content_map`] and, once the
-/// document records it, by [`ToolRuntime::payload_root`]. This enum decides
-/// what a step does with that payload: run the command under the provisioned
-/// directory, link that directory into the step sandbox, or write a copy of the
-/// content map into the sandbox.
+/// The payload itself is named by [`ToolRuntime::content_map`]. This enum
+/// decides what a step does with that payload: run the command under the
+/// provisioned directory, link that directory into the step sandbox, or write a
+/// copy of the content map into the sandbox.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayloadStaging {
     /// Run the command under the provisioned payload directory, so nothing is
-    /// written into the step sandbox for the tool. Requires a payload root.
+    /// written into the step sandbox for the tool. Requires a provisioned
+    /// payload directory.
     #[default]
     InPlace,
     /// Link the provisioned payload tree into the step sandbox, so the files
-    /// share the provisioned inodes. Requires a payload root, and the tree it
-    /// links is the one the content map names: an entry the root does not hold
-    /// is refused before the link pass rather than left missing from the
-    /// sandbox.
+    /// share the provisioned inodes. Requires a provisioned payload directory,
+    /// and the tree it links is the one the content map names: an entry the
+    /// directory does not hold is refused before the link pass rather than left
+    /// missing from the sandbox.
     ///
-    /// A file the filesystem refuses to link — a payload root and a sandbox on
-    /// different volumes — is copied instead of failing the step, so this
+    /// A file the filesystem refuses to link — a payload directory and a sandbox
+    /// on different volumes — is copied instead of failing the step, so this
     /// strategy always produces the tree; the copy costs the bytes the link
     /// would have shared.
     HardLink,
     /// Write a copy of the content map into the step sandbox, unpacking
-    /// archives as the content map declares. Needs no payload root.
+    /// archives as the content map declares. Needs no payload directory.
     Copy,
 }
 
@@ -563,22 +563,15 @@ pub struct ToolRuntime {
     /// Maximum retry attempts for this tool after the first failed attempt.
     #[serde(default = "default_tool_max_retries")]
     pub max_retries: usize,
-    /// Absolute path of the directory holding this tool's provisioned payload
-    /// tree.
-    ///
-    /// Empty means the document names none, which is only valid for a staging
-    /// strategy that does not read it. `mediapm sync` writes it once the
-    /// payload is materialized.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub payload_root: String,
     /// How this tool asks for its payload to be staged.
     ///
     /// The default is [`ConfigPayloadStaging::Inherit`], which takes
     /// [`ConductorRuntimeConfig::payload_staging`]; a document that states no
-    /// default there stages in place. `in_place` and `hard_link` both need a
-    /// non-empty [`Self::payload_root`], and a document that carries a content
-    /// map, asks for one of them, and names no root fails validation at load
-    /// rather than silently copying.
+    /// default there stages in place. `in_place` and `hard_link` both read the
+    /// provisioned payload directory, which is derived from the tools root and
+    /// the conductor tool id at use time; a document that carries a content map
+    /// and asks for one of them fails validation at load when that directory is
+    /// not usable, rather than silently copying.
     #[serde(default)]
     pub payload_staging: ConfigPayloadStaging,
 }
@@ -598,7 +591,6 @@ impl Default for ToolRuntime {
             // hand-written: a derived `Default` would say zero and quietly make
             // the default dead.
             max_retries: DEFAULT_TOOL_MAX_RETRIES,
-            payload_root: String::new(),
             payload_staging: ConfigPayloadStaging::Inherit,
         }
     }

@@ -146,8 +146,8 @@ let ToolRecheckV10 = std.contract.any_of [
 in
 
 # ||| Per-tool runtime overrides (mirrors `ToolRuntimeOverride`).
-# ||| Absent fields keep preset/registry values. `content_map`, `payload_root`,
-# ||| and `payload_staging` are mediapm-owned and not settable here.
+# ||| Absent fields keep preset/registry values. `content_map` and
+# ||| `payload_staging` are mediapm-owned and not settable here.
 let ToolRuntimeOverrideV10 = {
   impure | Bool | optional,
   inherited_env_vars | Array String | default = [],

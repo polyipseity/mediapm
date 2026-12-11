@@ -414,7 +414,6 @@ mod tests {
             literal_env_vars: BTreeMap::new(),
             outputs: BTreeMap::new(),
             tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
             payload_staging: PayloadStaging::Copy,
             builtin_id: Some("echo@v1".to_string()),
         };
@@ -440,6 +439,7 @@ mod tests {
             state_snapshot: Arc::new(crate::state::ConductorState::new_empty()),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            conductor_tools_dir: tmp.path().join("tools"),
             runtime_gate: Arc::new(DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),

@@ -101,14 +101,24 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
         // executable the document names relative to the sandbox is resolved
         // against the payload root before anything runs, and so is every
         // companion path an argument names.
-        resolve_executable_under_payload_root(&mut resolved_parts, tool_spec)?;
-        pre_qualify_payload_arguments(&mut resolved_parts, tool_spec);
+        resolve_executable_under_payload_root(
+            &mut resolved_parts,
+            tool_spec,
+            &request.step.tool,
+            &request.conductor_tools_dir,
+        )?;
+        pre_qualify_payload_arguments(
+            &mut resolved_parts,
+            tool_spec,
+            &request.step.tool,
+            &request.conductor_tools_dir,
+        );
         // Defensive fallback: an in-place executable that is still a relative
-        // path with a separator must run from the payload root. `run_executable_process`
-        // resolves relative paths against the sandbox for the copy/hard-link case,
-        // which would point an in-place tool at the wrong directory on Windows
-        // where CreateProcess ignores the child's working directory for a
-        // relative application name with separators.
+        // path with a separator must run from the payload directory.
+        // `run_executable_process` resolves relative paths against the sandbox
+        // for the copy/hard-link case, which would point an in-place tool at the
+        // wrong directory on Windows where CreateProcess ignores the child's
+        // working directory for a relative application name with separators.
         if tool_spec.payload_staging == crate::config::PayloadStaging::InPlace
             && let Some(first) = resolved_parts.first_mut()
         {
@@ -116,9 +126,12 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
             if command_path.is_relative()
                 && !command_path.has_root()
                 && (first.contains('/') || first.contains('\\'))
-                && !tool_spec.payload_root.is_empty()
             {
-                let executable = Path::new(&tool_spec.payload_root).join(&*first);
+                let payload_dir = crate::runtime_env::provisioned_payload_dir(
+                    &request.conductor_tools_dir,
+                    &request.step.tool,
+                );
+                let executable = payload_dir.join(&*first);
                 if executable.is_file() {
                     *first = executable.to_string_lossy().into_owned();
                 }
@@ -397,7 +410,15 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     let sandbox_name = Hash::from_content(k_latest.to_string().as_bytes());
     let sandbox_dir =
         create_sandbox(&request.conductor_tmp_dir, &sandbox_name, &request.runtime_gate).await?;
-    prepare_tool_payload(cas, tool_spec, &sandbox_dir, &request.runtime_gate).await?;
+    prepare_tool_payload(
+        cas,
+        tool_spec,
+        tool_call_id,
+        &request.conductor_tools_dir,
+        &sandbox_dir,
+        &request.runtime_gate,
+    )
+    .await?;
 
     let dispatched = dispatch_tool_execution(
         cas,
@@ -665,7 +686,6 @@ mod tests {
             literal_env_vars: BTreeMap::new(),
             outputs: tool_defaults,
             tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
             payload_staging: crate::config::PayloadStaging::Copy,
             builtin_id: Some(tool_id.to_string()),
         };
@@ -693,6 +713,7 @@ mod tests {
             state_snapshot: Arc::new(state),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            conductor_tools_dir: tmp.path().join("tools"),
             runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),
@@ -1538,7 +1559,6 @@ mod tests {
             literal_env_vars: BTreeMap::new(),
             outputs: tool_defaults,
             tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
             payload_staging: crate::config::PayloadStaging::Copy,
             builtin_id: None,
         };
@@ -1563,6 +1583,7 @@ mod tests {
             state_snapshot: Arc::new(ConductorState::new_empty()),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            conductor_tools_dir: tmp.path().join("tools"),
             runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),
@@ -1672,7 +1693,6 @@ mod tests {
             literal_env_vars: BTreeMap::new(),
             outputs: BTreeMap::new(),
             tool_content_map: BTreeMap::new(),
-            payload_root: String::new(),
             payload_staging: crate::config::PayloadStaging::Copy,
             builtin_id: Some("echo@v1".to_string()),
         };
@@ -1700,6 +1720,7 @@ mod tests {
             state_snapshot: Arc::new(ConductorState::new_empty()),
             outermost_config_dir: tmp.path().to_path_buf(),
             conductor_tmp_dir: tmp.path().join("runtime"),
+            conductor_tools_dir: tmp.path().join("tools"),
             runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
             host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
             step_outputs: Arc::new(BTreeMap::new()),

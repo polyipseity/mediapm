@@ -14,11 +14,11 @@
 //! step, which is the cost the other two exist to remove.
 //!
 //! A strategy that reads the payload tree checks it before the step runs rather
-//! than letting the command fail: `require_usable_payload_root` refuses an
-//! empty, relative or non-directory root, and refuses a root that lacks a
-//! content-map entry, naming the tool and the path. A missing root reported as
-//! "command not found" would send the reader to the tool instead of to the
-//! document that got it wrong.
+//! than letting the command fail: `require_usable_payload_root` checks that the
+//! directory derived from the tools root and the conductor tool id is a
+//! directory, and that it holds every hash-valued content-map entry, naming the
+//! tool and the path. A missing root reported as "command not found" would send
+//! the reader to the tool instead of to the provisioner that did not fill it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -151,12 +151,14 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
 /// # Errors
 ///
 /// Returns [`ConductorError::Workflow`] naming the tool and the path when a
-/// strategy that needs a payload root cannot use the one the document recorded,
-/// or when a content-map entry the payload must hold is absent from it.
+/// strategy that needs a payload directory cannot use the derived one, or when
+/// a content-map entry the payload must hold is absent from it.
 /// Returns the copy, link, or CAS failure when the staging itself fails.
 pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
     cas: &C,
     tool_spec: &UnifiedToolSpec,
+    tool_call_id: &str,
+    tools_dir: &Path,
     sandbox_dir: &Path,
     gate: &Arc<DirGate>,
 ) -> Result<(), ConductorError> {
@@ -165,11 +167,13 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
             materialize_content_map(cas, &tool_spec.tool_content_map, sandbox_dir, gate).await
         }
         PayloadStaging::InPlace => {
-            require_usable_payload_root(tool_spec)?;
+            require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?;
             Ok(())
         }
         PayloadStaging::HardLink => {
-            let Some(payload_root) = require_usable_payload_root(tool_spec)? else {
+            let Some(payload_root) =
+                require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?
+            else {
                 return Ok(());
             };
             let sandbox = sandbox_dir.to_path_buf();
@@ -181,7 +185,7 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
             staged.map_err(|detail| {
                 ConductorError::Workflow(format!(
                     "tool '{}' could not link its payload from '{}' into the step sandbox: {}",
-                    tool_spec.name,
+                    tool_call_id,
                     payload_root.display(),
                     detail,
                 ))
@@ -190,13 +194,15 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
     }
 }
 
-/// Checks the payload root a strategy that reads one depends on, and answers it.
+/// Checks the payload directory a strategy that reads one depends on, and
+/// answers it.
 ///
 /// Answers `None` for a tool that declares no payload entries: there is nothing
 /// to stage, because a builtin runs in process. A tool that does declare entries
-/// gets the root the document recorded, checked before the
-/// step runs rather than after: a missing root that surfaced as "command not
-/// found" would send the reader to the tool instead of to the document.
+/// gets the directory derived from `tools_dir` and its conductor tool id,
+/// checked before the step runs rather than after: a missing directory that
+/// surfaced as "command not found" would send the reader to the tool instead of
+/// to the provisioner.
 ///
 /// A content-map value is checked only when it parses as a hash. A value that
 /// does not is an inline description rather than an entry in the payload, so
@@ -204,37 +210,23 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
 ///
 /// # Errors
 ///
-/// Returns [`ConductorError::Workflow`] when the root is empty, is not absolute,
-/// is not a directory, or when a hash-valued content-map entry is missing from
-/// it.
+/// Returns [`ConductorError::Workflow`] when the derived directory is not a
+/// directory, or when a hash-valued content-map entry is missing from it.
 fn require_usable_payload_root(
     tool_spec: &UnifiedToolSpec,
+    tool_call_id: &str,
+    tools_dir: &Path,
 ) -> Result<Option<PathBuf>, ConductorError> {
     if tool_spec.tool_content_map.is_empty() {
         return Ok(None);
     }
     let strategy = tool_spec.payload_staging.as_str();
-    if tool_spec.payload_root.is_empty() {
-        return Err(ConductorError::Workflow(format!(
-            "tool '{}' stages its payload with '{strategy}' but the document records no \
-             payload_root",
-            tool_spec.name,
-        )));
-    }
-    let payload_root = PathBuf::from(&tool_spec.payload_root);
-    if !payload_root.is_absolute() {
-        return Err(ConductorError::Workflow(format!(
-            "tool '{}' stages its payload with '{strategy}' but its payload_root '{}' is not an \
-             absolute path",
-            tool_spec.name,
-            payload_root.display(),
-        )));
-    }
+    let payload_root = crate::runtime_env::provisioned_payload_dir(tools_dir, tool_call_id);
     if !payload_root.is_dir() {
         return Err(ConductorError::Workflow(format!(
-            "tool '{}' stages its payload with '{strategy}' but its payload_root '{}' is not a \
+            "tool '{}' stages its payload with '{strategy}' but its payload directory '{}' is not a \
              directory",
-            tool_spec.name,
+            tool_call_id,
             payload_root.display(),
         )));
     }
@@ -252,7 +244,7 @@ fn require_usable_payload_root(
             return Err(ConductorError::Workflow(format!(
                 "tool '{}' stages its payload from '{}', which does not hold the content-map \
                  entry '{}' (expected at '{}')",
-                tool_spec.name,
+                tool_call_id,
                 payload_root.display(),
                 key,
                 expected.display(),
@@ -292,6 +284,8 @@ fn payload_entry_path(payload_root: &Path, key: &str) -> PathBuf {
 pub(super) fn resolve_executable_under_payload_root(
     command_parts: &mut [String],
     tool_spec: &UnifiedToolSpec,
+    tool_call_id: &str,
+    tools_dir: &Path,
 ) -> Result<(), ConductorError> {
     if tool_spec.payload_staging != PayloadStaging::InPlace {
         return Ok(());
@@ -302,14 +296,15 @@ pub(super) fn resolve_executable_under_payload_root(
     if tool_spec.tool_content_map.is_empty() || Path::new(first.as_str()).is_absolute() {
         return Ok(());
     }
-    let executable = Path::new(&tool_spec.payload_root).join(&*first);
+    let payload_root = crate::runtime_env::provisioned_payload_dir(tools_dir, tool_call_id);
+    let executable = payload_root.join(&*first);
     if !executable.is_file() {
         return Err(ConductorError::Workflow(format!(
-            "tool '{}' resolves its executable to '{}', which is not a file under its payload_root \
-             '{}'",
-            tool_spec.name,
+            "tool '{}' resolves its executable to '{}', which is not a file under its payload \
+             directory '{}'",
+            tool_call_id,
             executable.display(),
-            tool_spec.payload_root,
+            payload_root.display(),
         )));
     }
     *first = executable.to_string_lossy().into_owned();
@@ -337,7 +332,7 @@ const PATH_SEPARATORS: [char; 2] = ['/', '\\'];
 /// (`deps/ffmpeg/linux/ffmpeg`, `deps/deno/linux/deno`) because the copy
 /// strategy put that tree in the sandbox. `in_place` leaves the sandbox without
 /// one, so every command part is rewritten to name the same entry under the
-/// payload root: otherwise a flag such as `--ffmpeg-location` would point at a
+/// payload directory: otherwise a flag such as `--ffmpeg-location` would point at a
 /// path that does not exist and the tool would fail on a payload the document
 /// declared.
 ///
@@ -354,15 +349,19 @@ const PATH_SEPARATORS: [char; 2] = ['/', '\\'];
 pub(super) fn pre_qualify_payload_arguments(
     command_parts: &mut [String],
     tool_spec: &UnifiedToolSpec,
+    tool_call_id: &str,
+    tools_dir: &Path,
 ) {
     if tool_spec.payload_staging != PayloadStaging::InPlace {
         return;
     }
     let prefixes = payload_argument_prefixes(tool_spec);
-    if prefixes.is_empty() || tool_spec.payload_root.is_empty() {
+    if prefixes.is_empty() {
         return;
     }
-    let root = tool_spec.payload_root.trim_end_matches(['/', '\\']);
+    let payload_dir = crate::runtime_env::provisioned_payload_dir(tools_dir, tool_call_id);
+    let root = payload_dir.to_string_lossy();
+    let root = root.trim_end_matches(['/', '\\']);
     for part in command_parts.iter_mut().skip(1) {
         if let Some(qualified) = qualify_argument(part, root, &prefixes) {
             *part = qualified;

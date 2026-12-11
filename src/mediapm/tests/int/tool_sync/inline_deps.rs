@@ -614,18 +614,10 @@ async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmE
     assert_eq!(summary1.removed_tools, summary2.removed_tools, "removed_tools differ");
     assert_eq!(summary1.warnings, summary2.warnings, "warnings differ");
 
-    // Generated doc bytes must be identical once each document's workspace root
-    // is set aside: the document names the directory each payload was
-    // materialized into, and that path starts with the workspace root the run
-    // used. Everything the document says about the tools still has to match.
-    let doc1 = mediapm_test_support::normalize::normalize_workspace_root(
-        &doc1_bytes,
-        &svc1.paths().root_dir,
-    );
-    let doc2 = mediapm_test_support::normalize::normalize_workspace_root(
-        &doc2_bytes,
-        &svc2.paths().root_dir,
-    );
+    // Generated doc bytes must be identical: the document records no host
+    // path, so two workspaces produce the same bytes with nothing normalized.
+    let doc1 = String::from_utf8(doc1_bytes).expect("the generated document is UTF-8");
+    let doc2 = String::from_utf8(doc2_bytes).expect("the generated document is UTF-8");
     assert_eq!(doc1, doc2, "generated doc bytes differ between runs");
 
     let shutdown1 = svc1.shutdown().await;
