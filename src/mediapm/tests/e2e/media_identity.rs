@@ -300,7 +300,7 @@ async fn sync_rejects_unreferenced_media_id_with_splitting_shape()
 async fn sync_accepts_plain_media_id() -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Inherit).await?;
     let summary = outcome?;
-    assert!(summary.materialized_paths > 0, "the entry must materialize: {summary:?}");
+    assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
     assert!(
         root.path().join(MEDIA_ID).join("track.mp4").exists(),
         "an accepted media id must materialize under its own spelling"
@@ -323,7 +323,7 @@ async fn state_key_and_materialized_path_share_one_media_id_spelling()
 -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) = sync_media_id(MEDIA_ID, SanitizeNamesConfig::Enabled).await?;
     let summary = outcome?;
-    assert!(summary.materialized_paths > 0, "the entry must materialize: {summary:?}");
+    assert!(summary.materialize.paths > 0, "the entry must materialize: {summary:?}");
 
     let state = read_synced_state(root.path())?;
 

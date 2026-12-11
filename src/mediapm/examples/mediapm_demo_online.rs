@@ -442,7 +442,7 @@ struct SecondRunTally {
     removed_paths: usize,
     added_tools: usize,
     updated_tools: usize,
-    skipped_tools: usize,
+    unchanged_tools: usize,
     pruned_tools: usize,
     warning_count: usize,
 }
@@ -1047,58 +1047,57 @@ fn assert_second_sync_did_no_work(
     files_after: &[(String, u64, std::time::SystemTime)],
 ) -> ExampleResult<()> {
     let mut problems = Vec::new();
-    if second.executed_steps != 0 {
+    if second.workflow.executed != 0 {
         problems.push(format!(
             "executed_steps={} (expected 0: all steps must come from cache)",
-            second.executed_steps
+            second.workflow.executed
         ));
     }
-    if second.cached_steps != first.executed_steps {
+    if second.workflow.cached != first.workflow.executed {
         problems.push(format!(
             "cached_steps={} (expected {}: the first run's executed steps)",
-            second.cached_steps, first.executed_steps
+            second.workflow.cached, first.workflow.executed
         ));
     }
-    if second.materialized_paths != 0 {
+    if second.materialize.paths != 0 {
         problems.push(format!(
             "materialized_paths={} (expected 0: no path may be rewritten)",
-            second.materialized_paths
+            second.materialize.paths
         ));
     }
-    if second.skipped_paths != first.materialized_paths {
+    if second.materialize.skipped != first.materialize.paths {
         problems.push(format!(
             "skipped_paths={} (expected {}: the first run's materialized paths)",
-            second.skipped_paths, first.materialized_paths
+            second.materialize.skipped, first.materialize.paths
         ));
     }
-    if second.removed_paths != 0 {
-        problems.push(format!("removed_paths={} (expected 0)", second.removed_paths));
+    if second.materialize.removed != 0 {
+        problems.push(format!("removed_paths={} (expected 0)", second.materialize.removed));
     }
-    if second.missing_paths != 0 {
-        problems.push(format!("missing_paths={} (expected 0)", second.missing_paths));
+    if second.materialize.missing != 0 {
+        problems.push(format!("missing_paths={} (expected 0)", second.materialize.missing));
     }
-    if second.workflow_failed_steps != 0 {
-        problems
-            .push(format!("workflow_failed_steps={} (expected 0)", second.workflow_failed_steps));
+    if second.workflow.failed != 0 {
+        problems.push(format!("workflow_failed_steps={} (expected 0)", second.workflow.failed));
     }
     if !second.warnings.is_empty() {
         problems.push(format!("warnings={:?} (expected none)", second.warnings));
     }
-    if second.added_tools != 0 {
-        problems.push(format!("added_tools={} (expected 0)", second.added_tools));
+    if second.tools.added != 0 {
+        problems.push(format!("added_tools={} (expected 0)", second.tools.added));
     }
-    if second.updated_tools != first.updated_tools {
+    if second.tools.updated != first.tools.updated {
         problems.push(format!(
             "updated_tools={} (expected {}: both runs count a changed identity, and the import \
              builtin re-registers without one; a payload tool churning would exceed the first run)",
-            second.updated_tools, first.updated_tools
+            second.tools.updated, first.tools.updated
         ));
     }
-    if second.pruned_tools != 0 {
-        problems.push(format!("pruned_tools={} (expected 0)", second.pruned_tools));
+    if second.tools.pruned != 0 {
+        problems.push(format!("pruned_tools={} (expected 0)", second.tools.pruned));
     }
-    if second.removed_tools != 0 {
-        problems.push(format!("removed_tools={} (expected 0)", second.removed_tools));
+    if second.tools.removed != 0 {
+        problems.push(format!("removed_tools={} (expected 0)", second.tools.removed));
     }
     if files_before != files_after {
         problems.push(format!(
@@ -4334,15 +4333,15 @@ async fn run_online_demo(
             .map_err(|error| format!("online demo second sync failed: {error}"))?;
         let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
         let second_run = SecondRunTally {
-            executed_steps: second.executed_steps,
-            cached_steps: second.cached_steps,
-            materialized_paths: second.materialized_paths,
-            skipped_paths: second.skipped_paths,
-            removed_paths: second.removed_paths,
-            added_tools: second.added_tools,
-            updated_tools: second.updated_tools,
-            skipped_tools: second.skipped_tools,
-            pruned_tools: second.pruned_tools,
+            executed_steps: second.workflow.executed,
+            cached_steps: second.workflow.cached,
+            materialized_paths: second.materialize.paths,
+            skipped_paths: second.materialize.skipped,
+            removed_paths: second.materialize.removed,
+            added_tools: second.tools.added,
+            updated_tools: second.tools.updated,
+            unchanged_tools: second.tools.unchanged,
+            pruned_tools: second.tools.pruned,
             warning_count: second.warnings.len(),
         };
         assert_second_sync_did_no_work(
@@ -4367,12 +4366,12 @@ async fn run_online_demo(
         let manifest = DemoManifest {
             generated_unix_epoch_seconds: unix_timestamp_seconds(),
             workflow_step_count,
-            executed_steps: summary.executed_steps,
-            cached_steps: summary.cached_steps,
-            materialized_paths: summary.materialized_paths,
-            removed_paths: summary.removed_paths,
-            added_tools: summary.added_tools,
-            updated_tools: summary.updated_tools,
+            executed_steps: summary.workflow.executed,
+            cached_steps: summary.workflow.cached,
+            materialized_paths: summary.materialize.paths,
+            removed_paths: summary.materialize.removed,
+            added_tools: summary.tools.added,
+            updated_tools: summary.tools.updated,
             warning_count: summary.warnings.len(),
             second_run: Some(second_run),
             store_size_bytes,
@@ -7320,7 +7319,7 @@ mod tests {
             removed_paths: 0,
             added_tools: 0,
             updated_tools: 0,
-            skipped_tools: 7,
+            unchanged_tools: 7,
             pruned_tools: 0,
             warning_count: 0,
         };
@@ -7342,7 +7341,7 @@ mod tests {
             "removed_paths",
             "added_tools",
             "updated_tools",
-            "skipped_tools",
+            "unchanged_tools",
             "pruned_tools",
             "warning_count",
         ];

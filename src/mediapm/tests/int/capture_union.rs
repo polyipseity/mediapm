@@ -114,12 +114,12 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (first.executed_steps, first.missing_paths),
+        (first.workflow.executed, first.materialize.missing),
         (2, 0),
         "both steps execute once and both paths resolve from recorded instances: {first:?}",
     );
     assert_eq!(
-        first.materialized_paths,
+        first.materialize.paths,
         HIERARCHY_PATHS.len(),
         "every hierarchy entry must materialize: {first:?}",
     );
@@ -161,12 +161,12 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.executed_steps, second.materialized_paths, second.missing_paths),
+        (second.workflow.executed, second.materialize.paths, second.materialize.missing),
         (0, 0, 0),
         "an unchanged re-run must execute and materialize nothing: {second:?}",
     );
     assert_eq!(
-        second.skipped_paths,
+        second.materialize.skipped,
         HIERARCHY_PATHS.len(),
         "both materialized paths must be declined on the re-run: {second:?}",
     );

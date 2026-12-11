@@ -133,7 +133,7 @@ async fn a_stale_generated_document_is_regenerated() -> Result<(), mediapm::Medi
 
     let summary = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (summary.materialized_paths, summary.missing_paths),
+        (summary.materialize.paths, summary.materialize.missing),
         (1, 0),
         "the run must regenerate the document and materialize the entry: {summary:?}"
     );

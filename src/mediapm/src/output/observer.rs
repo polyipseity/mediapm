@@ -10,8 +10,11 @@ use std::sync::Arc;
 use mediapm_utils::report::{StatusIcon, print_result};
 
 use crate::{
-    MaterializationSyncSummary, SyncPhaseObserver, SyncPhaseReport, ToolsSyncSummary,
-    WorkflowSyncSummary, output::print_summary_diagnostics,
+    MaterializationSyncSummary, MaterializeStep, SyncPhaseObserver, SyncPhaseReport, ToolsStep,
+    ToolsSyncSummary, WorkflowStep, WorkflowSyncSummary,
+    output::{
+        materialize_step_icon, print_summary_diagnostics, tools_step_icon, workflow_step_icon,
+    },
 };
 
 /// Renders [`SyncPhaseReport`]s as structured result lines.
@@ -20,13 +23,36 @@ use crate::{
 /// [`SyncLibraryOptions`](crate::SyncLibraryOptions).
 pub struct CliSyncObserver;
 
-/// True when a tool sync deployed, pruned or removed a tool.
-///
-/// A pass that re-registers an unchanged tool appends a record, so the state
-/// file changes, but nothing about the deployed artifacts does: that case
-/// counts in `skipped_tools` and leaves this false.
-fn has_tool_changes(s: &ToolsSyncSummary) -> bool {
-    s.added_tools > 0 || s.updated_tools > 0 || s.pruned_tools > 0 || s.removed_tools > 0
+/// The tool counters of a tool-sync summary, in the report's namespace.
+fn tools_step(s: &ToolsSyncSummary) -> ToolsStep {
+    ToolsStep {
+        added: s.added_tools,
+        updated: s.updated_tools,
+        pruned: s.pruned_tools,
+        removed: s.removed_tools,
+        unchanged: s.unchanged_tools,
+    }
+}
+
+/// The workflow counters of a phase summary, in the report's namespace.
+fn workflow_step(s: &WorkflowSyncSummary) -> WorkflowStep {
+    WorkflowStep {
+        executed: s.executed_steps,
+        cached: s.cached_steps,
+        failed: s.failed_steps,
+        blocked: s.blocked_steps,
+    }
+}
+
+/// The materialization counters of a phase summary, in the report's namespace.
+fn materialize_step(s: &MaterializationSyncSummary) -> MaterializeStep {
+    MaterializeStep {
+        paths: s.materialized_paths,
+        skipped: s.skipped_paths,
+        removed: s.removed_paths,
+        missing: s.missing_paths,
+        removed_empty: s.removed_empty_dirs,
+    }
 }
 
 /// Icon for the materialization phase line.
@@ -41,13 +67,7 @@ fn has_tool_changes(s: &ToolsSyncSummary) -> bool {
 /// and is left out of the icon.
 #[must_use]
 pub fn materialization_icon(summary: &MaterializationSyncSummary) -> StatusIcon {
-    if summary.missing_paths > 0 {
-        StatusIcon::Error
-    } else if summary.materialized_paths > 0 || summary.removed_paths > 0 {
-        StatusIcon::Success
-    } else {
-        StatusIcon::NoChange
-    }
+    materialize_step_icon(&materialize_step(summary))
 }
 
 /// Icon for the workflow phase line.
@@ -58,13 +78,7 @@ pub fn materialization_icon(summary: &MaterializationSyncSummary) -> StatusIcon 
 /// [`crate::output::sync_outcome`], which is what this line answers to.
 #[must_use]
 pub fn workflow_icon(summary: &WorkflowSyncSummary) -> StatusIcon {
-    if summary.failed_steps > 0 {
-        StatusIcon::Error
-    } else if summary.executed_steps == 0 && summary.cached_steps == 0 {
-        StatusIcon::NoChange
-    } else {
-        StatusIcon::Success
-    }
+    workflow_step_icon(&workflow_step(summary))
 }
 
 impl SyncPhaseObserver for CliSyncObserver {
@@ -75,8 +89,7 @@ impl SyncPhaseObserver for CliSyncObserver {
                 // summary's warning list (`SyncSummary::warnings`), which
                 // `print_sync_summary` prints as one `Δ` line each, so printing
                 // them here too would put every notice on the screen twice.
-                let icon =
-                    if has_tool_changes(&s) { StatusIcon::Success } else { StatusIcon::NoChange };
+                let icon = tools_step_icon(&tools_step(&s));
                 print_result(
                     icon,
                     "tools synced",

@@ -55,8 +55,9 @@ use crate::tools::preset::is_known_tool_id;
 use crate::tools::workflows::{MANAGED_WORKFLOW_PREFIX, ReuseEvidence, reconcile_media_workflows};
 
 use crate::{
-    AddInsertPosition, MediaHierarchyPreset, MediaPackage, MediaStepInvalidationSummary,
-    SyncProgressOverrides, SyncSummary, ToolsSyncSummary, conductor_run_workflow_options,
+    AddInsertPosition, MaterializeStep, MediaHierarchyPreset, MediaPackage,
+    MediaStepInvalidationSummary, SYNC_REPORT_VERSION, SyncProgressOverrides, SyncSummary,
+    ToolsStep, ToolsSyncSummary, WorkflowStep, conductor_run_workflow_options,
     export_config_contracts, load_runtime_dotenv, local_source_default_steps,
     media_id_from_local_path, media_id_from_uri, merge_runtime_storage, normalize_source_uri,
     validate_source_uri,
@@ -1353,7 +1354,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 updated_tools: report.tools_updated,
                 pruned_tools: report.pruned_tools,
                 removed_tools: report.tools_removed,
-                skipped_tools: report.tools_skipped,
+                unchanged_tools: report.tools_skipped,
                 warnings: report.warnings,
             },
             outcome.payload_guards,
@@ -1958,19 +1959,27 @@ impl MediaPmService<FileSystemCas> {
         warnings.extend(materialize_report.notices);
 
         Ok(SyncSummary {
-            executed_steps,
-            cached_steps,
-            materialized_paths: materialize_report.materialized_paths,
-            skipped_paths: materialize_report.skipped_paths,
-            missing_paths: materialize_report.missing_paths,
-            removed_paths: materialize_report.removed_paths,
-            removed_empty_dirs: materialize_report.removed_empty_dirs,
-            added_tools: tools_report.added_tools,
-            updated_tools: tools_report.updated_tools,
-            pruned_tools: tools_report.pruned_tools,
-            removed_tools: tools_report.removed_tools,
-            skipped_tools: tools_report.skipped_tools,
-            workflow_failed_steps,
+            version: SYNC_REPORT_VERSION,
+            tools: ToolsStep {
+                added: tools_report.added_tools,
+                updated: tools_report.updated_tools,
+                pruned: tools_report.pruned_tools,
+                removed: tools_report.removed_tools,
+                unchanged: tools_report.unchanged_tools,
+            },
+            workflow: WorkflowStep {
+                executed: executed_steps,
+                cached: cached_steps,
+                failed: workflow_failed_steps,
+                blocked: workflow_blocked_steps,
+            },
+            materialize: MaterializeStep {
+                paths: materialize_report.materialized_paths,
+                skipped: materialize_report.skipped_paths,
+                removed: materialize_report.removed_paths,
+                missing: materialize_report.missing_paths,
+                removed_empty: materialize_report.removed_empty_dirs,
+            },
             warnings,
         })
     }

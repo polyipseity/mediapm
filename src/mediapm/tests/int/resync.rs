@@ -170,7 +170,7 @@ async fn resync_over_an_unchanged_library_skips_the_entry_and_writes_nothing()
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (first.materialized_paths, first.skipped_paths, first.missing_paths),
+        (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (1, 0, 0),
         "the first run has nothing recorded for the entry, so it must write it: {first:?}"
     );
@@ -185,7 +185,7 @@ async fn resync_over_an_unchanged_library_skips_the_entry_and_writes_nothing()
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.skipped_paths, second.materialized_paths, second.missing_paths),
+        (second.materialize.skipped, second.materialize.paths, second.materialize.missing),
         (1, 0, 0),
         "the re-sync resolved the hash the first run wrote and the file is still there, so it \
          must decline the entry and write nothing: {second:?}"
@@ -237,7 +237,7 @@ async fn resync_over_an_unchanged_media_folder_skips_the_entry_and_writes_nothin
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (first.materialized_paths, first.skipped_paths, first.missing_paths),
+        (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (1, 0, 0),
         "the first run has nothing recorded for the folder, so it must write it: {first:?}"
     );
@@ -252,7 +252,7 @@ async fn resync_over_an_unchanged_media_folder_skips_the_entry_and_writes_nothin
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.materialized_paths, second.skipped_paths, second.missing_paths),
+        (second.materialize.paths, second.materialize.skipped, second.materialize.missing),
         (0, 1, 0),
         "the re-sync resolved the hash the first run wrote and the member is still there, so it \
          must decline the folder and write nothing: {second:?}"
@@ -338,7 +338,7 @@ async fn resync_over_an_unchanged_playlist_skips_the_entry_and_writes_nothing()
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (first.materialized_paths, first.skipped_paths, first.missing_paths),
+        (first.materialize.paths, first.materialize.skipped, first.materialize.missing),
         (2, 0, 0),
         "the first run has nothing recorded for either entry, so it must write both: {first:?}"
     );
@@ -355,7 +355,7 @@ async fn resync_over_an_unchanged_playlist_skips_the_entry_and_writes_nothing()
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.materialized_paths, second.skipped_paths, second.missing_paths),
+        (second.materialize.paths, second.materialize.skipped, second.materialize.missing),
         (0, 2, 0),
         "the re-sync rendered the same body the first run wrote and it is still on disk, so the \
          playlist and the media entry it references must both be declined: {second:?}"
@@ -409,7 +409,7 @@ async fn resync_after_a_changed_hash_rewrites_the_entry() -> Result<(), mediapm:
         ]),
     )?;
     let first = sync_library_with_test_terminal(&mut service, false).await?;
-    assert_eq!(first.materialized_paths, 1, "the first run must write the entry: {first:?}");
+    assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     save_mediapm_document(
         &service.paths().mediapm_ncl,
@@ -417,7 +417,7 @@ async fn resync_after_a_changed_hash_rewrites_the_entry() -> Result<(), mediapm:
     )?;
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.materialized_paths, second.skipped_paths),
+        (second.materialize.paths, second.materialize.skipped),
         (1, 0),
         "the document now resolves different content, so the recorded hash no longer describes \
          the target and the entry must be written: {second:?}"
@@ -451,7 +451,7 @@ async fn resync_after_the_file_was_deleted_rewrites_the_entry() -> Result<(), me
         &document_with_one_media_entry(&hash.to_string()),
     )?;
     let first = sync_library_with_test_terminal(&mut service, false).await?;
-    assert_eq!(first.materialized_paths, 1, "the first run must write the entry: {first:?}");
+    assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     let materialized = root.path().join(MEDIA_ID).join("track.mp4");
     std::fs::remove_file(&materialized)
@@ -463,7 +463,7 @@ async fn resync_after_the_file_was_deleted_rewrites_the_entry() -> Result<(), me
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.materialized_paths, second.skipped_paths),
+        (second.materialize.paths, second.materialize.skipped),
         (1, 0),
         "the record still names this hash but the file is gone, so the entry must be written: \
          {second:?}"
@@ -506,7 +506,7 @@ async fn resync_after_an_external_write_rewrites_the_entry() -> Result<(), media
         &document_with_one_media_entry(&hash.to_string()),
     )?;
     let first = sync_library_with_test_terminal(&mut service, false).await?;
-    assert_eq!(first.materialized_paths, 1, "the first run must write the entry: {first:?}");
+    assert_eq!(first.materialize.paths, 1, "the first run must write the entry: {first:?}");
 
     let materialized = root.path().join(MEDIA_ID).join("track.mp4");
     std::fs::remove_file(&materialized)
@@ -516,7 +516,7 @@ async fn resync_after_an_external_write_rewrites_the_entry() -> Result<(), media
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        (second.materialized_paths, second.skipped_paths),
+        (second.materialize.paths, second.materialize.skipped),
         (1, 0),
         "the record still names the resolved hash but the file no longer has that length, so the \
          entry must be written rather than declined: {second:?}"

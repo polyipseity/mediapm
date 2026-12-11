@@ -196,7 +196,7 @@ async fn zip_folder_variant_extracts_nested_member_under_target()
 -> Result<(), mediapm::MediaPmError> {
     let (outcome, root) = sync_with_zip_members(&[("a/b/c.txt", NESTED_BODY)], Vec::new()).await?;
     let summary = outcome?;
-    assert!(summary.materialized_paths > 0, "the nested member must materialize: {summary:?}");
+    assert!(summary.materialize.paths > 0, "the nested member must materialize: {summary:?}");
 
     let extracted = root.path().join(TARGET_FOLDER).join("a").join("b").join("c.txt");
     let bytes = std::fs::read(&extracted).map_err(|error| {
@@ -243,7 +243,7 @@ async fn zip_folder_variant_applies_ordinary_rename_rule() -> Result<(), mediapm
     )
     .await?;
     let summary = outcome?;
-    assert!(summary.materialized_paths > 0, "the renamed member must materialize: {summary:?}");
+    assert!(summary.materialize.paths > 0, "the renamed member must materialize: {summary:?}");
 
     let renamed = root.path().join(TARGET_FOLDER).join("cover.jpeg");
     let bytes = std::fs::read(&renamed).map_err(|error| {

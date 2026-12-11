@@ -838,10 +838,10 @@ async fn run_tools_update_precheck(
     let summary = service.sync_tools_with_tag_update_checks(None, false).await?;
     if summary.added_tools != expected_declared_tools || summary.updated_tools != 0 {
         return Err(format!(
-            "tools-update precheck expected {expected_declared_tools} added tools and no update but observed added={} updated={} (skipped {:?}, warnings {:?})",
+            "tools-update precheck expected {expected_declared_tools} added tools and no update but observed added={} updated={} (unchanged {:?}, warnings {:?})",
             summary.added_tools,
             summary.updated_tools,
-            summary.skipped_tools,
+            summary.unchanged_tools,
             summary.warnings,
         )
         .into());
@@ -966,10 +966,10 @@ async fn generate_demo_outputs(
             ..Default::default()
         };
         let second = ingest_service.sync_library_with_options(second_options).await?;
-        if second.executed_steps != 0 {
+        if second.workflow.executed != 0 {
             return Err(format!(
                 "idempotency re-run executed {} steps, want 0; warnings: {:?}",
-                second.executed_steps, second.warnings
+                second.workflow.executed, second.warnings
             )
             .into());
         }
@@ -1001,10 +1001,10 @@ async fn generate_demo_outputs(
         generated_unix_epoch_seconds: unix_timestamp_seconds(),
         configured_tool_count,
         configured_step_count,
-        executed_steps: maybe_summary.as_ref().map_or(0, |summary| summary.executed_steps),
-        cached_steps: maybe_summary.as_ref().map_or(0, |summary| summary.cached_steps),
-        materialized_paths: maybe_summary.as_ref().map_or(0, |summary| summary.materialized_paths),
-        removed_paths: maybe_summary.as_ref().map_or(0, |summary| summary.removed_paths),
+        executed_steps: maybe_summary.as_ref().map_or(0, |summary| summary.workflow.executed),
+        cached_steps: maybe_summary.as_ref().map_or(0, |summary| summary.workflow.cached),
+        materialized_paths: maybe_summary.as_ref().map_or(0, |summary| summary.materialize.paths),
+        removed_paths: maybe_summary.as_ref().map_or(0, |summary| summary.materialize.removed),
         warning_count: maybe_summary.as_ref().map_or(0, |summary| summary.warnings.len()),
         store_size_bytes: store_size_stats.with_delta_bytes,
         store_size_without_delta_bytes: store_size_stats.without_delta_bytes,
@@ -1439,28 +1439,28 @@ mod tests {
             .expect("second demo sync");
 
         assert_eq!(
-            second.executed_steps, 0,
+            second.workflow.executed, 0,
             "second sync must serve every conductor instance from cache; warnings: {:?}",
             second.warnings
         );
         assert_eq!(
-            second.cached_steps, first_executed as usize,
+            second.workflow.cached, first_executed as usize,
             "second sync must cache exactly the steps the first run executed"
         );
-        assert_eq!(second.materialized_paths, 0, "second sync must rewrite no library path");
+        assert_eq!(second.materialize.paths, 0, "second sync must rewrite no library path");
         assert_eq!(
-            second.skipped_paths, first_materialized as usize,
+            second.materialize.skipped, first_materialized as usize,
             "second sync must report every first-run path as skipped"
         );
-        assert_eq!(second.removed_paths, 0, "second sync must remove no path");
-        assert_eq!(second.missing_paths, 0, "second sync must leave no path missing");
+        assert_eq!(second.materialize.removed, 0, "second sync must remove no path");
+        assert_eq!(second.materialize.missing, 0, "second sync must leave no path missing");
         assert!(
             second.warnings.is_empty(),
             "second sync must be warning-free; warnings: {:?}",
             second.warnings
         );
-        assert_eq!(second.workflow_failed_steps, 0, "second sync must fail no step");
-        assert_eq!(second.added_tools, 0, "second sync must register no new tool");
+        assert_eq!(second.workflow.failed, 0, "second sync must fail no step");
+        assert_eq!(second.tools.added, 0, "second sync must register no new tool");
         // No update: the `import` builtin re-registers on every sync because
         // the skip check requires a non-empty content-map hash and a no-payload
         // builtin has none, so its provision — a local no-op that fetches
@@ -1468,17 +1468,17 @@ mod tests {
         // identity keeps the claim strong: a payload tool that started
         // churning would raise this and fail here.
         assert_eq!(
-            second.updated_tools, 0,
+            second.tools.updated, 0,
             "second sync must report no change to the import builtin; warnings: {:?}",
             second.warnings
         );
-        assert_eq!(second.pruned_tools, 0, "second sync must prune no tool");
-        assert_eq!(second.removed_tools, 0, "second sync must remove no tool");
+        assert_eq!(second.tools.pruned, 0, "second sync must prune no tool");
+        assert_eq!(second.tools.removed, 0, "second sync must remove no tool");
         // The re-registration lands in the skip counter instead: the builtin's
         // canonical version and its empty content-map hash both match the
         // recorded entry, so the pass deployed nothing new for it.
         assert_eq!(
-            second.skipped_tools, 1,
+            second.tools.unchanged, 1,
             "second sync must count the re-registered import builtin as skipped"
         );
 

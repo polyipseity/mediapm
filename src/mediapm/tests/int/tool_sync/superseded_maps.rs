@@ -47,7 +47,10 @@ async fn a_skipping_sync_clears_a_stale_sibling_map_through_reconcile()
     let second = service
         .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())
         .await?;
-    assert!(second.skipped_tools >= 1, "the pass must skip, not reprovision: {second:?}");
+    assert!(
+        second.unchanged_tools >= 1,
+        "the pass must leave it unchanged, not reprovision: {second:?}"
+    );
 
     let after = read_generated_doc(&service);
     assert!(

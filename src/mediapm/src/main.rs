@@ -365,7 +365,7 @@ async fn main_cli() -> anyhow::Result<()> {
                         print_error(format!(
                             "sync did not produce everything the config asked for: \
                              missing={} failed_steps={}",
-                            summary.missing_paths, summary.workflow_failed_steps
+                            summary.materialize.missing, summary.workflow.failed
                         ));
                         std::process::exit(status);
                     }
@@ -2001,19 +2001,10 @@ mod tests {
     /// did not mean to change cannot carry a count into the assertion.
     fn sync_summary() -> mediapm::SyncSummary {
         mediapm::SyncSummary {
-            executed_steps: 0,
-            cached_steps: 0,
-            materialized_paths: 0,
-            skipped_paths: 0,
-            missing_paths: 0,
-            removed_paths: 0,
-            removed_empty_dirs: 0,
-            added_tools: 0,
-            updated_tools: 0,
-            pruned_tools: 0,
-            removed_tools: 0,
-            skipped_tools: 0,
-            workflow_failed_steps: 0,
+            version: mediapm::SYNC_REPORT_VERSION,
+            tools: mediapm::ToolsStep::default(),
+            workflow: mediapm::WorkflowStep::default(),
+            materialize: mediapm::MaterializeStep::default(),
             warnings: vec![],
         }
     }
@@ -2024,7 +2015,10 @@ mod tests {
     /// below, including on a workspace that landed every path.
     #[test]
     fn sync_exits_zero_when_everything_landed() {
-        let summary = mediapm::SyncSummary { materialized_paths: 5, ..sync_summary() };
+        let summary = mediapm::SyncSummary {
+            materialize: mediapm::MaterializeStep { paths: 5, ..Default::default() },
+            ..sync_summary()
+        };
         assert_eq!(sync_exit_status(&summary), None, "summary: {summary:?}");
     }
 
@@ -2035,8 +2029,11 @@ mod tests {
     /// as damage turns a perfectly good second run into a red one.
     #[test]
     fn sync_exits_zero_when_every_entry_was_already_correct() {
-        let summary =
-            mediapm::SyncSummary { executed_steps: 2, skipped_paths: 3, ..sync_summary() };
+        let summary = mediapm::SyncSummary {
+            workflow: mediapm::WorkflowStep { executed: 2, ..Default::default() },
+            materialize: mediapm::MaterializeStep { skipped: 3, ..Default::default() },
+            ..sync_summary()
+        };
         assert_eq!(
             sync_exit_status(&summary),
             None,
@@ -2051,8 +2048,10 @@ mod tests {
     /// plenty of paths and missed one still tells a caller the library is short.
     #[test]
     fn sync_exits_four_when_a_path_is_missing() {
-        let summary =
-            mediapm::SyncSummary { materialized_paths: 5, missing_paths: 1, ..sync_summary() };
+        let summary = mediapm::SyncSummary {
+            materialize: mediapm::MaterializeStep { paths: 5, missing: 1, ..Default::default() },
+            ..sync_summary()
+        };
         assert_eq!(
             sync_exit_status(&summary),
             Some(EXIT_INCOMPLETE_LIBRARY),
@@ -2070,8 +2069,8 @@ mod tests {
     #[test]
     fn sync_exits_four_when_a_workflow_step_failed() {
         let summary = mediapm::SyncSummary {
-            materialized_paths: 5,
-            workflow_failed_steps: 1,
+            workflow: mediapm::WorkflowStep { failed: 1, ..Default::default() },
+            materialize: mediapm::MaterializeStep { paths: 5, ..Default::default() },
             ..sync_summary()
         };
         assert_eq!(
@@ -2086,7 +2085,7 @@ mod tests {
     #[test]
     fn sync_exits_three_when_the_run_only_warned() {
         let summary = mediapm::SyncSummary {
-            materialized_paths: 5,
+            materialize: mediapm::MaterializeStep { paths: 5, ..Default::default() },
             warnings: vec!["tools require sync before library sync: ffmpeg".to_string()],
             ..sync_summary()
         };
@@ -2100,7 +2099,7 @@ mod tests {
             updated_tools: 0,
             pruned_tools: 0,
             removed_tools: 0,
-            skipped_tools: 0,
+            unchanged_tools: 0,
             warnings: vec![],
         }
     }
@@ -2174,8 +2173,11 @@ mod tests {
     /// any tool-sync summary at all satisfies them.
     #[test]
     fn tool_sync_exits_zero_when_every_tool_provisioned() {
-        let summary =
-            mediapm::ToolsSyncSummary { added_tools: 2, skipped_tools: 1, ..tools_sync_summary() };
+        let summary = mediapm::ToolsSyncSummary {
+            added_tools: 2,
+            unchanged_tools: 1,
+            ..tools_sync_summary()
+        };
         assert_eq!(tool_sync_exit_status(&summary), None, "summary: {summary:?}");
     }
 

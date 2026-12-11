@@ -141,7 +141,7 @@ async fn sync_executes_import_workflow() -> Result<(), mediapm::MediaPmError> {
 
     // The managed import workflow executed: at least one workflow step.
     assert!(
-        summary.executed_steps >= 1,
+        summary.workflow.executed >= 1,
         "import workflow should execute at least one workflow step"
     );
     assert!(
@@ -202,8 +202,8 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
         seed_and_add_import_source(&mut service, &uri, b"phase2 conductor execution fixture")
             .await?;
         let summary = sync_library_with_test_terminal(&mut service, false).await?;
-        assert!(summary.executed_steps >= 1, "first sync should execute the import workflow");
-        first_executed = summary.executed_steps;
+        assert!(summary.workflow.executed >= 1, "first sync should execute the import workflow");
+        first_executed = summary.workflow.executed;
         state_path = service.paths().conductor_state_config.clone();
         service.shutdown().await.expect("service shutdown");
         drop(service);
@@ -217,11 +217,11 @@ async fn sync_twice_conductor_state_persists() -> Result<(), mediapm::MediaPmErr
     let mut service = service_at(root.path(), None).await?;
     let second_summary = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        second_summary.executed_steps, 0,
+        second_summary.workflow.executed, 0,
         "the second sync must be served from the persisted instance state: {second_summary:?}"
     );
     assert_eq!(
-        second_summary.cached_steps, first_executed,
+        second_summary.workflow.cached, first_executed,
         "every instance the first run executed must be a cache hit on the second sync: \
          {second_summary:?}"
     );
@@ -743,7 +743,7 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
         MediaPmService::open_with_policy(&paths, &secret_policy(false, true, false, false)).await?;
     seed_and_add_import_source(&mut unkeyed, &uri, b"unkeyed instance fixture").await?;
     let first = sync_library_with_test_terminal(&mut unkeyed, false).await?;
-    assert!(first.executed_steps >= 1, "the unkeyed run must record instances");
+    assert!(first.workflow.executed >= 1, "the unkeyed run must record instances");
     unkeyed.shutdown().await.expect("unkeyed shutdown");
     drop(unkeyed);
 
@@ -754,7 +754,10 @@ async fn force_generation_misses_instances_recorded_unkeyed() -> Result<(), medi
         "force generation must produce a keyed boot"
     );
     let second = sync_library_with_test_terminal(&mut keyed, false).await?;
-    assert!(second.executed_steps >= 1, "keyed mode must miss the unkeyed instances: {second:?}");
+    assert!(
+        second.workflow.executed >= 1,
+        "keyed mode must miss the unkeyed instances: {second:?}"
+    );
 
     keyed.shutdown().await.expect("keyed shutdown");
     drop(keyed);

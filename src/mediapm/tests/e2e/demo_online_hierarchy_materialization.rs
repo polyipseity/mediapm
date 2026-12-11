@@ -585,7 +585,7 @@ async fn demo_online_hierarchy_materialization_matches_golden_tree()
     }
 
     let summary = sync_library_with_test_terminal(&mut service, false).await?;
-    assert!(summary.materialized_paths > 0, "expected hierarchy materialization to write files");
+    assert!(summary.materialize.paths > 0, "expected hierarchy materialization to write files");
 
     let hierarchy_root = service.resolve_effective_paths()?.hierarchy_root_dir;
     let golden = load_demo_hierarchy_golden_document();

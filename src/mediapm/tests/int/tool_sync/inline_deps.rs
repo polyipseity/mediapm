@@ -424,7 +424,7 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
     // provision. A skip here would mean the composite check accepted the old
     // version.
     assert_eq!(
-        summary.skipped_tools, 0,
+        summary.unchanged_tools, 0,
         "a stale composite must not skip when an active spec and its content map are present",
     );
 

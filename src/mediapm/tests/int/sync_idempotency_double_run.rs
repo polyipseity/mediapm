@@ -190,15 +190,15 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
-        first.executed_steps >= 1,
+        first.workflow.executed >= 1,
         "the first sync must execute the import workflow before the re-run means anything: {first:?}"
     );
     assert_eq!(
-        first.missing_paths, 0,
+        first.materialize.missing, 0,
         "the first sync must produce every path it was asked for: {first:?}"
     );
     assert!(
-        first.materialized_paths >= 1,
+        first.materialize.paths >= 1,
         "the first sync must materialize the imported fixture so the re-run has something to \
          decline: {first:?}"
     );
@@ -213,7 +213,7 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
         "the first run's materialized path must exist on disk before the re-run is read: {}",
         materialized.display()
     );
-    let first_run_materialized = first.materialized_paths;
+    let first_run_materialized = first.materialize.paths;
 
     let before = read_witness(&materialized)?;
 
@@ -221,26 +221,26 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
 
     // Workflow half: every instance is served from cache, none re-executed.
     assert_eq!(
-        second.executed_steps, 0,
+        second.workflow.executed, 0,
         "an immediate re-run over an unchanged library must not re-execute any workflow step: \
          {second:?} (first run: {first:?})"
     );
     assert_eq!(
-        second.cached_steps, first.executed_steps,
+        second.workflow.cached, first.workflow.executed,
         "every instance the first run executed must be served from cache on the re-run: {second:?}"
     );
 
     // Materialization half: no new path, every prior entry declined.
     assert_eq!(
-        second.materialized_paths, 0,
+        second.materialize.paths, 0,
         "an immediate re-run must re-materialize nothing: {second:?}"
     );
     assert_eq!(
-        second.skipped_paths, first_run_materialized,
+        second.materialize.skipped, first_run_materialized,
         "every path the first run wrote must be declined on the re-run: {second:?}"
     );
     assert_eq!(
-        second.missing_paths, 0,
+        second.materialize.missing, 0,
         "the re-run must not report a path it failed to produce: {second:?}"
     );
     assert!(
@@ -295,7 +295,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
-        first.executed_steps >= 1,
+        first.workflow.executed >= 1,
         "the first sync must execute the import workflow before invalidation means anything: {first:?}"
     );
 
@@ -304,7 +304,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
     // first run left undone.
     let second = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        second.executed_steps, 0,
+        second.workflow.executed, 0,
         "the unforced re-run must be a cache hit before invalidation is exercised: {second:?}"
     );
 
@@ -319,7 +319,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
 
     let forced = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
-        forced.executed_steps >= 1,
+        forced.workflow.executed >= 1,
         "invalidation must re-execute the cached import step: {forced:?} (unforced re-run: {second:?})"
     );
 
@@ -327,7 +327,7 @@ async fn invalidate_reexecutes_the_cached_workflow() -> Result<(), MediaPmError>
     // instance serves the cache again.
     let third = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        third.executed_steps, 0,
+        third.workflow.executed, 0,
         "a sync after the invalidated one must be free again: {third:?}"
     );
 
@@ -347,11 +347,11 @@ async fn invalidate_undo_makes_the_step_reusable_again() -> Result<(), MediaPmEr
 
     let first = sync_library_with_test_terminal(&mut service, false).await?;
     assert!(
-        first.executed_steps >= 1,
+        first.workflow.executed >= 1,
         "the first sync must execute the import workflow before invalidation means anything: {first:?}"
     );
     let second = sync_library_with_test_terminal(&mut service, false).await?;
-    assert_eq!(second.executed_steps, 0, "baseline must be cached: {second:?}");
+    assert_eq!(second.workflow.executed, 0, "baseline must be cached: {second:?}");
 
     let media_id = media_id_from_uri(&uri);
     let invalidation = service.invalidate_media_step_tool_calls(&media_id, 0).await?;
@@ -362,7 +362,7 @@ async fn invalidate_undo_makes_the_step_reusable_again() -> Result<(), MediaPmEr
 
     let after_undo = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        after_undo.executed_steps, 0,
+        after_undo.workflow.executed, 0,
         "undo must make the step reusable again without any tool change: {after_undo:?}"
     );
 

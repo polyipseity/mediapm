@@ -132,7 +132,7 @@ async fn the_service_hands_its_metadata_cache_to_the_materializer() -> Result<()
 
     let summary = sync_library_with_test_terminal(&mut service, false).await?;
     assert_eq!(
-        summary.missing_paths, 0,
+        summary.materialize.missing, 0,
         "the probe-bound entry must be produced by the sync: {summary:?}"
     );
 

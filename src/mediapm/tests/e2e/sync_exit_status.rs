@@ -65,13 +65,22 @@ const HIERARCHY_PATH: &str = "${media.id}/track.bin";
 const UNRESOLVABLE_HASH: &str =
     "blake3:0000000000000000000000000000000000000000000000000000000000000000";
 
-/// Field the summary prints for entries whose target already matched the
-/// resolved hash and length. It appears only above a count of zero, so its
-/// presence is proof the run found an already-correct entry.
-const SKIPPED_FIELD: &str = "skipped=";
+/// Step-line prefixes of the three-line post-sync report.
+///
+/// Matched with their column padding so a phase line (`tools synced`) cannot
+/// stand in for a report line. All three appearing proves the run reached the
+/// report rather than stopping inside a phase.
+const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
+    ["tools        added=", "workflow     executed=", "materialize  paths="];
 
-/// Substring the post-sync summary prints on stdout once the sync finishes.
-const SYNC_COMPLETE_MARKER: &str = "sync complete";
+/// Reads the integer printed after `name` in the report.
+///
+/// The report prints every counter even at zero, so a field's presence no
+/// longer says its count is nonzero; a caller that cares has to read the value.
+fn report_counter(stdout: &str, name: &str) -> Option<usize> {
+    let start = stdout.find(name)? + name.len();
+    stdout[start..].split_whitespace().next()?.parse().ok()
+}
 
 /// Glyph `print_warning` leads every warning line with.
 const WARNING_GLYPH: char = '\u{0394}';
@@ -380,9 +389,10 @@ async fn sync_puts_the_tool_cache_under_the_named_root() {
 /// A scheme reading a declined entry as damage turns a good re-sync red, and only
 /// a real process over a real re-sync catches that.
 ///
-/// The `skipped=` field keeps this from passing for the wrong reason. Exit zero
-/// over a workspace that still had work to do is the same number, and the
-/// summary prints the field only above a count of zero.
+/// The nonzero `skipped=` counter keeps this from passing for the wrong
+/// reason. Exit zero over a workspace that still had work to do is the same
+/// number, and every counter is printed even at zero, so the test reads the
+/// value instead of the field's presence.
 #[tokio::test]
 async fn sync_exits_zero_when_every_entry_was_already_correct() {
     let workspace = workspace_holding_payload().await;
@@ -407,10 +417,13 @@ async fn sync_exits_zero_when_every_entry_was_already_correct() {
         )
     );
     assert!(
-        stdout.contains(SYNC_COMPLETE_MARKER) && stdout.contains(SKIPPED_FIELD),
-        "the second run must reach its summary and report at least one already-correct entry, so \
-         exit zero reads as a skip and not as a run that never reached the library; \
-         stdout:\n{stdout}"
+        SYNC_REPORT_STEP_MARKERS.iter().all(|marker| stdout.contains(marker)),
+        "the second run must reach its three-line report; stdout:\n{stdout}"
+    );
+    assert!(
+        report_counter(&stdout, "skipped=").is_some_and(|skipped| skipped > 0),
+        "the second run must report at least one already-correct entry, so exit zero reads as a \
+         skip and not as a run that never reached the library; stdout:\n{stdout}"
     );
     assert_eq!(
         std::fs::read(&target).ok(),
@@ -452,8 +465,8 @@ async fn sync_exits_three_when_a_tool_phase_warned() {
          stderr:\n{stderr}"
     );
     assert!(
-        stdout.contains(SYNC_COMPLETE_MARKER),
-        "the status belongs to a run that reached its summary, not to one that stopped earlier; \
+        SYNC_REPORT_STEP_MARKERS.iter().all(|marker| stdout.contains(marker)),
+        "the status belongs to a run that reached its report, not to one that stopped earlier; \
          stdout:\n{stdout}"
     );
     assert_eq!(

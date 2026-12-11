@@ -27,7 +27,7 @@ pub use progress::{
     ProgressTerminal, TestDimensionSource, TestTimeSource,
 };
 
-use crate::{SyncSummary, ToolsSyncSummary};
+use crate::{MaterializeStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use console::style;
 use std::fmt::Write;
 
@@ -50,9 +50,9 @@ pub enum SyncOutcome {
 /// The one rule that reads a [`SyncSummary`] and says how the run went.
 ///
 /// Everything downstream reads this: [`sync_summary_icon`] turns it into the
-/// summary line's icon, and `sync_exit_status` in `src/mediapm/src/main.rs`
-/// turns it into the process status. Neither derives its own answer from the
-/// counters, because two rules over the same fields drift apart.
+/// whole-run icon, and `sync_exit_status` in `src/mediapm/src/main.rs` turns it
+/// into the process status. Neither derives its own answer from the counters,
+/// because two rules over the same fields drift apart.
 ///
 /// A failed workflow step is [`SyncOutcome::Error`]. It used to be a warning on
 /// the grounds that the paths the step owns may still have materialized. That
@@ -68,7 +68,7 @@ pub enum SyncOutcome {
 /// apologize for.
 #[must_use]
 pub fn sync_outcome(summary: &SyncSummary) -> SyncOutcome {
-    if summary.missing_paths > 0 || summary.workflow_failed_steps > 0 {
+    if summary.materialize.missing > 0 || summary.workflow.failed > 0 {
         SyncOutcome::Error
     } else if !summary.warnings.is_empty() {
         SyncOutcome::Warning
@@ -88,7 +88,12 @@ pub fn sync_summary_is_incomplete(summary: &SyncSummary) -> bool {
     sync_outcome(summary) == SyncOutcome::Error
 }
 
-/// Icon for the whole-sync summary line.
+/// Icon for the whole run, folding the counters into one status.
+///
+/// The printed report does not use this: it gives each step its own glyph
+/// ([`tools_step_icon`], [`workflow_step_icon`], [`materialize_step_icon`]), so
+/// a failed workflow cannot hide behind a clean tool pass. This is the
+/// single-icon answer for callers that need the run's overall state.
 ///
 /// An incomplete library outranks the counts, so it is [`StatusIcon::Error`]
 /// even when every entry the run did handle was written. A warning-only run is
@@ -100,10 +105,60 @@ pub fn sync_summary_icon(summary: &SyncSummary) -> StatusIcon {
     match sync_outcome(summary) {
         SyncOutcome::Error => StatusIcon::Error,
         SyncOutcome::Warning => StatusIcon::Warning,
-        SyncOutcome::Clean if summary.executed_steps > 0 || summary.materialized_paths > 0 => {
+        SyncOutcome::Clean if summary.workflow.executed > 0 || summary.materialize.paths > 0 => {
             StatusIcon::Success
         }
         SyncOutcome::Clean => StatusIcon::NoChange,
+    }
+}
+
+/// Icon for the tool step line of the sync report.
+///
+/// A pass that deployed, pruned, or removed something is done. A pass where
+/// every tool was already recorded is nothing to do, whichever count that
+/// landed in: `unchanged` is a clean no-op, not a change.
+#[must_use]
+pub fn tools_step_icon(step: &ToolsStep) -> StatusIcon {
+    if step.added > 0 || step.updated > 0 || step.pruned > 0 || step.removed > 0 {
+        StatusIcon::Success
+    } else {
+        StatusIcon::NoChange
+    }
+}
+
+/// Icon for the workflow step line of the sync report.
+///
+/// A failed step is an error: the media that step was to produce is missing
+/// from the library, and the whole-run summary and the exit status agree. A
+/// run that executed and cached nothing had nothing to do; `blocked` alone
+/// does not make the line an error, because a blocked step only follows a
+/// failed one, which already decides it.
+#[must_use]
+pub fn workflow_step_icon(step: &WorkflowStep) -> StatusIcon {
+    if step.failed > 0 {
+        StatusIcon::Error
+    } else if step.executed == 0 && step.cached == 0 {
+        StatusIcon::NoChange
+    } else {
+        StatusIcon::Success
+    }
+}
+
+/// Icon for the materialization step line of the sync report.
+///
+/// A missing path is a hierarchy entry the run could not produce, so the
+/// library is short of it and the icon is an error however many other paths
+/// landed. A skipped path is not a missing path: the file was already there
+/// with the bytes the run resolved, so it says nothing about how the run went
+/// and is left out of the icon.
+#[must_use]
+pub fn materialize_step_icon(step: &MaterializeStep) -> StatusIcon {
+    if step.missing > 0 {
+        StatusIcon::Error
+    } else if step.paths > 0 || step.removed > 0 {
+        StatusIcon::Success
+    } else {
+        StatusIcon::NoChange
     }
 }
 
@@ -180,71 +235,129 @@ pub fn render_sync_summary(summary: &SyncSummary) -> String {
     render_summary_diagnostics(&summary.warnings, &[])
 }
 
-/// Print a sync summary line with status icon and duration tracking.
+/// Width of the step label column.
 ///
-/// Constructs the field list from [`SyncSummary`] and calls [`print_result`].
+/// Every label is padded to the longest one, so the counters of the three lines
+/// start at one column. The longest label is the source of the width; no
+/// hand-counted number can drift from it.
+const STEP_LABEL_WIDTH: usize = "materialize".len();
+
+/// Renders one step line: icon, padded label, then every counter as `k=v`.
+fn render_step_line(icon: StatusIcon, label: &str, counters: &[(&str, usize)]) -> String {
+    let mut line = format!("{} {label:<STEP_LABEL_WIDTH$}", icon.styled_glyph());
+    for (index, (name, value)) in counters.iter().enumerate() {
+        line.push_str(if index == 0 { "  " } else { " " });
+        write!(line, "{name}={value}").expect("writing to a String cannot fail");
+    }
+    line.push('\n');
+    line
+}
+
+/// Renders the whole-run sync report: one line per step, every counter shown.
+///
+/// All counters are rendered even at zero, so the shape of the report does not
+/// depend on the run's counts. The glyph of each line is its step's icon rule,
+/// not one icon for the whole run: a failed workflow and a clean tool pass must
+/// not share a glyph. A warning-only run shows no whole-run `Δ` glyph on the
+/// report: the step icons are only success, no-change, or error, and each
+/// warning appears on its own `Δ` line below the report.
+#[must_use]
+pub fn render_sync_report(summary: &SyncSummary) -> String {
+    let tools = &summary.tools;
+    let workflow = &summary.workflow;
+    let materialize = &summary.materialize;
+    let mut rendered = String::new();
+    rendered.push_str(&render_step_line(
+        tools_step_icon(tools),
+        "tools",
+        &[
+            ("added", tools.added),
+            ("updated", tools.updated),
+            ("pruned", tools.pruned),
+            ("removed", tools.removed),
+            ("unchanged", tools.unchanged),
+        ],
+    ));
+    rendered.push_str(&render_step_line(
+        workflow_step_icon(workflow),
+        "workflow",
+        &[
+            ("executed", workflow.executed),
+            ("cached", workflow.cached),
+            ("failed", workflow.failed),
+            ("blocked", workflow.blocked),
+        ],
+    ));
+    rendered.push_str(&render_step_line(
+        materialize_step_icon(materialize),
+        "materialize",
+        &[
+            ("paths", materialize.paths),
+            ("skipped", materialize.skipped),
+            ("removed", materialize.removed),
+            ("missing", materialize.missing),
+            ("removed_empty", materialize.removed_empty),
+        ],
+    ));
+    rendered
+}
+
+/// Prints the sync report and then its diagnostics.
+///
+/// The three step lines go to stdout; the `Δ` and `✗` lines go to stderr
+/// through [`print_summary_diagnostics`], so a caller redirecting the report
+/// still sees its notices.
 pub fn print_sync_summary(summary: &SyncSummary) {
-    let icon = sync_summary_icon(summary);
-
-    let mut fields: Vec<(&str, Box<dyn std::fmt::Display>)> = Vec::new();
-    fields.push(("executed", Box::new(summary.executed_steps)));
-
-    if summary.cached_steps > 0 {
-        fields.push(("cached", Box::new(summary.cached_steps)));
-    }
-    if summary.materialized_paths > 0 {
-        fields.push(("materialized", Box::new(summary.materialized_paths)));
-    }
-    if summary.skipped_paths > 0 {
-        fields.push(("skipped", Box::new(summary.skipped_paths)));
-    }
-    if summary.missing_paths > 0 {
-        fields.push(("missing", Box::new(summary.missing_paths)));
-    }
-    if summary.removed_paths > 0 {
-        fields.push(("removed", Box::new(summary.removed_paths)));
-    }
-    if summary.removed_empty_dirs > 0 {
-        fields.push(("removed_empty", Box::new(summary.removed_empty_dirs)));
-    }
-    if summary.added_tools > 0 {
-        fields.push(("added_tools", Box::new(summary.added_tools)));
-    }
-    if summary.updated_tools > 0 {
-        fields.push(("updated_tools", Box::new(summary.updated_tools)));
-    }
-    if summary.pruned_tools > 0 {
-        fields.push(("pruned_tools", Box::new(summary.pruned_tools)));
-    }
-    if summary.removed_tools > 0 {
-        fields.push(("removed_tools", Box::new(summary.removed_tools)));
-    }
-    if summary.skipped_tools > 0 {
-        fields.push(("skipped_tools", Box::new(summary.skipped_tools)));
-    }
-    if summary.workflow_failed_steps > 0 {
-        fields.push(("failed", Box::new(summary.workflow_failed_steps)));
-    }
-
-    let ref_fields: Vec<(&str, &dyn std::fmt::Display)> =
-        fields.iter().map(|(k, v)| (*k, v.as_ref())).collect();
-
-    print_result(icon, "sync complete", &ref_fields, None);
-
+    print!("{}", render_sync_report(summary));
     print_summary_diagnostics(&summary.warnings, &[]);
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::SyncSummary;
+    use crate::{SyncSummary, ToolsStep, WorkflowStep, output::render_sync_report};
+
+    /// The whole-run report is one line per step, every counter shown, and no
+    /// closing `sync complete` line.
+    ///
+    /// The counters are always rendered, zero included, so a reader of the
+    /// persisted report never has to guess whether an absent field was zero or
+    /// not collected. The glyphs are the ones each phase already used: tools
+    /// with a change is done, and a step with nothing to do is the dash.
+    #[test]
+    fn sync_report_renders_one_line_per_step() {
+        let summary = SyncSummary {
+            version: crate::SYNC_REPORT_VERSION,
+            tools: ToolsStep { added: 2, updated: 0, pruned: 1, removed: 0, unchanged: 6 },
+            ..SyncSummary::default()
+        };
+
+        let rendered = render_sync_report(&summary);
+
+        assert_eq!(
+            rendered,
+            concat!(
+                "\u{2713} tools        added=2 updated=0 pruned=1 removed=0 unchanged=6\n",
+                "\u{2013} workflow     executed=0 cached=0 failed=0 blocked=0\n",
+                "\u{2013} materialize  paths=0 skipped=0 removed=0 missing=0 removed_empty=0\n",
+            ),
+            "the report is three aligned lines with every counter"
+        );
+        assert!(
+            !rendered.contains("sync complete"),
+            "the closing line is gone; the three step lines are the report: {rendered}"
+        );
+    }
 
     /// This test is a compile gate. It exists so that a rename of either field
     /// that leaves a reader behind fails to build, and the two assertions below
     /// only restate the literals assigned here.
     #[test]
     fn cached_steps_is_named_for_what_it_counts() {
-        let summary = SyncSummary { cached_steps: 1, executed_steps: 2, ..SyncSummary::default() };
-        assert_eq!(summary.cached_steps, 1, "the field is the conductor's cache-hit step count");
-        assert_eq!(summary.executed_steps, 2);
+        let summary = SyncSummary {
+            workflow: WorkflowStep { cached: 1, executed: 2, ..WorkflowStep::default() },
+            ..SyncSummary::default()
+        };
+        assert_eq!(summary.workflow.cached, 1, "the field is the conductor's cache-hit step count");
+        assert_eq!(summary.workflow.executed, 2);
     }
 }

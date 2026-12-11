@@ -127,13 +127,90 @@ pub struct MediaPackage {
     pub permanent: bool,
 }
 
+/// Version of the namespaced sync report shape.
+///
+/// A report is a persisted artifact, so its shape carries an integer version
+/// beside its counters. Bumping this is how a reader tells a report with the
+/// current namespaces and counters from an older one; the version moves only
+/// when a namespace or a counter is added, removed, or renamed.
+pub const SYNC_REPORT_VERSION: u32 = 2;
+
+/// Tool provisioning counters in a [`SyncSummary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolsStep {
+    /// Number of tools the recorded registry held no entry for, so the pass
+    /// deployed them into conductor machine config.
+    pub added: usize,
+    /// Number of tools whose canonical version or content-map hash differs from
+    /// the newest recorded entry, so the pass deployed a different artifact.
+    pub updated: usize,
+    /// Number of tool entries pruned from the generated conductor document.
+    pub pruned: usize,
+    /// Number of tools removed entirely.
+    pub removed: usize,
+    /// Number of tools the pass deployed nothing new for: their canonical
+    /// version was already provisioned, or the reconciled identity matched the
+    /// newest recorded entry. Renamed from the old skip count: the tool was not
+    /// left out, its recorded entry was already right.
+    pub unchanged: usize,
+}
+
+/// Managed-workflow counters in a [`SyncSummary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowStep {
+    /// Workflow steps that ran during sync. A step whose instance the cache
+    /// served did not run, so cached work is excluded.
+    pub executed: usize,
+    /// Workflow steps served from the instance cache instead of running (not
+    /// tool-call instances). Counted from the run summary's cached steps,
+    /// which the conductor keeps per step.
+    pub cached: usize,
+    /// Steps that failed after exhausting retries across all workflows. Any
+    /// count above zero makes the run an error: the media a failed step was to
+    /// produce is not on disk.
+    pub failed: usize,
+    /// Steps that never ran because an ancestor failed.
+    pub blocked: usize,
+}
+
+/// Materialization counters in a [`SyncSummary`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaterializeStep {
+    /// Number of hierarchy paths materialized to the resolved library root.
+    pub paths: usize,
+    /// Number of hierarchy paths the run left untouched because a record named
+    /// the resolved hash and the target still matched what that hash names.
+    /// A hardlink or symlink is compared through the object it names; a copy
+    /// or reflink falls back to length and then a streamed hash, so a
+    /// same-length edit is not a skip.
+    pub skipped: usize,
+    /// Number of stale hierarchy paths removed.
+    pub removed: usize,
+    /// Reserved count of hierarchy paths the run left unwritten. Unavailable
+    /// content raises an error, so the materializer reports zero; any nonzero
+    /// value still makes the run an error.
+    pub missing: usize,
+    /// Number of empty parent directories removed after stale-path cleanup.
+    ///
+    /// A cleanup detail rather than a library path: it counts directories the
+    /// removed paths left empty, so it can be nonzero while `removed` is zero
+    /// only when an earlier run removed the files.
+    pub removed_empty: usize,
+}
+
 /// Summary of one complete `mediapm sync` execution.
 ///
-/// `skipped_paths` counts a clean outcome: the run wrote nothing because a
-/// record already named the resolved hash and the target still holds it. A
+/// One namespace per phase, each carrying the counters that phase produced,
+/// plus the run's warnings. Every counter is present and rendered even when it
+/// is zero, so a reader never has to guess whether an absent field was zero or
+/// not collected. [`version`](Self::version) is [`SYNC_REPORT_VERSION`] and
+/// fixes the shape a reader is looking at.
+///
+/// `materialize.skipped` counts a clean outcome: the run wrote nothing because
+/// a record already named the resolved hash and the target still holds it. A
 /// hardlink or symlink is compared through the object it names; a copy or
 /// reflink is checked by length and then by hash, so a same-length edit is not
-/// a skip. `missing_paths` is a reserved count of paths left unwritten:
+/// a skip. `materialize.missing` is a reserved count of paths left unwritten:
 /// content the run cannot produce now raises an error, so the materializer
 /// keeps the count at zero. The field still feeds the summary and exit rules,
 /// where any nonzero value remains an error.
@@ -141,51 +218,18 @@ pub struct MediaPackage {
 /// How the counters become an icon and an exit status is one rule, in
 /// [`crate::output::sync_outcome`], with a short version: a missing path or a
 /// failed workflow step is an error, a run that only warned is a warning, and
-/// everything else is clean. No rule reads `skipped_paths`, so a skip can
+/// everything else is clean. No rule reads `materialize.skipped`, so a skip can
 /// neither raise nor lower an outcome.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
-    /// Number of workflow steps that ran during sync. A step whose instance
-    /// the cache served did not run, so cached work is excluded.
-    pub executed_steps: usize,
-    /// Workflow steps served from the instance cache instead of running
-    /// (not tool-call instances). Counted from the run summary's
-    /// `cached_steps`, which the conductor keeps per step.
-    pub cached_steps: usize,
-    /// Number of hierarchy paths materialized to the resolved library root.
-    pub materialized_paths: usize,
-    /// Number of hierarchy paths the run left untouched because a record named
-    /// the resolved hash and the target still matched what that hash names.
-    /// A hardlink or symlink is compared through the object it names; a copy
-    /// or reflink falls back to length and then a streamed hash, so a
-    /// same-length edit is not a skip.
-    pub skipped_paths: usize,
-    /// Reserved count of hierarchy paths the run left unwritten. Unavailable
-    /// content raises an error, so the materializer reports zero; any nonzero
-    /// value still makes the run an error.
-    pub missing_paths: usize,
-    /// Number of stale hierarchy paths removed.
-    pub removed_paths: usize,
-    /// Number of empty parent directories removed after stale path cleanup.
-    pub removed_empty_dirs: usize,
-    /// Number of tools the recorded registry held no entry for, so the pass
-    /// deployed them into conductor machine config.
-    pub added_tools: usize,
-    /// Number of tools whose canonical version or content-map hash differs from
-    /// the newest recorded entry, so the pass deployed a different artifact.
-    pub updated_tools: usize,
-    /// Number of tool entries pruned from the generated conductor document.
-    pub pruned_tools: usize,
-    /// Number of tools removed entirely.
-    pub removed_tools: usize,
-    /// Number of tools the pass deployed nothing new for: their canonical
-    /// version was already provisioned, or the reconciled identity matched the
-    /// newest recorded entry.
-    pub skipped_tools: usize,
-    /// Number of managed-workflow steps that failed across all workflows. Any
-    /// count above zero makes the run an error: the media a failed step was to
-    /// produce is not on disk.
-    pub workflow_failed_steps: usize,
+    /// Shape version of this report; [`SYNC_REPORT_VERSION`] at assembly.
+    pub version: u32,
+    /// Tool provisioning counters.
+    pub tools: ToolsStep,
+    /// Managed-workflow counters.
+    pub workflow: WorkflowStep,
+    /// Materialization counters.
+    pub materialize: MaterializeStep,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.
     pub warnings: Vec<String>,
@@ -261,8 +305,9 @@ pub struct ToolsSyncSummary {
     pub removed_tools: usize,
     /// Number of tools the pass deployed nothing new for: their canonical
     /// version was already provisioned, or the reconciled identity matched the
-    /// newest recorded entry.
-    pub skipped_tools: usize,
+    /// newest recorded entry. Not a skip in the left-out sense: the recorded
+    /// entry was already right.
+    pub unchanged_tools: usize,
     /// Tool-specific warnings, one per tool whose provisioning failed.
     ///
     /// Non-empty means [`crate::output::tool_sync_outcome`] answers

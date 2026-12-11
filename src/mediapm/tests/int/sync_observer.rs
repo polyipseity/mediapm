@@ -47,12 +47,12 @@ mod tests {
     fn format_result_line_matches_expected() {
         let line = format_result_line(
             StatusIcon::Success,
-            "sync complete",
+            "sync report",
             &[("executed", &3 as &dyn std::fmt::Display), ("cached", &2)],
             None,
         );
         assert!(line.contains("✓"));
-        assert!(line.contains("sync complete"));
+        assert!(line.contains("sync report"));
         assert!(line.contains("executed=3"));
         assert!(line.contains("cached=2"));
     }
@@ -73,7 +73,7 @@ mod tests {
             updated_tools: 1,
             pruned_tools: 0,
             removed_tools: 0,
-            skipped_tools: 3,
+            unchanged_tools: 3,
             warnings: vec![],
         };
         let icon = if s.added_tools > 0 || s.updated_tools > 0 {
@@ -151,7 +151,7 @@ mod tests {
             updated_tools: 0,
             pruned_tools: 0,
             removed_tools: 0,
-            skipped_tools: 0,
+            unchanged_tools: 0,
             warnings,
         }
     }
@@ -187,7 +187,8 @@ mod tests {
     /// summary here too.
     #[test]
     fn tool_sync_line_is_a_success_when_every_tool_provisioned() {
-        let s = ToolsSyncSummary { added_tools: 2, skipped_tools: 1, ..tools_sync_summary(vec![]) };
+        let s =
+            ToolsSyncSummary { added_tools: 2, unchanged_tools: 1, ..tools_sync_summary(vec![]) };
         assert_eq!(tool_sync_icon(&s), StatusIcon::Success, "summary: {s:?}");
         assert_eq!(tool_sync_outcome(&s), ToolSyncOutcome::Clean, "summary: {s:?}");
     }
@@ -202,19 +203,21 @@ mod tests {
         failed_steps: usize,
     ) -> SyncSummary {
         SyncSummary {
-            executed_steps: executed,
-            cached_steps: 0,
-            materialized_paths: materialized,
-            skipped_paths: skipped,
-            missing_paths: missing,
-            removed_paths: 0,
-            removed_empty_dirs: 0,
-            added_tools: 0,
-            updated_tools: 0,
-            pruned_tools: 0,
-            removed_tools: 0,
-            skipped_tools: 0,
-            workflow_failed_steps: failed_steps,
+            version: mediapm::SYNC_REPORT_VERSION,
+            tools: mediapm::ToolsStep::default(),
+            workflow: mediapm::WorkflowStep {
+                executed,
+                cached: 0,
+                failed: failed_steps,
+                blocked: 0,
+            },
+            materialize: mediapm::MaterializeStep {
+                paths: materialized,
+                skipped,
+                removed: 0,
+                missing,
+                removed_empty: 0,
+            },
             warnings: vec![],
         }
     }
@@ -591,9 +594,13 @@ mod tests {
     #[test]
     fn sync_summary_error_outranks_warning_and_skips() {
         let summary = SyncSummary {
-            skipped_paths: 2,
-            missing_paths: 1,
-            workflow_failed_steps: 1,
+            workflow: mediapm::WorkflowStep { executed: 2, failed: 1, ..Default::default() },
+            materialize: mediapm::MaterializeStep {
+                paths: 5,
+                skipped: 2,
+                missing: 1,
+                ..Default::default()
+            },
             ..warned_sync_summary(2, 5)
         };
         assert_eq!(sync_summary_icon(&summary), StatusIcon::Error, "summary: {summary:?}");
@@ -677,7 +684,7 @@ mod tests {
             updated_tools: 0,
             pruned_tools: 0,
             removed_tools: 0,
-            skipped_tools: 0,
+            unchanged_tools: 0,
             warnings: vec![],
         }));
         obs.on_phase(SyncPhaseReport::Workflow(WorkflowSyncSummary {

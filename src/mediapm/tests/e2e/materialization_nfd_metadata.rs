@@ -92,7 +92,7 @@ async fn sync_hierarchy_normalizes_nfc_metadata_to_nfd_materialized_path()
     save_mediapm_document(&service.paths().mediapm_ncl, &document)?;
 
     let summary = sync_library_with_test_terminal(&mut service, false).await?;
-    assert!(summary.materialized_paths > 0, "expected the entry to materialize: {summary:?}");
+    assert!(summary.materialize.paths > 0, "expected the entry to materialize: {summary:?}");
 
     let hierarchy_root = service.resolve_effective_paths()?.hierarchy_root_dir;
     let committed_names = std::fs::read_dir(&hierarchy_root)

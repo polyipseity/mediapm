@@ -28,10 +28,14 @@ use super::subprocess::run_sync;
 /// metadata lookup.
 const MINIMAL_CONFIG: &str = "{ version = 2 }\n";
 
-/// Substring the post-sync summary prints on stdout once the sync finishes.
-/// Its presence proves the run reached the end of the pipeline rather than
-/// failing before the phases that would have drawn.
-const SYNC_COMPLETE_MARKER: &str = "sync complete";
+/// Step-line prefixes of the three-line post-sync report.
+///
+/// Matched with their column padding so a phase line (`tools synced`) cannot
+/// stand in for a report line. All three appearing proves the run reached the
+/// end of the pipeline rather than failing before the phases that would have
+/// drawn.
+const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
+    ["tools        added=", "workflow     executed=", "materialize  paths="];
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
 ///
@@ -87,8 +91,8 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
 
     assert!(output.status.success(), "sync --no-progress must succeed, stderr:\n{stderr}");
     assert!(
-        stdout.contains(SYNC_COMPLETE_MARKER),
-        "the sync must reach its summary, so the phases that would have drawn all ran; stdout:\n{stdout}"
+        SYNC_REPORT_STEP_MARKERS.iter().all(|marker| stdout.contains(marker)),
+        "the sync must reach its three-line report, so the phases that would have drawn all ran; stdout:\n{stdout}"
     );
     assert!(
         !stream_carries_drawn_frame(&stderr),

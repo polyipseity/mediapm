@@ -1,4 +1,4 @@
-//! What `mediapm tool sync` counts as added, updated and skipped.
+//! What `mediapm tool sync` counts as added, updated and unchanged.
 //!
 //! The counters are the script-facing answer to "did anything change", so a
 //! tool that reconciles to the artifact already deployed must not be reported
@@ -25,7 +25,7 @@ fn runtime_with_import() -> MediaRuntimeStorage {
 /// The `import` builtin re-registers on every pass, because its skip path is
 /// closed to a tool with no content map: it has no hash to match a stored
 /// record against. Re-registering the same build is not a change to the tool,
-/// so the pass counts it as skipped and leaves `updated` at zero — which is
+/// so the pass counts it as unchanged and leaves `updated` at zero — which is
 /// what a script keys off.
 #[tokio::test]
 async fn regression_a_builtin_that_did_not_change_is_not_updated()
@@ -47,8 +47,8 @@ async fn regression_a_builtin_that_did_not_change_is_not_updated()
         "an unchanged build must not be reported as an update: {second:?}"
     );
     assert_eq!(
-        second.skipped_tools, 1,
-        "the re-registration is counted as a skip instead: {second:?}"
+        second.unchanged_tools, 1,
+        "the re-registration is counted as unchanged instead: {second:?}"
     );
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -97,7 +97,7 @@ async fn regression_a_builtin_build_change_is_an_update() -> Result<(), mediapm:
         second.updated_tools, 1,
         "a record naming a different build is an update: {second:?}"
     );
-    assert_eq!(second.skipped_tools, 0, "and it is not also counted as a skip: {second:?}");
+    assert_eq!(second.unchanged_tools, 0, "and it is not also counted as unchanged: {second:?}");
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
