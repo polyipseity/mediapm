@@ -97,7 +97,9 @@ pub const PLATFORMS: [Platform; 3] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{PLATFORMS, host, matched_host};
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    use super::host;
+    use super::{PLATFORMS, matched_host};
 
     #[test]
     fn matrix_lists_the_three_supported_platforms_in_order() {
