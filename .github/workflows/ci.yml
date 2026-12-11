@@ -124,28 +124,34 @@ jobs:
       - name: Build project
         run: cargo --locked build-all
 
-  # All-platform bundle, part 1: one native release build per OS.
+  # All-platform bundle: one arm64 macOS host cross-builds all three binaries
+  # and assembles them in this job.
   #
-  # `cargo platforms` owns the layout (src/mediapm-platforms): each leg builds
-  # only the platform it runs on, so no cross toolchain is needed, and stages
-  # the sibling name `mediapm-<os>-<arch>[.exe]` the provisioner resolves. The
-  # `build` job above is untouched: this job produces artifacts, it does not
-  # re-run the checks.
+  # `cargo platforms` owns the layout (src/mediapm-platforms). The host builds
+  # its macOS entry natively and cross-builds linux/gnu and windows/msvc, so one
+  # job produces the complete set: nothing is downloaded from another job, and
+  # the bundle can never be partial or wait on another job's artifact. The `build` job
+  # above is untouched: this job produces artifacts, it does not re-run the
+  # checks.
   platform-bundle:
-    name: "Platform bundle (${{ matrix.platform }})"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-          - os: windows-latest
-            platform: windows
-          - os: macos-latest
-            platform: macos
+    name: "Platform bundle"
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
+      # `macos-15` is arm64 (GitHub-hosted runner labels: `macos-latest`,
+      # `macos-15`, `macos-26` are arm64; `macos-15-intel` and `macos-26-intel`
+      # are x86_64). The macOS matrix entry is aarch64, so an Intel host would
+      # have no matching payload; fail with the required runner named instead.
+      - name: Require an arm64 macOS runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          if [ "$arch" != arm64 ]; then
+            echo "error: the platform bundle requires an arm64 macOS runner (macos-15); got $arch" >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -160,74 +166,74 @@ jobs:
           shared-key: ci-platform-bundle
           cache-on-failure: true
 
-      - name: Build and stage ${{ matrix.platform }} in release
-        run: cargo --locked run --package cargo-platforms -- build --targets ${{ matrix.platform }}
-
-      - name: Upload ${{ matrix.platform }} binary
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: platform-${{ matrix.platform }}
-          path: target/release/mediapm-${{ matrix.platform }}-*
-          if-no-files-found: error
-
-  # All-platform bundle, part 2: one artifact set with the three binaries.
-  #
-  # A missing or unexpected file fails the job before anything is uploaded, so
-  # a partial bundle is never published. The macOS architecture is whatever its
-  # runner was (the matrix derives it from the host), so it is matched by
-  # prefix, printed, and recorded under its resolved name.
-  assemble:
-    name: "Assemble platform bundle"
-    needs: platform-bundle
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Download platform binaries
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: platform-*
-          path: bundle
-          merge-multiple: true
-
-      - name: Verify the three names and write checksums
+      # The cross recipes need a toolchain this host does not ship: `zig` for
+      # linux/gnu (cargo-zigbuild) and `clang` plus `llvm-tools` for windows/msvc
+      # (cargo-xwin). CI installs them here; the project itself never installs
+      # them on a host.
+      - name: Install cross toolchains
         shell: bash
-        working-directory: bundle
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          files=(mediapm-*)
-          for name in mediapm-linux-x86_64 mediapm-windows-x86_64.exe; do
-            if [ ! -f "$name" ]; then
-              echo "error: missing $name" >&2
-              ls -la >&2
-              exit 1
+          brew install zig llvm
+          rustup component add llvm-tools
+          cargo install --locked cargo-zigbuild cargo-xwin
+
+      # Homebrew's `llvm` is keg-only: its `clang`/`clang-cl` live in
+      # `$(brew --prefix llvm)/bin`, which is not on PATH. Xcode's clang would
+      # satisfy the preflight, so without this the Windows leg fails later
+      # inside cargo-xwin.
+      - name: Put Homebrew LLVM on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      # Prints the matrix. `status` always exits 0, so this is informational;
+      # the build below is what refuses a missing toolchain.
+      - name: Preflight the platform matrix
+        run: cargo --locked run --package cargo-platforms -- status
+
+      - name: Build all three platforms in release
+        run: cargo --locked run --package cargo-platforms -- build
+
+      # The three names are exact, from `Platform::release_name()` in
+      # src/mediapm-platforms: no glob and no prefix match, so macOS is
+      # `mediapm-macos-aarch64` only. Any extra or missing file fails here,
+      # before upload, with the release directory listed.
+      - name: Verify the three names and write checksums
+        shell: bash
+        working-directory: target/release
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' mediapm-linux-x86_64 mediapm-macos-aarch64 mediapm-windows-x86_64.exe | sort)"
+          actual=""
+          for file in mediapm-*; do
+            if [ -f "$file" ]; then
+              actual="${actual}${file}"$'\n'
             fi
           done
-          macos=()
-          for file in "${files[@]}"; do
-            case "$file" in
-              mediapm-macos-*) macos+=("$file") ;;
-            esac
-          done
-          if [ "${#macos[@]}" -ne 1 ]; then
-            echo "error: expected exactly one mediapm-macos-* binary, found ${#macos[@]}" >&2
+          actual="$(printf '%s' "$actual" | sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "error: expected exactly these files:" >&2
+            printf '%s\n' "$expected" >&2
+            echo "found:" >&2
+            printf '%s\n' "${actual:-none}" >&2
             ls -la >&2
             exit 1
           fi
-          if [ "${#files[@]}" -ne 3 ]; then
-            echo "error: expected exactly three binaries, found ${#files[@]}" >&2
-            ls -la >&2
-            exit 1
-          fi
-          echo "macOS binary: ${macos[0]}"
-          sha256sum "${files[@]}" > checksums.txt
+          chmod +x mediapm-linux-x86_64 mediapm-macos-aarch64
+          shasum -a 256 mediapm-linux-x86_64 mediapm-macos-aarch64 mediapm-windows-x86_64.exe > checksums.txt
           cat checksums.txt
 
       - name: Upload the bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mediapm-platforms
-          path: bundle/
+          path: |
+            target/release/mediapm-linux-x86_64
+            target/release/mediapm-macos-aarch64
+            target/release/mediapm-windows-x86_64.exe
+            target/release/checksums.txt
           if-no-files-found: error
 
   # Release: the profile the shipped artifacts are built in.

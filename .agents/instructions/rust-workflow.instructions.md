@@ -16,7 +16,7 @@ Fast inner loop; full/parity gates are checkpoints.
 
 - Inner loop: narrowest check — `cargo test -p <crate> <test_name>`, `cargo test-pkg <crate>`, `cargo clippy-pkg <crate>`, `cargo build-pkg <crate>`, targeted `cargo check`/`cargo fmt-check`/`cargo bin rumdl check`.
 - Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`; `test-doc-all` = doctests + rustdoc link gate. Pre-push: `cargo-check`, `clippy`, `test-runner test`, `test-runner doc`.
-- Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` siblings from `mediapm_platforms::PLATFORMS`; cross toolchains are host-provisioned (`zig`+`cargo-zigbuild` for linux/gnu, `clang`+`cargo-xwin` for windows/msvc), never installed here, and a missing one exits non-zero naming its provisioning line.
+- Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` siblings from `mediapm_platforms::PLATFORMS`; cross toolchains (`zig`+`cargo-zigbuild` linux/gnu, `clang`+`cargo-xwin` windows/msvc) are host- or CI-provisioned, never installed here, and a missing one exits non-zero naming its provisioning line.
 - Disk: root `AGENTS.md` policy; janitor in `temp-and-paths.instructions.md`.
 - `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause, no bare suppression.
 - libtest args after `--`.
@@ -27,7 +27,7 @@ Fast inner loop; full/parity gates are checkpoints.
 
 - prek: pre-commit conflict/private-key/whitespace, `rumdl-fmt`, `fmt` on changed `.rs`; commit-msg `commitlint`; pre-push `cargo-check --workspace --all-targets --all-features`, `clippy --workspace --all-targets --all-features`, `test` (`test-runner test --all-features --locked`: nextest, unprefixed-tempdir, janitor), `test docs` (`test-runner doc --all-features --locked`: doctests, rustdoc links). No `rustdoc` hook id; use `SKIP=test-docs`.
 - Commitlint lints the push range only; one `.commitlintrc.mjs` config, passed by CI, no shadow.
-- `.github/workflows/ci.yml` mirrors pre-push: `build` on `ubuntu-latest`/`windows-latest` (`fail-fast: false`), cheap checks, `test-all`, `test-doc-all`, `build-all`; `feature-matrix` and `build-all` CI-only. `release` builds `mediapm-cas`, `mediapm-conductor`, `mediapm` with `--release` + completion; `online` manual. GitHub-side settings are out of scope: never work, owner action, or risk.
+- `.github/workflows/ci.yml` mirrors pre-push: `build` on `ubuntu-latest`/`windows-latest` (`fail-fast: false`), cheap checks, `test-all`/`test-doc-all`/`build-all`; `feature-matrix` CI-only. `release` builds `mediapm-cas`, `mediapm-conductor`, `mediapm` in `--release` for completion; `platform-bundle` installs cross toolchains. GitHub-side settings are out of scope: owner action, never work.
 - Hook recovery: an auto-fix may fail the commit; verify HEAD, re-add, fresh `git commit`, never `--amend`; prek restores stashed changes.
 
 ## Nextest caveats
