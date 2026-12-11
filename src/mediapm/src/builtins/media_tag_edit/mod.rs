@@ -593,6 +593,35 @@ mod tests {
         assert_eq!(written.get("GENRE"), payload.get("GENRE"));
     }
 
+    /// The report a real write returns survives the step-output JSON round trip.
+    ///
+    /// `counts_survive_the_captured_report_json_round_trip` in `report.rs`
+    /// builds its report by hand, so it cannot catch a field no backend ever
+    /// fills. This drives a real multi-value FLAC write and round-trips the
+    /// returned report instead.
+    #[tokio::test]
+    async fn a_real_write_report_round_trips_through_its_captured_json() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let input = dir.path().join("in.flac");
+        testutil::write_silent_flac(&input);
+        let payload = payload::TagPayload::from_pairs(vec![
+            ("ARTIST".to_string(), "Sonny Rollins".to_string()),
+            ("ARTIST".to_string(), "Sonny Stitt".to_string()),
+        ]);
+
+        let report =
+            run_media_tag_edit(MediaTagEditOptions { input, payload, ..Default::default() }, &[])
+                .await
+                .expect("writer");
+        assert_eq!(report.repeated, vec!["ARTIST".to_string()]);
+        assert_eq!(report.written, 2, "Vorbis stores each value as its own entry");
+
+        let captured = serde_json::to_vec(&report).expect("serialize the captured report");
+        let read_back: super::report::TagEditReport =
+            serde_json::from_slice(&captured).expect("read the captured report back");
+        assert_eq!(read_back, report, "the step output must round-trip faithfully");
+    }
+
     /// I9: the export -> sd-style rewrite -> apply-ffmetadata chain preserves
     /// multi-value tags. The real ffmetadata export/apply code runs; the sd
     /// rewrite is the same text substitution the chain configures.

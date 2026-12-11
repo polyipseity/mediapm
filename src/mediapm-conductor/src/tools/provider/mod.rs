@@ -82,7 +82,10 @@ pub(crate) const PAYLOAD_README_FILE_NAME: &str = "README.md";
 /// order three labels would widen that crate's dependency surface for a
 /// presentation detail. A label outside the list sorts after every known one,
 /// alphabetically among itself, so the ordering stays total and stable.
-const PAYLOAD_README_OS_ORDER: [&str; 3] = ["linux", "macos", "windows"];
+///
+/// Public so the `mediapm` façade, which depends on both crates, can assert
+/// the restatement still equals the matrix.
+pub const PAYLOAD_README_OS_ORDER: [&str; 3] = ["linux", "macos", "windows"];
 
 /// Content-cache key for one source URL.
 ///
@@ -1364,7 +1367,10 @@ fn render_payload_readme(tool_id: &str, assets: &BTreeMap<String, PayloadAsset>)
          | path | sha256 | source |\n| --- | --- | --- |\n\
          {table}\n\n\
          ## Provenance\n\n\
-         Fetched by `mediapm tool sync` from the declared sources above. Each hash is the\n\
+         Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+         serve these bytes from the content cache instead of fetching them. The source\n\
+         column names each source's first declared candidate, not necessarily the\n\
+         candidate that served it. Each hash is the\n\
          SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
          materializes, not a file on disk, so this table is not directly consumable by\n\
          `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
@@ -1515,6 +1521,13 @@ fn is_archive_source(entry: &DownloadedSource) -> bool {
 /// fragment are dropped before the basename is taken, matching how
 /// [`infer_archive_format`] reads an extension out of the same URL. `tool_id`
 /// is the fallback when the served URL names no path segment at all.
+///
+/// A binary source's filename, and therefore its `{os}/{filename}` content-map
+/// key, can differ between a cold and a warm sync: [`served_source_url`]
+/// prefers `actual_url`, which is the post-redirect URL after a network fetch
+/// but the requested candidate URL on a cache hit. This is pre-existing
+/// behavior; the payload README's source column records the first declared
+/// candidate instead so the README bytes stay cold/warm stable.
 fn resolve_format_and_filename(
     entry: &DownloadedSource,
     tool_id: &str,
@@ -5695,7 +5708,10 @@ mod tests {
             "# mediapm tool payload: ffmpeg\n\n## Assets\n\n\
              | path | sha256 | source |\n| --- | --- | --- |\n{}\n\n\
              ## Provenance\n\n\
-             Fetched by `mediapm tool sync` from the declared sources above. Each hash is the\n\
+             Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+             serve these bytes from the content cache instead of fetching them. The source\n\
+             column names each source's first declared candidate, not necessarily the\n\
+             candidate that served it. Each hash is the\n\
              SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
              materializes, not a file on disk, so this table is not directly consumable by\n\
              `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\

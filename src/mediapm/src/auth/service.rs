@@ -497,12 +497,7 @@ mod tests {
         AcoustIdCredential, AuthFile, AuthServices, CacheEntry, MusicBrainzCredential,
         MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken, save_auth_file,
     };
-
-    /// Serializes tests that flip the process-wide `console` colour switch.
-    ///
-    /// `console` keeps colour enablement in globals, so a test that disables
-    /// colour while another asserts on styled output would make both flaky.
-    static COLOUR_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    use crate::auth::test_support::COLOUR_LOCK;
 
     #[test]
     fn auth_service_ids_use_the_wire_keys() {

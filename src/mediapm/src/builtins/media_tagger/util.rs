@@ -74,6 +74,10 @@ pub(super) fn resolve_track_position(
 ///
 /// A medium without tracks is skipped rather than aborting the scan, so one
 /// incomplete medium cannot hide the recording on the others.
+///
+/// The result is a membership set, not an ordering: the `BTreeSet` gives
+/// deterministic iteration for diagnostics and tests, but every consumer only
+/// asks `contains`, so no code may read medium order out of it.
 pub(super) fn resolve_recording_medium_positions(
     recording_mbid: &str,
     release: &Release,
@@ -201,13 +205,21 @@ pub(super) fn json_scalar_to_string(value: &Value) -> Option<String> {
     }
 }
 
-/// Truncates one metadata value to bounded maximum length.
+/// Truncates one metadata value to the byte-bounded maximum length.
+///
+/// The bound is on bytes, the same unit the length check uses: truncating on
+/// characters alone would let a value of four-byte characters grow to four
+/// times the limit. The cut lands on a character boundary, so the result stays
+/// valid UTF-8 and never exceeds [`MAX_FLATTENED_VALUE_LEN`] bytes.
 pub(super) fn truncate_metadata_value(value: &str) -> String {
     if value.len() <= MAX_FLATTENED_VALUE_LEN {
-        value.to_string()
-    } else {
-        value.chars().take(MAX_FLATTENED_VALUE_LEN).collect::<String>()
+        return value.to_string();
     }
+    let mut end = MAX_FLATTENED_VALUE_LEN;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
 }
 
 pub(super) use crate::builtins::media_tag_edit::ffmetadata::{
@@ -454,5 +466,52 @@ mod tests {
             "v".repeat(limit),
             "a value beyond the length limit is truncated to it",
         );
+    }
+
+    #[test]
+    fn truncate_metadata_value_bounds_multibyte_values_by_bytes() {
+        let limit = super::MAX_FLATTENED_VALUE_LEN;
+        // Two bytes per character: a char-based bound would keep `limit`
+        // characters and produce 2 * limit bytes.
+        let multibyte = "é".repeat(limit);
+        let truncated = super::truncate_metadata_value(&multibyte);
+        assert_eq!(truncated.len(), limit, "the truncated value stays within the byte limit");
+        assert_eq!(truncated.chars().count(), limit / 2, "whole characters only");
+
+        // A character straddling the limit is dropped whole, never split.
+        let straddling = format!("{}{}", "a".repeat(limit - 1), "é");
+        assert_eq!(super::truncate_metadata_value(&straddling), "a".repeat(limit - 1));
+    }
+
+    /// A medium without a tracklist is skipped, so a track on a later medium is
+    /// still found and keeps that medium's disc number.
+    #[test]
+    fn resolve_track_position_skips_a_traceless_medium() {
+        let release: musicbrainz_rs::entity::release::Release =
+            serde_json::from_value(serde_json::json!({
+                "id": "release-id",
+                "title": "Album",
+                "media": [
+                    { "id": "medium-1", "position": 1, "track-count": 0 },
+                    {
+                        "id": "medium-2",
+                        "position": 2,
+                        "track-count": 1,
+                        "tracks": [{
+                            "id": "track-id",
+                            "number": "1",
+                            "position": 1,
+                            "title": "Song",
+                            "recording": { "id": "rec-id", "title": "Song" }
+                        }]
+                    }
+                ]
+            }))
+            .expect("release json");
+
+        let position = super::resolve_track_position("rec-id", &release).expect("track found");
+        assert_eq!(position.disc_number, 2, "the disc number is the medium's own position");
+        assert_eq!(position.track_number, "1");
+        assert_eq!(position.total_tracks, Some(1));
     }
 }

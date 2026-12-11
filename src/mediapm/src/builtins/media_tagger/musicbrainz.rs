@@ -1831,6 +1831,14 @@ const PERFORMER_PREFIX_ATTRIBUTES: [&str; 4] = ["guest", "additional", "minor", 
 /// Prefix attributes lead the name, remaining attributes are nouns joined as
 /// `a, b and c`, and a blank noun falls back to `vocals`/`instruments` for the
 /// vocal/instrument relation types.
+///
+/// Picard additionally rewrites an attribute through the relation's
+/// `attribute-credits` map when the user has not asked for standardized
+/// instrument/vocal names (mbjson.py:240-245). That map is not modeled here:
+/// `musicbrainz_rs::entity::relations::Relation` exposes `attribute-values`
+/// and `attribute-ids` but no `attribute-credits`, so the JSON field is
+/// dropped at the deserialization boundary and the raw attribute is all this
+/// function can see. The suffix is therefore the uncredited attribute name.
 fn performer_attribute_suffix(attributes: &[String], relation_type: &str) -> String {
     let mut prefixes: Vec<&str> = Vec::new();
     let mut nouns: Vec<&str> = Vec::new();
@@ -1872,9 +1880,14 @@ fn push_non_empty(pairs: &mut Vec<(String, String)>, key: TagKey, value: &str) {
 /// `medium_positions` is every medium where the recording appears; Picard
 /// scopes `mix-DJ` relations with a `medium N` attribute to medium N's tracks
 /// only (mbjson.py:246-254, album.py:763-765).
+///
+/// `instrumental` is Picard's `context.instrumental`: it comes from the
+/// `instrumental` attribute of the performance relation that led to these
+/// relations, and suppresses a `lyricist` tag (mbjson.py:260-261).
 fn artist_relation_tags(
     relation: &musicbrainz_rs::entity::relations::Relation,
     medium_positions: &BTreeSet<u32>,
+    instrumental: bool,
 ) -> Vec<(String, String)> {
     let musicbrainz_rs::entity::relations::RelationContent::Artist(artist) = &relation.content
     else {
@@ -1890,7 +1903,7 @@ fn artist_relation_tags(
     }
     if relation_type == "mix-DJ" && !attributes.is_empty() {
         // Picard keeps a medium-scoped mix-DJ only on the file's own medium
-        // (mbjson.py:246-254, :352, :940-943; album.py:755-765). Deliberate
+        // (mbjson.py:246-254, :352, :940-943; album.py:763-765). Deliberate
         // divergences: every media of the recording contributes its DJ (D-1),
         // and medium-scoped relations on the recording are kept (D-2, Picard
         // drops that context at mbjson.py:849) -- conditional on D-1, since the
@@ -1938,6 +1951,11 @@ fn artist_relation_tags(
         "audio director" | "video director" => TagKey::Director,
         _ => return pairs,
     };
+    // An instrumental performance carries no lyricist: Picard drops the tag
+    // after the relation-type mapping (mbjson.py:260-261).
+    if instrumental && tag_key == TagKey::Lyricist {
+        return pairs;
+    }
     pairs.push((tag_key.as_str().to_owned(), artist.name.clone()));
     match tag_key {
         TagKey::Composer => {
@@ -1974,8 +1992,9 @@ fn apply_artist_relation(
     write_tags: &WriteTags,
     relation: &musicbrainz_rs::entity::relations::Relation,
     medium_positions: &BTreeSet<u32>,
+    instrumental: bool,
 ) {
-    for (key, value) in artist_relation_tags(relation, medium_positions) {
+    for (key, value) in artist_relation_tags(relation, medium_positions, instrumental) {
         let Some(tag_key) = TagKey::from_token(&key) else {
             continue;
         };
@@ -2002,14 +2021,14 @@ fn insert_relation_tags(
         .unwrap_or_default();
     if let Some(relations) = payload.recording.relations.as_ref() {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation, &medium_positions);
+            apply_artist_relation(entries, write_tags, relation, &medium_positions, false);
         }
     }
     if let Some(release) = payload.release.as_ref()
         && let Some(relations) = release.relations.as_ref()
     {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation, &medium_positions);
+            apply_artist_relation(entries, write_tags, relation, &medium_positions, false);
         }
     }
 }
@@ -2023,9 +2042,11 @@ fn insert_relation_tags(
 /// - `~iswc` from work ISWCs
 /// - `~workcomment` from work disambiguation
 ///
-/// Also descends into work relations so artist-work relation tags (e.g. writer,
-/// composer, lyricist) are emitted when work-level relation data is present,
-/// but only for a `performance` relation (Picard `mbjson.py:274-280`).
+/// Picard reaches a work only through a `performance` relation
+/// (`_relations_to_metadata_target_type_work`, mbjson.py:274-280), so a
+/// medley or any other work relation emits no work-detail tags. The
+/// performance's `instrumental` attribute is passed on: an instrumental
+/// performance suppresses work-level `lyricist` tags (mbjson.py:260-261).
 fn insert_work_tags(
     entries: &mut Vec<(String, String)>,
     payload: &MusicBrainzPayload,
@@ -2040,6 +2061,12 @@ fn insert_work_tags(
         else {
             continue;
         };
+        // Picard `_relations_to_metadata_target_type_work` handles the work
+        // only inside `if relation['type'] == 'performance'`
+        // (scripts/picard-parity/vendored/picard/mbjson.py:274-280).
+        if relation.relation_type != "performance" {
+            continue;
+        }
 
         if write_tags.writes(TagKey::MusicbrainzWorkId) {
             push_unique_tag(entries, TagKey::MusicbrainzWorkId.as_str(), &work.id);
@@ -2083,12 +2110,22 @@ fn insert_work_tags(
 
         // Picard descends into a work's relations only for a performance
         // relation (scripts/picard-parity/vendored/picard/mbjson.py:274-280).
-        if relation.relation_type == "performance"
-            && let Some(work_relations) = work.relations.as_ref()
-        {
+        let instrumental = relation
+            .attributes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|attribute| attribute == "instrumental");
+        if let Some(work_relations) = work.relations.as_ref() {
             for work_relation in work_relations {
                 // Work relations carry no medium scope.
-                apply_artist_relation(entries, write_tags, work_relation, &BTreeSet::new());
+                apply_artist_relation(
+                    entries,
+                    write_tags,
+                    work_relation,
+                    &BTreeSet::new(),
+                    instrumental,
+                );
             }
         }
     }
@@ -4470,9 +4507,13 @@ mod tests {
     }
 
     /// The same composer arriving as a recording relation and as a work
-    /// relation is emitted once, and relation tags land before work tags: the
-    /// dedupe keeps the first insertion, so `insert_relation_tags` must run
-    /// before `insert_work_tags` for the recording-level value to win.
+    /// relation keeps the recording-level entry first: `insert_relation_tags`
+    /// must run before `insert_work_tags`.
+    ///
+    /// The two relations carry different artist names on purpose. An identical
+    /// pair would be collapsed by `push_unique_tag` whatever the order, making
+    /// the assertion unable to fail; distinct names make emission order
+    /// observable.
     #[test]
     fn relation_tags_are_inserted_before_work_tags() {
         let composer = serde_json::json!({
@@ -4485,12 +4526,26 @@ mod tests {
                 "sort-name": "Person, Composer"
             }
         });
+        // A different name from the work relation, so the count and the value
+        // tell the two orders apart: with the recording relation first the
+        // surviving value is `Composer Person`, and a reversed order would keep
+        // `Work Composer`.
+        let work_composer = serde_json::json!({
+            "type": "composer",
+            "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f",
+            "direction": "backward",
+            "artist": {
+                "id": "33333333-3333-3333-3333-333333333333",
+                "name": "Work Composer",
+                "sort-name": "Composer, Work"
+            }
+        });
         let payload = MusicBrainzPayload {
             recording: serde_json::from_value(serde_json::json!({
                 "id": "11111111-1111-1111-1111-111111111111",
                 "title": "Song",
                 "relations": [
-                    composer.clone(),
+                    composer,
                     {
                         "type": "performance",
                         "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
@@ -4498,7 +4553,7 @@ mod tests {
                         "work": {
                             "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                             "title": "Work Title",
-                            "relations": [composer]
+                            "relations": [work_composer]
                         }
                     }
                 ]
@@ -4526,12 +4581,15 @@ mod tests {
                 .position(|(tag_key, tag_value)| tag_key == key && tag_value == value)
                 .unwrap_or_else(|| panic!("missing {key}={value}; got {tags:?}"))
         };
-        let composer_entries =
-            tags.iter().filter(|(key, value)| key == "composer" && value == "Composer Person");
+        let composer_values: Vec<&str> = tags
+            .iter()
+            .filter(|(key, _)| key == "composer")
+            .map(|(_, value)| value.as_str())
+            .collect();
         assert_eq!(
-            composer_entries.count(),
-            1,
-            "recording and work composer relations must dedupe; got {tags:?}"
+            composer_values,
+            ["Composer Person", "Work Composer"],
+            "the recording relation must be emitted before the work relation: {tags:?}"
         );
         assert!(
             position("composer", "Composer Person")
@@ -4907,7 +4965,8 @@ mod tests {
     }
 
     /// Picard `_relations_to_metadata_target_type_work` (mbjson.py:274-280)
-    /// descends into a work's relations only for the `performance` type.
+    /// handles a work only for the `performance` type: a non-performance
+    /// relation emits neither work details nor work-relation tags.
     #[test]
     fn work_relation_descent_requires_performance_type() {
         let work_relation = |relation_type: &str| {
@@ -4937,12 +4996,54 @@ mod tests {
             .expect("tags")
         };
         let medley = tags_for("medley");
-        assert_eq!(tag_values(&medley, "work"), ["Work Title"]);
+        assert!(
+            tag_values(&medley, "work").is_empty()
+                && tag_values(&medley, "musicbrainz_workid").is_empty(),
+            "a non-performance work relation must emit no work details; got {medley:?}"
+        );
         assert!(
             tag_values(&medley, "writer").is_empty(),
             "non-performance work relations must not be descended into; got {medley:?}"
         );
         assert_eq!(tag_values(&tags_for("performance"), "writer"), ["Writer Person"]);
+    }
+
+    /// An `instrumental` performance suppresses the work-level lyricist tag,
+    /// while a non-instrumental one keeps it (mbjson.py:260-261).
+    #[test]
+    fn instrumental_performance_suppresses_the_work_lyricist() {
+        let work_relation = |attributes: serde_json::Value| {
+            serde_json::json!({
+                "type": "performance",
+                "direction": "forward",
+                "attributes": attributes,
+                "work": {
+                    "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "title": "Work Title",
+                    "relations": [{
+                        "type": "lyricist",
+                        "direction": "backward",
+                        "artist": artist_node("a3", "Lyricist Person", "Person, Lyricist")
+                    }]
+                }
+            })
+        };
+        let tags_for = |attributes: serde_json::Value| {
+            let payload =
+                payload_with_recording_relations(serde_json::json!([work_relation(attributes)]));
+            build_ffmetadata_map(
+                &payload,
+                &WriteTags::parse("all").unwrap(),
+                true,
+                &plain_genre_config(),
+            )
+            .expect("tags")
+        };
+        assert_eq!(tag_values(&tags_for(serde_json::json!([])), "lyricist"), ["Lyricist Person"]);
+        assert!(
+            tag_values(&tags_for(serde_json::json!(["instrumental"])), "lyricist").is_empty(),
+            "an instrumental performance has no lyricist"
+        );
     }
 
     /// Repeated performer keys are separate `(key, value)` entries and must

@@ -1081,6 +1081,23 @@ mod tests {
     use super::*;
     use crate::example_isolation::lock_process_env;
 
+    /// The payload README's OS order restates the platform matrix because
+    /// `mediapm-conductor` does not depend on `mediapm-platforms`.
+    ///
+    /// The restatement is only safe while it matches, and this crate depends
+    /// on both, so the mirror is checked here rather than in either crate
+    /// alone.
+    #[test]
+    fn payload_readme_os_order_matches_the_platform_matrix() {
+        let matrix: Vec<&str> =
+            mediapm_platforms::PLATFORMS.iter().map(|platform| platform.os).collect();
+        assert_eq!(
+            mediapm_conductor::tools::provider::PAYLOAD_README_OS_ORDER.to_vec(),
+            matrix,
+            "the payload README order must mirror mediapm_platforms::PLATFORMS"
+        );
+    }
+
     /// Whether a tool id resolves with no external fetch sources.
     ///
     /// Conductor builtins have no payload at all; mediapm self-binary tools

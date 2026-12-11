@@ -135,6 +135,7 @@ impl std::fmt::Debug for FixedPrompt {
 #[cfg(test)]
 mod tests {
     use super::{FixedPrompt, SecretPrompt, format_notice_for_test};
+    use crate::auth::test_support::COLOUR_LOCK;
 
     #[test]
     fn fixed_prompt_returns_secrets_in_order() {
@@ -147,10 +148,12 @@ mod tests {
     /// A captured notice has bold around only the first line when colour is
     /// enabled.
     ///
-    /// `nextest` runs each test in its own process, so the global console
-    /// colour switch cannot leak to a sibling.
+    /// The shared colour lock serializes this against every other auth test
+    /// that flips the global `console` switch, so it is safe under plain
+    /// `cargo test` as well as `nextest`.
     #[test]
     fn write_notice_bolds_only_the_first_line() {
+        let _colour = COLOUR_LOCK.lock();
         let previous = console::colors_enabled();
         console::set_colors_enabled(true);
         let formatted = format_notice_for_test("first\nsecond\nthird");
@@ -166,10 +169,12 @@ mod tests {
 
     /// With colour disabled, a notice is returned unchanged.
     ///
-    /// `nextest` runs each test in its own process, so the global console
-    /// colour switch cannot leak to a sibling.
+    /// The shared colour lock serializes this against every other auth test
+    /// that flips the global `console` switch, so it is safe under plain
+    /// `cargo test` as well as `nextest`.
     #[test]
     fn write_notice_is_unchanged_without_colour() {
+        let _colour = COLOUR_LOCK.lock();
         let previous = console::colors_enabled();
         console::set_colors_enabled(false);
         let formatted = format_notice_for_test("first\nsecond");

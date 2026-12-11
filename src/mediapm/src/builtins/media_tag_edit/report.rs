@@ -11,11 +11,18 @@ pub struct TagEditReport {
     ///
     /// Counted where each backend writes its final map: one per value a
     /// container stores as its own entry, and one per entry a backend joins
-    /// into a single container field. Cover art is written outside the tag map
-    /// and is not counted.
+    /// into a single container field (ID3v2.3 joins with `"; "`). ID3v2.4 is
+    /// the exception: it NUL-joins the values into one text frame but still
+    /// counts every value. Cover art is written outside the tag map and is not
+    /// counted.
     #[serde(default)]
     pub written: usize,
-    /// Tag names that were written as repeated container fields.
+    /// Tag names whose multiple values went into one multi-value tag entry.
+    ///
+    /// The container decides the shape: ID3v2.4 NUL-joins the values into one
+    /// text frame, while Vorbis, MP4, and Matroska store repeated comments,
+    /// atoms, or `SimpleTag`s. ID3v2.3 is not listed here because it joins with
+    /// `"; "` and is reported in [`Self::joined`] instead.
     pub repeated: Vec<String>,
     /// Tag names whose multiple values were joined into one container field.
     pub joined: Vec<String>,
