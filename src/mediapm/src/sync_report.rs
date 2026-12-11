@@ -16,6 +16,48 @@ use mediapm_utils::progress::ProgressTerminal;
 
 use crate::{MaterializationSyncSummary, ToolsSyncSummary, WorkflowSyncSummary};
 
+/// One phase of a library sync.
+///
+/// The three variants are the phases [`MediaPmService::sync_library_with_progress_overrides`]
+/// sequences over one terminal. A selection is a slice of these: an empty
+/// slice means every step, which is what the no-flag default encodes.
+///
+/// [`MediaPmService::sync_library_with_progress_overrides`]: crate::MediaPmService::sync_library_with_progress_overrides
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStep {
+    /// Tool provisioning and removal.
+    Tools,
+    /// Managed-workflow execution.
+    Workflow,
+    /// Hierarchy materialization.
+    Materialize,
+}
+
+impl SyncStep {
+    /// The `--only` spelling of this step.
+    ///
+    /// The one mapping from the enum to its CLI name, shared by the report and
+    /// the binary's error messages.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Workflow => "workflow",
+            Self::Materialize => "materialize",
+        }
+    }
+
+    /// Whether `selected` runs this step.
+    ///
+    /// An empty selection is "no `--only` flag", so it runs every step. A
+    /// non-empty selection runs exactly the steps it names; duplicates are
+    /// harmless because membership is the question, not count.
+    #[must_use]
+    pub fn is_selected(self, selected: &[Self]) -> bool {
+        selected.is_empty() || selected.contains(&self)
+    }
+}
+
 /// Receives one [`SyncPhaseReport`] immediately after each sync phase's
 /// progress screen finishes.
 ///
@@ -63,6 +105,8 @@ pub struct SyncLibraryOptions {
     /// `true` drops the old-deployment hypothesis for every step, rewrites each
     /// step to the active tool id, and thereby derives a new instance key.
     pub repin_tools: bool,
+    /// Steps to run. Empty means every step; see [`SyncStep::is_selected`].
+    pub steps: Vec<SyncStep>,
     /// Receives one report per completed phase, in execution order.
     pub observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
 }

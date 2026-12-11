@@ -80,6 +80,8 @@ mod state_persistence;
 mod sync_idempotency_double_run;
 /// Per-phase sync observer wiring and centralized output primitives.
 mod sync_observer;
+/// `--only` step selection: an unselected phase leaves no side effect behind.
+mod sync_only;
 /// One-terminal-per-sync progress ownership across all three sync phases.
 mod sync_progress;
 /// Workflow-step incrementality and impure-output survival guarantees (T8 C2).

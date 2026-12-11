@@ -42,7 +42,10 @@ use url::Url;
 pub(crate) const SOURCE_URI: &str = "local:double-sync-probe";
 
 /// Hierarchy path the single materialized file lands at.
-const HIERARCHY_PATH: &str = "imported_fixture";
+///
+/// `pub(crate)` so the `--only` tests read the same path instead of growing a
+/// second copy of the fixture's layout.
+pub(crate) const HIERARCHY_PATH: &str = "imported_fixture";
 
 /// Output variant the import step publishes, which the hierarchy node binds.
 const VARIANT: &str = "primary";

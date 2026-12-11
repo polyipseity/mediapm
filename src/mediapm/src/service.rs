@@ -56,8 +56,8 @@ use crate::tools::workflows::{MANAGED_WORKFLOW_PREFIX, ReuseEvidence, reconcile_
 
 use crate::{
     AddInsertPosition, MaterializeStep, MediaHierarchyPreset, MediaPackage,
-    MediaStepInvalidationSummary, SYNC_REPORT_VERSION, SyncProgressOverrides, SyncSummary,
-    ToolsStep, ToolsSyncSummary, WorkflowStep, conductor_run_workflow_options,
+    MediaStepInvalidationSummary, SYNC_REPORT_VERSION, SyncProgressOverrides, SyncStep,
+    SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep, conductor_run_workflow_options,
     export_config_contracts, load_runtime_dotenv, local_source_default_steps,
     media_id_from_local_path, media_id_from_uri, merge_runtime_storage, normalize_source_uri,
     validate_source_uri,
@@ -1608,6 +1608,7 @@ impl MediaPmService<FileSystemCas> {
                 no_progress,
                 observer: None,
                 repin_tools: false,
+                steps: Vec::new(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1634,6 +1635,7 @@ impl MediaPmService<FileSystemCas> {
                 no_progress,
                 observer,
                 repin_tools: false,
+                steps: Vec::new(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1691,7 +1693,12 @@ impl MediaPmService<FileSystemCas> {
             no_progress,
             observer,
             repin_tools,
+            steps,
         } = options;
+        // An empty selection is the no-`--only` default: every step.
+        let run_tools = SyncStep::Tools.is_selected(&steps);
+        let run_workflow = SyncStep::Workflow.is_selected(&steps);
+        let run_materialize = SyncStep::Materialize.is_selected(&steps);
 
         // One terminal per sync (spec S1): every phase renders through this
         // single draw target, and `--no-progress` is expressed by it being
@@ -1709,18 +1716,25 @@ impl MediaPmService<FileSystemCas> {
         // 1. Refresh runtime configuration.
         self.refresh_runtime_configuration()?;
 
-        // 2. Sync tools. The phase derives its screen from the sync's terminal,
-        // so the user's `--no-progress` flag reaches it through the terminal
-        // rather than through a separate flag.
-        let (tools_report, payload_guards) = self
-            .sync_tools_from_document(
-                &effective_paths,
-                &merged,
-                recheck_override,
-                &terminal,
-                repin_tools,
-            )
-            .await?;
+        // 2. Sync tools, when selected. The phase derives its screen from the
+        // sync's terminal, so the user's `--no-progress` flag reaches it through
+        // the terminal rather than through a separate flag.
+        let mut payload_guards = Vec::new();
+        let tools_report = if run_tools {
+            let (report, guards) = self
+                .sync_tools_from_document(
+                    &effective_paths,
+                    &merged,
+                    recheck_override,
+                    &terminal,
+                    repin_tools,
+                )
+                .await?;
+            payload_guards = guards;
+            Some(report)
+        } else {
+            None
+        };
         // The guards hold every provisioned payload for the rest of this run:
         // the workflow phase executes managed tools and the materializer writes
         // their outputs, and `in_place` runs a step out of the very directory a
@@ -1729,34 +1743,31 @@ impl MediaPmService<FileSystemCas> {
         // removing a payload a live step is executing out of.
         let _payload_guards = payload_guards;
 
-        // Tool-phase notices lead the list: that phase runs first, so the summary
-        // reads in run order.
-        warnings.extend(tools_report.warnings.iter().cloned());
+        if let Some(tools_report) = &tools_report {
+            // Tool-phase notices lead the list: that phase runs first, so the
+            // summary reads in run order.
+            warnings.extend(tools_report.warnings.iter().cloned());
 
-        // Notify observer: tool sync phase complete.
-        if let Some(ref obs) = observer {
-            obs.on_phase(crate::SyncPhaseReport::Tools(tools_report.clone()));
+            // Notify observer: tool sync phase complete.
+            if let Some(ref obs) = observer {
+                obs.on_phase(crate::SyncPhaseReport::Tools(tools_report.clone()));
+            }
         }
 
         // Tool sync rewrites `.env.generated`; reload dotenv so workflow
         // unified-config env inheritance captures fresh tool paths.
         load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
 
-        // 3. Execute synthesized managed workflows through the conductor.
-        // The generated doc is fully machine-managed; iterate its managed
-        // `mediapm.media.*` workflows only (run_workflow resolves each
-        // against the merged user + generated config).
-        let generated_doc = load_conductor_generated_document(&effective_paths)?;
-        let workflow_names: Vec<String> = generated_doc
-            .workflows
-            .iter()
-            .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
-            .map(|workflow| workflow.name.clone())
-            .collect();
+        // 3. Execute synthesized managed workflows through the conductor,
+        // when selected. The generated doc is fully machine-managed; iterate
+        // its managed `mediapm.media.*` workflows only (run_workflow resolves
+        // each against the merged user + generated config).
         let mut executed_steps: usize = 0;
         let mut cached_steps: usize = 0;
         let mut workflow_failed_steps: usize = 0;
         let mut workflow_blocked_steps: usize = 0;
+        let mut workflow_failed_step_details = Vec::new();
+        let mut workflow_blocked_step_details = Vec::new();
         // Loaded *after* tool sync because that phase rewrites the managed-tool
         // registry and saves it. Loading earlier would leave this handle with a
         // `managed_tools` list that predates the run, and a later save would
@@ -1768,77 +1779,86 @@ impl MediaPmService<FileSystemCas> {
             .await
             .map_err(|e| MediaPmError::Workflow(format!("failed to load conductor state: {e}")))?;
 
-        // Surface the conductor-owned workflow progress screen during sync.
-        // The screen is derived from the sync's terminal, so it shares the one
-        // draw target every other phase draws into. The coordinator receives
-        // the overall handle and sets its total to the actual step count; on an
-        // inert terminal that handle draws nothing.
-        //
-        // The workflow screen must be built only after the tool phase's screen
-        // has been joined: a terminal allows exactly one live screen at a time.
-        let (workflow_group, workflow_overall_handle) =
-            terminal.screen().with_overall("running workflows", 1).build();
-        let workflow_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
-            Some(Arc::new(workflow_group));
-        let workflow_overall: Option<Arc<dyn ProgressBarApi>> =
-            Some(Arc::new(workflow_overall_handle));
-        let mut workflow_warnings = Vec::new();
-        let mut workflow_errors = Vec::new();
-        let mut workflow_failed_step_details = Vec::new();
-        let mut workflow_blocked_step_details = Vec::new();
-        for workflow_name in workflow_names {
-            let run_options =
-                conductor_run_workflow_options(workflow_pg.clone(), workflow_overall.clone());
-            // `repin_tools` (R40) repins workflow step tool ids during
-            // reconciliation/pinning so repinned steps derive new instance keys;
-            // it is not a blanket re-execution of every step. Per-step
-            // invalidation remains instance-level (R41).
-            let summary = self.conductor.run_workflow(&workflow_name, run_options).await?;
-            // Counted from the run summary directly: a step's instance key is
-            // content-derived, so a forced re-execution of unchanged material
-            // re-lands on its existing key — counting "new keys in state"
-            // would report that run as cached. Executed = steps that actually
-            // ran this run; cached = steps served from the instance cache.
-            executed_steps += summary.executed_steps;
-            cached_steps += summary.cached_steps;
-            workflow_blocked_steps += summary.blocked_steps;
-            workflow_blocked_step_details.extend(summary.blocked_step_details.iter().cloned());
-            if summary.failed_steps > 0 {
-                workflow_failed_steps += summary.failed_steps;
-                workflow_failed_step_details.extend(summary.failed_step_details.iter().cloned());
-                if summary.failed_step_details.is_empty() {
-                    let warning = format!(
-                        "workflow '{workflow_name}' had {} failed step(s)",
-                        summary.failed_steps
-                    );
-                    warnings.push(warning.clone());
-                    workflow_warnings.push(warning);
-                } else {
-                    for detail in &summary.failed_step_details {
-                        let detail = detail.to_string();
-                        warnings.push(detail.clone());
-                        workflow_errors.push(detail);
+        if run_workflow {
+            let generated_doc = load_conductor_generated_document(&effective_paths)?;
+            let workflow_names: Vec<String> = generated_doc
+                .workflows
+                .iter()
+                .filter(|workflow| workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX))
+                .map(|workflow| workflow.name.clone())
+                .collect();
+
+            // Surface the conductor-owned workflow progress screen during sync.
+            // The screen is derived from the sync's terminal, so it shares the one
+            // draw target every other phase draws into. The coordinator receives
+            // the overall handle and sets its total to the actual step count; on an
+            // inert terminal that handle draws nothing.
+            //
+            // The workflow screen must be built only after the tool phase's screen
+            // has been joined: a terminal allows exactly one live screen at a time.
+            let (workflow_group, workflow_overall_handle) =
+                terminal.screen().with_overall("running workflows", 1).build();
+            let workflow_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
+                Some(Arc::new(workflow_group));
+            let workflow_overall: Option<Arc<dyn ProgressBarApi>> =
+                Some(Arc::new(workflow_overall_handle));
+            let mut workflow_warnings = Vec::new();
+            let mut workflow_errors = Vec::new();
+            for workflow_name in workflow_names {
+                let run_options =
+                    conductor_run_workflow_options(workflow_pg.clone(), workflow_overall.clone());
+                // `repin_tools` (R40) repins workflow step tool ids during
+                // reconciliation/pinning so repinned steps derive new instance keys;
+                // it is not a blanket re-execution of every step. Per-step
+                // invalidation remains instance-level (R41).
+                let summary = self.conductor.run_workflow(&workflow_name, run_options).await?;
+                // Counted from the run summary directly: a step's instance key is
+                // content-derived, so a forced re-execution of unchanged material
+                // re-lands on its existing key — counting "new keys in state"
+                // would report that run as cached. Executed = steps that actually
+                // ran this run; cached = steps served from the instance cache.
+                executed_steps += summary.executed_steps;
+                cached_steps += summary.cached_steps;
+                workflow_blocked_steps += summary.blocked_steps;
+                workflow_blocked_step_details.extend(summary.blocked_step_details.iter().cloned());
+                if summary.failed_steps > 0 {
+                    workflow_failed_steps += summary.failed_steps;
+                    workflow_failed_step_details
+                        .extend(summary.failed_step_details.iter().cloned());
+                    if summary.failed_step_details.is_empty() {
+                        let warning = format!(
+                            "workflow '{workflow_name}' had {} failed step(s)",
+                            summary.failed_steps
+                        );
+                        warnings.push(warning.clone());
+                        workflow_warnings.push(warning);
+                    } else {
+                        for detail in &summary.failed_step_details {
+                            let detail = detail.to_string();
+                            warnings.push(detail.clone());
+                            workflow_errors.push(detail);
+                        }
                     }
                 }
             }
-        }
-        // Block until the conductor-owned workflow screen has flushed its
-        // final frame (indicatif has no blocking join; this drains the
-        // ticker and releases the draw target).
-        if let Some(ref group) = workflow_pg {
-            group.join();
-        }
+            // Block until the conductor-owned workflow screen has flushed its
+            // final frame (indicatif has no blocking join; this drains the
+            // ticker and releases the draw target).
+            if let Some(ref group) = workflow_pg {
+                group.join();
+            }
 
-        // Notify observer: workflow phase complete.
-        if let Some(ref obs) = observer {
-            obs.on_phase(crate::SyncPhaseReport::Workflow(crate::WorkflowSyncSummary {
-                executed_steps,
-                cached_steps,
-                failed_steps: workflow_failed_steps,
-                blocked_steps: workflow_blocked_steps,
-                warnings: workflow_warnings.clone(),
-                errors: workflow_errors.clone(),
-            }));
+            // Notify observer: workflow phase complete.
+            if let Some(ref obs) = observer {
+                obs.on_phase(crate::SyncPhaseReport::Workflow(crate::WorkflowSyncSummary {
+                    executed_steps,
+                    cached_steps,
+                    failed_steps: workflow_failed_steps,
+                    blocked_steps: workflow_blocked_steps,
+                    warnings: workflow_warnings.clone(),
+                    errors: workflow_errors.clone(),
+                }));
+            }
         }
 
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
@@ -1847,7 +1867,13 @@ impl MediaPmService<FileSystemCas> {
         // failure; secondary errors are appended to the workflow error instead.
         // Materialization-only loads stay after the abort so they cannot hide the
         // root cause.
-        let tool_sync_hint_result = self.append_tool_sync_hint_warning(&mut warnings, &state).await;
+        // The hint is about the tool phase's outcome, so a run that did not
+        // sync tools does not ask it.
+        let tool_sync_hint_result = if run_tools {
+            self.append_tool_sync_hint_warning(&mut warnings, &state).await
+        } else {
+            Ok(())
+        };
 
         if workflow_failed_steps > 0 {
             let save_result =
@@ -1881,105 +1907,113 @@ impl MediaPmService<FileSystemCas> {
         }
         tool_sync_hint_result?;
 
-        let mut document = load_mediapm_document(&effective_paths.mediapm_ncl)?;
-        let generated_doc = load_conductor_generated_document(&effective_paths)?;
-        let conductor_state = self.conductor.get_state()?;
+        let mut materialize_step = MaterializeStep::default();
+        if run_materialize {
+            let mut document = load_mediapm_document(&effective_paths.mediapm_ncl)?;
+            let generated_doc = load_conductor_generated_document(&effective_paths)?;
+            let conductor_state = self.conductor.get_state()?;
 
-        let deployments = ToolDeployments::from_records(&state.managed_tools);
-        materializer::backfill_source_variant_hashes_from_workflow_outputs(
-            &mut document,
-            &generated_doc,
-            &deployments,
-            &conductor_state,
-            self.conductor.cas(),
-        )
-        .await?;
+            let deployments = ToolDeployments::from_records(&state.managed_tools);
+            materializer::backfill_source_variant_hashes_from_workflow_outputs(
+                &mut document,
+                &generated_doc,
+                &deployments,
+                &conductor_state,
+                self.conductor.cas(),
+            )
+            .await?;
 
-        // 6 – 7. Reuse the service's CAS and run the materializer. Opening a
-        // second `FileSystemCas` at the same store root would fail with
-        // `LockContention`, since the service constructor already holds the
-        // directory lock for its lifetime.
-        //
-        // The materialization screen is derived from the same sync terminal as
-        // the workflow screen — the one-terminal rule, not one draw target per
-        // screen. It is built only after the workflow screen has been joined.
-        let (materialize_group, materialize_overall_handle) =
-            terminal.screen().with_overall("materializing", 1).build();
-        let materialize_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
-            Some(Arc::new(materialize_group));
-        let materialize_overall: Option<Arc<dyn ProgressBarApi>> =
-            Some(Arc::new(materialize_overall_handle));
-        let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
-            &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
-        );
-        let materialize_report = materializer::sync_hierarchy(
-            &effective_paths,
-            &document,
-            &mut state,
-            self.conductor.cas(),
-            verify_materialization,
-            &conductor_state,
-            &generated_doc,
-            &deployments,
-            materialize_pg.clone(),
-            materialize_overall.clone(),
-            Some(Arc::clone(&self.metadata_cache)),
-            materialize_env_pairs,
-        )
-        .await?;
-        if let Some(ref group) = materialize_pg {
-            group.join();
-        }
+            // 6 – 7. Reuse the service's CAS and run the materializer. Opening a
+            // second `FileSystemCas` at the same store root would fail with
+            // `LockContention`, since the service constructor already holds the
+            // directory lock for its lifetime.
+            //
+            // The materialization screen is derived from the same sync terminal as
+            // the workflow screen — the one-terminal rule, not one draw target per
+            // screen. It is built only after the workflow screen has been joined.
+            let (materialize_group, materialize_overall_handle) =
+                terminal.screen().with_overall("materializing", 1).build();
+            let materialize_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
+                Some(Arc::new(materialize_group));
+            let materialize_overall: Option<Arc<dyn ProgressBarApi>> =
+                Some(Arc::new(materialize_overall_handle));
+            let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
+                &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
+            );
+            let materialize_report = materializer::sync_hierarchy(
+                &effective_paths,
+                &document,
+                &mut state,
+                self.conductor.cas(),
+                verify_materialization,
+                &conductor_state,
+                &generated_doc,
+                &deployments,
+                materialize_pg.clone(),
+                materialize_overall.clone(),
+                Some(Arc::clone(&self.metadata_cache)),
+                materialize_env_pairs,
+            )
+            .await?;
+            if let Some(ref group) = materialize_pg {
+                group.join();
+            }
 
-        // Notify observer: materialization phase complete.
-        if let Some(ref obs) = observer {
-            obs.on_phase(crate::SyncPhaseReport::Materialization(
-                crate::MaterializationSyncSummary {
-                    materialized_paths: materialize_report.materialized_paths,
-                    skipped_paths: materialize_report.skipped_paths,
-                    missing_paths: materialize_report.missing_paths,
-                    removed_paths: materialize_report.removed_paths,
-                    removed_empty_dirs: materialize_report.removed_empty_dirs,
-                    warnings: materialize_report.notices.clone(),
-                    errors: if materialize_report.missing_paths > 0 {
-                        vec![format!(
-                            "materialization left {} path(s) missing",
-                            materialize_report.missing_paths
-                        )]
-                    } else {
-                        Vec::new()
+            // Notify observer: materialization phase complete.
+            if let Some(ref obs) = observer {
+                obs.on_phase(crate::SyncPhaseReport::Materialization(
+                    crate::MaterializationSyncSummary {
+                        materialized_paths: materialize_report.materialized_paths,
+                        skipped_paths: materialize_report.skipped_paths,
+                        missing_paths: materialize_report.missing_paths,
+                        removed_paths: materialize_report.removed_paths,
+                        removed_empty_dirs: materialize_report.removed_empty_dirs,
+                        warnings: materialize_report.notices.clone(),
+                        errors: if materialize_report.missing_paths > 0 {
+                            vec![format!(
+                                "materialization left {} path(s) missing",
+                                materialize_report.missing_paths
+                            )]
+                        } else {
+                            Vec::new()
+                        },
                     },
-                },
-            ));
+                ));
+            }
+
+            save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
+
+            // 8. Gather warnings from materializer.
+            warnings.extend(materialize_report.notices);
+            materialize_step = MaterializeStep {
+                paths: materialize_report.materialized_paths,
+                skipped: materialize_report.skipped_paths,
+                removed: materialize_report.removed_paths,
+                missing: materialize_report.missing_paths,
+                removed_empty: materialize_report.removed_empty_dirs,
+            };
         }
 
-        save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
-
-        // 8. Gather warnings from materializer.
-        warnings.extend(materialize_report.notices);
+        let tools_step =
+            tools_report.as_ref().map_or_else(ToolsStep::default, |report| ToolsStep {
+                added: report.added_tools,
+                updated: report.updated_tools,
+                pruned: report.pruned_tools,
+                removed: report.removed_tools,
+                unchanged: report.unchanged_tools,
+            });
 
         Ok(SyncSummary {
             version: SYNC_REPORT_VERSION,
-            tools: ToolsStep {
-                added: tools_report.added_tools,
-                updated: tools_report.updated_tools,
-                pruned: tools_report.pruned_tools,
-                removed: tools_report.removed_tools,
-                unchanged: tools_report.unchanged_tools,
-            },
+            steps,
+            tools: tools_step,
             workflow: WorkflowStep {
                 executed: executed_steps,
                 cached: cached_steps,
                 failed: workflow_failed_steps,
                 blocked: workflow_blocked_steps,
             },
-            materialize: MaterializeStep {
-                paths: materialize_report.materialized_paths,
-                skipped: materialize_report.skipped_paths,
-                removed: materialize_report.removed_paths,
-                missing: materialize_report.missing_paths,
-                removed_empty: materialize_report.removed_empty_dirs,
-            },
+            materialize: materialize_step,
             warnings,
         })
     }

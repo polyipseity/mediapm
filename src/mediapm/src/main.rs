@@ -39,7 +39,8 @@ use mediapm_cli::InternalMediaTaggerArgs;
 #[cfg(feature = "cli")]
 use mediapm_cli::{
     Cli, Command, GlobalCommand, GlobalToolCacheCommand, HierarchyCommand, HierarchyPresetArg,
-    MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs, ToolCommand,
+    MediaAddArgs, MediaAddPreset, MediaCommand, RecheckPolicyArgs, SyncArgs,
+    SyncStep as SyncStepArg, ToolCommand,
 };
 #[cfg(feature = "cli")]
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
@@ -349,11 +350,14 @@ async fn main_cli() -> anyhow::Result<()> {
 
     match cli.command {
         Command::Sync(args) => {
+            // Resolved before the service is constructed: an invalid flag
+            // combination must be refused before any side effect (CAS lock,
+            // runtime directories), not after them.
+            let options = sync_library_options(&args)?;
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             with_cli_service!(root, rt, &secret_policy, mut service, {
-                let options = sync_library_options(args);
                 let summary = service.sync_library_with_options(options).await?;
                 mediapm::output::print_sync_summary(&summary);
                 match sync_exit_status(&summary) {
@@ -790,19 +794,52 @@ fn resolve_recheck_override(args: RecheckPolicyArgs) -> Option<ToolRecheck> {
     if args.force_re_resolve { Some(ToolRecheck::Always) } else { None }
 }
 
+/// Maps the CLI's `--only` vocabulary onto the library's step enum.
+///
+/// The two enums are separate because `mediapm-cli` cannot name library types;
+/// this is the one place the mapping lives. Order is the caller's and
+/// duplicates collapse, because the selection answers membership only.
+fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
+    let mut steps = Vec::new();
+    for step in only {
+        let step = match step {
+            SyncStepArg::Tools => mediapm::SyncStep::Tools,
+            SyncStepArg::Workflow => mediapm::SyncStep::Workflow,
+            SyncStepArg::Materialize => mediapm::SyncStep::Materialize,
+        };
+        if !steps.contains(&step) {
+            steps.push(step);
+        }
+    }
+    steps
+}
+
 /// Builds the library-sync options `mediapm sync` runs with.
 ///
 /// Extracted from the command arm so the flag-to-option mapping is exercised
 /// by a test instead of only by a live sync: a flag that parses but never
 /// reaches the options would look identical from the command line.
-fn sync_library_options(args: SyncArgs) -> mediapm::SyncLibraryOptions {
-    mediapm::SyncLibraryOptions {
+///
+/// # Errors
+///
+/// Rejects `--repin-tools` when the selection leaves out the tools step. The
+/// flag would have nothing to repin, and silently doing nothing is worse than
+/// refusing the combination.
+fn sync_library_options(args: &SyncArgs) -> anyhow::Result<mediapm::SyncLibraryOptions> {
+    let steps = sync_steps(&args.only);
+    if args.repin_tools && !mediapm::SyncStep::Tools.is_selected(&steps) {
+        let selected =
+            steps.iter().copied().map(mediapm::SyncStep::as_str).collect::<Vec<_>>().join(", ");
+        anyhow::bail!("--repin-tools requires the tools step, but --only selected: {selected}");
+    }
+    Ok(mediapm::SyncLibraryOptions {
         verify_materialization: args.verify_materialization.resolve(true),
         recheck_override: resolve_recheck_override(args.recheck_policy),
         no_progress: args.no_progress,
         observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
         repin_tools: args.repin_tools,
-    }
+        steps,
+    })
 }
 
 /// Parses media-add identifier CLI args into source-level identifier intents.
@@ -1806,7 +1843,9 @@ mod tests {
             panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(args).repin_tools,
+            super::sync_library_options(&args)
+                .expect("no --only selection runs every step")
+                .repin_tools,
             "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
@@ -1815,12 +1854,64 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(default_args).repin_tools,
+            !super::sync_library_options(&default_args)
+                .expect("no --only selection runs every step")
+                .repin_tools,
             "a plain sync must not repin tools"
         );
 
         let old = Cli::try_parse_from(["mediapm", "sync", "--force-rerun"]);
         assert!(old.is_err(), "the old --force-rerun spelling must be rejected");
+    }
+
+    /// `--only` reaches the sync options as the library's step list, with
+    /// duplicates collapsed and the caller's order kept.
+    ///
+    /// The CLI enum and the library enum are separate types, so this pins the
+    /// mapping the way the repin test pins its flag: a value that parses but
+    /// maps to nothing looks the same from the command line.
+    #[test]
+    fn sync_only_flag_reaches_the_sync_options() {
+        let parsed =
+            Cli::try_parse_from(["mediapm", "sync", "--only", "workflow,tools", "--only", "tools"])
+                .expect("a valid --only must parse");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("--only must parse onto the sync command");
+        };
+        let options = super::sync_library_options(&args).expect("a valid selection");
+        assert_eq!(
+            options.steps,
+            vec![mediapm::SyncStep::Workflow, mediapm::SyncStep::Tools],
+            "the selection must reach SyncLibraryOptions::steps exactly once per step"
+        );
+    }
+
+    /// `--repin-tools` without the tools step is refused rather than silently
+    /// ignored: there would be nothing to repin.
+    #[test]
+    fn sync_repin_tools_requires_the_tools_step() {
+        let parsed =
+            Cli::try_parse_from(["mediapm", "sync", "--only", "workflow", "--repin-tools"])
+                .expect("clap cannot reject this combination; the command arm must");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("sync expected");
+        };
+        let error = super::sync_library_options(&args)
+            .err()
+            .expect("repin without the tools step must fail");
+        let message = error.to_string();
+        assert!(message.contains("--repin-tools"), "the error must name the flag: {message}");
+        assert!(message.contains("tools"), "the error must name the missing step: {message}");
+
+        let parsed = Cli::try_parse_from(["mediapm", "sync", "--only", "tools", "--repin-tools"])
+            .expect("the combination with tools selected must parse");
+        let super::Command::Sync(args) = parsed.command else {
+            panic!("sync expected");
+        };
+        assert!(
+            super::sync_library_options(&args).expect("tools is selected").repin_tools,
+            "with the tools step selected, repin still reaches the options"
+        );
     }
 
     /// Extracts the parsed media-tagger arguments from a
@@ -2005,6 +2096,7 @@ mod tests {
             tools: mediapm::ToolsStep::default(),
             workflow: mediapm::WorkflowStep::default(),
             materialize: mediapm::MaterializeStep::default(),
+            steps: vec![],
             warnings: vec![],
         }
     }

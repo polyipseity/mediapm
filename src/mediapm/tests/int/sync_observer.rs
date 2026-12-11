@@ -205,6 +205,7 @@ mod tests {
         SyncSummary {
             version: mediapm::SYNC_REPORT_VERSION,
             tools: mediapm::ToolsStep::default(),
+            steps: vec![],
             workflow: mediapm::WorkflowStep {
                 executed,
                 cached: 0,

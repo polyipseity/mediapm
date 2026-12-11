@@ -27,7 +27,7 @@ pub use progress::{
     ProgressTerminal, TestDimensionSource, TestTimeSource,
 };
 
-use crate::{MaterializeStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
+use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use console::style;
 use std::fmt::Write;
 
@@ -253,21 +253,54 @@ fn render_step_line(icon: StatusIcon, label: &str, counters: &[(&str, usize)]) -
     line
 }
 
-/// Renders the whole-run sync report: one line per step, every counter shown.
+/// Renders one step's line, or the skipped line when `--only` excluded it.
+///
+/// `selected` is the summary's selection, where empty means every step.
+fn render_step(
+    step: SyncStep,
+    selected: &[SyncStep],
+    icon: StatusIcon,
+    label: &str,
+    counters: &[(&str, usize)],
+) -> String {
+    if step.is_selected(selected) {
+        render_step_line(icon, label, counters)
+    } else {
+        render_skipped_step_line(label)
+    }
+}
+
+/// Renders a step `--only` excluded: the no-change glyph, the label, and no
+/// counters.
+///
+/// This is the one exception to every counter being rendered. Nothing ran, so
+/// every counter would read zero, and a row of zeros would claim the step ran
+/// and found nothing to do.
+fn render_skipped_step_line(label: &str) -> String {
+    format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
+}
+
+/// Renders the whole-run sync report: one line per step, every counter shown
+/// for the steps that ran.
 ///
 /// All counters are rendered even at zero, so the shape of the report does not
-/// depend on the run's counts. The glyph of each line is its step's icon rule,
-/// not one icon for the whole run: a failed workflow and a clean tool pass must
-/// not share a glyph. A warning-only run shows no whole-run `Δ` glyph on the
-/// report: the step icons are only success, no-change, or error, and each
-/// warning appears on its own `Δ` line below the report.
+/// depend on the run's counts. The one exception is a step `--only` excluded:
+/// it prints `- <step>  skipped` with no counters, because nothing ran. The
+/// glyph of each line is its step's icon rule, not one icon for the whole run: a
+/// failed workflow and a clean tool pass must not share a glyph. A warning-only
+/// run shows no whole-run `Δ` glyph on the report: the step icons are only
+/// success, no-change, or error, and each warning appears on its own `Δ` line
+/// below the report.
 #[must_use]
 pub fn render_sync_report(summary: &SyncSummary) -> String {
+    let selected = &summary.steps;
     let tools = &summary.tools;
     let workflow = &summary.workflow;
     let materialize = &summary.materialize;
     let mut rendered = String::new();
-    rendered.push_str(&render_step_line(
+    rendered.push_str(&render_step(
+        SyncStep::Tools,
+        selected,
         tools_step_icon(tools),
         "tools",
         &[
@@ -278,7 +311,9 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
             ("unchanged", tools.unchanged),
         ],
     ));
-    rendered.push_str(&render_step_line(
+    rendered.push_str(&render_step(
+        SyncStep::Workflow,
+        selected,
         workflow_step_icon(workflow),
         "workflow",
         &[
@@ -288,7 +323,9 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
             ("blocked", workflow.blocked),
         ],
     ));
-    rendered.push_str(&render_step_line(
+    rendered.push_str(&render_step(
+        SyncStep::Materialize,
+        selected,
         materialize_step_icon(materialize),
         "materialize",
         &[
@@ -359,5 +396,31 @@ mod tests {
         };
         assert_eq!(summary.workflow.cached, 1, "the field is the conductor's cache-hit step count");
         assert_eq!(summary.workflow.executed, 2);
+    }
+
+    /// A step `--only` excluded renders as a skipped line with no counters,
+    /// while the steps that ran keep their full counter lines.
+    ///
+    /// This is the one exception to "every counter is rendered": nothing ran,
+    /// so every counter would read zero, and a zero line would claim the step
+    /// ran and found nothing to do.
+    #[test]
+    fn sync_report_marks_excluded_steps_as_skipped() {
+        let summary = SyncSummary {
+            version: crate::SYNC_REPORT_VERSION,
+            steps: vec![crate::SyncStep::Workflow],
+            workflow: WorkflowStep { executed: 2, cached: 1, failed: 0, blocked: 0 },
+            ..SyncSummary::default()
+        };
+
+        assert_eq!(
+            render_sync_report(&summary),
+            concat!(
+                "\u{2013} tools  skipped\n",
+                "\u{2713} workflow     executed=2 cached=1 failed=0 blocked=0\n",
+                "\u{2013} materialize  skipped\n",
+            ),
+            "only the selected step carries counters"
+        );
     }
 }

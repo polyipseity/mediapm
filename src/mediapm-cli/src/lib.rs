@@ -788,8 +788,41 @@ impl VerifyMaterializationArgs {
     }
 }
 
+/// One phase a `mediapm sync` can run.
+///
+/// The values are the `--only` vocabulary: `tools`, `workflow`, and
+/// `materialize`. The library has its own enum for the same three phases, and
+/// the binary maps this one onto it, because this crate cannot name library
+/// types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStep {
+    /// Tool provisioning and removal.
+    Tools,
+    /// Managed-workflow execution.
+    Workflow,
+    /// Hierarchy materialization.
+    Materialize,
+}
+
+/// Parses one `--only` value, trimming the whitespace a comma list leaves.
+///
+/// Trimming is the chosen spelling for `--only tools, workflow`: the value is
+/// the step name with surrounding space, not a different step. An empty value
+/// is rejected like any other unknown one, so `--only ""` cannot quietly mean
+/// "no selection".
+fn parse_sync_step(value: &str) -> Result<SyncStep, String> {
+    match value.trim() {
+        "tools" => Ok(SyncStep::Tools),
+        "workflow" => Ok(SyncStep::Workflow),
+        "materialize" => Ok(SyncStep::Materialize),
+        other => {
+            Err(format!("invalid step '{other}': expected one of tools, workflow, materialize"))
+        }
+    }
+}
+
 /// Arguments for top-level `mediapm sync`.
-#[derive(Debug, Args, Clone, Copy, Default)]
+#[derive(Debug, Args, Clone, Default)]
 pub struct SyncArgs {
     /// Optional override for tool recheck policy.
     #[command(flatten)]
@@ -797,6 +830,13 @@ pub struct SyncArgs {
     /// Optional override for materialization verification.
     #[command(flatten)]
     pub verify_materialization: VerifyMaterializationArgs,
+    /// Run only the named steps, repeatable and comma-separated.
+    ///
+    /// Values are `tools`, `workflow`, and `materialize`; whitespace around a
+    /// comma is trimmed. Omitting the flag runs every step. Repeating a step is
+    /// harmless.
+    #[arg(long, value_delimiter = ',', value_parser = parse_sync_step)]
+    pub only: Vec<SyncStep>,
     /// Suppress all progress bar output (for headless/scripted use).
     #[arg(long, env = "MEDIAPM_NO_PROGRESS")]
     pub no_progress: bool,
@@ -1071,5 +1111,108 @@ mod auth_shape_tests {
             panic!("media-tag-edit subcommand expected");
         };
         assert_eq!(args.tag_name_policy, "strict");
+    }
+}
+
+#[cfg(test)]
+mod sync_only_tests {
+    use clap::Parser;
+
+    use crate::{Cli, Command, SyncStep};
+
+    /// Parses one `mediapm sync` invocation and returns its `--only` values.
+    fn only_values(argv: &[&str]) -> Vec<SyncStep> {
+        let mut full = vec!["mediapm", "sync"];
+        full.extend_from_slice(argv);
+        let cli = Cli::parse_from(full);
+        let Command::Sync(sync) = cli.command else {
+            panic!("sync subcommand expected");
+        };
+        sync.only
+    }
+
+    /// One step is one value.
+    #[test]
+    fn only_parses_a_single_step() {
+        assert_eq!(only_values(&["--only", "tools"]), vec![SyncStep::Tools]);
+    }
+
+    /// A comma list is one flag carrying several steps.
+    #[test]
+    fn only_parses_a_comma_separated_list() {
+        assert_eq!(
+            only_values(&["--only", "tools,workflow"]),
+            vec![SyncStep::Tools, SyncStep::Workflow]
+        );
+    }
+
+    /// Repeating the flag accumulates instead of replacing.
+    #[test]
+    fn only_accumulates_across_repeats() {
+        assert_eq!(
+            only_values(&["--only", "tools", "--only", "workflow"]),
+            vec![SyncStep::Tools, SyncStep::Workflow]
+        );
+    }
+
+    /// No flag is the empty selection, which the service reads as every step.
+    #[test]
+    fn only_defaults_to_no_explicit_selection() {
+        assert_eq!(only_values(&[]), Vec::new());
+    }
+
+    /// Whitespace around a comma is trimmed, not rejected: the same list
+    /// spelled with a space is the same selection.
+    #[test]
+    fn only_trims_whitespace_around_commas() {
+        assert_eq!(
+            only_values(&["--only", "tools, workflow"]),
+            vec![SyncStep::Tools, SyncStep::Workflow]
+        );
+    }
+
+    /// An unknown step names all three valid values in the error.
+    #[test]
+    fn only_rejects_an_unknown_step_naming_the_valid_ones() {
+        let error = Cli::try_parse_from(["mediapm", "sync", "--only", "nope"])
+            .expect_err("an unknown step must fail");
+        let message = error.to_string();
+        for valid in ["tools", "workflow", "materialize"] {
+            assert!(message.contains(valid), "the error must name '{valid}': {message}");
+        }
+    }
+
+    /// An empty value fails too; it is not "no selection".
+    #[test]
+    fn only_rejects_an_empty_step() {
+        let error = Cli::try_parse_from(["mediapm", "sync", "--only", ""])
+            .expect_err("an empty step must fail");
+        let message = error.to_string();
+        for valid in ["tools", "workflow", "materialize"] {
+            assert!(message.contains(valid), "the error must name '{valid}': {message}");
+        }
+    }
+
+    /// The vocabulary is case-sensitive: `Tools` is not `tools`.
+    #[test]
+    fn only_rejects_a_miscased_step() {
+        let error = Cli::try_parse_from(["mediapm", "sync", "--only", "Tools"])
+            .expect_err("a miscased step must fail");
+        let message = error.to_string();
+        for valid in ["tools", "workflow", "materialize"] {
+            assert!(message.contains(valid), "the error must name '{valid}': {message}");
+        }
+    }
+
+    /// A trailing comma leaves an empty step, which is rejected like any other
+    /// empty value; it is not silently dropped.
+    #[test]
+    fn only_rejects_a_trailing_comma() {
+        let error = Cli::try_parse_from(["mediapm", "sync", "--only", "tools,"])
+            .expect_err("a trailing comma must not be ignored");
+        let message = error.to_string();
+        for valid in ["tools", "workflow", "materialize"] {
+            assert!(message.contains(valid), "the error must name '{valid}': {message}");
+        }
     }
 }

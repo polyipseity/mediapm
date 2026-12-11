@@ -112,7 +112,7 @@ pub use paths::MediaPmPaths;
 pub use service::MediaPmService;
 pub use service_standalone::{registered_builtin_ids, resolve_effective_paths_for_root};
 pub use sync_report::{
-    SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncProgressOverrides,
+    SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncProgressOverrides, SyncStep,
 };
 pub use tools::provider::CacheBypass;
 
@@ -230,6 +230,12 @@ pub struct SyncSummary {
     pub workflow: WorkflowStep,
     /// Materialization counters.
     pub materialize: MaterializeStep,
+    /// Steps this sync was asked to run, in the order the caller named them.
+    ///
+    /// Empty means every step: the no-`--only` default. A step absent from a
+    /// non-empty list did not run, and the report renders its line as skipped
+    /// instead of as a row of zero counters. See [`SyncStep::is_selected`].
+    pub steps: Vec<SyncStep>,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.
     pub warnings: Vec<String>,
