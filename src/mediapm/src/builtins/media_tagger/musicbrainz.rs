@@ -1868,8 +1868,13 @@ fn push_non_empty(pairs: &mut Vec<(String, String)>, key: TagKey, value: &str) {
 /// Performer-family relations render the dynamic `performer:<attributes>` key.
 /// Composer, lyricist, and writer relations also emit their sort-name
 /// companion tag (and, for composer, the MusicBrainz artist id).
+///
+/// `current_medium` is the medium position of the track being tagged; Picard
+/// scopes `mix-DJ` relations with a `medium N` attribute to medium N's tracks
+/// only (mbjson.py:246-254, album.py:763-765).
 fn artist_relation_tags(
     relation: &musicbrainz_rs::entity::relations::Relation,
+    current_medium: Option<u32>,
 ) -> Vec<(String, String)> {
     let musicbrainz_rs::entity::relations::RelationContent::Artist(artist) = &relation.content
     else {
@@ -1881,6 +1886,24 @@ fn artist_relation_tags(
     if matches!(relation_type, "vocal" | "instrument" | "performer") {
         let suffix = performer_attribute_suffix(attributes, relation_type);
         pairs.push((TagKey::performer_key(&suffix), artist.name.clone()));
+        return pairs;
+    }
+    if relation_type == "mix-DJ" && !attributes.is_empty() {
+        for attribute in attributes {
+            let Some(medium) = attribute.strip_prefix("medium ") else {
+                continue;
+            };
+            let Ok(medium_no) = medium.trim().parse::<u32>() else {
+                tracing::warn!(
+                    attribute = %attribute,
+                    "invalid medium number in mix-DJ attribute"
+                );
+                continue;
+            };
+            if current_medium == Some(medium_no) {
+                pairs.push((TagKey::DjMixer.as_str().to_owned(), artist.name.clone()));
+            }
+        }
         return pairs;
     }
     let tag_key = match relation_type {
@@ -1944,8 +1967,9 @@ fn apply_artist_relation(
     entries: &mut Vec<(String, String)>,
     write_tags: &WriteTags,
     relation: &musicbrainz_rs::entity::relations::Relation,
+    current_medium: Option<u32>,
 ) {
-    for (key, value) in artist_relation_tags(relation) {
+    for (key, value) in artist_relation_tags(relation, current_medium) {
         let Some(tag_key) = TagKey::from_token(&key) else {
             continue;
         };
@@ -1965,16 +1989,21 @@ fn insert_relation_tags(
     payload: &MusicBrainzPayload,
     write_tags: &WriteTags,
 ) {
+    let current_medium = payload
+        .release
+        .as_ref()
+        .and_then(|release| resolve_track_position(&payload.recording.id, release))
+        .map(|track| track.disc_number);
     if let Some(relations) = payload.recording.relations.as_ref() {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation);
+            apply_artist_relation(entries, write_tags, relation, current_medium);
         }
     }
     if let Some(release) = payload.release.as_ref()
         && let Some(relations) = release.relations.as_ref()
     {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation);
+            apply_artist_relation(entries, write_tags, relation, current_medium);
         }
     }
 }
@@ -2052,7 +2081,8 @@ fn insert_work_tags(
             && let Some(work_relations) = work.relations.as_ref()
         {
             for work_relation in work_relations {
-                apply_artist_relation(entries, write_tags, work_relation);
+                // Work relations carry no medium scope.
+                apply_artist_relation(entries, write_tags, work_relation, None);
             }
         }
     }
@@ -4607,12 +4637,88 @@ mod tests {
         assert_eq!(tag_values(&tags, "performer:solo tenor"), ["Vocal Person"]);
     }
 
+    /// Picard `_relations_to_metadata_target_type_artist` (mbjson.py:246-254)
+    /// routes `mix-DJ` attributes starting with `medium` into
+    /// `per_medium_metadata[N]`, which `album.py:763-765` merges only into
+    /// medium N's tracks; attributes without a medium emit nothing.
     #[test]
-    fn mix_dj_relation_with_attributes_emits_djmixer() {
+    fn mix_dj_relation_with_medium_attribute_is_scoped_to_that_medium() {
+        let mut payload = payload_with_recording_relations(serde_json::json!([
+            {
+                "type": "mix-DJ",
+                "direction": "backward",
+                "attributes": ["medium 1"],
+                "artist": artist_node("a1", "DJ One", "One, DJ")
+            },
+            {
+                "type": "mix-DJ",
+                "direction": "backward",
+                "attributes": ["medium 2"],
+                "artist": artist_node("a2", "DJ Two", "Two, DJ")
+            },
+            {
+                "type": "mix-DJ",
+                "direction": "backward",
+                "attributes": ["guest"],
+                "artist": artist_node("a3", "Guest DJ", "DJ, Guest")
+            }
+        ]));
+        payload.release = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": "22222222-2222-2222-2222-222222222222",
+                "title": "Album",
+                "media": [
+                    {
+                        "id": "88888888-8888-8888-8888-888888888888",
+                        "position": 1,
+                        "track-count": 1,
+                        "tracks": [{
+                            "id": "44444444-4444-4444-4444-444444444444",
+                            "number": "1",
+                            "position": 1,
+                            "title": "Other",
+                            "recording": {
+                                "id": "77777777-7777-7777-7777-777777777777",
+                                "title": "Other"
+                            }
+                        }]
+                    },
+                    {
+                        "id": "99999999-9999-9999-9999-999999999999",
+                        "position": 2,
+                        "track-count": 1,
+                        "tracks": [{
+                            "id": "55555555-5555-5555-5555-555555555555",
+                            "number": "1",
+                            "position": 1,
+                            "title": "Song",
+                            "recording": {
+                                "id": "11111111-1111-1111-1111-111111111111",
+                                "title": "Song"
+                            }
+                        }]
+                    }
+                ]
+            }))
+            .expect("release"),
+        );
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        assert_eq!(tag_values(&tags, "djmixer"), ["DJ Two"]);
+    }
+
+    /// Picard `_ARTIST_REL_TYPES` (mbjson.py:87) maps an unscoped `mix-DJ`
+    /// relation to the global `djmixer` tag.
+    #[test]
+    fn mix_dj_relation_without_attributes_emits_global_djmixer() {
         let payload = payload_with_recording_relations(serde_json::json!([{
             "type": "mix-DJ",
             "direction": "backward",
-            "attributes": ["medium 1"],
             "artist": artist_node("a1", "DJ Person", "Person, DJ")
         }]));
         let tags = build_ffmetadata_map(
