@@ -364,46 +364,66 @@ mod tests {
     }
 
     #[test]
-    fn flattened_entity_metadata_entries_are_capped_at_1024() {
+    fn flattened_entity_metadata_entries_are_capped_at_the_entry_limit() {
         use std::collections::BTreeMap;
+        let limit = crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES;
         let mut map = serde_json::Map::new();
-        for i in 0..2_000 {
+        for i in 0..limit * 2 {
             map.insert(format!("k{i:04}"), serde_json::Value::String("v".to_string()));
         }
         let mut out = BTreeMap::new();
         super::flatten_entity_json("prefix", &serde_json::Value::Object(map), &mut out);
         assert_eq!(
             out.len(),
-            crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES,
+            limit,
             "flatten_entity_json must cap flattened entity metadata at the defined ceiling",
         );
     }
 
     #[test]
     fn merged_ffmetadata_map_is_bounded_after_merge() {
-        let existing = (0..1_020)
+        let limit = crate::builtins::media_tagger::MAX_FLATTENED_METADATA_ENTRIES;
+        let existing = (0..limit - 4)
             .map(|index| (format!("existing_{index}"), "value".to_string()))
             .collect::<Vec<_>>();
         let generated = (0..10)
             .map(|index| (format!("generated_{index}"), "value".to_string()))
             .collect::<Vec<_>>();
-        let merged = merge_ffmetadata_maps(existing.clone(), generated.clone());
+        let merged = merge_ffmetadata_maps(existing, generated);
         let error = super::ensure_ffmetadata_entry_count_within_limit(&merged)
-            .expect_err("1020 preserved + 10 generated must exceed the ffmetadata entry limit");
+            .expect_err("preserved plus generated entries must exceed the ffmetadata entry limit");
         assert!(
-            error.to_string().contains("1024"),
+            error.to_string().contains(&limit.to_string()),
             "entry-limit error must name the limit, got: {error:#}"
         );
 
-        let at_limit_existing = (0..1_014)
-            .map(|index| (format!("existing_{index}"), "value".to_string()))
-            .collect::<Vec<_>>();
-        let at_limit_generated = (0..10)
-            .map(|index| (format!("generated_{index}"), "value".to_string()))
-            .collect::<Vec<_>>();
-        let at_limit = merge_ffmetadata_maps(at_limit_existing, at_limit_generated);
-        assert_eq!(at_limit.len(), 1_024);
+        let at_limit = merge_ffmetadata_maps(
+            (0..limit - 10)
+                .map(|index| (format!("existing_{index}"), "value".to_string()))
+                .collect::<Vec<_>>(),
+            (0..10).map(|index| (format!("generated_{index}"), "value".to_string())).collect(),
+        );
+        assert_eq!(at_limit.len(), limit);
         super::ensure_ffmetadata_entry_count_within_limit(&at_limit)
-            .expect("1024 merged entries should pass the ffmetadata entry limit");
+            .expect("merged entries at the limit should pass the ffmetadata entry limit");
+    }
+
+    #[test]
+    fn truncate_metadata_value_keeps_the_limit_and_truncates_beyond_it() {
+        let limit = super::MAX_FLATTENED_VALUE_LEN;
+        let at_limit = "v".repeat(limit);
+        assert_eq!(
+            super::truncate_metadata_value(&at_limit),
+            at_limit,
+            "a value exactly at the length limit is kept verbatim",
+        );
+
+        let over_limit = "v".repeat(limit + 1);
+        let truncated = super::truncate_metadata_value(&over_limit);
+        assert_eq!(
+            truncated,
+            "v".repeat(limit),
+            "a value beyond the length limit is truncated to it",
+        );
     }
 }

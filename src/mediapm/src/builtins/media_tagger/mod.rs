@@ -996,8 +996,9 @@ const FINGERPRINT_CHANNELS: u16 = 2;
 const FFMPEG_EXECUTABLE: &str = "ffmpeg";
 /// Optional env-var override for ffmpeg executable used by internal tagger.
 pub const MEDIA_TAGGER_FFMPEG_BIN_ENV: &str = "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN";
-/// Maximum metadata entries emitted to `FFmetadata` output.
-pub(super) const MAX_FLATTENED_METADATA_ENTRIES: usize = 1_024;
+/// Maximum metadata entries emitted to `FFmetadata` output: the same document
+/// bound as [`ffmetadata::MAX_FFMETADATA_ENTRIES`], enforced at the tagger boundary.
+pub(super) const MAX_FLATTENED_METADATA_ENTRIES: usize = ffmetadata::MAX_FFMETADATA_ENTRIES;
 /// Maximum flattened metadata value length to avoid runaway tags.
 const MAX_FLATTENED_VALUE_LEN: usize = 4_096;
 /// Default number of cover-art attachment slots prepared per invocation.

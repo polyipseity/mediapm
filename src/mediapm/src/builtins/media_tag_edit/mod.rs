@@ -502,7 +502,10 @@ mod tests {
             message.contains(&format!("{seeded} entries")),
             "the error names the entry count: {message}"
         );
-        assert!(message.contains("1024"), "the error names the entry limit: {message}");
+        assert!(
+            message.contains(&super::ffmetadata::MAX_FFMETADATA_ENTRIES.to_string()),
+            "the error names the entry limit: {message}"
+        );
     }
 
     #[test]

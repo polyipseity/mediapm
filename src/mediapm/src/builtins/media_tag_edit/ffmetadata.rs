@@ -511,7 +511,7 @@ mod tests {
         let error = write_document(&path, &merged)
             .expect_err("a merge above the entry limit must fail the write");
         assert!(
-            error.to_string().contains("1024"),
+            error.to_string().contains(&MAX_FFMETADATA_ENTRIES.to_string()),
             "the entry-limit error must name the limit, got: {error:#}"
         );
         assert!(!path.exists(), "the oversized document must not be written");

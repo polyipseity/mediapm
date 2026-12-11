@@ -498,6 +498,12 @@ mod tests {
         MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken, save_auth_file,
     };
 
+    /// Serializes tests that flip the process-wide `console` colour switch.
+    ///
+    /// `console` keeps colour enablement in globals, so a test that disables
+    /// colour while another asserts on styled output would make both flaky.
+    static COLOUR_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     #[test]
     fn auth_service_ids_use_the_wire_keys() {
         assert_eq!(AuthServiceId::MusicBrainz.as_str(), "musicbrainz");
@@ -635,6 +641,7 @@ mod tests {
         let offline_plain = acoustid_offline.render_plain();
         match &acoustid_offline {
             AuthOutcome::Report(report) => {
+                let _colour = COLOUR_LOCK.lock();
                 let previous_stdout = console::colors_enabled();
                 let previous_stderr = console::colors_enabled_stderr();
                 console::set_colors_enabled(true);
@@ -889,6 +896,7 @@ mod tests {
     /// colour switch cannot leak to a sibling.
     #[test]
     fn render_styled_adds_ansi_structure_around_the_plain_rendering() {
+        let _colour = COLOUR_LOCK.lock();
         let previous_stdout = console::colors_enabled();
         let previous_stderr = console::colors_enabled_stderr();
         console::set_colors_enabled(true);
@@ -931,6 +939,7 @@ mod tests {
     /// colour switch cannot leak to a sibling.
     #[test]
     fn render_styled_adds_ansi_for_the_service_label() {
+        let _colour = COLOUR_LOCK.lock();
         let previous_stdout = console::colors_enabled();
         let previous_stderr = console::colors_enabled_stderr();
         console::set_colors_enabled(true);
@@ -952,5 +961,46 @@ mod tests {
 
         assert!(styled.contains("\x1b["), "styled output should contain ANSI escapes: {styled:?}");
         assert_ne!(styled, plain);
+    }
+
+    /// With colour disabled, styled rendering degrades to the plain text and
+    /// emits no ANSI escapes, keeping the report's two-line structure.
+    ///
+    /// `console::style` is the seam `render_styled` relies on, so disabling
+    /// colour through it drives the same degradation path a non-terminal
+    /// stream takes.
+    ///
+    /// `nextest` runs each test in its own process, so the global console
+    /// colour switch cannot leak to a sibling.
+    #[test]
+    fn render_styled_degrades_to_plain_text_when_colour_is_disabled() {
+        let _colour = COLOUR_LOCK.lock();
+        let previous_stdout = console::colors_enabled();
+        let previous_stderr = console::colors_enabled_stderr();
+        console::set_colors_enabled(false);
+        console::set_colors_enabled_stderr(false);
+
+        let outcome = AuthOutcome::Report(AuthReport {
+            entries: vec![AuthReportEntry {
+                service: AuthServiceId::MusicBrainz,
+                state: AuthSessionState::LoggedIn,
+                details: vec![("account", "alice".to_owned())],
+            }],
+        });
+
+        let styled = outcome.render_styled();
+
+        console::set_colors_enabled(previous_stdout);
+        console::set_colors_enabled_stderr(previous_stderr);
+
+        assert!(
+            !styled.contains('\x1b'),
+            "colour-disabled output must carry no ANSI escapes: {styled:?}"
+        );
+        assert_eq!(
+            styled,
+            outcome.render_plain(),
+            "colour-disabled styling must keep the plain text structure: {styled:?}"
+        );
     }
 }
