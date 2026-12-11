@@ -225,7 +225,9 @@ async fn host_os_shim_is_refused_as_an_executable() {
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
     let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
 
-    let error = provision_self_binary_payload_from_exe(&cas, &fake_exe)
+    // Any in-matrix entry stands in for the host: the shim check keys off the
+    // host OS, and this keeps the test runnable on an out-of-matrix host.
+    let error = provision_self_binary_payload_with_host(&cas, &fake_exe, Some(&PLATFORMS[0]))
         .await
         .expect_err("a host-OS shim must be refused before it can run");
     let message = error.source.to_string();
@@ -252,8 +254,59 @@ async fn foreign_os_shim_is_accepted_as_an_executable() {
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
     let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
 
-    let payload = provision_self_binary_payload_from_exe(&cas, &fake_exe)
+    let payload = provision_self_binary_payload_with_host(&cas, &fake_exe, Some(&PLATFORMS[0]))
         .await
         .expect("a foreign-OS shim is payload, not the running executable");
     assert_eq!(payload.content_map.len(), 3, "one entry per platform");
+}
+
+/// An out-of-matrix host owns no payload: staging must fail before reading any
+/// binary, naming the host and the matrix.
+#[tokio::test]
+async fn out_of_matrix_host_fails_fast_naming_the_host() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_exe = bin_dir.join("mediapm");
+    write_fake_binary(&fake_exe, b"host");
+    // No platform payloads on purpose: the host check must run before
+    // resolution, so a missing-binary error would prove it did not.
+
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let error = provision_self_binary_payload_with_host(&cas, &fake_exe, None)
+        .await
+        .expect_err("an out-of-matrix host owns no payload");
+    assert_eq!(error.phase, ProvisionPhase::Fetch, "fails in the fetch phase");
+    let message = error.source.to_string();
+
+    let host = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    assert!(message.contains(&host), "names the host {host}: {message}");
+    assert!(message.contains("platform matrix"), "names the matrix: {message}");
+    assert!(message.contains("build from source"), "names the fix: {message}");
+}
+
+/// The in-matrix answer is unchanged: all three platform payloads are staged.
+#[tokio::test]
+async fn in_matrix_host_stages_all_platform_payloads() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let fake_exe = bin_dir.join("mediapm");
+    write_fake_binary(&fake_exe, b"host");
+    write_payload_set(&bin_dir, |_| false);
+
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    // Any in-matrix entry answers the host check; staging itself does not
+    // depend on which one, so the test runs on an out-of-matrix host too.
+    let payload = provision_self_binary_payload_with_host(&cas, &fake_exe, Some(&PLATFORMS[0]))
+        .await
+        .expect("an in-matrix host stages every platform payload");
+    assert_eq!(payload.content_map.len(), 3, "one entry per platform");
+    assert_eq!(payload.os_exec_paths.len(), 3, "one exec path per platform");
 }

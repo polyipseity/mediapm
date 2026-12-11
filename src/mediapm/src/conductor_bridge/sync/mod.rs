@@ -353,6 +353,42 @@ async fn provision_self_binary_payload_from_exe(
     workspace_cas: &FileSystemCas,
     current_exe: &Path,
 ) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+    provision_self_binary_payload_with_host(
+        workspace_cas,
+        current_exe,
+        mediapm_platforms::host(&PLATFORMS),
+    )
+    .await
+}
+
+/// Stages the self-binary payload for `host`.
+///
+/// `host` is the resolved matrix entry ([`mediapm_platforms::host`]). `None`
+/// means this host is outside the matrix: it owns no payload, so staging fails
+/// fast instead of provisioning the fixed-arch binary for its OS (an Intel mac
+/// would otherwise get the `aarch64` macOS payload and fail at exec with no
+/// diagnostic). Taking the answer as a parameter keeps both branches testable
+/// on any host.
+async fn provision_self_binary_payload_with_host(
+    workspace_cas: &FileSystemCas,
+    current_exe: &Path,
+    host: Option<&Platform>,
+) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
+    if host.is_none() {
+        return Err(ProvisionFailure {
+            phase: ProvisionPhase::Fetch,
+            source: MediaPmError::Workflow(format!(
+                "mediapm self-binary payload: this host ({}/{}) is not in the platform matrix ({}); build from source on a supported platform",
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                PLATFORMS
+                    .iter()
+                    .map(|platform| format!("{}/{}", platform.os, platform.arch))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )),
+        });
+    }
     let resolved = resolve_self_binary_platforms(current_exe)?;
     let mut content_map = BTreeMap::new();
     let mut os_exec_paths = BTreeMap::new();
