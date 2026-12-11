@@ -266,11 +266,11 @@ async fn sync_inlines_same_step_deps_into_content_map() -> Result<(), mediapm::M
         })
         .expect("active deno spec");
 
-    // deno's own map: exactly the three `{os}/` dir keys.
+    // deno's own map: exactly the three `{os}/` dir keys plus the payload README.
     assert_eq!(
         deno_spec.runtime.content_map.len(),
-        3,
-        "deno own map must have exactly 3 OS entries"
+        4,
+        "deno own map must have exactly 3 OS entries plus the payload README"
     );
     for os in ["windows", "macos", "linux"] {
         let key = format!("{os}/");

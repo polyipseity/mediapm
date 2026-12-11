@@ -2856,4 +2856,68 @@ mod tests {
             );
         }
     }
+
+    /// The payload README is inside the content map, so it keys the tool like
+    /// every other payload entry: two processes over the same sources produce
+    /// the same content-map hash and therefore the same managed tool key (the
+    /// tool identity the conductor instance key is derived from), and the sync
+    /// skip path can reuse the recorded deployment instead of re-executing.
+    #[tokio::test]
+    async fn payload_readme_keeps_the_managed_tool_key_stable() {
+        use std::io::Write;
+
+        use mediapm_cas::InMemoryCas;
+        use mediapm_conductor::tools::provider::{
+            ArchiveLayout, DownloadedSource, DownloadedSources, SourceProducer,
+            process_tool_sources,
+        };
+
+        use crate::conductor_bridge::sync::{content_map_hash, managed_tool_key};
+
+        fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                writer.start_file(*name, options).expect("zip entry");
+                writer.write_all(content).expect("zip content");
+            }
+            writer.finish().expect("zip finish").into_inner()
+        }
+
+        let url = "https://example.com/sd.zip";
+        let downloaded = DownloadedSources {
+            tool_id: "sd".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch { urls: vec![url.to_string()] },
+                bytes: zip(&[("sd", b"sd")]),
+                expected_size: None,
+                actual_url: Some(url.to_string()),
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+
+        let cas = InMemoryCas::default();
+        let first =
+            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
+        let second =
+            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+
+        assert!(
+            first.content_map.contains_key("README.md"),
+            "the README is a content-map entry: {:?}",
+            first.content_map.keys().collect::<Vec<_>>()
+        );
+        let first_hash = content_map_hash(&first.content_map);
+        let second_hash = content_map_hash(&second.content_map);
+        assert_eq!(first_hash, second_hash, "the payload identity is stable across syncs");
+        assert_eq!(
+            managed_tool_key("sd", &first_hash),
+            managed_tool_key("sd", &second_hash),
+            "the managed tool key, and the instance key derived from it, do not churn"
+        );
+    }
 }

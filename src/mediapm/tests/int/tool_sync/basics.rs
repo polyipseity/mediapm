@@ -419,8 +419,9 @@ async fn sync_provisions_downloaded_payload() -> Result<(), mediapm::MediaPmErro
     }
 
     // conductor.generated.ncl holds the active spec, and its content map is the
-    // payload that was imported. Keys are prefixed by the OS slot label, and the
-    // host's slot is among them, so the payload is usable here.
+    // payload that was imported. Asset keys are prefixed by the OS slot label,
+    // and the host's slot is among them, so the payload is usable here. The
+    // payload README is the single root-level key, outside every OS slot.
     let doc = read_generated_doc(&service);
     let specs: Vec<&ToolSpec> = doc
         .tools
@@ -434,10 +435,12 @@ async fn sync_provisions_downloaded_payload() -> Result<(), mediapm::MediaPmErro
     let content_map = &specs[0].runtime.content_map;
     for key in content_map.keys() {
         assert!(
-            OS_LABELS
-                .iter()
-                .any(|os| key.strip_prefix(os).is_some_and(|rest| rest.starts_with('/'))),
-            "payload key must be prefixed by a supported OS slot label: {key}",
+            key == "README.md"
+                || OS_LABELS
+                    .iter()
+                    .any(|os| key.strip_prefix(os).is_some_and(|rest| rest.starts_with('/'))),
+            "payload key must be prefixed by a supported OS slot label, or be the root \
+             README.md: {key}",
         );
     }
     let host = std::env::consts::OS;

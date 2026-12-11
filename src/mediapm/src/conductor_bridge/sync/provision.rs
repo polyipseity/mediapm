@@ -752,8 +752,8 @@ mod tests {
             Ok(Some(payload)) => {
                 assert_eq!(
                     payload.content_map.len(),
-                    3,
-                    "expected 3 content-map entries for yt-dlp"
+                    4,
+                    "expected 3 content-map entries for yt-dlp plus the payload README"
                 );
                 assert_eq!(payload.os_exec_paths.len(), 3, "expected 3 OS exec paths for yt-dlp");
                 for os in &os_labels {
@@ -1033,7 +1033,11 @@ mod tests {
                     payload.canonical_version, "test-canonical",
                     "pre-resolved canonical_version should be threaded through",
                 );
-                assert_eq!(payload.content_map.len(), 3, "expected 3 content-map entries");
+                assert_eq!(
+                    payload.content_map.len(),
+                    4,
+                    "expected 3 content-map entries plus the payload README"
+                );
             }
             Ok(None) => panic!("yt-dlp should return Ok(Some(...)), got Ok(None)"),
             Err(e) => panic!("yt-dlp should succeed, got Err({e:?})"),

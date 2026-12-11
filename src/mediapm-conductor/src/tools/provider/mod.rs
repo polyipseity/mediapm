@@ -66,6 +66,24 @@ const SUB_ENTRY_CHUNK: u64 = 65536;
 /// key.
 const CONTENT_CACHE_IDENTITY_SEPARATOR: &str = "#identity=";
 
+/// Payload-root file the process phase writes into the content map: one
+/// deterministic README per tool payload, outside every `<os>` directory.
+///
+/// It is the single content-map key that is not an OS asset, so consumers
+/// that iterate the map by OS slot (the generated dotenv) skip it by name.
+pub(crate) const PAYLOAD_README_FILE_NAME: &str = "README.md";
+
+/// OS label order used by the payload README's asset table.
+///
+/// Mirrors `mediapm_platforms::PLATFORMS`, the single source of truth for the
+/// platform matrix. It is restated because `mediapm-conductor` does not depend
+/// on `mediapm-platforms`: the matrix is consumed by the `mediapm` façade and
+/// its cross-build tooling, and pulling it into the orchestration crate to
+/// order three labels would widen that crate's dependency surface for a
+/// presentation detail. A label outside the list sorts after every known one,
+/// alphabetically among itself, so the ordering stays total and stable.
+const PAYLOAD_README_OS_ORDER: [&str; 3] = ["linux", "macos", "windows"];
+
 /// Content-cache key for one source URL.
 ///
 /// A URL that is itself an identity — a `{version}`-templated release asset,
@@ -409,6 +427,12 @@ pub struct DownloadedSources {
 pub struct ProcessedSource {
     /// Content map entries (os/path → hash).
     pub content_map: BTreeMap<String, String>,
+    /// SHA-256 of each stored blob, keyed exactly like [`Self::content_map`].
+    ///
+    /// The content map itself carries the CAS's BLAKE3 address, which a
+    /// person cannot check with `sha256sum`; this parallel map is the
+    /// verifiable digest the payload README records.
+    pub asset_sha256: BTreeMap<String, String>,
     /// Executable path relative to the extraction root.
     pub exec_path: String,
 }
@@ -1045,6 +1069,10 @@ fn url_serves_checksum(url: &str) -> bool {
 /// Returns [`ConductorError`](crate::error::ConductorError) when extraction,
 /// packing, or CAS import fails.
 #[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the resolve/fetch/process pipeline reads as one linear flow; splitting it hides the ordering"
+)]
 pub async fn process_tool_sources(
     downloaded: &DownloadedSources,
     cas: &impl mediapm_cas::CasApi,
@@ -1060,6 +1088,9 @@ pub async fn process_tool_sources(
 
     let mut content_map: BTreeMap<String, String> = BTreeMap::new();
     let mut os_exec_paths: BTreeMap<String, String> = BTreeMap::new();
+    // Provenance for the payload README, gathered while each source is
+    // processed: the stored blob's SHA-256 and the source's declared URL.
+    let mut assets: BTreeMap<String, PayloadAsset> = BTreeMap::new();
 
     // OS labels carrying sources for MORE THAN ONE distinct architecture are
     // dual-arch slots (the ffmpeg macOS chain publishes an `aarch64` and an
@@ -1139,6 +1170,24 @@ pub async fn process_tool_sources(
         )
         .await?;
 
+        // The declared candidate is the stable provenance: `actual_url` is
+        // the post-redirect target on a network fetch but the requested URL
+        // on a cache hit, so recording it would make cold and warm syncs
+        // disagree about the README bytes (and therefore about the payload
+        // identity). The first candidate is the source's primary declaration.
+        let SourceProducer::Fetch { urls } = &source.producer;
+        let Some(declared_url) = urls.first() else {
+            return Err(crate::error::ConductorError::Workflow(format!(
+                "tool {}: source for '{}' declares no URL",
+                downloaded.tool_id, source.os
+            )));
+        };
+        let Some(declared_url) = DeclaredSourceUrl::parse(declared_url) else {
+            return Err(crate::error::ConductorError::Workflow(format!(
+                "tool {}: source for '{}' declares an unparseable URL",
+                downloaded.tool_id, source.os
+            )));
+        };
         for (key, hash) in processed.content_map {
             if content_map.insert(key.clone(), hash).is_some() {
                 return Err(crate::error::ConductorError::Workflow(format!(
@@ -1148,6 +1197,13 @@ pub async fn process_tool_sources(
                     downloaded.tool_id
                 )));
             }
+            let Some(sha256) = processed.asset_sha256.get(&key).cloned() else {
+                return Err(crate::error::ConductorError::Workflow(format!(
+                    "tool {}: processed source produced no SHA-256 for '{key}'",
+                    downloaded.tool_id
+                )));
+            };
+            assets.insert(key, PayloadAsset { sha256, source: declared_url.clone() });
         }
         // The OS-keyed executable path stays os-keyed: a dual-arch slot
         // records only the host-arch payload (its exec path prefixed with
@@ -1174,7 +1230,147 @@ pub async fn process_tool_sources(
         next_item_idx += item_count;
     }
 
+    // The README is written here, once, because this is the first point where
+    // the complete content map is known: a source is processed on its own, so
+    // building it per source could not list the other OS assets. It is written
+    // before the map is returned so its own bytes are hashed and recorded like
+    // every other payload entry. An empty map (a source-less builtin) gets no
+    // README: it would turn an empty payload into a non-empty one.
+    if !assets.is_empty() {
+        let readme = render_payload_readme(&downloaded.tool_id, &assets);
+        let hash = cas
+            .put(bytes::Bytes::from(readme.into_bytes()))
+            .await
+            .map_err(crate::error::ConductorError::Cas)?;
+        if content_map.insert(PAYLOAD_README_FILE_NAME.to_string(), hash.to_hex()).is_some() {
+            return Err(crate::error::ConductorError::Workflow(format!(
+                "tool {}: '{PAYLOAD_README_FILE_NAME}' is already a content-map key",
+                downloaded.tool_id
+            )));
+        }
+    }
+
     Ok(ProvisionResult { content_map, os_exec_paths })
+}
+
+/// Rank of an OS label in the payload README's platform matrix order.
+#[cfg(feature = "tool-presets")]
+fn payload_readme_os_rank(os: &str) -> usize {
+    PAYLOAD_README_OS_ORDER
+        .iter()
+        .position(|known| *known == os)
+        .unwrap_or(PAYLOAD_README_OS_ORDER.len())
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+#[cfg(feature = "tool-presets")]
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// One asset row of the payload README.
+#[derive(Debug, Clone)]
+struct PayloadAsset {
+    /// Lowercase hex SHA-256 of the stored blob.
+    sha256: String,
+    /// Declared source URL, already stripped of anything unsafe to persist.
+    source: DeclaredSourceUrl,
+}
+
+/// A source URL reduced to what is safe to persist: scheme, host, port and
+/// path.
+///
+/// Only [`Self::parse`] constructs it, and that drops userinfo, query and
+/// fragment, so a signed or session-bearing redirect target can never reach
+/// the README. There is no raw-string variant: an unparseable URL is rejected
+/// by the caller instead of being stored unchecked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeclaredSourceUrl(String);
+
+impl DeclaredSourceUrl {
+    /// Parses `raw` into `scheme://host[:port]/path`.
+    ///
+    /// Returns `None` for a URL without a host, which a declared tool source
+    /// never is.
+    fn parse(raw: &str) -> Option<Self> {
+        let mut url = reqwest::Url::parse(raw).ok()?;
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(Self(url.to_string()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Escapes one Markdown table cell: `|` cannot start a column, a backslash is
+/// escaped so an injected `\|` stays literal, and a line break would end the
+/// row entirely.
+#[cfg(feature = "tool-presets")]
+fn escape_markdown_table_cell(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '|' => escaped.push_str("\\|"),
+            '\n' | '\r' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// Renders the deterministic README written at the payload root.
+///
+/// A pure function of the tool id and the per-asset SHA-256 and sanitized
+/// declared URL: no timestamp, no host path, and no run-specific text. Rows
+/// are ordered by OS in platform matrix order, then by path, so the bytes do
+/// not depend on the order sources were processed in. A version line is
+/// deliberately absent: `process_tool_sources` receives no version, and
+/// inventing or fetching one here would break determinism.
+#[cfg(feature = "tool-presets")]
+fn render_payload_readme(tool_id: &str, assets: &BTreeMap<String, PayloadAsset>) -> String {
+    let mut rows: Vec<(&str, &PayloadAsset)> =
+        assets.iter().map(|(path, asset)| (path.as_str(), asset)).collect();
+    rows.sort_by(|left, right| {
+        fn os_label(path: &str) -> &str {
+            path.split('/').next().unwrap_or("")
+        }
+        payload_readme_os_rank(os_label(left.0))
+            .cmp(&payload_readme_os_rank(os_label(right.0)))
+            .then_with(|| os_label(left.0).cmp(os_label(right.0)))
+            .then_with(|| left.0.cmp(right.0))
+    });
+
+    let table = rows
+        .iter()
+        .map(|(path, asset)| {
+            format!(
+                "| {} | {} | {} |",
+                escape_markdown_table_cell(path),
+                asset.sha256,
+                escape_markdown_table_cell(asset.source.as_str())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "# mediapm tool payload: {tool_id}\n\n\
+         ## Assets\n\n\
+         | path | sha256 | source |\n| --- | --- | --- |\n\
+         {table}\n\n\
+         ## Provenance\n\n\
+         Fetched by `mediapm tool sync` from the declared sources above. Each hash is the\n\
+         SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
+         materializes, not a file on disk, so this table is not directly consumable by\n\
+         `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
+         ## Contents\n\n\
+         Managed by mediapm. Editing this file changes the payload content map.\n"
+    )
 }
 
 /// The per-OS-label source counts and the per-label set of architecture
@@ -1646,11 +1842,14 @@ async fn process_single_source(
         let zip_bytes = pack_directory_to_uncompressed_zip_bytes(os_dir, 0, compress_cb)?;
         // Ensure final pos = total (callbacks may already have set it)
         budget.set_pos(compress_idx, dir_total);
+        let sha256 = sha256_hex(&zip_bytes);
         let hash = cas.put(Bytes::from(zip_bytes)).await.map_err(ConductorError::Cas)?;
         let key = format!("{key_prefix}/");
         let mut cm = BTreeMap::new();
-        cm.insert(key, hash.to_hex());
-        Ok(ProcessedSource { content_map: cm, exec_path })
+        cm.insert(key.clone(), hash.to_hex());
+        let mut asset_sha256 = BTreeMap::new();
+        asset_sha256.insert(key, sha256);
+        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path })
     } else {
         // ── Binary format ────────────────────────────────────────────
         debug_assert_eq!(item_count, 1, "binary sources must use 1 budget item");
@@ -1671,9 +1870,12 @@ async fn process_single_source(
         }
         let hash = cas.put(Bytes::from(bytes.to_vec())).await.map_err(ConductorError::Cas)?;
         let key = format!("{key_prefix}/{filename}");
+        let sha256 = sha256_hex(bytes);
         let mut cm = BTreeMap::new();
-        cm.insert(key, hash.to_hex());
-        Ok(ProcessedSource { content_map: cm, exec_path: filename })
+        cm.insert(key.clone(), hash.to_hex());
+        let mut asset_sha256 = BTreeMap::new();
+        asset_sha256.insert(key, sha256);
+        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path: filename })
     }
 }
 
@@ -2176,16 +2378,22 @@ fn pack_directory_entries(
     use std::io::Read;
     use std::io::Write;
 
-    for entry in std::fs::read_dir(dir).map_err(|source| {
-        ConductorError::io(format!("reading directory '{}'", dir.display()), dir, source)
-    })? {
-        let entry = entry.map_err(|source| {
+    // Directory order is filesystem-dependent; sorting by path makes the
+    // packed archive (and therefore its hash) a pure function of the tree.
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(|source| {
+            ConductorError::io(format!("reading directory '{}'", dir.display()), dir, source)
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| {
             ConductorError::io(
                 format!("reading directory entry in '{}'", dir.display()),
                 dir,
                 source,
             )
         })?;
+    entries.sort_by_key(std::fs::DirEntry::path);
+    for entry in entries {
         let path = entry.path();
         if path.is_dir() {
             pack_directory_entries(
@@ -4661,8 +4869,14 @@ mod tests {
             process_tool_sources(&downloaded, &cas, None).await.expect("process dual-arch slot");
 
         // Both macOS payloads land under arch-segmented keys; the
-        // single-source windows slot keeps its flat key.
-        let keys: Vec<&str> = result.content_map.keys().map(String::as_str).collect();
+        // single-source windows slot keeps its flat key. The payload README is
+        // not an asset and is filtered out of the asset-key shape.
+        let keys: Vec<&str> = result
+            .content_map
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != PAYLOAD_README_FILE_NAME)
+            .collect();
         assert_eq!(
             keys,
             vec!["macos/aarch64/", "macos/x86_64/", "windows/"],
@@ -4846,7 +5060,12 @@ mod tests {
             .await
             .expect("a mixed-format chain must be processed as the format its bytes are");
 
-        let keys: Vec<&str> = result.content_map.keys().map(String::as_str).collect();
+        let keys: Vec<&str> = result
+            .content_map
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != PAYLOAD_README_FILE_NAME)
+            .collect();
         assert_eq!(
             keys,
             vec!["macos/aarch64/", "macos/x86_64/"],
@@ -5408,5 +5627,243 @@ mod tests {
         assert_eq!(result.exec_path, "bin/sd");
         assert!(os_dir.path().join("bin").is_dir(), "the directory member is created");
         assert!(os_dir.path().join("bin/sd").is_file(), "the child is extracted");
+    }
+
+    // ── payload README ───────────────────────────────────────────────
+
+    /// Three sources across two OS labels (macOS is a dual-arch slot), each
+    /// served by a distinct URL, listed out of platform order on purpose so
+    /// the README's ordering is proved to come from the platform matrix and
+    /// the path, not from the input order.
+    fn readme_fixture() -> DownloadedSources {
+        let source = |os: &str, arch: &str, url: &str, member: &[u8]| DownloadedSource {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            producer: SourceProducer::Fetch { urls: vec![url.to_string()] },
+            bytes: synthetic_zip(&[("ffmpeg", member)]),
+            expected_size: None,
+            actual_url: Some(url.to_string()),
+            layout: ArchiveLayout::none(),
+        };
+        DownloadedSources {
+            tool_id: "ffmpeg".to_string(),
+            entries: vec![
+                source("macos", "x86_64", "https://example.com/macos-x86_64.zip", b"intel"),
+                source("linux", "x86_64", "https://example.com/linux.zip", b"linux"),
+                source("macos", "aarch64", "https://example.com/macos-aarch64.zip", b"arm"),
+            ],
+            cached_count: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Reads the README back out of the CAS through its content-map entry.
+    async fn readme_text(result: &ProvisionResult, cas: &InMemoryCas) -> String {
+        let hash = result
+            .content_map
+            .get("README.md")
+            .expect("README.md is recorded in the content map")
+            .parse::<Hash>()
+            .expect("the README content-map entry is a valid hash");
+        let bytes = cas.get(hash).await.expect("the README is stored in the CAS");
+        String::from_utf8(bytes.to_vec()).expect("the README is UTF-8")
+    }
+
+    #[tokio::test]
+    async fn payload_readme_lists_every_asset_at_the_payload_root() {
+        let cas = InMemoryCas::default();
+        let result = process_tool_sources(&readme_fixture(), &cas, None)
+            .await
+            .expect("the fixture processes");
+
+        let mut rows = Vec::new();
+        for (key, url) in [
+            ("linux/", "https://example.com/linux.zip"),
+            ("macos/aarch64/", "https://example.com/macos-aarch64.zip"),
+            ("macos/x86_64/", "https://example.com/macos-x86_64.zip"),
+        ] {
+            let hash = result
+                .content_map
+                .get(key)
+                .unwrap_or_else(|| panic!("content_map must key '{key}'"))
+                .parse::<Hash>()
+                .expect("valid hash");
+            let stored = cas.get(hash).await.expect("the asset is stored in the CAS");
+            rows.push(format!("| {key} | {} | {url} |", sha256_hex(&stored)));
+        }
+        let expected = format!(
+            "# mediapm tool payload: ffmpeg\n\n## Assets\n\n\
+             | path | sha256 | source |\n| --- | --- | --- |\n{}\n\n\
+             ## Provenance\n\n\
+             Fetched by `mediapm tool sync` from the declared sources above. Each hash is the\n\
+             SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
+             materializes, not a file on disk, so this table is not directly consumable by\n\
+             `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
+             ## Contents\n\n\
+             Managed by mediapm. Editing this file changes the payload content map.\n",
+            rows.join("\n")
+        );
+        assert_eq!(readme_text(&result, &cas).await, expected);
+        assert!(
+            result.content_map.contains_key("README.md"),
+            "the README is a payload-root content-map entry: {:?}",
+            result.content_map.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn payload_readme_is_byte_identical_across_two_processes() {
+        let cas = InMemoryCas::default();
+        let downloaded = readme_fixture();
+        let first =
+            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
+        let second =
+            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+
+        assert_eq!(
+            readme_text(&first, &cas).await,
+            readme_text(&second, &cas).await,
+            "the README bytes are a pure function of the payload"
+        );
+        assert_eq!(first.content_map, second.content_map, "the content map does not churn");
+        assert_eq!(first.os_exec_paths, second.os_exec_paths, "no executable path churns");
+    }
+
+    #[tokio::test]
+    async fn payload_readme_carries_no_absolute_path_or_date_like_text() {
+        let cas = InMemoryCas::default();
+        let downloaded = readme_fixture();
+        let first =
+            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
+        let second =
+            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+        let text = readme_text(&first, &cas).await;
+        assert_eq!(text, readme_text(&second, &cas).await, "two runs stay byte-identical");
+
+        let absolute_path = regex::Regex::new(r"(^|[\s|(])(/[A-Za-z]|[A-Za-z]:\\)").unwrap();
+        for line in text.lines() {
+            assert!(!absolute_path.is_match(line), "absolute path leaked into {line:?}");
+        }
+        // Any date-like or epoch-like run: a timestamp is the classic way a
+        // "deterministic" file stops being deterministic.
+        for pattern in [r"\b\d{4}[-/]\d{2}[-/]\d{2}\b", r"\b\d{2}:\d{2}(:\d{2})?\b", r"\b\d{10}\b"]
+        {
+            let date_like = regex::Regex::new(pattern).unwrap();
+            assert!(
+                !date_like.is_match(&text),
+                "date-like text ({pattern}) leaked into the README: {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn payload_readme_is_absent_for_a_source_less_tool() {
+        let cas = InMemoryCas::default();
+        let downloaded = DownloadedSources {
+            tool_id: "echo".to_string(),
+            entries: Vec::new(),
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let result =
+            process_tool_sources(&downloaded, &cas, None).await.expect("no sources processes");
+        assert!(result.content_map.is_empty(), "no assets, no README: {:?}", result.content_map);
+        assert!(result.os_exec_paths.is_empty());
+    }
+
+    /// Cold and warm syncs must agree on the README: a network fetch records
+    /// the post-redirect URL as `actual_url`, a cache hit records the URL it
+    /// was looked up under, so using `actual_url` would change the README (and
+    /// the payload identity) between the first and second sync.
+    #[tokio::test]
+    async fn payload_readme_source_is_identical_cold_and_warm() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let payload = synthetic_zip(&[("ffmpeg", EXEC_BYTES)]);
+        Mock::given(method("GET"))
+            .and(path("/redirect.zip"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "/dl/1700000000_abc/ffmpeg.zip"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/dl/1700000000_abc/ffmpeg.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload))
+            .mount(&server)
+            .await;
+
+        let requested = format!("{}/redirect.zip", server.uri());
+        let fetch = ResolvedToolFetch {
+            tool_id: "ffmpeg".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch { urls: vec![requested.clone()] },
+                expected_size: None,
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let (cache, _cache_dir) = open_tools_cache().await;
+        let cas = InMemoryCas::default();
+
+        let cold = fetch_tool_sources(&fetch, &cache, "tools", None).await.expect("cold fetch");
+        assert_ne!(
+            cold.entries[0].actual_url.as_deref(),
+            Some(requested.as_str()),
+            "the cold fetch records the redirect target"
+        );
+        let cold = process_tool_sources(&cold, &cas, None).await.expect("cold payload processes");
+
+        let warm = fetch_tool_sources(&fetch, &cache, "tools", None).await.expect("warm fetch");
+        assert_eq!(warm.cached_count, 1, "the second fetch is served from cache");
+        assert_eq!(
+            warm.entries[0].actual_url.as_deref(),
+            Some(requested.as_str()),
+            "a cache hit reports the requested URL"
+        );
+        let warm = process_tool_sources(&warm, &cas, None).await.expect("warm payload processes");
+
+        let cold_readme = readme_text(&cold, &cas).await;
+        assert_eq!(
+            cold_readme,
+            readme_text(&warm, &cas).await,
+            "cold and warm syncs must produce identical README bytes"
+        );
+        assert!(
+            cold_readme.contains(&format!("| {requested} |")),
+            "the declared source is recorded: {cold_readme}"
+        );
+        cache.shutdown().await;
+    }
+
+    #[test]
+    fn declared_source_url_drops_userinfo_query_and_fragment() {
+        let sanitized =
+            DeclaredSourceUrl::parse("https://user:secret@example.com:8443/a/b?token=abc#frag")
+                .expect("a hosted URL parses");
+        assert_eq!(sanitized.as_str(), "https://example.com:8443/a/b");
+        assert_eq!(DeclaredSourceUrl::parse("not a url"), None, "no host, no URL");
+    }
+
+    #[test]
+    fn payload_readme_escapes_table_cells() {
+        let assets = BTreeMap::from([(
+            "linux/a|b\nc".to_string(),
+            PayloadAsset {
+                sha256: "00".to_string(),
+                source: DeclaredSourceUrl("https://example.com/a|b".to_string()),
+            },
+        )]);
+        let readme = render_payload_readme("t", &assets);
+        assert!(
+            readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
+            "pipes and newlines cannot break the table: {readme}"
+        );
     }
 }

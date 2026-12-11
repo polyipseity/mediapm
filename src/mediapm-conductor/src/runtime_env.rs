@@ -431,6 +431,12 @@ pub fn write_generated_dotenv(
             if key.starts_with("deps/") {
                 continue;
             }
+            // The payload README is documentation at the payload root, not an
+            // OS asset: it names no OS slot, so it gets no `_DIR` or binary
+            // entry. It is the one content-map key outside every OS slot.
+            if key == crate::tools::provider::PAYLOAD_README_FILE_NAME {
+                continue;
+            }
             let mut parts = key.splitn(2, '/');
             let os = parts.next().unwrap_or("");
 
@@ -1011,6 +1017,33 @@ mod tests {
             "env must contain binary entry\ncontent:\n{content}"
         );
         assert_env_lines_have_absolute_paths(&content);
+    }
+
+    /// The payload README is the one root-level content-map key: it is skipped
+    /// rather than turned into a bogus `README.MD_DIR` entry pointing at a
+    /// file as if it were a directory.
+    #[test]
+    fn write_generated_dotenv_skips_the_payload_readme() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let tools_dir = dir.path().join("tools");
+        let mut content_map = BTreeMap::new();
+        content_map.insert("linux/".to_string(), "h1".to_string());
+        content_map
+            .insert(crate::tools::provider::PAYLOAD_README_FILE_NAME.to_string(), "h2".to_string());
+        let mut runtimes = BTreeMap::new();
+        runtimes.insert(
+            "ffmpeg@blake3:def456".to_string(),
+            ToolRuntime { content_map, ..ToolRuntime::default() },
+        );
+        write_generated_dotenv(dir.path(), &tools_dir, &runtimes).expect("write should succeed");
+        let content = std::fs::read_to_string(dir.path().join(".env.generated"))
+            .expect("env file should be readable");
+
+        assert!(
+            !content.contains("README"),
+            "the payload README must not become an env var\ncontent:\n{content}"
+        );
+        assert!(content.contains("MEDIAPM_FFMPEG_LINUX_DIR="), "the OS asset is still emitted");
     }
 
     #[test]
