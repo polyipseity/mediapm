@@ -31,8 +31,8 @@ use url::Url;
 use super::cover_art::MediaTaggerHttpCache;
 use super::tags::{TagKey, WriteTags};
 use super::util::{
-    artist_credit_text, flatten_entity_json, join_unique, resolve_track_position,
-    sanitize_metadata_key, truncate_metadata_value, unique_values,
+    artist_credit_text, flatten_entity_json, join_unique, resolve_recording_medium_positions,
+    resolve_track_position, sanitize_metadata_key, truncate_metadata_value, unique_values,
 };
 
 /// User-specific MusicBrainz data extracted from entity responses.
@@ -1869,12 +1869,12 @@ fn push_non_empty(pairs: &mut Vec<(String, String)>, key: TagKey, value: &str) {
 /// Composer, lyricist, and writer relations also emit their sort-name
 /// companion tag (and, for composer, the MusicBrainz artist id).
 ///
-/// `current_medium` is the medium position of the track being tagged; Picard
+/// `medium_positions` is every medium where the recording appears; Picard
 /// scopes `mix-DJ` relations with a `medium N` attribute to medium N's tracks
 /// only (mbjson.py:246-254, album.py:763-765).
 fn artist_relation_tags(
     relation: &musicbrainz_rs::entity::relations::Relation,
-    current_medium: Option<u32>,
+    medium_positions: &BTreeSet<u32>,
 ) -> Vec<(String, String)> {
     let musicbrainz_rs::entity::relations::RelationContent::Artist(artist) = &relation.content
     else {
@@ -1889,6 +1889,12 @@ fn artist_relation_tags(
         return pairs;
     }
     if relation_type == "mix-DJ" && !attributes.is_empty() {
+        // Picard keeps a medium-scoped mix-DJ only on the file's own medium
+        // (mbjson.py:246-254, :352, :940-943; album.py:755-765). Deliberate
+        // divergences: every media of the recording contributes its DJ (D-1),
+        // and medium-scoped relations on the recording are kept (D-2, Picard
+        // drops that context at mbjson.py:849) -- conditional on D-1, since the
+        // named medium must be in the resolved set.
         for attribute in attributes {
             let Some(medium) = attribute.strip_prefix("medium ") else {
                 continue;
@@ -1900,7 +1906,7 @@ fn artist_relation_tags(
                 );
                 continue;
             };
-            if current_medium == Some(medium_no) {
+            if medium_positions.contains(&medium_no) {
                 pairs.push((TagKey::DjMixer.as_str().to_owned(), artist.name.clone()));
             }
         }
@@ -1967,9 +1973,9 @@ fn apply_artist_relation(
     entries: &mut Vec<(String, String)>,
     write_tags: &WriteTags,
     relation: &musicbrainz_rs::entity::relations::Relation,
-    current_medium: Option<u32>,
+    medium_positions: &BTreeSet<u32>,
 ) {
-    for (key, value) in artist_relation_tags(relation, current_medium) {
+    for (key, value) in artist_relation_tags(relation, medium_positions) {
         let Some(tag_key) = TagKey::from_token(&key) else {
             continue;
         };
@@ -1989,21 +1995,21 @@ fn insert_relation_tags(
     payload: &MusicBrainzPayload,
     write_tags: &WriteTags,
 ) {
-    let current_medium = payload
+    let medium_positions = payload
         .release
         .as_ref()
-        .and_then(|release| resolve_track_position(&payload.recording.id, release))
-        .map(|track| track.disc_number);
+        .map(|release| resolve_recording_medium_positions(&payload.recording.id, release))
+        .unwrap_or_default();
     if let Some(relations) = payload.recording.relations.as_ref() {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation, current_medium);
+            apply_artist_relation(entries, write_tags, relation, &medium_positions);
         }
     }
     if let Some(release) = payload.release.as_ref()
         && let Some(relations) = release.relations.as_ref()
     {
         for relation in relations {
-            apply_artist_relation(entries, write_tags, relation, current_medium);
+            apply_artist_relation(entries, write_tags, relation, &medium_positions);
         }
     }
 }
@@ -2082,7 +2088,7 @@ fn insert_work_tags(
         {
             for work_relation in work_relations {
                 // Work relations carry no medium scope.
-                apply_artist_relation(entries, write_tags, work_relation, None);
+                apply_artist_relation(entries, write_tags, work_relation, &BTreeSet::new());
             }
         }
     }
@@ -4729,6 +4735,126 @@ mod tests {
         )
         .expect("tags");
         assert_eq!(tag_values(&tags, "djmixer"), ["DJ Person"]);
+    }
+
+    const TEST_RECORDING_ID: &str = "11111111-1111-1111-1111-111111111111";
+    const OTHER_RECORDING_ID: &str = "77777777-7777-7777-7777-777777777777";
+
+    /// Builds a release whose media are the given `(position, recording)`
+    /// pairs; `None` omits that medium's tracklist entirely.
+    fn release_with_media(media: &[(u32, Option<&str>)]) -> Release {
+        let media_nodes: Vec<serde_json::Value> = media
+            .iter()
+            .map(|(position, track_recording)| match track_recording {
+                Some(track_recording) => serde_json::json!({
+                    "id": format!("88888888-8888-8888-8888-8888888888{position:02}"),
+                    "position": position,
+                    "track-count": 1,
+                    "tracks": [{
+                        "id": format!("44444444-4444-4444-4444-4444444444{position:02}"),
+                        "number": "1",
+                        "position": 1,
+                        "title": "Song",
+                        "recording": { "id": track_recording, "title": "Song" }
+                    }]
+                }),
+                None => serde_json::json!({
+                    "id": format!("88888888-8888-8888-8888-8888888888{position:02}"),
+                    "position": position,
+                    "track-count": 0,
+                }),
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "id": "22222222-2222-2222-2222-222222222222",
+            "title": "Album",
+            "media": media_nodes,
+        }))
+        .expect("release")
+    }
+
+    /// One medium-scoped `mix-DJ` relation (`None` leaves it unscoped).
+    fn mix_dj_relation(attribute: Option<&str>, name: &str) -> serde_json::Value {
+        let mut relation = serde_json::json!({
+            "type": "mix-DJ",
+            "direction": "backward",
+            "artist": artist_node("a1", name, "Sort Name"),
+        });
+        if let Some(attribute) = attribute {
+            relation["attributes"] = serde_json::json!([attribute]);
+        }
+        relation
+    }
+
+    fn djmixer_for(relations: serde_json::Value, media: &[(u32, Option<&str>)]) -> Vec<String> {
+        let mut payload = payload_with_recording_relations(relations);
+        payload.release = Some(release_with_media(media));
+        let tags = build_ffmetadata_map(
+            &payload,
+            &WriteTags::parse("all").unwrap(),
+            true,
+            &plain_genre_config(),
+        )
+        .expect("tags");
+        tag_values(&tags, "djmixer")
+    }
+
+    /// D-1: every medium of the recording contributes its attributed mix-DJ,
+    /// not just the first medium the recording appears on.
+    #[test]
+    fn mix_dj_attributes_from_every_media_of_the_recording_are_kept() {
+        let relations = serde_json::json!([
+            mix_dj_relation(Some("medium 1"), "DJ One"),
+            mix_dj_relation(Some("medium 2"), "DJ Two"),
+        ]);
+        let media = [(1, Some(TEST_RECORDING_ID)), (2, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ One", "DJ Two"]);
+    }
+
+    #[test]
+    fn mix_dj_attribute_for_the_only_medium_keeps_only_that_dj() {
+        let relations = serde_json::json!([
+            mix_dj_relation(Some("medium 1"), "DJ One"),
+            mix_dj_relation(Some("medium 2"), "DJ Two"),
+        ]);
+        let media = [(1, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ One"]);
+    }
+
+    #[test]
+    fn mix_dj_attribute_naming_a_medium_without_the_recording_is_excluded() {
+        let relations = serde_json::json!([
+            mix_dj_relation(Some("medium 1"), "DJ One"),
+            mix_dj_relation(Some("medium 2"), "DJ Two"),
+        ]);
+        let media = [(1, Some(OTHER_RECORDING_ID)), (2, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ Two"]);
+    }
+
+    /// A medium without tracks is skipped, not treated as the end of the scan.
+    #[test]
+    fn a_medium_without_tracks_does_not_empty_the_medium_set() {
+        let relations = serde_json::json!([mix_dj_relation(Some("medium 2"), "DJ Two")]);
+        let media = [(1, None), (2, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ Two"]);
+    }
+
+    /// D-2: a medium-scoped mix-DJ hanging off the recording still counts.
+    #[test]
+    fn recording_level_mix_dj_with_a_medium_attribute_is_kept() {
+        let relations = serde_json::json!([mix_dj_relation(Some("medium 1"), "DJ One")]);
+        let media = [(1, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ One"]);
+    }
+
+    #[test]
+    fn the_same_mix_dj_attributed_to_two_media_is_emitted_once() {
+        let relations = serde_json::json!([
+            mix_dj_relation(Some("medium 1"), "DJ Same"),
+            mix_dj_relation(Some("medium 2"), "DJ Same"),
+        ]);
+        let media = [(1, Some(TEST_RECORDING_ID)), (2, Some(TEST_RECORDING_ID))];
+        assert_eq!(djmixer_for(relations, &media), ["DJ Same"]);
     }
 
     #[test]

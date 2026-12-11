@@ -38,7 +38,9 @@ pub(super) fn resolve_track_position(
     let medias = release.media.as_ref()?;
 
     for media in medias {
-        let tracks = media.tracks.as_ref()?;
+        let Some(tracks) = media.tracks.as_ref() else {
+            continue;
+        };
         for track in tracks {
             let Some(recording) = track.recording.as_ref() else {
                 continue;
@@ -66,6 +68,33 @@ pub(super) fn resolve_track_position(
     }
 
     None
+}
+
+/// Resolves every medium position where `recording_mbid` appears in `release`.
+///
+/// A medium without tracks is skipped rather than aborting the scan, so one
+/// incomplete medium cannot hide the recording on the others.
+pub(super) fn resolve_recording_medium_positions(
+    recording_mbid: &str,
+    release: &Release,
+) -> BTreeSet<u32> {
+    let Some(medias) = release.media.as_ref() else {
+        return BTreeSet::new();
+    };
+
+    let mut positions = BTreeSet::new();
+    for media in medias {
+        let Some(tracks) = media.tracks.as_ref() else {
+            continue;
+        };
+        if tracks.iter().any(|track| {
+            track.recording.as_ref().is_some_and(|recording| recording.id == recording_mbid)
+        }) {
+            positions.insert(media.position.unwrap_or(1));
+        }
+    }
+
+    positions
 }
 
 /// Converts artist-credit list into stable display string.
