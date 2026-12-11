@@ -564,7 +564,12 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
         Some(stub) => stub.to_vec(),
         None => format!("{tool} stub for {slot}\n").into_bytes(),
     };
-    vec![StubEntry::executable(slot_executable_name(tool, slot), body)]
+    let name = slot_executable_name(tool, slot);
+    // ffmpeg's provider declares `strip_components: 1` because its release
+    // archives are rooted at one `ffmpeg-<version>/` directory. Wrap the entry
+    // so stripping restores the name the provider resolves.
+    let name = if tool == "ffmpeg" { format!("ffmpeg-8.0/{name}") } else { name };
+    vec![StubEntry::executable(name, body)]
 }
 
 /// Mounts yt-dlp's upstream traffic: one bare binary per OS slot.
