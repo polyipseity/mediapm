@@ -79,10 +79,20 @@ pub(crate) const STUB_JELLYFIN_VERSION: &str = "7.1.1";
 /// the tool and the slot so two slots can never pack identical bytes.
 pub(crate) fn archive_entries(tool: &str, slot: &str) -> Vec<StubEntry> {
     let body = |suffix: &str| format!("{tool} stub for {slot}{suffix}\n").into_bytes();
-    vec![
+    let mut entries = vec![
         StubEntry::executable(tool, body("")),
         StubEntry::executable(format!("{tool}.exe"), body(".exe")),
-    ]
+    ];
+    // ffmpeg's provider declares `strip_components: 1` because its release
+    // archives are rooted at one `ffmpeg-<version>/` directory. The stub wraps
+    // its entries the same way, so stripping restores the flat layout every
+    // other fixture here expects.
+    if tool == "ffmpeg" {
+        for entry in &mut entries {
+            entry.name = format!("ffmpeg-8.0/{}", entry.name);
+        }
+    }
+    entries
 }
 
 /// Builds one archive asset with its slot's entries packed inside it.

@@ -6,7 +6,16 @@
 //!
 //! Canonical version: the resolved commit hash (from GitHub API).
 
-use mediapm_conductor::tools::provider::{ResolvedSource, ResolvedToolFetch, SourceProducer};
+use mediapm_conductor::tools::provider::{
+    ArchiveLayout, ResolvedSource, ResolvedToolFetch, SourceProducer,
+};
+
+/// Extraction policy for rsgain release archives.
+///
+/// The provider code does not establish the archive's internal layout, so no
+/// component is stripped: a guessed strip could drop files. The binary is
+/// already named `rsgain`.
+pub(crate) const LAYOUT: ArchiveLayout = ArchiveLayout::none();
 
 use super::MetadataCacheTracker;
 
@@ -59,6 +68,7 @@ pub(crate) fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(hint),
                 identity: None,
+                layout: LAYOUT,
             })
             .collect(),
     }
@@ -100,6 +110,7 @@ pub(crate) fn sources_for_release(
             expected_size: None,
             size_hint_bytes: Some(hint),
             identity: None,
+            layout: LAYOUT,
         });
     }
     Ok(ResolvedToolFetch { tool_id: "rsgain".to_string(), sources })

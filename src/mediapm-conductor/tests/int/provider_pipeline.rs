@@ -11,8 +11,8 @@ use mediapm_cas::InMemoryCas;
 use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::UserLevelCache;
 use mediapm_conductor::tools::provider::{
-    DownloadedSource, DownloadedSources, ResolvedSource, ResolvedToolFetch, SourceProducer,
-    fetch_tool_sources, process_tool_sources, resolve_tool_fetch,
+    ArchiveLayout, DownloadedSource, DownloadedSources, ResolvedSource, ResolvedToolFetch,
+    SourceProducer, fetch_tool_sources, process_tool_sources, resolve_tool_fetch,
 };
 use mediapm_utils::progress::{ProviderProgressCallback, ProviderProgressSnapshot};
 
@@ -161,6 +161,7 @@ async fn progress_aggregation_over_a_mocked_fetch_source_covers_every_byte() {
         expected_size: Some(len as u64),
         size_hint_bytes: None,
         identity: None,
+        layout: ArchiveLayout::none(),
     };
     let fetch = ResolvedToolFetch {
         tool_id: "mocked".to_string(),
@@ -235,6 +236,7 @@ async fn process_fires_progress_per_source_entry() {
                 bytes: vec![0x5A; 1_024],
                 expected_size: Some(1_024),
                 actual_url: None,
+                layout: ArchiveLayout::none(),
             })
             .collect(),
         cached_count: 0,

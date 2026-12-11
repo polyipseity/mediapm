@@ -353,7 +353,9 @@ async fn mount_ffmpeg_updated_build(mock: &mediapm_test_support::MockUpstream) {
     const JELLYFIN_VERSION: &str = "7.1.1";
 
     fn slot_exec(tool: &str, slot: &str) -> String {
-        if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() }
+        let name = if slot == "windows" { format!("{tool}.exe") } else { tool.to_string() };
+        // ffmpeg's provider strips the single `ffmpeg-<version>/` archive root.
+        format!("ffmpeg-8.0/{name}")
     }
     fn host_arch() -> &'static str {
         match std::env::consts::ARCH {

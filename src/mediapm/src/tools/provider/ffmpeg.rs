@@ -51,8 +51,18 @@
 use std::collections::BTreeMap;
 
 use mediapm_conductor::tools::provider::{
-    ResolvedSource, ResolvedToolFetch, SourceProducer, VersionSpec, VersionSpecFields,
+    ArchiveLayout, ExecutableName, ResolvedSource, ResolvedToolFetch, SourceProducer, VersionSpec,
+    VersionSpecFields,
 };
+
+/// Extraction policy for ffmpeg release archives.
+///
+/// The FFmpeg-Builds and macOS archives are rooted at a single
+/// `ffmpeg-<version>/` directory, so one leading component is stripped. The
+/// executable is already named `ffmpeg` (or `ffmpeg.exe`), so the upstream
+/// name is kept.
+pub(crate) const LAYOUT: ArchiveLayout =
+    ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
 use super::MetadataCacheTracker;
 
@@ -713,6 +723,7 @@ pub(crate) fn sources(
         expected_size: None,
         size_hint_bytes: Some(120_000_000),
         identity: autobuild_identity.clone(),
+        layout: LAYOUT,
     }];
 
     for arch in MACOS_ARCHES {
@@ -737,6 +748,7 @@ pub(crate) fn sources(
             expected_size: None,
             size_hint_bytes: Some(45_000_000),
             identity: permalink_identity.clone(),
+            layout: LAYOUT,
         });
     }
 
@@ -750,6 +762,7 @@ pub(crate) fn sources(
         expected_size: None,
         size_hint_bytes: Some(80_000_000),
         identity: autobuild_identity,
+        layout: LAYOUT,
     });
 
     ResolvedToolFetch { tool_id: "ffmpeg".to_string(), sources }

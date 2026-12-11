@@ -2556,6 +2556,7 @@ mod tests {
             bytes: Vec::new(),
             expected_size: None,
             actual_url: Some(url.to_string()),
+            layout: mediapm_conductor::tools::provider::ArchiveLayout::none(),
         }
     }
 
@@ -2609,6 +2610,7 @@ mod tests {
             bytes: Vec::new(),
             expected_size: None,
             actual_url: Some("https://example.com/x.zip".to_string()),
+            layout: mediapm_conductor::tools::provider::ArchiveLayout::none(),
         }];
         assert_eq!(
             canonical_version_after_fetch("ffmpeg", "autobuild-x+leg", &windows_only),
@@ -2618,6 +2620,7 @@ mod tests {
 
         let no_actual_url = [DownloadedSource {
             actual_url: None,
+            layout: mediapm_conductor::tools::provider::ArchiveLayout::none(),
             ..macos_entry_with_actual_url("https://example.com/y.zip")
         }];
         assert_eq!(
@@ -2635,6 +2638,7 @@ mod tests {
 
         let yt_dlp_entry = [DownloadedSource {
             os: "linux".to_string(),
+            layout: mediapm_conductor::tools::provider::ArchiveLayout::none(),
             ..macos_entry_with_actual_url(
                 "https://github.com/yt-dlp/yt-dlp/releases/download/2025.07.15/yt-dlp_linux",
             )
@@ -2771,5 +2775,85 @@ mod tests {
             std::env::remove_var(GITHUB_DOWNLOAD_BASE_ENV);
         }
         cache.shutdown().await;
+    }
+
+    /// Every managed tool's declared layout places its executable at the
+    /// expected payload-relative path, and the content-map key agrees with
+    /// the on-disk relative path.
+    #[tokio::test]
+    async fn declared_layouts_place_each_executable() {
+        use std::io::Write;
+
+        use mediapm_cas::{CasApi as _, InMemoryCas};
+        use mediapm_conductor::tools::provider::{
+            ArchiveLayout, DownloadedSources, process_tool_sources,
+        };
+
+        fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                writer.start_file(*name, options).expect("zip entry");
+                writer.write_all(content).expect("zip content");
+            }
+            writer.finish().expect("zip finish").into_inner()
+        }
+
+        // (tool id, layout, download name, bytes, expected exec, expected map key)
+        type Case<'a> = (&'a str, ArchiveLayout, &'a str, &'a [u8], &'a str, &'a str);
+
+        let ffmpeg_zip = zip(&[("ffmpeg-8.0/bin/ffmpeg", b"ffmpeg")]);
+        let deno_zip = zip(&[("deno/pkg/deno", b"deno")]);
+        let sd_zip = zip(&[("sd-v1.0/sd", b"sd")]);
+        let rsgain_zip = zip(&[("rsgain-3.7/rsgain", b"rsgain")]);
+        let cases: [Case; 5] = [
+            ("ffmpeg", ffmpeg::LAYOUT, "ffmpeg.zip", &ffmpeg_zip, "bin/ffmpeg", "linux/"),
+            ("yt-dlp", yt_dlp::LAYOUT, "yt-dlp_linux", b"yt-dlp", "yt-dlp", "linux/yt-dlp"),
+            ("deno", deno::LAYOUT, "deno.zip", &deno_zip, "deno/pkg/deno", "linux/"),
+            ("sd", sd::LAYOUT, "sd.zip", &sd_zip, "sd-v1.0/sd", "linux/"),
+            ("rsgain", rsgain::LAYOUT, "rsgain.zip", &rsgain_zip, "rsgain-3.7/rsgain", "linux/"),
+        ];
+        for (tool, layout, download_name, bytes, expected_exec, expected_key) in cases {
+            let cas = InMemoryCas::default();
+            let downloaded = DownloadedSources {
+                tool_id: tool.to_string(),
+                entries: vec![DownloadedSource {
+                    os: "linux".to_string(),
+                    arch: "x86_64".to_string(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec![format!("https://example.com/{download_name}")],
+                    },
+                    bytes: bytes.to_vec(),
+                    expected_size: Some(bytes.len() as u64),
+                    actual_url: None,
+                    layout,
+                }],
+                cached_count: 0,
+                warnings: Vec::new(),
+            };
+            let result = process_tool_sources(&downloaded, &cas, None)
+                .await
+                .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+            assert_eq!(
+                result.os_exec_paths.get("linux").map(String::as_str),
+                Some(expected_exec),
+                "tool {tool}: executable path"
+            );
+            assert!(
+                result.content_map.contains_key(expected_key),
+                "tool {tool}: content map key {expected_key}, got {:?}",
+                result.content_map.keys().collect::<Vec<_>>()
+            );
+            let hash = result
+                .content_map
+                .get(expected_key)
+                .expect("key present")
+                .parse()
+                .expect("valid hash");
+            assert!(
+                cas.get(hash).await.is_ok(),
+                "tool {tool}: the map hash resolves to stored bytes"
+            );
+        }
     }
 }

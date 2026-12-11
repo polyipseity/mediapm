@@ -1,6 +1,10 @@
 //! Provider for the `sd` managed tool.
 
-use super::{ResolvedSource, ResolvedToolFetch, SourceProducer};
+use super::{ArchiveLayout, ResolvedSource, ResolvedToolFetch, SourceProducer};
+
+/// The pinned sd archives keep their published layout: the executable is
+/// already named `sd`, so neither stripping nor renaming is declared.
+const LAYOUT: ArchiveLayout = ArchiveLayout::none();
 
 /// Returns the resolved tool fetch for `sd`.
 #[must_use]
@@ -18,6 +22,7 @@ pub fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(358_000),
                 identity: None,
+                layout: LAYOUT,
             },
             ResolvedSource {
                 os: "macos".to_string(),
@@ -29,6 +34,7 @@ pub fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(490_000),
                 identity: None,
+                layout: LAYOUT,
             },
             ResolvedSource {
                 os: "linux".to_string(),
@@ -40,6 +46,7 @@ pub fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(480_000),
                 identity: None,
+                layout: LAYOUT,
             },
         ],
     }

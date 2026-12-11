@@ -285,9 +285,10 @@ async fn sync_inlines_same_step_deps_into_content_map() -> Result<(), mediapm::M
         );
     }
     // The requester keeps its own binary keys.
-    for (filename, os) in
-        [("yt-dlp.exe", "windows"), ("yt-dlp_macos", "macos"), ("yt-dlp_linux", "linux")]
-    {
+    // The canonical-name policy keys each binary by the tool id (a Windows
+    // `.exe` suffix is preserved), not by the upstream asset name.
+    for os in ["windows", "macos", "linux"] {
+        let filename = if os == "windows" { "yt-dlp.exe" } else { "yt-dlp" };
         let key = format!("{os}/{filename}");
         assert!(yt_dlp_spec.runtime.content_map.contains_key(&key), "yt-dlp missing own key {key}");
     }
@@ -462,7 +463,8 @@ async fn sync_dep_version_change_reprovisions_requester() -> Result<(), mediapm:
     for (asset_name, os) in
         [("yt-dlp.exe", "windows"), ("yt-dlp_macos", "macos"), ("yt-dlp_linux", "linux")]
     {
-        let key = format!("{os}/{asset_name}");
+        let canonical = if os == "windows" { "yt-dlp.exe" } else { "yt-dlp" };
+        let key = format!("{os}/{canonical}");
         let expected_hash =
             blake3::hash(&binary_asset(asset_name, "yt-dlp", os).bytes).to_hex().to_string();
         assert_eq!(

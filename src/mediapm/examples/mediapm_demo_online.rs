@@ -4062,10 +4062,11 @@ impl<'a> OfflineRun<'a> {
 
 /// The logical tool a recorded program name stands in for.
 ///
-/// The provider provisions yt-dlp under its platform asset's own file name, so a
-/// chain run records `yt-dlp_macos` or `yt-dlp_linux` where the demo configured
-/// `yt-dlp`; the stub's dispatch claims all three names for the same reason. Every
-/// other tool is provisioned under its own name.
+/// yt-dlp's provider renames its download to the tool id, so a chain run records
+/// `yt-dlp` (a Windows `.exe` suffix aside) where the demo configured `yt-dlp`.
+/// The platform asset names are still normalized here because a recording may
+/// carry the name of the bytes upstream served. Every other tool is provisioned
+/// under its own name.
 fn logical_chain_tool(recorded: &str) -> &str {
     match recorded {
         "yt-dlp_macos" | "yt-dlp_linux" => "yt-dlp",

@@ -525,7 +525,7 @@ mod tests {
     use mediapm_conductor::cache::CacheDomainConfig;
     use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
     use mediapm_conductor::cache_user_level::UserLevelCache;
-    use mediapm_conductor::tools::provider::{VersionSpec, host_arch_label};
+    use mediapm_conductor::tools::provider::{ArchiveLayout, VersionSpec, host_arch_label};
     use mediapm_utils::progress::ProgressTerminal;
     use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
     use wiremock::matchers::{method, path};
@@ -639,6 +639,7 @@ mod tests {
                 expected_size: None,
                 size_hint_bytes: None,
                 identity: None,
+                layout: ArchiveLayout::none(),
             }],
         };
         let outcome =
@@ -746,7 +747,6 @@ mod tests {
 
         let outcome = PreResolveOutcome::Resolved(fetch, metadata);
         let result = fetch_and_import_tool_payload(&cas, "yt-dlp", &cache, &tracker, outcome).await;
-        let filenames: Vec<&str> = binaries.iter().map(|(n, _)| *n).collect();
         let os_labels = ["windows", "macos", "linux"];
         match result {
             Ok(Some(payload)) => {
@@ -756,15 +756,19 @@ mod tests {
                     "expected 3 content-map entries for yt-dlp"
                 );
                 assert_eq!(payload.os_exec_paths.len(), 3, "expected 3 OS exec paths for yt-dlp");
-                for (os, filename) in os_labels.iter().zip(filenames.iter()) {
-                    let key = format!("{os}/{filename}");
+                for os in &os_labels {
+                    // The canonical-name policy uses the tool id and keeps only
+                    // a Windows `.exe` suffix; the upstream asset names carry a
+                    // platform suffix instead.
+                    let expected = if *os == "windows" { "yt-dlp.exe" } else { "yt-dlp" };
+                    let key = format!("{os}/{expected}");
                     assert!(
                         payload.content_map.contains_key(&key),
                         "missing {key} in content_map for yt-dlp"
                     );
                     assert_eq!(
-                        payload.os_exec_paths.get(*os),
-                        Some(&filename.to_string()),
+                        payload.os_exec_paths.get(*os).map(String::as_str),
+                        Some(expected),
                         "{os} exec path mismatch for yt-dlp"
                     );
                 }
@@ -838,7 +842,7 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         let build_id = "1760000000_N-12345-gabcdef";
-        let payload_bytes = test_zip(&[("ffmpeg", b"fake-ffmpeg-binary")]);
+        let payload_bytes = test_zip(&[("ffmpeg-8.0/bin/ffmpeg", b"fake-ffmpeg-binary")]);
         // For each macOS arch: the permalink 302-redirects to the versioned
         // download (whose path carries the build id), which serves a real zip.
         // No `.sha256` is mounted, so the sibling probe 404s and the bytes are
@@ -927,7 +931,7 @@ mod tests {
         );
         assert_eq!(
             payload.os_exec_paths.get("macos").map(String::as_str),
-            Some(format!("{}/ffmpeg", host_arch_label()).as_str()),
+            Some(format!("{}/bin/ffmpeg", host_arch_label()).as_str()),
             "os_exec_paths resolves the host-arch macOS payload"
         );
 
@@ -1015,6 +1019,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 })
                 .collect(),
         };
@@ -1543,6 +1548,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
                 ResolvedSource {
                     os: "macos".to_string(),
@@ -1553,6 +1559,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
                 ResolvedSource {
                     os: "windows".to_string(),
@@ -1563,6 +1570,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
             ],
         };
@@ -1588,6 +1596,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
                 ResolvedSource {
                     os: "macos".to_string(),
@@ -1598,6 +1607,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
                 ResolvedSource {
                     os: "windows".to_string(),
@@ -1608,6 +1618,7 @@ mod tests {
                     expected_size: None,
                     size_hint_bytes: None,
                     identity: None,
+                    layout: ArchiveLayout::none(),
                 },
             ],
         };
@@ -1632,6 +1643,7 @@ mod tests {
             expected_size: None,
             size_hint_bytes: None,
             identity: None,
+            layout: ArchiveLayout::none(),
         }
     }
 

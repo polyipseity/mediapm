@@ -7,8 +7,17 @@
 //! Canonical version: the resolved commit hash (from GitHub API).
 
 use mediapm_conductor::tools::provider::{
-    ResolvedSource, ResolvedToolFetch, SourceProducer, host_arch_label,
+    ArchiveLayout, ExecutableName, ResolvedSource, ResolvedToolFetch, SourceProducer,
+    host_arch_label,
 };
+
+/// Extraction policy for yt-dlp downloads.
+///
+/// Every asset is a standalone binary (`yt-dlp.exe`, `yt-dlp_macos`,
+/// `yt-dlp_linux`), so there is nothing to strip. The asset suffix names the
+/// platform, not the tool, so the executable is renamed to the tool id.
+pub(crate) const LAYOUT: ArchiveLayout =
+    ArchiveLayout { strip_components: 0, executable: ExecutableName::Canonical };
 
 use super::MetadataCacheTracker;
 
@@ -61,6 +70,7 @@ pub(crate) fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(25_000_000),
                 identity: None,
+                layout: LAYOUT,
             },
             ResolvedSource {
                 os: "macos".to_string(),
@@ -74,6 +84,7 @@ pub(crate) fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(25_000_000),
                 identity: None,
+                layout: LAYOUT,
             },
             ResolvedSource {
                 os: "linux".to_string(),
@@ -87,6 +98,7 @@ pub(crate) fn sources() -> ResolvedToolFetch {
                 expected_size: None,
                 size_hint_bytes: Some(25_000_000),
                 identity: None,
+                layout: LAYOUT,
             },
         ],
     }
@@ -124,6 +136,7 @@ pub(crate) fn sources_for_release(
             expected_size: None,
             size_hint_bytes: Some(25_000_000),
             identity: None,
+            layout: LAYOUT,
         });
     }
     Ok(ResolvedToolFetch { tool_id: "yt-dlp".to_string(), sources })
