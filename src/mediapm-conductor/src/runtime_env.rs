@@ -434,7 +434,7 @@ pub fn write_generated_dotenv(
             // The payload README is documentation at the payload root, not an
             // OS asset: it names no OS slot, so it gets no `_DIR` or binary
             // entry. It is the one content-map key outside every OS slot.
-            if key == crate::tools::provider::PAYLOAD_README_FILE_NAME {
+            if key == crate::tools::PAYLOAD_README_FILE_NAME {
                 continue;
             }
             let mut parts = key.splitn(2, '/');
@@ -1028,8 +1028,7 @@ mod tests {
         let tools_dir = dir.path().join("tools");
         let mut content_map = BTreeMap::new();
         content_map.insert("linux/".to_string(), "h1".to_string());
-        content_map
-            .insert(crate::tools::provider::PAYLOAD_README_FILE_NAME.to_string(), "h2".to_string());
+        content_map.insert(crate::tools::PAYLOAD_README_FILE_NAME.to_string(), "h2".to_string());
         let mut runtimes = BTreeMap::new();
         runtimes.insert(
             "ffmpeg@blake3:def456".to_string(),

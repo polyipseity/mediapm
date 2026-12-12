@@ -35,6 +35,17 @@ pub use host_builtin::{
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------------------
+// Payload layout
+// ---------------------------------------------------------------------------
+
+/// Payload-root file the process phase writes into the content map: one
+/// deterministic README per tool payload, outside every `<os>` directory.
+///
+/// It is the single content-map key that is not an OS asset, so consumers
+/// that iterate the map by OS slot (the generated dotenv) skip it by name.
+pub(crate) const PAYLOAD_README_FILE_NAME: &str = "README.md";
+
+// ---------------------------------------------------------------------------
 // Builtin registry
 // ---------------------------------------------------------------------------
 

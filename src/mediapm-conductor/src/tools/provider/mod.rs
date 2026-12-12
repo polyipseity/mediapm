@@ -66,12 +66,7 @@ const SUB_ENTRY_CHUNK: u64 = 65536;
 /// key.
 const CONTENT_CACHE_IDENTITY_SEPARATOR: &str = "#identity=";
 
-/// Payload-root file the process phase writes into the content map: one
-/// deterministic README per tool payload, outside every `<os>` directory.
-///
-/// It is the single content-map key that is not an OS asset, so consumers
-/// that iterate the map by OS slot (the generated dotenv) skip it by name.
-pub(crate) const PAYLOAD_README_FILE_NAME: &str = "README.md";
+pub(crate) use crate::tools::PAYLOAD_README_FILE_NAME;
 
 /// OS label order used by the payload README's asset table.
 ///
