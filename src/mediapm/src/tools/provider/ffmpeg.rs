@@ -55,14 +55,27 @@ use mediapm_conductor::tools::provider::{
     VersionSpecFields,
 };
 
-/// Extraction policy for ffmpeg release archives.
+/// Extraction policy for the FFmpeg-Builds archives (Windows and Linux).
 ///
-/// The FFmpeg-Builds and macOS archives are rooted at a single
-/// `ffmpeg-<version>/` directory, so one leading component is stripped. The
-/// executable is already named `ffmpeg` (or `ffmpeg.exe`), so the upstream
-/// name is kept.
-pub(crate) const LAYOUT: ArchiveLayout =
+/// Observed shape: one wrapper directory named after the asset
+/// (`ffmpeg-master-latest-win64-gpl/`), holding `bin/ffmpeg.exe` on Windows or
+/// `bin/ffmpeg` on Linux beside `LICENSE.txt`, `doc/` and `presets/`.
+/// Verified against the win64 zip's central directory (48 entries, every one
+/// under that root) and the leading members of the linux64 `tar.xz` (root
+/// directory, `LICENSE.txt`, `bin/`, `bin/ffmpeg`). One component is stripped,
+/// so the payload is rooted at `bin/`. The executable is already named
+/// `ffmpeg` (or `ffmpeg.exe`), so the upstream name is kept.
+pub(crate) const FFMPEG_BUILDS_LAYOUT: ArchiveLayout =
     ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+
+/// Extraction policy for the macOS archives (martin-riedl and jellyfin).
+///
+/// Observed shape: flat, with no wrapper directory. A martin-riedl zip holds a
+/// single member literally named `ffmpeg`, and a jellyfin `tar.xz` holds
+/// `ffmpeg` and `ffprobe` at its root. Nothing is stripped; the executable is
+/// already named `ffmpeg`, so the upstream name is kept.
+pub(crate) const MACOS_LAYOUT: ArchiveLayout =
+    ArchiveLayout { strip_components: 0, executable: ExecutableName::Upstream };
 
 use super::MetadataCacheTracker;
 
@@ -723,7 +736,7 @@ pub(crate) fn sources(
         expected_size: None,
         size_hint_bytes: Some(120_000_000),
         identity: autobuild_identity.clone(),
-        layout: LAYOUT,
+        layout: FFMPEG_BUILDS_LAYOUT,
     }];
 
     for arch in MACOS_ARCHES {
@@ -748,7 +761,7 @@ pub(crate) fn sources(
             expected_size: None,
             size_hint_bytes: Some(45_000_000),
             identity: permalink_identity.clone(),
-            layout: LAYOUT,
+            layout: MACOS_LAYOUT,
         });
     }
 
@@ -762,7 +775,7 @@ pub(crate) fn sources(
         expected_size: None,
         size_hint_bytes: Some(80_000_000),
         identity: autobuild_identity,
-        layout: LAYOUT,
+        layout: FFMPEG_BUILDS_LAYOUT,
     });
 
     ResolvedToolFetch { tool_id: "ffmpeg".to_string(), sources }
@@ -936,6 +949,27 @@ mod tests {
             ),
         );
         JellyfinMacosFallback { version: "8.1.3-1".to_string(), urls }
+    }
+
+    /// The layout is declared per source, not per tool: the FFmpeg-Builds
+    /// legs are single-rooted and strip one component, while both macOS legs
+    /// are flat archives and strip nothing.
+    #[test]
+    fn sources_declare_a_layout_per_archive_family() {
+        let _env = crate::example_isolation::lock_process_env();
+        let fetch = sources(&VersionSpec::Latest, None, TEST_MACOS_LEG, TEST_AUTOBUILD_TAG, &[]);
+        for source in &fetch.sources {
+            let expected = if source.os == "macos" { MACOS_LAYOUT } else { FFMPEG_BUILDS_LAYOUT };
+            assert_eq!(
+                source.layout, expected,
+                "os {} declares its archive family's layout",
+                source.os
+            );
+        }
+        assert_ne!(
+            FFMPEG_BUILDS_LAYOUT.strip_components, MACOS_LAYOUT.strip_components,
+            "the two families differ, or the loop above could not tell them apart"
+        );
     }
 
     /// `Latest` builds one chain per macOS architecture — the snapshot

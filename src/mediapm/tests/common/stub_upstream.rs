@@ -83,11 +83,11 @@ pub(crate) fn archive_entries(tool: &str, slot: &str) -> Vec<StubEntry> {
         StubEntry::executable(tool, body("")),
         StubEntry::executable(format!("{tool}.exe"), body(".exe")),
     ];
-    // ffmpeg's provider declares `strip_components: 1` because its release
-    // archives are rooted at one `ffmpeg-<version>/` directory. The stub wraps
-    // its entries the same way, so stripping restores the flat layout every
-    // other fixture here expects.
-    if tool == "ffmpeg" {
+    // FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
+    // `ffmpeg-master-latest-<platform>-gpl/` directory, so the provider strips
+    // one component there. The macOS archives (martin-riedl, jellyfin) are
+    // flat: `ffmpeg` sits at the archive root. Wrap only the rooted slots.
+    if tool == "ffmpeg" && matches!(slot, "windows" | "linux") {
         for entry in &mut entries {
             entry.name = format!("ffmpeg-8.0/{}", entry.name);
         }

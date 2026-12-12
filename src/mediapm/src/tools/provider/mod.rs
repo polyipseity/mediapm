@@ -2819,12 +2819,19 @@ mod tests {
         // (tool id, layout, download name, bytes, expected exec, expected map key)
         type Case<'a> = (&'a str, ArchiveLayout, &'a str, &'a [u8], &'a str, &'a str);
 
-        let ffmpeg_zip = zip(&[("ffmpeg-8.0/bin/ffmpeg", b"ffmpeg")]);
+        let ffmpeg_zip = zip(&[("ffmpeg-master-latest-linux64-gpl/bin/ffmpeg", b"ffmpeg")]);
         let deno_zip = zip(&[("deno/pkg/deno", b"deno")]);
         let sd_zip = zip(&[("sd-v1.0/sd", b"sd")]);
         let rsgain_zip = zip(&[("rsgain-3.7/rsgain", b"rsgain")]);
         let cases: [Case; 5] = [
-            ("ffmpeg", ffmpeg::LAYOUT, "ffmpeg.zip", &ffmpeg_zip, "bin/ffmpeg", "linux/"),
+            (
+                "ffmpeg",
+                ffmpeg::FFMPEG_BUILDS_LAYOUT,
+                "ffmpeg.zip",
+                &ffmpeg_zip,
+                "bin/ffmpeg",
+                "linux/",
+            ),
             ("yt-dlp", yt_dlp::LAYOUT, "yt-dlp_linux", b"yt-dlp", "yt-dlp", "linux/yt-dlp"),
             ("deno", deno::LAYOUT, "deno.zip", &deno_zip, "deno/pkg/deno", "linux/"),
             ("sd", sd::LAYOUT, "sd.zip", &sd_zip, "sd-v1.0/sd", "linux/"),

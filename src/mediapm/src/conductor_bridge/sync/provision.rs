@@ -842,7 +842,7 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         let build_id = "1760000000_N-12345-gabcdef";
-        let payload_bytes = test_zip(&[("ffmpeg-8.0/bin/ffmpeg", b"fake-ffmpeg-binary")]);
+        let payload_bytes = test_zip(&[("ffmpeg", b"fake-ffmpeg-binary")]);
         // For each macOS arch: the permalink 302-redirects to the versioned
         // download (whose path carries the build id), which serves a real zip.
         // No `.sha256` is mounted, so the sibling probe 404s and the bytes are
@@ -931,7 +931,7 @@ mod tests {
         );
         assert_eq!(
             payload.os_exec_paths.get("macos").map(String::as_str),
-            Some(format!("{}/bin/ffmpeg", host_arch_label()).as_str()),
+            Some(format!("{}/ffmpeg", host_arch_label()).as_str()),
             "os_exec_paths resolves the host-arch macOS payload"
         );
 

@@ -565,10 +565,15 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
         None => format!("{tool} stub for {slot}\n").into_bytes(),
     };
     let name = slot_executable_name(tool, slot);
-    // ffmpeg's provider declares `strip_components: 1` because its release
-    // archives are rooted at one `ffmpeg-<version>/` directory. Wrap the entry
-    // so stripping restores the name the provider resolves.
-    let name = if tool == "ffmpeg" { format!("ffmpeg-8.0/{name}") } else { name };
+    // FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
+    // `ffmpeg-master-latest-<platform>-gpl/` directory, so the provider strips
+    // one component there. The macOS archives (martin-riedl, jellyfin) are
+    // flat: `ffmpeg` sits at the archive root. Wrap only the rooted slots.
+    let name = if tool == "ffmpeg" && matches!(slot, "windows" | "linux") {
+        format!("ffmpeg-8.0/{name}")
+    } else {
+        name
+    };
     vec![StubEntry::executable(name, body)]
 }
 
@@ -755,6 +760,24 @@ async fn mount_ffmpeg(mock: &MockUpstream, stub: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ffmpeg fixture mirrors each archive family's observed shape: the
+    /// FFmpeg-Builds slots (Windows, Linux) hold one wrapper directory, while
+    /// the macOS slots (canonical arch labels) are flat.
+    #[test]
+    fn ffmpeg_slot_entries_mirror_each_archive_family_shape() {
+        for slot in ["windows", "linux"] {
+            let name = slot_entries("ffmpeg", slot, None)[0].name.clone();
+            assert!(
+                name.starts_with("ffmpeg-8.0/"),
+                "{slot} is a rooted FFmpeg-Builds archive: {name}"
+            );
+        }
+        for slot in ["aarch64", "x86_64"] {
+            let name = slot_entries("ffmpeg", slot, None)[0].name.clone();
+            assert_eq!(name, "ffmpeg", "{slot} is a flat macOS archive");
+        }
+    }
 
     /// A slot's entry carries the executable name that slot's own OS gives the tool.
     ///
