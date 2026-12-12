@@ -674,6 +674,33 @@ mod tests {
         service.shutdown().await.expect("service shutdown");
     }
 
+    /// A workflow failure aborts before the summary is printed, so the error
+    /// has to carry the notices the summary would have rendered.
+    ///
+    /// The observer is silent on purpose and the CLI prints the summary only on
+    /// `Ok`. Without carrying `warnings` into the error, a tool-phase notice
+    /// vanishes exactly when a later workflow step fails, which is the run a
+    /// reader most needs it for.
+    #[tokio::test]
+    async fn a_workflow_failure_keeps_the_tool_phase_warning() {
+        let (mut service, _root, _cache) = service_with_failed_import().await;
+        let paths = service.resolve_effective_paths().expect("effective paths");
+        std::fs::create_dir_all(paths.tools_dir.join("stale-tool-payload"))
+            .expect("an entry directory without its lock file");
+
+        let error = sync_library_with_test_terminal(&mut service, false)
+            .await
+            .expect_err("a failed workflow must abort sync");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("could not remove the tool payload directory"),
+            "the abort error must carry the tool-phase notice the summary would have printed: \
+             {message}"
+        );
+        service.shutdown().await.expect("service shutdown");
+    }
+
     /// `RecordingObserver` collects phases in order.
     #[test]
     fn recording_observer_collects_phases() {

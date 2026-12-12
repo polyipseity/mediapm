@@ -1700,6 +1700,18 @@ impl MediaPmService<FileSystemCas> {
         let run_workflow = SyncStep::Workflow.is_selected(&steps);
         let run_materialize = SyncStep::Materialize.is_selected(&steps);
 
+        // Judged here rather than in the binary: the binary is one caller, and
+        // an API caller passing the same options has to get the same refusal.
+        // A repin request without the tools step has nothing to repin, and
+        // silently doing nothing is worse than refusing the combination.
+        if repin_tools && !run_tools {
+            let selected =
+                steps.iter().copied().map(SyncStep::as_str).collect::<Vec<_>>().join(", ");
+            return Err(MediaPmError::Workflow(format!(
+                "--repin-tools requires the tools step, but --only selected: {selected}"
+            )));
+        }
+
         // One terminal per sync (spec S1): every phase renders through this
         // single draw target, and `--no-progress` is expressed by it being
         // inert. No phase builds a terminal of its own.
@@ -1902,6 +1914,17 @@ impl MediaPmService<FileSystemCas> {
                     message,
                     "\n- failed to save mediapm state after workflow failure: {err}"
                 );
+            }
+            // The summary is the Ok path's only renderer, and this path returns
+            // before it. Without carrying the notices into the error, a
+            // tool-phase warning vanishes exactly when a later step fails. The
+            // failed-step details were written above and are also in the notice
+            // list, so their copies are skipped and each line appears once.
+            for warning in &warnings {
+                if message.contains(warning.as_str()) {
+                    continue;
+                }
+                let _ = write!(message, "\n- {warning}");
             }
             return Err(MediaPmError::Workflow(message));
         }

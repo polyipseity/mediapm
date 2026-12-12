@@ -559,8 +559,6 @@ where
         let config_paths = discover_config_paths(self.storage_paths());
         if !config_paths.is_empty() {
             let merged = versions::merge_document_sources(&config_paths)?;
-            merged
-                .validate_payload_staging_availability(&self.storage_paths.conductor_tools_dir)?;
             if merged.tools.contains_key(name) {
                 return Err(ConductorError::Workflow(format!(
                     "tool '{name}' already exists in a config document"
@@ -981,10 +979,7 @@ where
 fn load_unified_config(
     storage_paths: &RuntimeStoragePaths,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
-    load_unified_config_from_paths(
-        &discover_config_paths(storage_paths),
-        &storage_paths.conductor_tools_dir,
-    )
+    load_unified_config_from_paths(&discover_config_paths(storage_paths))
 }
 
 /// Loads the merged unified configuration from an already-discovered document
@@ -992,12 +987,17 @@ fn load_unified_config(
 ///
 /// A caller that also needs the documents' directory passes the list it
 /// loaded, so the two cannot come from different discovery passes.
+///
+/// Payload-directory availability is deliberately not judged here. This loader
+/// serves GC, config reads, passthrough commands, and the background pass, none
+/// of which stages a payload; a document naming an unprovisioned directory
+/// would otherwise make all of them refuse. The step worker checks the payload
+/// it stages (`require_usable_payload_root` in the step worker's sandbox), which
+/// is the operation that actually needs it.
 fn load_unified_config_from_paths(
     config_paths: &[PathBuf],
-    tools_dir: &Path,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
     let merged = versions::merge_document_sources(config_paths)?;
-    merged.validate_payload_staging_availability(tools_dir)?;
     Ok(merged.to_unified())
 }
 
@@ -1011,7 +1011,7 @@ async fn load_unified_config_and_state_async<C: CasApi>(
     config_paths: &[PathBuf],
     runtime_gate: &Arc<DirGate>,
 ) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
-    let unified = load_unified_config_from_paths(config_paths, &storage_paths.conductor_tools_dir)?;
+    let unified = load_unified_config_from_paths(config_paths)?;
     let state =
         load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default();
     Ok((unified, state))
@@ -1876,6 +1876,94 @@ mod tests {
             on_disk.tool_call_instances.contains_key(&DerivedHash::from(live)),
             "a seeded instance survives the pass and the write",
         );
+    }
+
+    /// A document naming a payload directory that is not provisioned blocks
+    /// only the step that stages it.
+    ///
+    /// The check used to run in the shared config loader, so GC, a config read,
+    /// a passthrough command, and the background pass all refused a document
+    /// over a directory none of them reads. The step worker is the one that
+    /// stages the payload, so it is the one that refuses.
+    #[tokio::test]
+    async fn a_missing_payload_directory_blocks_only_the_step_that_stages_it() {
+        use crate::config::{
+            ConfigPayloadStaging, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec,
+            WorkflowStepSpec,
+        };
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let tool_id = "script@v1";
+        let document = NickelDocument {
+            tools: BTreeMap::from([(
+                tool_id.to_string(),
+                ToolSpec {
+                    kind: ToolKindSpec::Executable {
+                        command: vec!["script".to_string()],
+                        env_vars: BTreeMap::new(),
+                        success_codes: vec![0],
+                    },
+                    name: "script".to_string(),
+                    runtime: ToolRuntime {
+                        content_map: BTreeMap::from([(
+                            "tool".to_string(),
+                            "inline description".to_string(),
+                        )]),
+                        payload_staging: ConfigPayloadStaging::InPlace,
+                        ..ToolRuntime::default()
+                    },
+                    ..ToolSpec::default()
+                },
+            )]),
+            workflows: vec![WorkflowSpec {
+                name: "default".to_string(),
+                steps: vec![WorkflowStepSpec {
+                    id: "step-0-script".to_string(),
+                    tool: tool_id.to_string(),
+                    inputs: BTreeMap::new(),
+                    outputs: BTreeMap::new(),
+                    runtime: None,
+                    depends_on: Vec::new(),
+                }],
+                ..WorkflowSpec::default()
+            }],
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            dir.path().join("conductor.ncl"),
+            versions::encode_document(document).expect("encode config"),
+        )
+        .expect("write config");
+
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        conductor.run_gc().await.expect("GC reads no payload directory");
+        load_unified_config(conductor.storage_paths())
+            .expect("a config read needs no payload directory");
+
+        let summary = conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("the run reports a failed step in its summary");
+        assert_eq!(
+            summary.failed_steps, 1,
+            "the step staging the missing payload must fail: {summary:?}"
+        );
+        let detail =
+            summary.failed_step_details.first().expect("the failed step is named").to_string();
+        assert!(
+            detail.contains("is not a directory"),
+            "the refusal must name the payload directory: {detail}"
+        );
+        assert!(detail.contains(tool_id), "the refusal must name the tool: {detail}");
+
+        conductor.shutdown().await.expect("shutdown");
     }
 
     /// The builder stores both GC knobs where their triggers read them.

@@ -508,6 +508,9 @@ async fn sync_prints_a_tool_phase_warning_once() {
 /// The materialization phase prints the reason when a folder resolves to no
 /// variants. The result is empty rather than incomplete, so the run exits on
 /// the warning status and the summary carries the same notice.
+///
+/// The count is the point: the phase observer used to print the same notice
+/// the summary prints, so one run showed a reader two identical lines.
 #[test]
 fn sync_binary_prints_materialization_phase_notice() {
     let workspace = workspace_without_content();
@@ -515,6 +518,9 @@ fn sync_binary_prints_materialization_phase_notice() {
 
     let output = sync(workspace.path(), cache_home.path());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let notice = format!(
+        "{WARNING_GLYPH} media '{MEDIA_ID}' resolved to no variants, so nothing was written"
+    );
 
     assert_eq!(
         output.status.code(),
@@ -522,12 +528,52 @@ fn sync_binary_prints_materialization_phase_notice() {
         "{}",
         describe("an empty result is a warning, not a failed run", &output)
     );
-    assert!(
-        stderr.contains(&format!(
-            "{WARNING_GLYPH} media '{MEDIA_ID}' resolved to no variants, so nothing was written"
-        )),
-        "the summary must carry the materialization notice; stderr:\n{stderr}"
+    assert_eq!(
+        stderr.lines().filter(|line| line.contains(&notice)).count(),
+        1,
+        "the summary is the one surface that carries the notice; a second line means the phase \
+         observer printed it too. stderr:\n{stderr}"
     );
+}
+
+/// Every counter the report carries is printed by one line per step.
+///
+/// The phase observer used to render the same counters as the whole-run
+/// summary, so one sync showed each count twice. `--no-progress` keeps the
+/// progress frames out of the capture, which leaves the text lines as the whole
+/// output: a counter on more lines than the report's own step lines is a second
+/// print site.
+#[tokio::test]
+async fn sync_prints_each_counter_once() {
+    let workspace = workspace_holding_payload().await;
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = sync(workspace.path(), cache_home.path());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    // `removed` is the one counter both the tools and the materialize line
+    // carry, so its expected line count is two; every other counter has one.
+    for (counter, expected_lines) in [
+        ("added=", 1),
+        ("updated=", 1),
+        ("pruned=", 1),
+        ("removed=", 2),
+        ("unchanged=", 1),
+        ("executed=", 1),
+        ("cached=", 1),
+        ("failed=", 1),
+        ("blocked=", 1),
+        ("paths=", 1),
+        ("skipped=", 1),
+        ("missing=", 1),
+        ("removed_empty=", 1),
+    ] {
+        let lines = stdout.lines().filter(|line| line.contains(counter)).count();
+        assert_eq!(
+            lines, expected_lines,
+            "counter {counter:?} must be printed by the summary alone; stdout:\n{stdout}"
+        );
+    }
 }
 
 /// A variant whose declared hash names a blob the library never received ends

@@ -350,10 +350,9 @@ async fn main_cli() -> anyhow::Result<()> {
 
     match cli.command {
         Command::Sync(args) => {
-            // Resolved before the service is constructed: an invalid flag
-            // combination must be refused before any side effect (CAS lock,
-            // runtime directories), not after them.
-            let options = sync_library_options(&args)?;
+            // The library entry point judges the flag combination at the start
+            // of the sync; the binary only maps the flags onto the options.
+            let options = sync_library_options(&args);
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -820,26 +819,17 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 /// by a test instead of only by a live sync: a flag that parses but never
 /// reaches the options would look identical from the command line.
 ///
-/// # Errors
-///
-/// Rejects `--repin-tools` when the selection leaves out the tools step. The
-/// flag would have nothing to repin, and silently doing nothing is worse than
-/// refusing the combination.
-fn sync_library_options(args: &SyncArgs) -> anyhow::Result<mediapm::SyncLibraryOptions> {
-    let steps = sync_steps(&args.only);
-    if args.repin_tools && !mediapm::SyncStep::Tools.is_selected(&steps) {
-        let selected =
-            steps.iter().copied().map(mediapm::SyncStep::as_str).collect::<Vec<_>>().join(", ");
-        anyhow::bail!("--repin-tools requires the tools step, but --only selected: {selected}");
-    }
-    Ok(mediapm::SyncLibraryOptions {
+/// The `--repin-tools` / `--only` combination is judged by the library entry
+/// point, which API callers reach too; the binary only maps the flags.
+fn sync_library_options(args: &SyncArgs) -> mediapm::SyncLibraryOptions {
+    mediapm::SyncLibraryOptions {
         verify_materialization: args.verify_materialization.resolve(true),
         recheck_override: resolve_recheck_override(args.recheck_policy),
         no_progress: args.no_progress,
         observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
         repin_tools: args.repin_tools,
-        steps,
-    })
+        steps: sync_steps(&args.only),
+    }
 }
 
 /// Parses media-add identifier CLI args into source-level identifier intents.
@@ -1843,9 +1833,7 @@ mod tests {
             panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(&args)
-                .expect("no --only selection runs every step")
-                .repin_tools,
+            super::sync_library_options(&args).repin_tools,
             "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
@@ -1854,9 +1842,7 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(&default_args)
-                .expect("no --only selection runs every step")
-                .repin_tools,
+            !super::sync_library_options(&default_args).repin_tools,
             "a plain sync must not repin tools"
         );
 
@@ -1878,7 +1864,7 @@ mod tests {
         let super::Command::Sync(args) = parsed.command else {
             panic!("--only must parse onto the sync command");
         };
-        let options = super::sync_library_options(&args).expect("a valid selection");
+        let options = super::sync_library_options(&args);
         assert_eq!(
             options.steps,
             vec![mediapm::SyncStep::Workflow, mediapm::SyncStep::Tools],
@@ -1886,22 +1872,26 @@ mod tests {
         );
     }
 
-    /// `--repin-tools` without the tools step is refused rather than silently
-    /// ignored: there would be nothing to repin.
+    /// `--repin-tools` and `--only` reach the sync options as parsed.
+    ///
+    /// The combination is judged by the library entry point, which API callers
+    /// reach too; the binary only maps the flags, so this test pins that mapping
+    /// rather than a refusal only the command line could make.
     #[test]
-    fn sync_repin_tools_requires_the_tools_step() {
+    fn sync_repin_tools_and_only_reach_the_sync_options() {
         let parsed =
             Cli::try_parse_from(["mediapm", "sync", "--only", "workflow", "--repin-tools"])
-                .expect("clap cannot reject this combination; the command arm must");
+                .expect("clap cannot reject this combination; the library judges it");
         let super::Command::Sync(args) = parsed.command else {
             panic!("sync expected");
         };
-        let error = super::sync_library_options(&args)
-            .err()
-            .expect("repin without the tools step must fail");
-        let message = error.to_string();
-        assert!(message.contains("--repin-tools"), "the error must name the flag: {message}");
-        assert!(message.contains("tools"), "the error must name the missing step: {message}");
+        let options = super::sync_library_options(&args);
+        assert!(options.repin_tools, "the flag must reach SyncLibraryOptions::repin_tools");
+        assert_eq!(
+            options.steps,
+            vec![mediapm::SyncStep::Workflow],
+            "the selection must reach SyncLibraryOptions::steps"
+        );
 
         let parsed = Cli::try_parse_from(["mediapm", "sync", "--only", "tools", "--repin-tools"])
             .expect("the combination with tools selected must parse");
@@ -1909,7 +1899,7 @@ mod tests {
             panic!("sync expected");
         };
         assert!(
-            super::sync_library_options(&args).expect("tools is selected").repin_tools,
+            super::sync_library_options(&args).repin_tools,
             "with the tools step selected, repin still reaches the options"
         );
     }

@@ -170,3 +170,33 @@ async fn only_materialize_runs_no_tools_or_workflow() -> Result<(), MediaPmError
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
+
+/// A repin request that leaves out the tools step is refused by the library
+/// entry point, so an API caller gets the same refusal as the CLI.
+///
+/// The flag would have nothing to repin, and silently doing nothing is worse
+/// than refusing the combination. The check lives here rather than in the
+/// binary because the binary is not the only caller.
+#[tokio::test]
+async fn repin_tools_without_the_tools_step_is_refused() -> Result<(), MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+
+    let error = service
+        .sync_library_with_progress_overrides(
+            SyncLibraryOptions {
+                repin_tools: true,
+                steps: vec![SyncStep::Workflow],
+                ..SyncLibraryOptions::default()
+            },
+            SyncProgressOverrides { terminal: Some(test_progress_terminal()), no_progress: false },
+        )
+        .await
+        .expect_err("repin without the tools step must be refused");
+
+    let message = error.to_string();
+    assert!(message.contains("--repin-tools"), "the error must name the flag: {message}");
+    assert!(message.contains("workflow"), "the error must name the selection: {message}");
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}

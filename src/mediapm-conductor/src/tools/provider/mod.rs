@@ -5728,7 +5728,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn payload_readme_is_byte_identical_across_two_processes() {
+    async fn payload_readme_is_byte_identical_across_two_runs() {
         let cas = InMemoryCas::default();
         let downloaded = readme_fixture();
         let first =

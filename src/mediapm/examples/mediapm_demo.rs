@@ -939,12 +939,17 @@ async fn generate_demo_outputs(
     let maybe_summary = if run_sync {
         let options =
             mediapm::SyncLibraryOptions { verify_materialization: false, ..Default::default() };
-        // Demo prints per-phase result lines via observer.
+        // The observer is the CLI boundary's phase hook; it renders no text,
+        // because the run summary owns the step lines.
         let options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             ..options
         };
-        Some(ingest_service.sync_library_with_options(options).await?)
+        Some({
+            let summary = ingest_service.sync_library_with_options(options).await?;
+            mediapm::output::print_sync_summary(&summary);
+            summary
+        })
     } else {
         None
     };
@@ -966,6 +971,7 @@ async fn generate_demo_outputs(
             ..Default::default()
         };
         let second = ingest_service.sync_library_with_options(second_options).await?;
+        mediapm::output::print_sync_summary(&second);
         if second.workflow.executed != 0 {
             return Err(format!(
                 "idempotency re-run executed {} steps, want 0; warnings: {:?}",

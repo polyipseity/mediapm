@@ -1,38 +1,31 @@
-//! CLI-side observer that renders [`SyncPhaseReport`]s as structured
-//! result lines on stdout.
+//! CLI-side observer at the [`SyncPhaseReport`] boundary.
 //!
-//! This module lives in the `mediapm` crate (not in the library layer)
-//! because it calls [`print_result`] which writes to stdout — a
-//! side-effect that belongs at the CLI boundary.
+//! The progress screens own the bars, and
+//! [`print_sync_summary`](crate::output::print_sync_summary) owns the text
+//! lines, so this observer renders nothing. It stays as the CLI's observer so
+//! the phase reports keep a CLI-side recipient without a second print site.
 
 use std::sync::Arc;
 
-use mediapm_utils::report::{StatusIcon, print_result};
+use mediapm_utils::report::StatusIcon;
 
 use crate::{
-    MaterializationSyncSummary, MaterializeStep, SyncPhaseObserver, SyncPhaseReport, ToolsStep,
-    ToolsSyncSummary, WorkflowStep, WorkflowSyncSummary,
-    output::{
-        materialize_step_icon, print_summary_diagnostics, tools_step_icon, workflow_step_icon,
-    },
+    MaterializationSyncSummary, MaterializeStep, SyncPhaseObserver, SyncPhaseReport, WorkflowStep,
+    WorkflowSyncSummary,
+    output::{materialize_step_icon, workflow_step_icon},
 };
 
-/// Renders [`SyncPhaseReport`]s as structured result lines.
+/// Observes [`SyncPhaseReport`]s without rendering them.
 ///
 /// Intended to be wrapped in `Arc` and passed as the observer in
 /// [`SyncLibraryOptions`](crate::SyncLibraryOptions).
+///
+/// A phase line used to carry the same counters as the whole-run summary, and a
+/// phase's warnings used to be printed here as well as by the summary. One
+/// renderer is the only way each counter and each notice appears once, and the
+/// summary is that renderer: the CLI prints it when the sync returns, and the
+/// returned error carries the failure details when it does not.
 pub struct CliSyncObserver;
-
-/// The tool counters of a tool-sync summary, in the report's namespace.
-fn tools_step(s: &ToolsSyncSummary) -> ToolsStep {
-    ToolsStep {
-        added: s.added_tools,
-        updated: s.updated_tools,
-        pruned: s.pruned_tools,
-        removed: s.removed_tools,
-        unchanged: s.unchanged_tools,
-    }
-}
 
 /// The workflow counters of a phase summary, in the report's namespace.
 fn workflow_step(s: &WorkflowSyncSummary) -> WorkflowStep {
@@ -82,54 +75,7 @@ pub fn workflow_icon(summary: &WorkflowSyncSummary) -> StatusIcon {
 }
 
 impl SyncPhaseObserver for CliSyncObserver {
-    fn on_phase(&self, report: SyncPhaseReport) {
-        match report {
-            SyncPhaseReport::Tools(s) => {
-                // The counts line only. This phase's notices travel into the run
-                // summary's warning list (`SyncSummary::warnings`), which
-                // `print_sync_summary` prints as one `Δ` line each, so printing
-                // them here too would put every notice on the screen twice.
-                let icon = tools_step_icon(&tools_step(&s));
-                print_result(
-                    icon,
-                    "tools synced",
-                    &[
-                        ("added", &s.added_tools as &dyn std::fmt::Display),
-                        ("updated", &s.updated_tools),
-                        ("pruned", &s.pruned_tools),
-                        ("removed", &s.removed_tools),
-                    ],
-                    None,
-                );
-            }
-            SyncPhaseReport::Workflow(s) => {
-                let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![
-                    ("executed", &s.executed_steps as &dyn std::fmt::Display),
-                    ("cached", &s.cached_steps),
-                    ("failed", &s.failed_steps),
-                ];
-                if s.blocked_steps > 0 {
-                    fields.push(("blocked", &s.blocked_steps));
-                }
-                print_result(workflow_icon(&s), "workflow", &fields, None);
-                print_summary_diagnostics(&s.warnings, &s.errors);
-            }
-            SyncPhaseReport::Materialization(s) => {
-                // `missing` is named only when it is above zero, which keeps a
-                // clean run's line as short as it was.
-                let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![
-                    ("paths", &s.materialized_paths as &dyn std::fmt::Display),
-                    ("skipped", &s.skipped_paths),
-                    ("removed", &s.removed_paths),
-                ];
-                if s.missing_paths > 0 {
-                    fields.push(("missing", &s.missing_paths));
-                }
-                print_result(materialization_icon(&s), "materialized", &fields, None);
-                print_summary_diagnostics(&s.warnings, &s.errors);
-            }
-        }
-    }
+    fn on_phase(&self, _report: SyncPhaseReport) {}
 }
 
 /// Create a boxed `CliSyncObserver` suitable for passing as an observer.

@@ -412,10 +412,9 @@ impl NickelDocument {
     /// directory can derive one.
     ///
     /// The directory is derived from the tools root and the conductor tool id,
-    /// so the only structural failure left is an id that yields no directory
-    /// segment at all. The file-system half of the rule lives in
-    /// [`Self::validate_payload_staging_availability`], which a caller that
-    /// knows the tools root runs at load.
+    /// so the only structural failure here is an id that yields no directory
+    /// segment at all. Whether the derived directory exists is judged where the
+    /// payload is staged, by the step worker, not at document load.
     ///
     /// `copy` needs no payload directory, and a tool with no content map
     /// stages nothing, so both pass.
@@ -440,65 +439,6 @@ impl NickelDocument {
                 unusable.push(format!(
                     "tool '{tool_name}' stages its payload by '{}' but its tool id yields no payload directory",
                     staging.as_str()
-                ));
-            }
-        }
-
-        if unusable.is_empty() {
-            Ok(())
-        } else {
-            Err(ConductorError::Workflow(format!(
-                "document stages payloads without a usable payload directory: {}",
-                unusable.join("; ")
-            )))
-        }
-    }
-
-    /// Validates that every tool whose payload staging reads a payload
-    /// directory has one on disk.
-    ///
-    /// A tool with a non-empty `content_map` staged `in_place` or `hard_link`
-    /// reads `<tools_dir>/<sanitized tool id>/payload`, and both strategies
-    /// fail at the step when it is missing. Checking at load names the tool and
-    /// the derived directory instead of surfacing the failure as a command that
-    /// could not run. The invariant judges the strategy that applies: the
-    /// tool's own value when it states one, and the document default otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConductorError::Workflow`] listing every tool whose resolved
-    /// strategy needs a payload directory that is not a directory under
-    /// `tools_dir`.
-    pub(crate) fn validate_payload_staging_availability(
-        &self,
-        tools_dir: &std::path::Path,
-    ) -> Result<(), ConductorError> {
-        self.validate_payload_staging_invariant()?;
-        let mut unusable: Vec<String> = Vec::new();
-
-        for (tool_name, spec) in &self.tools {
-            let runtime = &spec.runtime;
-            let staging = self.effective_payload_staging(spec);
-            let needs_payload = matches!(
-                staging,
-                crate::config::PayloadStaging::InPlace | crate::config::PayloadStaging::HardLink
-            );
-            if !needs_payload || runtime.content_map.is_empty() {
-                continue;
-            }
-            let payload_dir = crate::runtime_env::provisioned_payload_dir(tools_dir, tool_name);
-            if !payload_dir.is_dir() {
-                // Naming where the strategy came from tells the two shapes
-                // apart: a tool that states it needs the payload itself, and a
-                // tool that inherits needs the document's default changed.
-                let origin = match runtime.payload_staging {
-                    crate::config::ConfigPayloadStaging::Inherit => " (the document default)",
-                    _ => "",
-                };
-                unusable.push(format!(
-                    "tool '{tool_name}' stages its payload by '{}'{origin} but its payload directory '{}' is not a directory",
-                    staging.as_str(),
-                    payload_dir.display()
                 ));
             }
         }
@@ -1905,52 +1845,5 @@ mod tests {
             env.is_empty(),
             "an explicitly empty platform list must yield an empty environment when no other layer contributes"
         );
-    }
-    /// A tool that stages by a strategy reading the payload needs the derived
-    /// directory to exist when the document loads.
-    ///
-    /// The directory is `<tools_dir>/<sanitized tool id>/payload`, so the
-    /// refusal names the tool and the path a reader has to provision. `copy`
-    /// needs no directory, because it writes the content map into the sandbox.
-    #[test]
-    fn a_payload_staging_tool_needs_its_derived_directory_at_load() {
-        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
-        let tools_dir = root.path().join("tools");
-        let tool_id = "mediapm.tools.tool@hash";
-        let mut doc = NickelDocument::default();
-        doc.tools.insert(
-            tool_id.to_string(),
-            ToolSpec {
-                runtime: ToolRuntime {
-                    content_map: BTreeMap::from([(
-                        "linux/tool".to_string(),
-                        "inline description".to_string(),
-                    )]),
-                    ..ToolRuntime::default()
-                },
-                ..ToolSpec::default()
-            },
-        );
-
-        let error = doc
-            .validate_payload_staging_availability(&tools_dir)
-            .expect_err("a strategy that reads the payload needs its directory");
-        let message = error.to_string();
-        assert!(message.contains(tool_id), "the refusal names the tool: {message}");
-        assert!(message.contains("in_place"), "the refusal names the strategy: {message}");
-        assert!(
-            message.contains("is not a directory"),
-            "the refusal names what is wrong with the derived path: {message}"
-        );
-
-        doc.runtime.payload_staging = PayloadStaging::Copy;
-        doc.validate_payload_staging_availability(&tools_dir)
-            .expect("copy needs no payload directory");
-
-        let payload_dir = crate::runtime_env::provisioned_payload_dir(&tools_dir, tool_id);
-        std::fs::create_dir_all(&payload_dir).expect("create the provisioned directory");
-        doc.runtime.payload_staging = PayloadStaging::InPlace;
-        doc.validate_payload_staging_availability(&tools_dir)
-            .expect("the provisioned directory satisfies the invariant");
     }
 }
