@@ -80,6 +80,13 @@ fn write_fixtures(dir: &Path, platforms: &[(&str, &str, String)]) -> std::io::Re
 }
 
 /// Gives `path` the executable bit the provisioner expects of a payload.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the executable bit this sets exists only on unix, but the signature is shared with the fallible unix body"
+    )
+)]
 fn set_executable(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

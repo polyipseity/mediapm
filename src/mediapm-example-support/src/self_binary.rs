@@ -67,6 +67,13 @@ pub(crate) fn host_self_binary() -> Result<PathBuf, String> {
 /// Gives `path` the executable bit the provisioner expects of the host payload.
 ///
 /// A hard link already inherits it; a copy needs it restored.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the executable bit this sets exists only on unix, but the signature is shared with the fallible unix body"
+    )
+)]
 pub(crate) fn set_executable(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
