@@ -18,9 +18,9 @@
 //! wrong bytes. The consumer in `mediapm` refuses a shim staged for a platform
 //! whose OS is the host OS; see `provision_self_binary_payload_from_exe`.
 //!
-//! The host payload must be built first: examples do not get
-//! `CARGO_BIN_EXE_mediapm`, so run `cargo build -p mediapm` (or a command that
-//! builds all targets) before `cargo test --example` / `cargo run --example`.
+//! Examples do not get `CARGO_BIN_EXE_mediapm`: the self-binary lookup builds
+//! the host payload on demand when it is missing, except in test builds, which
+//! never build.
 //!
 //! Every file is written under the caller's root, never beside the real target
 //! binary. The platform names come from [`PLATFORMS`], the one matrix shared with

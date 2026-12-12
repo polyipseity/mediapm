@@ -10,14 +10,14 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]` (`#[tokio::test]` nests runtimes). Nextest runs embedded tests with `--all-targets`, never `main()` itself.
 
-- Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, with no env route or CI detection inside `main`.
+- Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, with no env route inside `main`.
 - `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before watchdog/tool resolve, naming `--release`.
 - Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`, so gates need no credentials. `--online` keeps defaults; user data needs the logins below and stays owner/manual.
 - Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads the materialized file via `mediapm_test_support::read_matroska_facts`.
 
 ## Example invocation
 
-`cargo run -p <crate> --example <name> -- [flags]` runs an example. Names and extra flags are in each `Cargo.toml` and example docs; `ExampleArgs` is in `src/mediapm-example-support/src/args.rs`.
+`cargo run -p <crate> --example <name> -- [flags]` runs an example. An example that needs the `mediapm` binary builds it when missing; tests never do. Names and extra flags are in each `Cargo.toml` and example docs; `ExampleArgs` is in `src/mediapm-example-support/src/args.rs`.
 
 | Flag | Effect |
 | --- | --- |
@@ -26,7 +26,7 @@ Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[t
 | `--auth-file` | Credentials; else `MEDIAPM_AUTH_FILE` or repo default |
 | `--keep` | Retains and prints only created roots |
 
-Unset temp roots are removed on exit unless `--keep`; caller-supplied roots stay. `mediapm_demo_online` defaults to `src/mediapm/examples/outputs/demo-online/`, wipes at start, retains on failure; `--workspace-root` and `MEDIAPM_EXAMPLE_OUTPUT_ROOT` still win and are never deleted. From the repo root, `mediapm auth login musicbrainz` or `acoustid` writes `<repo>/.mediapm/auth.json`, which examples read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
+Unset temp roots are removed on exit unless `--keep`; caller-supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. From the repo root, `mediapm auth login musicbrainz` or `acoustid` writes `<repo>/.mediapm/auth.json`, which examples read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
 
 ## Network-bound tests
 

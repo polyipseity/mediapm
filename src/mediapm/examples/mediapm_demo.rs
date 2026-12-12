@@ -63,9 +63,8 @@
 //! via `MEDIAPM_EXAMPLE_OUTPUT_ROOT` and `MEDIAPM_EXAMPLE_CACHE_ROOT`.
 //!
 //! `main_is_exercised` runs a real tool sync, which executes the `mediapm`
-//! binary as the media-tagger payload. Build it first on a clean target:
-//! `cargo build -p mediapm`. A `cargo test-pkg` / `test-all` run builds every
-//! target and needs no extra step.
+//! binary as the media-tagger payload; a missing one is built on demand, and a
+//! `cargo test-pkg` / `test-all` run builds every target.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

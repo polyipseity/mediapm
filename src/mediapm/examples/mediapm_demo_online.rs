@@ -147,9 +147,8 @@
 //! cargo test-pkg mediapm demo_hierarchy_golden
 //! cargo test-pkg mediapm demo_online_hierarchy_materialization
 //! # The offline path, which the embedded test runs: the full pipeline against the
-//! # stub chain, no network. The sync executes the media-tagger payload, so on a
-//! # clean target build the binary first: `cargo build -p mediapm`
-//! # (`cargo test-pkg` builds every target and needs no extra step).
+//! # stub chain, no network. The sync executes the media-tagger payload; a missing
+//! # binary is built on demand (`cargo test-pkg` builds every target).
 //! cargo test-pkg mediapm --example mediapm_demo_online main_is_exercised
 //! # The same path as a binary; the shared example roots resolve the workspace
 //! # and user-level tool cache unless `--workspace-root`/`--cache-root` are given.

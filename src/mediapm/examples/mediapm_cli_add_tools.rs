@@ -4,9 +4,8 @@
 //! every managed tool in the default stack, and writes dummy tool payload
 //! files so the conductor machine config shows concrete `content_map` entries.
 //!
-//! The sync needs the `mediapm` binary as the media-tagger payload, so on a
-//! clean target build it first: `cargo build -p mediapm` (a `cargo test-pkg`
-//! run builds every target and needs no extra step).
+//! The sync needs the `mediapm` binary as the media-tagger payload; a missing
+//! one is built on demand, and a `cargo test-pkg` run builds every target.
 
 use std::collections::BTreeMap;
 use std::error::Error;
