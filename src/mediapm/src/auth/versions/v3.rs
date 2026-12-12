@@ -74,7 +74,7 @@ pub(super) struct MusicBrainzTokenV3 {
     #[serde(default)]
     pub(super) scopes: Vec<String>,
     /// Token type, defaulting to `Bearer` when omitted.
-    #[serde(default = "default_token_type")]
+    #[serde(default = "v2::default_token_type")]
     pub(super) token_type: String,
     /// Account name the token belongs to, when the login could read it.
     #[serde(default)]
@@ -91,11 +91,6 @@ pub(super) struct AcoustIdV3 {
     /// a record this build can use, and an empty string is the honest value
     /// for a v1 file that never had one.
     pub(super) user_api_key: String,
-}
-
-/// Default token type for records that omit `token_type`.
-fn default_token_type() -> String {
-    "Bearer".to_owned()
 }
 
 impl From<v2::AuthFileV2> for AuthFileV3 {

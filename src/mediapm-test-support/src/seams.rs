@@ -16,8 +16,7 @@
 //!
 //! - `mediapm`'s tests pass `mediapm::example_isolation::env_lock()`. That is
 //!   the lock the `MEDIAPM_EXAMPLE_*` guards already hold, and the one the
-//!   provider tests hold while reading the seam variables — which is why those
-//!   tests carry `#[expect(clippy::await_holding_lock)]`. A seam guard taken
+//!   provider tests hold while reading the seam variables. A seam guard taken
 //!   under any other mutex would race them.
 //! - `mediapm-conductor`'s tests pass this crate's [`env_lock`], which
 //!   [`lock_process_env`] also guards.

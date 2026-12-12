@@ -45,7 +45,7 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 
 `MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and never cleaned.
 
-- `mediapm::example_isolation::IsolatedExampleRoots`: `with_cache()`/`output_only()` hold process env lock for guard lifetime; never nest (`parking_lot::Mutex` non-reentrant). Direct env mutation needs `example_isolation::lock_process_env()`; so do tests assuming default env (reading a seam or assuming one absent).
+- `mediapm::example_isolation::IsolatedExampleRoots`: `with_cache()`/`output_only()` hold the process env lock for guard lifetime. The lock is a `parking_lot::ReentrantMutex`, so nested acquisition on one thread is safe; the real rules are that guards drop in reverse order and a guard is never held across a thread boundary. Direct env mutation needs `example_isolation::lock_process_env()`; so do tests assuming default env (reading a seam or assuming one absent).
 - Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS cache or canonical example output roots; bind locals, pass override for sync/provisioning/version resolution. Spawned binary: `--tool-cache-dir <cache_dir>` (CLI `cache_root_override`), strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache: `dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows, not home/XDG vars.
 - Share-violation fallbacks use `isolated_output_dir()` kept alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots` (`examples-and-demos.instructions.md`).
 

@@ -3989,8 +3989,9 @@ impl<'a> OfflineRun<'a> {
     /// Mounts the chain and both mocks, and installs the environment they need.
     ///
     /// `env_lock` is the caller's already-held process env lock. Both installers
-    /// borrow it rather than taking it again: the mutex is not reentrant, so a
-    /// second acquisition on this thread would deadlock instead of failing.
+    /// borrow it rather than taking it again: the mutex is reentrant, so a
+    /// second acquisition on this thread would also succeed, but one guard
+    /// keeps the release order trivial.
     ///
     /// # Errors
     ///
@@ -4816,8 +4817,9 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
         ToolRoute::StubChain => {
             // Held for the whole run: the provider seams and the chain's
             // environment are process-global, so a sibling that installed its own
-            // would replace them mid-sync. One acquisition serves both installers,
-            // because the mutex is not reentrant.
+            // would replace them mid-sync. One acquisition serves both installers:
+            // the mutex is reentrant, so nesting would be safe, but one guard keeps
+            // the release order trivial.
             let env_lock = example_isolation::lock_process_env();
             match OfflineRun::mount(&env_lock).await {
                 Ok(offline) => {

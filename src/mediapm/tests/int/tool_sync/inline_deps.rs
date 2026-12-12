@@ -589,8 +589,9 @@ async fn sync_level_ordering_applies_deps_before_requesters() -> Result<(), medi
 /// identical summary fields.
 #[tokio::test]
 async fn sync_parallel_driver_is_deterministic() -> Result<(), mediapm::MediaPmError> {
-    // One mock serves both runs: the guard holds the process environment lock,
-    // which is not reentrant, so a second mock in one test would deadlock.
+    // One mock serves both runs: the guard holds the process environment lock
+    // for its lifetime, and while the lock is reentrant a second mock would not
+    // deadlock, it would only duplicate the seams.
     let (_mock, _seams) = mock_all_managed_tools().await;
 
     // Run 1
