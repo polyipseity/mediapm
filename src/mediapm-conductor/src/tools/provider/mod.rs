@@ -67,7 +67,9 @@ const SUB_ENTRY_CHUNK: u64 = 65536;
 const CONTENT_CACHE_IDENTITY_SEPARATOR: &str = "#identity=";
 
 pub(crate) use crate::tools::PAYLOAD_README_FILE_NAME;
-use crate::tools::payload_readme::{PayloadReadmeRow, render_payload_readme};
+use crate::tools::payload_readme::{
+    PayloadReadmeProducer, PayloadReadmeRow, render_payload_readme,
+};
 
 /// OS label order used by the payload README's asset table.
 ///
@@ -1236,7 +1238,11 @@ pub async fn process_tool_sources(
     // every other payload entry. An empty map (a source-less builtin) gets no
     // README: it would turn an empty payload into a non-empty one.
     if !assets.is_empty() {
-        let readme = render_payload_readme(&downloaded.tool_id, &ordered_readme_rows(&assets));
+        let readme = render_payload_readme(
+            &downloaded.tool_id,
+            &ordered_readme_rows(&assets),
+            PayloadReadmeProducer::Downloaded,
+        );
         let hash = cas
             .put(bytes::Bytes::from(readme.into_bytes()))
             .await
@@ -5830,7 +5836,11 @@ mod tests {
                 source: DeclaredSourceUrl("https://example.com/a|b".to_string()),
             },
         )]);
-        let readme = render_payload_readme("t", &ordered_readme_rows(&assets));
+        let readme = render_payload_readme(
+            "t",
+            &ordered_readme_rows(&assets),
+            PayloadReadmeProducer::Downloaded,
+        );
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"

@@ -33,7 +33,9 @@ use mediapm_conductor::provision::{ProvisionCache, ProvisionedTool, retain_only_
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
 use mediapm_conductor::tools::PAYLOAD_README_FILE_NAME;
-use mediapm_conductor::tools::payload_readme::{PayloadReadmeRow, render_payload_readme};
+use mediapm_conductor::tools::payload_readme::{
+    PayloadReadmeProducer, PayloadReadmeRow, render_payload_readme,
+};
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
@@ -490,7 +492,11 @@ async fn record_self_binary_readme(
         .iter()
         .map(|(path, sha256, declared_source)| PayloadReadmeRow { path, sha256, declared_source })
         .collect();
-    let readme = render_payload_readme(SELF_BINARY_PAYLOAD_TOOL_ID, &rows);
+    let readme = render_payload_readme(
+        SELF_BINARY_PAYLOAD_TOOL_ID,
+        &rows,
+        PayloadReadmeProducer::SelfBinary,
+    );
     let readme_hash =
         workspace_cas.put(readme.into_bytes().into()).await.map_err(|error| ProvisionFailure {
             phase: ProvisionPhase::Process,

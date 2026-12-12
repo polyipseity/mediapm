@@ -264,6 +264,25 @@ async fn self_binary_payload_readme_tabulates_every_platform_asset() {
         "the table lists exactly the three platform keys with their hashes in matrix order:\n{readme}"
     );
 
+    // Pin the complete bytes, not just the table: the provenance paragraph is
+    // shared with the downloaded producer except for the source-column
+    // sentence, which must name the release layout here.
+    let expected = format!(
+        "# mediapm tool payload: mediapm\n\n## Assets\n\n\
+         | path | sha256 | source |\n| --- | --- | --- |\n{}\n\n\
+         ## Provenance\n\n\
+         Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
+         serve these bytes from the content cache instead of fetching them. The source\n\
+         column names the release layout each asset was staged from. Each hash is the\n\
+         SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
+         materializes, not a file on disk, so this table is not directly consumable by\n\
+         `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
+         ## Contents\n\n\
+         Managed by mediapm. Editing this file changes the payload content map.\n",
+        expected_rows.join("\n")
+    );
+    assert_eq!(readme, expected, "the self-binary README is pinned byte for byte");
+
     // The source column names the release layout: no URL, timestamp, or
     // absolute path can leak into the payload identity.
     let date_like = regex::Regex::new(r"\b\d{4}[-/]\d{2}[-/]\d{2}\b|\b\d{2}:\d{2}\b|\b\d{10}\b")

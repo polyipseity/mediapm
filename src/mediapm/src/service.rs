@@ -622,9 +622,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// `media_id` and saved. This function reads neither the filesystem nor
     /// the network, and it does not touch the hierarchy.
     ///
-    /// The `uri` and `position` parameters exist for interface symmetry with
+    /// The `uri` is validated against the supported source schemes before
+    /// anything is written; `position` exists for interface symmetry with
     /// [`add_local_source_with_position`](Self::add_local_source_with_position)
-    /// and are not read here. A caller derives `media_id` from the URI before
+    /// and is not read here. A caller derives `media_id` from the URI before
     /// calling (see `media_id_from_uri`), and the entry's order in the
     /// document follows its `media_id` key rather than the requested
     /// position.
@@ -634,8 +635,9 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ///
     /// # Errors
     ///
-    /// Returns [`MediaPmError::Workflow`] if `media_id` already exists and
-    /// `overwrite` is unset, or if the document cannot be saved.
+    /// Returns [`MediaPmError::InvalidSource`] when `uri`'s scheme is
+    /// unsupported, [`MediaPmError::Workflow`] if `media_id` already exists
+    /// and `overwrite` is unset, or if the document cannot be saved.
     #[expect(
         clippy::too_many_arguments,
         clippy::needless_pass_by_value,
@@ -645,12 +647,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         &mut self,
         media_source: &MediaSourceSpec,
         media_id: String,
-        _uri: &Url,
+        uri: &Url,
         title: Option<&str>,
         description: Option<&str>,
         _position: AddInsertPosition,
         overwrite: bool,
     ) -> Result<(), MediaPmError> {
+        validate_source_uri(uri)?;
         let effective_paths = self.resolve_effective_paths()?;
         let mut document =
             crate::service_standalone::ensure_and_load_mediapm_document(&effective_paths)?;

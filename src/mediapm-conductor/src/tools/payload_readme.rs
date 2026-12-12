@@ -3,8 +3,10 @@
 //! Every tool payload carries one [`super::PAYLOAD_README_FILE_NAME`] at its
 //! root, outside every OS slot. Two producers write it: the downloaded-tool
 //! pipeline and the mediapm self-binary release set. Both render it through
-//! [`render_payload_readme`], so the table shape, the hashing rule, and the
-//! bytes have one source of truth.
+//! [`render_payload_readme`], so the table shape and the hashing rule have one
+//! source of truth; [`PayloadReadmeProducer`] selects the one provenance
+//! sentence that differs, because a URL candidate and a release layout sibling
+//! are not the same kind of source.
 
 /// One asset row of the payload README.
 ///
@@ -40,15 +42,32 @@ fn escape_markdown_table_cell(value: &str) -> String {
     escaped
 }
 
+/// Which payload writer renders the README, selecting the provenance wording.
+///
+/// The table shape, hashing rule, and tail are shared, but the source column
+/// means different things: a downloaded asset names a URL candidate, while a
+/// self-binary asset names a release layout sibling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadReadmeProducer {
+    /// A tool fetched from upstream sources by the download pipeline.
+    Downloaded,
+    /// mediapm's own binary, staged from the local release layout.
+    SelfBinary,
+}
+
 /// Renders the deterministic README written at the payload root.
 ///
-/// A pure function of the tool id and the rows: no timestamp, no host path,
-/// and no run-specific text, so the same inputs always return the same bytes.
-/// The caller owns row order (each writer passes its assets in the order its
-/// payload addresses them), which keeps this module free of any platform
-/// matrix or payload-layout knowledge.
+/// A pure function of the tool id, the rows, and the producer: no timestamp,
+/// no host path, and no run-specific text, so the same inputs always return
+/// the same bytes. The caller owns row order (each writer passes its assets in
+/// the order its payload addresses them), which keeps this module free of any
+/// platform matrix or payload-layout knowledge.
 #[must_use]
-pub fn render_payload_readme(tool_id: &str, rows: &[PayloadReadmeRow<'_>]) -> String {
+pub fn render_payload_readme(
+    tool_id: &str,
+    rows: &[PayloadReadmeRow<'_>],
+    producer: PayloadReadmeProducer,
+) -> String {
     let table = rows
         .iter()
         .map(|row| {
@@ -61,6 +80,15 @@ pub fn render_payload_readme(tool_id: &str, rows: &[PayloadReadmeRow<'_>]) -> St
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let source_column = match producer {
+        PayloadReadmeProducer::Downloaded => {
+            "column names each source's first declared candidate, not necessarily the\n\
+             candidate that served it."
+        }
+        PayloadReadmeProducer::SelfBinary => {
+            "column names the release layout each asset was staged from."
+        }
+    };
     format!(
         "# mediapm tool payload: {tool_id}\n\n\
          ## Assets\n\n\
@@ -69,8 +97,7 @@ pub fn render_payload_readme(tool_id: &str, rows: &[PayloadReadmeRow<'_>]) -> St
          ## Provenance\n\n\
          Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
          serve these bytes from the content cache instead of fetching them. The source\n\
-         column names each source's first declared candidate, not necessarily the\n\
-         candidate that served it. Each hash is the\n\
+         {source_column} Each hash is the\n\
          SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
          materializes, not a file on disk, so this table is not directly consumable by\n\
          `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
@@ -90,7 +117,7 @@ mod tests {
             sha256: "00",
             declared_source: "https://example.com/a|b",
         }];
-        let readme = render_payload_readme("t", &rows);
+        let readme = render_payload_readme("t", &rows, PayloadReadmeProducer::Downloaded);
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"
@@ -104,7 +131,7 @@ mod tests {
             sha256: "ab",
             declared_source: "mediapm-linux-x86_64",
         }];
-        let readme = render_payload_readme("mediapm", &rows);
+        let readme = render_payload_readme("mediapm", &rows, PayloadReadmeProducer::SelfBinary);
         assert!(readme.starts_with("# mediapm tool payload: mediapm\n\n## Assets\n\n"));
         assert!(readme.ends_with(
             "## Contents\n\nManaged by mediapm. Editing this file changes the payload content map.\n"

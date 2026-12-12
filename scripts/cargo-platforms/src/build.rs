@@ -133,8 +133,8 @@ fn unavailable_reason(platform: Platform, host: Option<Platform>) -> Option<Stri
         return None;
     }
     Some(format!(
-        "{}/{}: no cross-build recipe from this host; build it on a {} host",
-        platform.os, platform.arch, platform.os
+        "{}/{}: no cross-build recipe from this host; build it on a {}/{} host",
+        platform.os, platform.arch, platform.os, platform.arch
     ))
 }
 
@@ -447,7 +447,7 @@ mod tests {
 
     use super::{
         BuildPlan, Host, Runner, State, StatusRow, build, plan, select, source_path, staged_path,
-        status_rows,
+        status_rows, unavailable_reason,
     };
     use crate::tools::{PackageManager, Tool};
 
@@ -491,12 +491,34 @@ mod tests {
     }
 
     #[test]
-    fn detected_host_is_the_shared_matrix_detector_answer() {
+    fn detected_host_is_the_platform_for_this_process_triple() {
+        // Independent of the detector under test: literal triples, so a
+        // detector that answered the wrong matrix entry fails here instead of
+        // being compared against itself.
+        let expected = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+            ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+            ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+            _ => None,
+        };
         assert_eq!(
-            Host::detect().platform,
-            mediapm_platforms::host(&PLATFORMS).copied(),
-            "the host entry must come from the shared matrix, not a local os+arch match"
+            Host::detect().platform.map(|platform| platform.target_triple),
+            expected,
+            "the host entry must be the matrix entry for this process's OS and arch"
         );
+    }
+
+    #[test]
+    fn unavailable_reason_names_the_arch_the_payload_requires() {
+        // macOS has no cross recipe and its payload is aarch64-only: an Intel
+        // mac told only "build it on a macos host" would build and then fail,
+        // so the reason has to name the arch too.
+        let reason = unavailable_reason(PLATFORMS[1], Some(PLATFORMS[0])).expect("no recipe");
+        assert_eq!(
+            reason,
+            "macos/aarch64: no cross-build recipe from this host; build it on a macos/aarch64 host"
+        );
+        assert_eq!(unavailable_reason(PLATFORMS[0], Some(PLATFORMS[1])), None);
     }
 
     // Staging uses the sibling name, so a test can look it up without

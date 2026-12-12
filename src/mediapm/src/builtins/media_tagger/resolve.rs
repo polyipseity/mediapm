@@ -109,20 +109,6 @@ pub(super) struct Resolution {
     pub(super) diagnostics: Vec<ResolutionDiagnostic>,
 }
 
-impl Resolution {
-    /// Returns warning diagnostics.
-    #[expect(dead_code, reason = "used by upcoming tagger integration tasks")]
-    pub(super) fn warnings(&self) -> impl Iterator<Item = &str> {
-        self.diagnostics.iter().filter(|d| d.is_warn()).map(ResolutionDiagnostic::message)
-    }
-
-    /// Returns info diagnostics.
-    #[expect(dead_code, reason = "used by upcoming tagger integration tasks")]
-    pub(super) fn infos(&self) -> impl Iterator<Item = &str> {
-        self.diagnostics.iter().filter(|d| !d.is_warn()).map(ResolutionDiagnostic::message)
-    }
-}
-
 /// AcoustID lookup result used by resolution.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct AcoustIdHint {
@@ -147,27 +133,17 @@ pub(super) trait ResolutionFetch: Send + Sync {
     /// Fetches a release group entity.
     async fn fetch_release_group(&self, mbid: &str) -> anyhow::Result<ReleaseGroup>;
 
-    /// Looks up releases by MusicBrainz disc ID. Task 5 provides the real
-    /// implementation; Task 4 defines the slot.
-    async fn lookup_discid(&self, _discid: &str) -> anyhow::Result<Vec<Release>> {
-        bail!("discid lookup is not implemented in this resolution fetch")
-    }
+    /// Looks up releases by MusicBrainz disc ID.
+    async fn lookup_discid(&self, discid: &str) -> anyhow::Result<Vec<Release>>;
 
-    /// Looks up recordings by ISRC. Task 5 provides the real implementation.
-    async fn lookup_isrc(&self, _isrc: &str) -> anyhow::Result<Vec<Recording>> {
-        bail!("isrc lookup is not implemented in this resolution fetch")
-    }
+    /// Looks up recordings by ISRC.
+    async fn lookup_isrc(&self, isrc: &str) -> anyhow::Result<Vec<Recording>>;
 
-    /// Looks up recordings by ISWC (work -> recordings). Task 5 provides the
-    /// real implementation.
-    async fn lookup_iswc(&self, _iswc: &str) -> anyhow::Result<Vec<Recording>> {
-        bail!("iswc lookup is not implemented in this resolution fetch")
-    }
+    /// Looks up recordings by ISWC (work -> recordings).
+    async fn lookup_iswc(&self, iswc: &str) -> anyhow::Result<Vec<Recording>>;
 
     /// Performs AcoustID lookup when identity mode allows it.
-    async fn lookup_acoustid(&self) -> anyhow::Result<AcoustIdHint> {
-        bail!("acoustid lookup is not implemented in this resolution fetch")
-    }
+    async fn lookup_acoustid(&self) -> anyhow::Result<AcoustIdHint>;
 }
 
 /// Identifiers contributed by a specific ladder level.

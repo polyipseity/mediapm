@@ -223,20 +223,28 @@ async fn add_channel_hierarchy_preset() -> Result<(), mediapm::MediaPmError> {
 // Source scheme validation
 // ---------------------------------------------------------------------------
 
-/// The service accepts any URI scheme without validation (scheme
-/// enforcement is not implemented).
+/// The service boundary applies the same URI scheme policy as the CLI, so an
+/// ftp source is refused with the shared diagnostic before anything is
+/// written.
 #[tokio::test]
-async fn source_accepts_any_scheme() -> Result<(), mediapm::MediaPmError> {
+async fn source_rejects_an_unsupported_scheme() -> Result<(), mediapm::MediaPmError> {
     let (mut service, _root) = service_in_tempdir().await?;
 
-    // The service currently does not validate URI schemes; any scheme is
-    // accepted.
     let uri = Url::parse("ftp://files.example.com/video.mkv").expect("url");
     let media_id = media_id_from_uri(&uri);
-    service.add_media_source(&MediaSourceSpec::default(), media_id.clone(), &uri, None, None)?;
+    let error = service
+        .add_media_source(&MediaSourceSpec::default(), media_id.clone(), &uri, None, None)
+        .expect_err("ftp is not a supported source scheme");
+    match error {
+        mediapm::MediaPmError::InvalidSource(message) => assert_eq!(
+            message, "unsupported URI scheme 'ftp'; expected 'https', 'http', or 'local'",
+            "the refusal names the scheme and the supported set"
+        ),
+        other => panic!("expected an invalid-source error, got {other:?}"),
+    }
 
     let doc = read_doc(&service.paths().mediapm_ncl);
-    assert!(doc.media.contains_key(&media_id), "source added with ftp scheme should persist");
+    assert!(!doc.media.contains_key(&media_id), "a refused source must not persist");
 
     service.shutdown().await.expect("service shutdown");
     Ok(())
