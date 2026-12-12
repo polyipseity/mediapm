@@ -436,6 +436,12 @@ pub struct ProcessedSource {
     pub asset_sha256: BTreeMap<String, String>,
     /// Executable path relative to the extraction root.
     pub exec_path: String,
+    /// Archive entries skipped because they were neither a plain file nor a
+    /// directory (links, fifos, sockets, devices) while `strip_components`
+    /// was nonzero. Zero for binary sources and for archives with no such
+    /// entry; [`process_tool_sources`] turns the per-tool sum into one
+    /// warning.
+    pub skipped_archive_entries: usize,
 }
 
 /// Phase 3 output: final content map and per-OS executable paths for a tool.
@@ -455,6 +461,10 @@ pub struct ProvisionResult {
     /// build the command template via
     /// [`build_os_conditional_selector`](super::helpers::build_os_conditional_selector).
     pub os_exec_paths: BTreeMap<String, String>,
+    /// Non-fatal warnings from this tool's processing, in the same
+    /// user-facing form as [`DownloadedSources::warnings`]. Today the only
+    /// producer is skipped archive entries, reported once per tool.
+    pub warnings: Vec<String>,
 }
 
 // ██████████████████████████████████████████████████████████████████████████████
@@ -1092,6 +1102,9 @@ pub async fn process_tool_sources(
     // Provenance for the payload README, gathered while each source is
     // processed: the stored blob's SHA-256 and the source's declared URL.
     let mut assets: BTreeMap<String, PayloadAsset> = BTreeMap::new();
+    // Archive entries skipped across every source, summed so the tool gets
+    // exactly one warning however many sources contributed.
+    let mut skipped_archive_entries = 0usize;
 
     // OS labels carrying sources for MORE THAN ONE distinct architecture are
     // dual-arch slots (the ffmpeg macOS chain publishes an `aarch64` and an
@@ -1170,6 +1183,8 @@ pub async fn process_tool_sources(
             total_items_u64,
         )
         .await?;
+
+        skipped_archive_entries += processed.skipped_archive_entries;
 
         // The declared candidate is the stable provenance: `actual_url` is
         // the post-redirect target on a network fetch but the requested URL
@@ -1255,7 +1270,15 @@ pub async fn process_tool_sources(
         }
     }
 
-    Ok(ProvisionResult { content_map, os_exec_paths })
+    let mut warnings = Vec::new();
+    if skipped_archive_entries > 0 {
+        warnings.push(format!(
+            "tool {}: skipped {skipped_archive_entries} link or special archive entries",
+            downloaded.tool_id
+        ));
+    }
+
+    Ok(ProvisionResult { content_map, os_exec_paths, warnings })
 }
 
 /// Rank of an OS label in the payload README's platform matrix order.
@@ -1785,14 +1808,27 @@ async fn process_single_source(
 
         // Item 0: decompress — total = compressed size (input), pos updated via local_cb
         budget.set_total(item_idx, total_compressed);
+        let skipped_archive_entries =
+            extract_archive(bytes, archive_format, os_dir, layout, tool_id, local_cb)?;
         // Item 1: compress — total already set by process_tool_sources via
         // estimate_uncompressed_size; refined to actual dir size after extraction.
         let compress_idx = item_idx + 1;
-        extract_archive(bytes, archive_format, os_dir, layout, tool_id, local_cb)?;
         // Ensure final pos = total (callbacks may already have set it)
         budget.set_pos(item_idx, total_compressed);
 
-        let exec_path = find_os_executable(os_dir, tool_id).unwrap_or_else(|| tool_id.to_string());
+        let exec_path = match find_os_executable(os_dir, tool_id) {
+            Some(found) => found,
+            // A skipped entry may have been the executable itself. The bare
+            // tool-id fallback below would then record a path that does not
+            // exist, so the loss has to be loud when skipping caused it.
+            None if skipped_archive_entries > 0 => {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: executable '{tool_id}' not found after skipping \
+                     {skipped_archive_entries} link or special archive entries"
+                )));
+            }
+            None => tool_id.to_string(),
+        };
         let exec_path = canonical_exec_path(os_dir, exec_path, tool_id, layout.executable)?;
 
         // Item 1: compress — refine total to actual directory content size,
@@ -1822,7 +1858,7 @@ async fn process_single_source(
         cm.insert(key.clone(), hash.to_hex());
         let mut asset_sha256 = BTreeMap::new();
         asset_sha256.insert(key, sha256);
-        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path })
+        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path, skipped_archive_entries })
     } else {
         // ── Binary format ────────────────────────────────────────────
         debug_assert_eq!(item_count, 1, "binary sources must use 1 budget item");
@@ -1848,7 +1884,12 @@ async fn process_single_source(
         cm.insert(key.clone(), hash.to_hex());
         let mut asset_sha256 = BTreeMap::new();
         asset_sha256.insert(key, sha256);
-        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path: filename })
+        Ok(ProcessedSource {
+            content_map: cm,
+            asset_sha256,
+            exec_path: filename,
+            skipped_archive_entries: 0,
+        })
     }
 }
 
@@ -1997,9 +2038,11 @@ impl StripPlanner {
 /// With `strip_components == 0` each entry is unpacked with
 /// [`tar::Entry::unpack_in`], which keeps the crate's containment checks.
 /// With a nonzero strip the destination is rewritten, so `unpack_in` cannot
-/// be used; link entries are rejected instead, since [`tar::Entry::unpack`]
-/// does not validate a link target and an earlier symlink could redirect a
-/// later write outside the extraction directory.
+/// be used: entries that are not plain files or directories are counted and
+/// skipped instead, since [`tar::Entry::unpack`] does not validate a link
+/// target and an earlier symlink could redirect a later write outside the
+/// extraction directory. The returned count is the number of skipped
+/// entries; the caller reports it as a non-critical warning.
 fn extract_tar_entries_with_progress<R: Read>(
     mut archive: tar::Archive<R>,
     consumed: &Cell<u64>,
@@ -2008,10 +2051,11 @@ fn extract_tar_entries_with_progress<R: Read>(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<(), crate::error::ConductorError> {
+) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
     let mut planner = StripPlanner::new(strip_components, tool_id);
+    let mut skipped_entries = 0usize;
 
     for result in
         archive.entries().map_err(|e| ConductorError::io("read tar entries", target_dir, e))?
@@ -2030,18 +2074,14 @@ fn extract_tar_entries_with_progress<R: Read>(
             {
                 continue;
             }
+            if !entry_type.is_file() && !entry_type.is_dir() {
+                skipped_entries += 1;
+                continue;
+            }
             let member_path = entry
                 .path()
                 .map_err(|e| ConductorError::io("read tar entry path", target_dir, e))?
                 .into_owned();
-            if !entry_type.is_file() && !entry_type.is_dir() {
-                return Err(ConductorError::Workflow(format!(
-                    "tool {tool_id}: archive member '{}' is a link or special entry; \
-                     strip_components = {strip_components} cannot keep tar's containment \
-                     check for it",
-                    member_path.display()
-                )));
-            }
             let Some(stripped) = planner.plan(&member_path, entry_type.is_dir())? else {
                 continue;
             };
@@ -2067,7 +2107,7 @@ fn extract_tar_entries_with_progress<R: Read>(
             cb(current);
         }
     }
-    Ok(())
+    Ok(skipped_entries)
 }
 
 /// Splits `path` into normal components, dropping `.` entries.
@@ -2126,6 +2166,12 @@ fn plan_stripped_paths(
 ///
 /// When `progress_cb` is `Some`, fires per-entry progress callbacks so the
 /// progress bar updates smoothly during extraction.
+///
+/// Returns the number of archive entries skipped because they were neither
+/// a plain file nor a directory (links, fifos, sockets, devices). Such an
+/// entry is never materialized, so no link can redirect a later write; the
+/// caller reports the count as a non-critical warning. Zero when
+/// `strip_components == 0`, whose tar path keeps `unpack_in`'s own handling.
 #[cfg(feature = "tool-presets")]
 fn extract_archive(
     bytes: &[u8],
@@ -2134,7 +2180,7 @@ fn extract_archive(
     layout: ArchiveLayout,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<(), crate::error::ConductorError> {
+) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
     match format {
         Some(ARCHIVE_ZIP) => {
@@ -2155,6 +2201,33 @@ fn extract_archive(
     }
 }
 
+/// Whether a ZIP member is neither a plain file nor a directory.
+///
+/// `unix_mode` carries the file-type bits only when the archive records a
+/// Unix mode; a mode with no type bits (or no mode at all) is a plain file,
+/// which is what a DOS-written entry means. Only [`Self`]'s caller under a
+/// nonzero strip consults this: a link's target is never resolved, so a
+/// stripped payload cannot contain one.
+#[cfg(feature = "tool-presets")]
+fn zip_member_is_special(unix_mode: Option<u32>) -> bool {
+    const S_IFMT: u32 = 0o170_000;
+    const S_IFREG: u32 = 0o100_000;
+    const S_IFDIR: u32 = 0o040_000;
+    match unix_mode.map(|mode| mode & S_IFMT) {
+        None | Some(0 | S_IFREG | S_IFDIR) => false,
+        Some(_) => true,
+    }
+}
+
+/// One ZIP member kept for extraction: its archive index (for a second
+/// `by_index` read), its enclosed path, and whether it is a directory.
+#[cfg(feature = "tool-presets")]
+struct ZipMember {
+    index: usize,
+    path: std::path::PathBuf,
+    is_directory: bool,
+}
+
 #[cfg(feature = "tool-presets")]
 fn extract_zip(
     bytes: &[u8],
@@ -2162,7 +2235,7 @@ fn extract_zip(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<(), crate::error::ConductorError> {
+) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
     use std::io::Write;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
@@ -2170,7 +2243,11 @@ fn extract_zip(
 
     // Validate every member before writing any of them. A bad name in a later
     // entry must reject the whole fetch, not leave earlier entries on disk.
+    // A link or special entry is dropped here, before planning, so it cannot
+    // count toward the single-root guard or a path collision: it will not be
+    // written.
     let mut members = Vec::with_capacity(archive.len());
+    let mut skipped_entries = 0usize;
     for i in 0..archive.len() {
         let file = archive
             .by_index(i)
@@ -2184,9 +2261,15 @@ fn extract_zip(
                 "unsafe ZIP entry name '{name}' at index {i}, escaping destination"
             ))
         })?;
-        members.push((enclosed, name.ends_with('/')));
+        if strip_components > 0 && zip_member_is_special(file.unix_mode()) {
+            skipped_entries += 1;
+            continue;
+        }
+        members.push(ZipMember { index: i, path: enclosed, is_directory: name.ends_with('/') });
     }
-    let enclosed_paths = plan_stripped_paths(&members, strip_components, tool_id)?;
+    let plan_input: Vec<(std::path::PathBuf, bool)> =
+        members.iter().map(|member| (member.path.clone(), member.is_directory)).collect();
+    let enclosed_paths = plan_stripped_paths(&plan_input, strip_components, tool_id)?;
 
     // Track per-entry compressed sizes (input size) as position weight.
     // The sum of compressed_size() is slightly less than source.bytes.len()
@@ -2194,11 +2277,11 @@ fn extract_zip(
     // the compressed-size budget.
     let mut bytes_done: u64 = 0;
 
-    for (i, planned) in enclosed_paths.iter().enumerate() {
+    for (member, planned) in members.iter().zip(&enclosed_paths) {
         let Some(out_path) = planned else { continue };
-        let is_directory = members[i].1;
+        let is_directory = member.is_directory;
         let mut file = archive
-            .by_index(i)
+            .by_index(member.index)
             .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
         let out_path = target_dir.join(out_path);
         if is_directory {
@@ -2239,7 +2322,7 @@ fn extract_zip(
             cb(bytes_done);
         }
     }
-    Ok(())
+    Ok(skipped_entries)
 }
 
 #[cfg(feature = "tool-presets")]
@@ -2249,7 +2332,7 @@ fn extract_tar_gz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<(), crate::error::ConductorError> {
+) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
     let consumed = Cell::new(0u64);
     let reader = CountingReader {
@@ -2278,7 +2361,7 @@ fn extract_tar_xz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<(), crate::error::ConductorError> {
+) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
     let consumed = Cell::new(0u64);
     let reader = CountingReader {
@@ -2631,6 +2714,64 @@ mod tests {
         }
         let encoder = tar.into_inner().unwrap();
         encoder.finish().unwrap()
+    }
+
+    /// One member of a synthetic tar archive, with its tar entry type.
+    struct SyntheticTarMember<'a> {
+        name: &'a str,
+        entry_type: tar::EntryType,
+        body: &'a [u8],
+        link_target: Option<&'a str>,
+    }
+
+    /// Builds a gzip-compressed tar archive whose members keep the entry type
+    /// the caller asks for, so a test can put a link or a fifo next to a file.
+    fn synthetic_tar_gz_members(members: &[SyntheticTarMember<'_>]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        let encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        let mut tar = tar::Builder::new(encoder);
+        for member in members {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(member.entry_type);
+            header.set_path(member.name).unwrap();
+            header.set_size(member.body.len() as u64);
+            header.set_mode(0o644);
+            if let Some(target) = member.link_target {
+                header.set_link_name(target).unwrap();
+            }
+            header.set_cksum();
+            tar.append(&header, member.body).unwrap();
+        }
+        let encoder = tar.into_inner().unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// Builds a stored ZIP holding `files` plus one Unix symlink entry.
+    ///
+    /// [`zip::ZipWriter::add_symlink`] is the only writer path that records
+    /// `S_IFLNK` in the entry's mode, which is what a real archive's link
+    /// entry carries.
+    fn synthetic_zip_with_symlink(
+        files: &[(&str, &[u8])],
+        link_name: &str,
+        target: &str,
+    ) -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        for (name, content) in files {
+            let options = SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .system(zip::System::Unix)
+                .unix_permissions(0o755);
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer
+            .add_symlink(link_name, target, SimpleFileOptions::default().system(zip::System::Unix))
+            .unwrap();
+        writer.finish().unwrap().into_inner()
     }
 
     const EXEC_BYTES: &[u8] = b"#!/bin/sh\necho mocked\n";
@@ -5433,6 +5574,175 @@ mod tests {
         assert!(!os_dir.path().join("sd-1.0").exists());
     }
 
+    /// A stripped tar archive keeps only plain files and directories: a link
+    /// or a fifo is counted and skipped, never created, so no earlier member
+    /// can redirect a later write outside the extraction directory.
+    #[tokio::test]
+    async fn archive_strip_skips_tar_links_and_special_entries() {
+        let tgz = synthetic_tar_gz_members(&[
+            SyntheticTarMember {
+                name: "root/bin/sd",
+                entry_type: tar::EntryType::Regular,
+                body: EXEC_BYTES,
+                link_target: None,
+            },
+            SyntheticTarMember {
+                name: "root/lib/libx.so",
+                entry_type: tar::EntryType::Symlink,
+                body: b"",
+                link_target: Some("libx.so.1"),
+            },
+            SyntheticTarMember {
+                name: "root/pipe",
+                entry_type: tar::EntryType::Fifo,
+                body: b"",
+                link_target: None,
+            },
+        ]);
+        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+        let (result, os_dir) =
+            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
+        let result = result.expect("links and special entries are skipped, not fatal");
+        assert_eq!(result.exec_path, "bin/sd");
+        assert_eq!(result.skipped_archive_entries, 2, "the link and the fifo are both counted");
+        assert!(os_dir.path().join("bin/sd").exists(), "the plain file is extracted");
+        assert!(!os_dir.path().join("lib/libx.so").exists(), "no link is created");
+        assert!(!os_dir.path().join("pipe").exists(), "no fifo is created");
+    }
+
+    /// The ZIP arm applies the same rule: a Unix symlink entry is counted and
+    /// skipped rather than written out as a file holding its target text.
+    #[tokio::test]
+    async fn archive_strip_skips_zip_symlink_entries() {
+        let zip = synthetic_zip_with_symlink(
+            &[("root/bin/sd", EXEC_BYTES)],
+            "root/lib/libx.so",
+            "libx.so.1",
+        );
+        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+        let (result, os_dir) = process_with_layout(&zip, Some(ARCHIVE_ZIP), "sd", "", layout).await;
+        let result = result.expect("a zip symlink is skipped, not fatal");
+        assert_eq!(result.exec_path, "bin/sd");
+        assert_eq!(result.skipped_archive_entries, 1);
+        assert!(os_dir.path().join("bin/sd").exists());
+        assert!(!os_dir.path().join("lib/libx.so").exists(), "no link is created");
+    }
+
+    /// Skipping is not silent when it costs the executable: the fallback to
+    /// the bare tool id would otherwise record a path that does not exist.
+    #[tokio::test]
+    async fn archive_strip_fails_loudly_when_the_executable_is_a_skipped_link() {
+        let tgz = synthetic_tar_gz_members(&[
+            SyntheticTarMember {
+                name: "root/sd",
+                entry_type: tar::EntryType::Symlink,
+                body: b"",
+                link_target: Some("real-sd"),
+            },
+            SyntheticTarMember {
+                name: "root/README",
+                entry_type: tar::EntryType::Regular,
+                body: b"readme",
+                link_target: None,
+            },
+        ]);
+        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+        let (result, _os_dir) =
+            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
+        let error = result.expect_err("a skipped executable link must not resolve silently");
+        let error = error.to_string();
+        assert!(error.contains("sd"), "names the tool: {error}");
+        assert!(error.contains("skipping"), "names the cause: {error}");
+    }
+
+    /// The process phase attaches one warning per tool, summing every
+    /// source's skipped entries, so a multi-source tool cannot repeat it.
+    #[tokio::test]
+    async fn skipped_archive_entries_become_one_warning_per_tool() {
+        let archive = || {
+            synthetic_tar_gz_members(&[
+                SyntheticTarMember {
+                    name: "root/bin/sd",
+                    entry_type: tar::EntryType::Regular,
+                    body: EXEC_BYTES,
+                    link_target: None,
+                },
+                SyntheticTarMember {
+                    name: "root/lib/libx.so",
+                    entry_type: tar::EntryType::Symlink,
+                    body: b"",
+                    link_target: Some("libx.so.1"),
+                },
+            ])
+        };
+        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+        let downloaded = DownloadedSources {
+            tool_id: "sd".to_string(),
+            entries: vec![
+                DownloadedSource {
+                    os: "linux".to_string(),
+                    arch: "x86_64".to_string(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
+                    },
+                    bytes: archive(),
+                    expected_size: None,
+                    actual_url: None,
+                    layout,
+                },
+                DownloadedSource {
+                    os: "macos".to_string(),
+                    arch: "aarch64".to_string(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec!["https://example.com/sd-macos.tar.gz".to_string()],
+                    },
+                    bytes: archive(),
+                    expected_size: None,
+                    actual_url: None,
+                    layout,
+                },
+            ],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let cas = InMemoryCas::default();
+        let result = process_tool_sources(&downloaded, &cas, None).await.expect("archives process");
+
+        assert_eq!(
+            result.warnings,
+            vec!["tool sd: skipped 2 link or special archive entries".to_string()],
+            "one warning per tool names the tool and the summed count"
+        );
+    }
+
+    /// Zero skipped entries add no warning, so the channel cannot be tripped
+    /// by a healthy archive.
+    #[tokio::test]
+    async fn clean_archive_processing_reports_no_warning() {
+        let tgz = synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES)]);
+        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
+        let downloaded = DownloadedSources {
+            tool_id: "sd".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch {
+                    urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
+                },
+                bytes: tgz,
+                expected_size: None,
+                actual_url: None,
+                layout,
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let cas = InMemoryCas::default();
+        let result =
+            process_tool_sources(&downloaded, &cas, None).await.expect("archive processes");
+        assert!(result.warnings.is_empty(), "zero skipped entries add no warning");
+    }
+
     #[tokio::test]
     async fn binary_canonical_name_renames_the_download_to_the_tool_id() {
         let cas = InMemoryCas::default();
@@ -5475,36 +5785,6 @@ mod tests {
         let result = result.expect("binary processes");
         assert_eq!(result.exec_path, "yt-dlp_macos");
         assert!(result.content_map.contains_key("linux/yt-dlp_macos"));
-    }
-
-    /// Builds a tar.gz holding one symlink member.
-    fn synthetic_tar_gz_with_symlink(link_name: &str, target: &str) -> Vec<u8> {
-        use flate2::Compression;
-        use flate2::write::GzEncoder;
-        let encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        let mut tar = tar::Builder::new(encoder);
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Symlink);
-        header.set_path(link_name).unwrap();
-        header.set_size(0);
-        header.set_mode(0o777);
-        header.set_link_name(target).unwrap();
-        header.set_cksum();
-        tar.append(&header, &[][..]).unwrap();
-        let encoder = tar.into_inner().unwrap();
-        encoder.finish().unwrap()
-    }
-
-    #[tokio::test]
-    async fn archive_strip_rejects_tar_link_members() {
-        let tgz = synthetic_tar_gz_with_symlink("root/evil", "/etc/passwd");
-        let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        let error = result.expect_err("a link cannot be stripped safely").to_string();
-        assert!(error.contains("sd"), "names the tool: {error}");
-        assert!(error.contains("root/evil"), "names the member: {error}");
-        assert!(error.contains("link or special"), "names the guard: {error}");
     }
 
     #[tokio::test]

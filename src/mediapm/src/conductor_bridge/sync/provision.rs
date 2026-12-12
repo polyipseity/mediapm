@@ -418,6 +418,12 @@ pub(super) async fn fetch_and_import_tool_payload(
         &downloaded.entries,
     );
 
+    // Both phases report non-fatal problems through the same channel: the
+    // fetch's covered candidates and the process phase's skipped archive
+    // entries. The sync summary treats a non-empty list as a warning.
+    let mut warnings = downloaded.warnings;
+    warnings.extend(result.warnings);
+
     Ok(Some(FetchedToolPayload {
         content_map: result.content_map,
         os_exec_paths: result.os_exec_paths,
@@ -426,7 +432,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         resolved_tag,
         resolved_version,
         resolved_vcs_hash,
-        warnings: downloaded.warnings,
+        warnings,
     }))
 }
 
