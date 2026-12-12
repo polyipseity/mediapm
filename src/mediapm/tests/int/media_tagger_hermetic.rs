@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use mediapm::auth::store::{AcoustIdCredential, AuthFile, AuthServices, save_auth_file};
 use mediapm::builtins::media_tagger::{
     DEFAULT_ACOUSTID_ENDPOINT, DEFAULT_ARTISTS_GENRES, DEFAULT_CA_PROVIDERS,
-    DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_ENDPOINT, DEFAULT_CAA_IMAGE_SIZE,
-    DEFAULT_CACHE_EXPIRY_SECONDS, DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
+    DEFAULT_CAA_APPROVED_ONLY, DEFAULT_CAA_IMAGE_SIZE, DEFAULT_CACHE_EXPIRY_SECONDS,
+    DEFAULT_COVER_ART_SLOT_COUNT, DEFAULT_EMBED_ONLY_ONE_FRONT_IMAGE,
     DEFAULT_ENABLE_LOGGED_IN_FEATURES_ACOUSTID, DEFAULT_ENABLE_LOGGED_IN_FEATURES_MUSICBRAINZ,
     DEFAULT_ENABLE_RATINGS, DEFAULT_ENABLE_TAG_SAVING, DEFAULT_FOLKSONOMY_TAGS,
     DEFAULT_PRESERVE_EXISTING_IMAGES, DEFAULT_RELEASE_ARS, DEFAULT_SAVE_IMAGES_TO_TAGS,
@@ -47,6 +47,9 @@ const RELEASE_MBID: &str = "11111111-1111-1111-1111-111111111111";
 const GROUP_MBID: &str = "22222222-2222-2222-2222-222222222222";
 /// A valid artist MBID the artist credits point to.
 const ARTIST_MBID: &str = "33d21b86-dc54-47b2-9258-92d5b42c99a1";
+/// A loopback endpoint with no listener, for runs that fail before the
+/// cover-art phase: no archive request can ever leave the host.
+const UNREACHABLE_CAA_ENDPOINT: &str = "http://127.0.0.1:9";
 
 /// Builds base options for one hermetic run: a recording MBID override (which
 /// skips the `AcoustID` fingerprint path, so no input media or ffmpeg are
@@ -117,7 +120,8 @@ fn autodetect_options(
     auth_file: Option<&Path>,
     input: &Path,
 ) -> InternalMediaTaggerOptions {
-    let mut options = hermetic_options(workspace, "http://127.0.0.1:9/ws/2", DEFAULT_CAA_ENDPOINT);
+    let mut options =
+        hermetic_options(workspace, "http://127.0.0.1:9/ws/2", UNREACHABLE_CAA_ENDPOINT);
     options.input_path = Some(input.to_path_buf());
     options.identifiers = mediapm::config::MediaIdentifiers::default();
     options.auth_file = auth_file.map(Path::to_path_buf);
@@ -192,6 +196,26 @@ fn release_json() -> serde_json::Value {
     })
 }
 
+/// Mounts a Cover Art Archive mock that serves no images for the release and
+/// its release group.
+///
+/// A successful tag run reaches cover-art discovery even when a test is not
+/// about images, because image-to-tag saving is on by default, and the default
+/// provider list queries both entities. Empty image lists keep that phase on
+/// loopback without changing the tags the run writes.
+async fn mount_empty_cover_art_archive(server: &wiremock::MockServer) {
+    for path in [format!("/release/{RELEASE_MBID}"), format!("/release-group/{GROUP_MBID}")] {
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(path))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"images": []})),
+            )
+            .mount(server)
+            .await;
+    }
+}
+
 /// Mounts a `MusicBrainz` ws/2 mock that serves the recording and its release.
 async fn mount_musicbrainz(server: &wiremock::MockServer) {
     wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -236,8 +260,11 @@ async fn a_recording_mbid_fetches_metadata_through_the_configured_endpoint() {
     let musicbrainz = wiremock::MockServer::start().await;
     mount_musicbrainz(&musicbrainz).await;
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
     let output_path = options.output_path.clone();
 
     run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())
@@ -296,7 +323,7 @@ async fn a_musicbrainz_server_error_fails_the_step_and_names_the_endpoint() {
         .await;
 
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let options = hermetic_options(workspace.path(), &endpoint, UNREACHABLE_CAA_ENDPOINT);
 
     let started = Instant::now();
     let result =
@@ -353,8 +380,11 @@ async fn a_musicbrainz_502_is_retried() {
         .mount(&musicbrainz)
         .await;
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
 
     let result =
         run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())
@@ -389,7 +419,7 @@ async fn a_persistent_musicbrainz_502_is_surfaced() {
         .await;
 
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let options = hermetic_options(workspace.path(), &endpoint, UNREACHABLE_CAA_ENDPOINT);
 
     let error =
         run_internal_media_tagger(options, &mediapm::child_env::default_host_inherited_env_pairs())
@@ -496,7 +526,7 @@ async fn a_musicbrainz_4xx_fails_fast_without_exhausting_attempts() {
         .await;
 
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let options = hermetic_options(workspace.path(), &endpoint, UNREACHABLE_CAA_ENDPOINT);
 
     let started = Instant::now();
     let error =
@@ -609,7 +639,7 @@ async fn disabling_tag_saving_preserves_existing_global_tags_when_requested() {
         output_path: output.clone(),
         acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
         musicbrainz_endpoint: format!("{}/ws/2", "http://127.0.0.1:9"),
-        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        caa_endpoint: UNREACHABLE_CAA_ENDPOINT.to_string(),
         cache_dir: Some(workspace.path().join("cache")),
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
         use_cache: true,
@@ -680,7 +710,7 @@ async fn disabling_tag_saving_drops_existing_global_tags_when_not_preserved() {
         output_path: output.clone(),
         acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
         musicbrainz_endpoint: format!("{}/ws/2", "http://127.0.0.1:9"),
-        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        caa_endpoint: UNREACHABLE_CAA_ENDPOINT.to_string(),
         cache_dir: Some(workspace.path().join("cache")),
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS,
         use_cache: true,
@@ -753,8 +783,11 @@ async fn a_successful_tag_run_merges_existing_global_tags_with_tagger_values_win
     let musicbrainz = wiremock::MockServer::start().await;
     mount_musicbrainz(&musicbrainz).await;
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let mut options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
     options.input_path = Some(input);
     options.delete_tags = mediapm::builtins::media_tag_edit::DeleteTags::default();
     let output_path = options.output_path.clone();
@@ -788,8 +821,11 @@ async fn a_successful_tag_run_drops_existing_global_tags_when_not_preserved() {
     let musicbrainz = wiremock::MockServer::start().await;
     mount_musicbrainz(&musicbrainz).await;
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let mut options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
     options.input_path = Some(input);
     options.delete_tags = mediapm::builtins::media_tag_edit::DeleteTags {
         all: true,
@@ -830,8 +866,11 @@ async fn wanted_user_data_dropped_when_musicbrainz_login_features_disabled() {
     let musicbrainz = wiremock::MockServer::start().await;
     mount_musicbrainz(&musicbrainz).await;
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let mut options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
     options.enable_logged_in_features_musicbrainz = false;
     options.metadata_selection = MetadataSelection::default();
     let output_path = options.output_path.clone();
@@ -889,8 +928,11 @@ async fn deselected_user_data_is_silent_without_login() {
     let workspace = mediapm_utils::temp::output_dir().expect("workspace");
     let musicbrainz = wiremock::MockServer::start().await;
     mount_musicbrainz(&musicbrainz).await;
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let mut options = hermetic_options(workspace.path(), &endpoint, &archive.uri());
     options.enable_logged_in_features_musicbrainz = true;
     options.auth_file = None;
     options.metadata_selection = MetadataSelection {
@@ -940,7 +982,7 @@ async fn wanted_user_data_errors_when_musicbrainz_login_unavailable() {
     mount_musicbrainz(&musicbrainz).await;
 
     let endpoint = format!("{}/ws/2", musicbrainz.uri());
-    let mut options = hermetic_options(workspace.path(), &endpoint, DEFAULT_CAA_ENDPOINT);
+    let mut options = hermetic_options(workspace.path(), &endpoint, UNREACHABLE_CAA_ENDPOINT);
     options.enable_logged_in_features_musicbrainz = true;
     options.metadata_selection = MetadataSelection::default();
     options.auth_file = None;
@@ -1135,6 +1177,9 @@ async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
         }
     }
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let host = mediapm_utils::temp::output_dir().expect("host workspace");
     let sandbox = mediapm_utils::temp::output_dir().expect("sandbox");
 
@@ -1185,7 +1230,7 @@ async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
         sandbox: Some(sandbox.path().display().to_string()),
         acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
         musicbrainz_endpoint: format!("{}/ws/2", musicbrainz.uri()),
-        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        caa_endpoint: archive.uri(),
         cache_dir: Some(sandbox.path().join("cache").display().to_string()),
         auth_file: None,
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS as u64,
@@ -1286,6 +1331,9 @@ async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
         }
     }
 
+    let archive = wiremock::MockServer::start().await;
+    mount_empty_cover_art_archive(&archive).await;
+
     let host = mediapm_utils::temp::output_dir().expect("host workspace");
     let sandbox = mediapm_utils::temp::output_dir().expect("sandbox");
 
@@ -1335,7 +1383,7 @@ async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
         sandbox: Some(sandbox.path().display().to_string()),
         acoustid_endpoint: DEFAULT_ACOUSTID_ENDPOINT.to_string(),
         musicbrainz_endpoint: format!("{}/ws/2", musicbrainz.uri()),
-        caa_endpoint: DEFAULT_CAA_ENDPOINT.to_string(),
+        caa_endpoint: archive.uri(),
         cache_dir: Some(sandbox.path().join("cache").display().to_string()),
         auth_file: None,
         cache_expiry_seconds: DEFAULT_CACHE_EXPIRY_SECONDS as u64,
