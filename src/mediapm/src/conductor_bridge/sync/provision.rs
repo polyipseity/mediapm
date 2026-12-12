@@ -1917,4 +1917,120 @@ mod tests {
         );
         cache.shutdown().await;
     }
+
+    /// The process phase's skipped-entry warning reaches the sync report, not
+    /// only [`ProvisionResult::warnings`](mediapm_conductor::tools::provider::ProvisionResult).
+    ///
+    /// The payload is produced by the real fetch/process pipeline from a stub
+    /// archive holding one symlink, then applied by the reconcile pass's
+    /// [`apply_entry_outcome`]. That covers both hops at once: the merge into
+    /// [`FetchedToolPayload::warnings`] here and the append into
+    /// [`ToolSyncReport::warnings`] in the sync module.
+    #[tokio::test]
+    async fn process_warning_reaches_the_sync_report() {
+        use std::io::Write as _;
+
+        use crate::conductor_bridge::sync::{
+            EntryKind, EntryOutcome, OverallProgress, ProvisionEntry, ToolDeployments,
+            ToolSyncReport, apply_entry_outcome,
+        };
+        use crate::config::ToolRequirement;
+        use crate::output::{ProgressBarApi, ProgressScreen};
+        use mediapm_conductor::NickelDocument;
+        use zip::write::SimpleFileOptions;
+
+        fn zip(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, body, mode) in entries {
+                let options = SimpleFileOptions::default()
+                    .system(zip::System::Unix)
+                    .external_attributes(*mode << 16);
+                writer.start_file(*name, options).expect("zip entry");
+                writer.write_all(body).expect("zip body");
+            }
+            writer.finish().expect("zip finish").into_inner()
+        }
+
+        let archive = zip(&[
+            ("ffmpeg-8.0/bin/ffmpeg", b"ffmpeg-binary", 0o100_755),
+            ("ffmpeg-8.0/lib/libavcodec.so.61", b"codec", 0o100_755),
+            ("ffmpeg-8.0/lib/libavcodec.so", b"", 0o120_777),
+        ]);
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ffmpeg-shared.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive.clone()))
+            .mount(&mock_server)
+            .await;
+
+        let cas = new_in_memory_cas();
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache = Cache::open(
+            tmp.path(),
+            &[CacheDomainConfig {
+                domain: "tools".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("cache open");
+        let cache = UserLevelCache::from_cache(cache);
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "ffmpeg".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/ffmpeg-shared.zip", mock_server.uri())],
+                },
+                expected_size: Some(archive.len() as u64),
+                size_hint_bytes: None,
+                identity: None,
+                layout: crate::tools::provider::ffmpeg::FFMPEG_BUILDS_LAYOUT,
+            }],
+        };
+        let outcome =
+            PreResolveOutcome::Resolved(fetch, test_metadata("2025.07.15", "abc", true, 1));
+
+        let screen = ProgressScreen::disabled();
+        let payload = fetch_and_import_tool_payload(&cas, "ffmpeg", &cache, &screen, outcome)
+            .await
+            .expect("the stub archive provisions")
+            .expect("ffmpeg yields a payload");
+        assert_eq!(
+            payload.warnings,
+            vec!["tool ffmpeg: skipped 1 link or special archive entries".to_string()],
+            "the process phase reports the skipped link on the payload"
+        );
+
+        let bar: Arc<dyn ProgressBarApi> = Arc::new(screen.add_bar(0, "fetched"));
+        let progress = OverallProgress::new(&bar);
+        let entry = ProvisionEntry {
+            tool_id: "ffmpeg".to_string(),
+            tool_requirement: ToolRequirement::default(),
+            kind: EntryKind::Explicit,
+        };
+        let mut generated_doc = NickelDocument::default();
+        let mut report = ToolSyncReport::default();
+        let mut live_state = std::collections::HashMap::new();
+        apply_entry_outcome(
+            &entry,
+            EntryOutcome::Fetched { tool_id: "ffmpeg".to_string(), payload },
+            &mut generated_doc,
+            &ToolDeployments::empty(),
+            &mut report,
+            &mut live_state,
+            0,
+            &progress,
+        );
+
+        assert_eq!(
+            report.warnings,
+            vec!["tool ffmpeg: skipped 1 link or special archive entries".to_string()],
+            "exactly the one process warning reaches the report"
+        );
+        cache.shutdown().await;
+    }
 }

@@ -164,9 +164,8 @@ async fn every_managed_tool_provisions_a_payload_for_every_os_slot()
 -> Result<(), mediapm::MediaPmError> {
     let (_mock, _seams) = mock_all_managed_tools().await;
 
-    // `service_with_cache` installs the hermetic self-binary fixtures the
-    // self-payload tools resolve; this test never removes the process-global
-    // hook, because sibling tests in this binary run in parallel and read it.
+    // `service_with_cache` points the runtime at hermetic self-binary fixtures
+    // for the self-payload tools to resolve.
     let (mut service, _root, _cache_root) = service_with_cache(all_managed_tools_storage()).await?;
     let sync_result = service
         .sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides())

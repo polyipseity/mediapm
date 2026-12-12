@@ -285,8 +285,8 @@ pub enum ExecutableName {
 
 /// Per-source archive extraction policy.
 ///
-/// Declared on the descriptor each provider returns and applied once by
-/// [`process_single_source`]. `strip_components` applies to archive sources
+/// Declared on the descriptor each provider returns and applied once per
+/// source by the process phase. `strip_components` applies to archive sources
 /// only; a binary download has no members to strip.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ArchiveLayout {
@@ -2205,7 +2205,7 @@ fn extract_archive(
 ///
 /// `unix_mode` carries the file-type bits only when the archive records a
 /// Unix mode; a mode with no type bits (or no mode at all) is a plain file,
-/// which is what a DOS-written entry means. Only [`Self`]'s caller under a
+/// which is what a DOS-written entry means. Only [`extract_zip`] under a
 /// nonzero strip consults this: a link's target is never resolved, so a
 /// stripped payload cannot contain one.
 #[cfg(feature = "tool-presets")]

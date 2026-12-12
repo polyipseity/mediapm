@@ -66,6 +66,14 @@ use mediapm_conductor::tools::provider::{
 /// directory, `LICENSE.txt`, `bin/`, `bin/ffmpeg`). One component is stripped,
 /// so the payload is rooted at `bin/`. The executable is already named
 /// `ffmpeg` (or `ffmpeg.exe`), so the upstream name is kept.
+///
+/// A `-shared` build is a best-effort fallback: its versioned libraries are
+/// reached only through links, and a stripped payload drops every link entry
+/// (with a warning) instead of materializing it. The real library files and
+/// the executable still land, so the payload stays usable, but a consumer that
+/// opens a library by its soname link may not find it. A skipped entry is
+/// never an error: the plain build is preferred, and the shared one is only
+/// what a chain with no plain asset can serve.
 pub(crate) const FFMPEG_BUILDS_LAYOUT: ArchiveLayout =
     ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
@@ -1588,5 +1596,76 @@ mod tests {
             std::env::remove_var(MARTIN_RIEDL_BASE_ENV);
             std::env::remove_var(JELLYFIN_BASE_ENV);
         }
+    }
+
+    /// A `-shared` build stays a best-effort fallback: its versioned libraries
+    /// are reached only through links, and the stripped payload drops them with
+    /// a warning instead of failing. What is left must still be a usable
+    /// payload holding the `ffmpeg` executable.
+    #[tokio::test]
+    async fn shared_shaped_archive_yields_ffmpeg_and_one_skipped_link_warning() {
+        use std::io::Write as _;
+
+        use mediapm_cas::InMemoryCas;
+        use mediapm_conductor::tools::provider::{
+            DownloadedSource, DownloadedSources, SourceProducer, process_tool_sources,
+        };
+
+        fn zip(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, body, mode) in entries {
+                let options = zip::write::SimpleFileOptions::default()
+                    .system(zip::System::Unix)
+                    .external_attributes(*mode << 16);
+                writer.start_file(*name, options).expect("zip entry");
+                writer.write_all(body).expect("zip body");
+            }
+            writer.finish().expect("zip finish").into_inner()
+        }
+
+        let archive = zip(&[
+            ("ffmpeg-8.0/bin/ffmpeg", b"ffmpeg-binary", 0o100_755),
+            ("ffmpeg-8.0/lib/libavcodec.so.61", b"codec", 0o100_755),
+            ("ffmpeg-8.0/lib/libavcodec.so", b"", 0o120_777),
+        ]);
+        let downloaded = DownloadedSources {
+            tool_id: "ffmpeg".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![
+                        "https://example.com/ffmpeg-master-latest-linux64-gpl-shared.zip"
+                            .to_string(),
+                    ],
+                },
+                expected_size: Some(archive.len() as u64),
+                bytes: archive,
+                actual_url: None,
+                layout: FFMPEG_BUILDS_LAYOUT,
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let cas = InMemoryCas::default();
+        let result = process_tool_sources(&downloaded, &cas, None)
+            .await
+            .expect("the shared archive processes");
+
+        assert_eq!(
+            result.os_exec_paths.get("linux").map(String::as_str),
+            Some("bin/ffmpeg"),
+            "the executable survives the dropped link"
+        );
+        assert!(
+            result.content_map.contains_key("linux/"),
+            "the packed payload is recorded under the os slot: {:?}",
+            result.content_map.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            result.warnings,
+            vec!["tool ffmpeg: skipped 1 link or special archive entries".to_string()],
+            "the dropped link is reported, not silently lost and not an error"
+        );
     }
 }

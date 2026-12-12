@@ -458,3 +458,45 @@ fn self_binary_source_dir_prefers_override_then_env_then_exe_sibling() {
         "no source means the executable's own directory"
     );
 }
+
+/// The runtime-storage override wins over `MEDIAPM_SELF_BINARY_DIR` end to end,
+/// not only in [`self_binary_source_dir`]'s argument order: the env hook names
+/// one fixture and the override another, and the staged payload must carry the
+/// override's bytes. Swapping the two arguments at the call site would stage the
+/// env fixture's payload and fail this assertion.
+#[tokio::test]
+async fn self_binary_override_wins_over_the_env_hook() {
+    let _env = crate::example_isolation::lock_process_env();
+    let env_dir = mediapm_utils::temp::output_dir().expect("env fixture");
+    let override_dir = mediapm_utils::temp::output_dir().expect("override fixture");
+    let override_payload = b"override-payload";
+    for platform in PLATFORMS {
+        write_fake_binary(&env_dir.path().join(platform.release_name()), b"env-payload");
+        write_fake_binary(&override_dir.path().join(platform.release_name()), override_payload);
+    }
+
+    let cas_dir = mediapm_utils::temp::output_dir().expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(cas_dir.path()).await.expect("open cas");
+
+    // SAFETY: the env lock above scopes this process-global mutation.
+    unsafe { std::env::set_var(SELF_BINARY_DIR_ENV, env_dir.path()) };
+    let result = provision_self_binary_payload(&cas, Some(override_dir.path())).await;
+    // SAFETY: same env-lock scope as the set above.
+    unsafe { std::env::remove_var(SELF_BINARY_DIR_ENV) };
+
+    if let Some(host) = mediapm_platforms::host(&PLATFORMS).copied() {
+        let payload = result.expect("the override fixture stages a payload");
+        let expected = format!("blake3:{}", blake3::hash(override_payload).to_hex());
+        assert_eq!(
+            payload.content_map.get(&host.content_key()),
+            Some(&expected),
+            "the override's bytes are staged, not the env hook's"
+        );
+    } else {
+        // An out-of-matrix host owns no payload; the matrix check is what this
+        // branch pins, and `out_of_matrix_host_fails_fast_naming_the_host`
+        // covers its message.
+        let error = result.expect_err("an out-of-matrix host owns no payload");
+        assert_eq!(error.phase, ProvisionPhase::Fetch);
+    }
+}

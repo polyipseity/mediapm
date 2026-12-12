@@ -3021,9 +3021,6 @@ struct SelfBinaryTestFixture {
 #[cfg(test)]
 impl SelfBinaryTestFixture {
     /// Writes the three release-named stand-ins under a fresh root.
-    ///
-    /// No env mutation: the caller owns the fixture for its scope and may point
-    /// `MEDIAPM_SELF_BINARY_DIR` at [`Self::dir`] while it lives.
     fn create() -> Self {
         use std::io::Write;
         let root = mediapm_utils::temp::output_dir().expect("create self-binary fixture dir");
