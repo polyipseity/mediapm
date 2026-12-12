@@ -160,10 +160,13 @@ pub(crate) fn set_executable(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    #[cfg(unix)]
     use std::fs;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
-    use mediapm_utils::temp::{ManagedTempDir, output_dir};
+    #[cfg(unix)]
+    use mediapm_utils::temp::ManagedTempDir;
+    use mediapm_utils::temp::output_dir;
 
     use super::*;
 
