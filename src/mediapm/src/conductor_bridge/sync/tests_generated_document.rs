@@ -1,6 +1,7 @@
 //! What the generated document records: external data, the no-payload arm, builtin registration.
 
 use crate::output::ProgressScreen;
+use mediapm_conductor::tools::provider::SourceProducer;
 use mediapm_conductor::{ConfigPayloadStaging, NickelDocument, ToolKindSpec, ToolSpec};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -773,11 +774,97 @@ fn regression_managed_tool_logical_id_strips_managed_hash_but_keeps_builtin_vers
     assert_eq!(managed_tool_logical_id("import@v1"), "import@v1");
 }
 
+/// Seeds the tool download cache so a reconcile pass for `tool` resolves and
+/// fetches from cache instead of the network.
+///
+/// The metadata entry is the GitHub releases lookup the provider performs
+/// (`{api}/repos/{owner}/{repo}/releases/latest` holding `"{tag}\n{commit}"`),
+/// and the payload entries are the exact URLs `resolve_tool_fetch` rewrites the
+/// latest-download templates to. Asking the provider for those URLs keeps the
+/// seed and the fetch from drifting apart: a template change moves both sides
+/// at once. The cache handle is shut down before return, so the caller's temp
+/// root holds no index writer when the reconcile opens it.
+async fn seed_tool_download_cache(
+    cache_root: &std::path::Path,
+    tool: &str,
+    owner: &str,
+    repo: &str,
+    tag: &str,
+    commit: &str,
+    payload: &[u8],
+) {
+    let cache = Cache::open(
+        cache_root,
+        &[
+            CacheDomainConfig {
+                domain: "tools".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            },
+            CacheDomainConfig {
+                domain: "tool_metadata".to_string(),
+                index_file_name: "tool_metadata.json".to_string(),
+                entry_ttl_seconds: 24 * 60 * 60,
+            },
+        ],
+    )
+    .await
+    .expect("seed cache opens");
+    let api_key = format!(
+        "{}/repos/{owner}/{repo}/releases/latest",
+        crate::tools::provider::github_api_base()
+    );
+    cache.store_bytes("tool_metadata", &api_key, format!("{tag}\n{commit}").as_bytes()).await;
+    let (fetch, _metadata) = crate::tools::provider::resolve_tool_fetch(
+        tool,
+        &VersionSpec::Latest,
+        Some((&cache, "tool_metadata")),
+        CacheBypass::default(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("resolve {tool} against the seeded metadata: {error}"));
+    for source in fetch.sources {
+        let SourceProducer::Fetch { urls } = source.producer;
+        for url in urls {
+            cache.store_bytes("tools", &url, payload).await;
+        }
+    }
+    cache.shutdown().await;
+}
+
+/// Builds a one-file zip archive.
+///
+/// `sd` declares `.zip` sources on Windows and `.tar.gz` sources elsewhere, but
+/// the conductor classifies a payload by its magic bytes first and falls back
+/// to the URL extension only when they match no container, so one zip body
+/// serves every slot: it is extracted as the zip it is on all three.
+fn one_file_zip(name: &str, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    writer.start_file(name, zip::write::SimpleFileOptions::default()).expect("start zip entry");
+    writer.write_all(bytes).expect("write zip entry");
+    writer.finish().expect("finish zip").into_inner()
+}
+
 /// User runtime override reaches generated spec for an executable tool.
 #[tokio::test]
 async fn user_runtime_override_reaches_executable_spec() {
+    // The provider seams are process-global, so this test holds the env lock
+    // for its whole body: no sibling can install or observe a seam while the
+    // cache seeds and the reconcile read the same URLs.
+    let _env = crate::example_isolation::lock_process_env();
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    seed_tool_download_cache(
+        cache_root.path(),
+        "sd",
+        "chmln",
+        "sd",
+        "v1.1.0",
+        "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+        &one_file_zip("sd", b"fake sd binary"),
+    )
+    .await;
     let paths = MediaPmPaths::from_root(tmp.path());
     save_conductor_generated_document(&paths, &NickelDocument::default())
         .expect("save generated document");
@@ -831,8 +918,20 @@ async fn user_runtime_override_reaches_executable_spec() {
 /// Omitted runtime override fields keep preset/registry values; env union keeps preset-required variables.
 #[tokio::test]
 async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_preset() {
+    // Same process-global seam rule as the executable-spec test above.
+    let _env = crate::example_isolation::lock_process_env();
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    seed_tool_download_cache(
+        cache_root.path(),
+        "yt-dlp",
+        "yt-dlp",
+        "yt-dlp",
+        "2025.07.15",
+        "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+        b"fake yt-dlp binary",
+    )
+    .await;
     let paths = MediaPmPaths::from_root(tmp.path());
     save_conductor_generated_document(&paths, &NickelDocument::default())
         .expect("save generated document");
