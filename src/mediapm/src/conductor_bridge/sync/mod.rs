@@ -32,6 +32,8 @@ use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
 use mediapm_conductor::provision::{ProvisionCache, ProvisionedTool, retain_only_tool_dirs};
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
+use mediapm_conductor::tools::PAYLOAD_README_FILE_NAME;
+use mediapm_conductor::tools::payload_readme::{PayloadReadmeRow, render_payload_readme};
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
@@ -341,6 +343,23 @@ async fn provision_self_binary_payload(
 /// must fail loudly instead of executing text as an executable.
 const EXAMPLE_SHIM_HEADER: &[u8] = b"mediapm-shim v1";
 
+/// Tool id the self-binary payload README names.
+///
+/// The payload is the mediapm release set shared by every media tool whose
+/// payload source is the running binary (`media-tagger`, `media-tag-edit`), so
+/// a fixed id keeps one README (and one content map) for identical bytes.
+const SELF_BINARY_PAYLOAD_TOOL_ID: &str = "mediapm";
+
+/// Lowercase hex SHA-256 of `bytes`.
+///
+/// The payload README tabulates SHA-256, the digest a user can compare against
+/// a published release checksum, while the content map addresses entries by
+/// BLAKE3.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
 /// Whether `platform`'s payload is one only this host could run.
 ///
 /// The OS alone decides, not the matrix entry: the macOS entry is fixed to
@@ -393,6 +412,9 @@ async fn provision_self_binary_payload_with_host(
     let resolved = resolve_self_binary_platforms(current_exe)?;
     let mut content_map = BTreeMap::new();
     let mut os_exec_paths = BTreeMap::new();
+    // README provenance: the same table the downloaded path writes, gathered
+    // while each release-set member is read.
+    let mut readme_rows: Vec<(String, String, String)> = Vec::new();
     for entry in &resolved {
         let bytes = std::fs::read(&entry.source_path).map_err(|error| ProvisionFailure {
             phase: ProvisionPhase::Fetch,
@@ -418,6 +440,7 @@ async fn provision_self_binary_payload_with_host(
                 )),
             });
         }
+        let sha256 = sha256_hex(&bytes);
         let hash = workspace_cas.put(bytes.into()).await.map_err(|error| ProvisionFailure {
             phase: ProvisionPhase::Process,
             source: MediaPmError::Workflow(format!(
@@ -426,9 +449,15 @@ async fn provision_self_binary_payload_with_host(
             )),
         })?;
         let key = entry.platform.content_key();
+        readme_rows.push((key.clone(), sha256, entry.platform.release_name()));
         content_map.insert(key, hash.to_string());
         os_exec_paths.insert(entry.platform.os.to_string(), entry.platform.exec_name());
     }
+    // The README documents the release set at the payload root, inside the
+    // content map, so its own bytes are hashed and recorded like every other
+    // payload entry. Rows arrive in platform matrix order, the order the
+    // payload addresses its assets in.
+    record_self_binary_readme(workspace_cas, &readme_rows, &mut content_map).await?;
     let canonical = crate::global::MEDIAPM_GIT_HASH.to_string();
     let hr = format!("{}+{}", env!("CARGO_PKG_VERSION"), canonical);
     Ok(crate::conductor_bridge::sync::provision::FetchedToolPayload {
@@ -441,6 +470,43 @@ async fn provision_self_binary_payload_with_host(
         resolved_vcs_hash: Some(canonical),
         warnings: Vec::new(),
     })
+}
+
+/// Writes the self-binary payload README into the CAS and records it in
+/// `content_map`.
+///
+/// `rows` are `(content-map key, SHA-256, release layout name)` in payload
+/// order. An empty content map gets no README: it would turn an empty payload
+/// into a non-empty one.
+async fn record_self_binary_readme(
+    workspace_cas: &FileSystemCas,
+    rows: &[(String, String, String)],
+    content_map: &mut BTreeMap<String, String>,
+) -> Result<(), ProvisionFailure> {
+    if content_map.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<PayloadReadmeRow<'_>> = rows
+        .iter()
+        .map(|(path, sha256, declared_source)| PayloadReadmeRow { path, sha256, declared_source })
+        .collect();
+    let readme = render_payload_readme(SELF_BINARY_PAYLOAD_TOOL_ID, &rows);
+    let readme_hash =
+        workspace_cas.put(readme.into_bytes().into()).await.map_err(|error| ProvisionFailure {
+            phase: ProvisionPhase::Process,
+            source: MediaPmError::Workflow(format!(
+                "storing mediapm self-binary payload README in CAS: {error}"
+            )),
+        })?;
+    if content_map.insert(PAYLOAD_README_FILE_NAME.to_string(), readme_hash.to_string()).is_some() {
+        return Err(ProvisionFailure {
+            phase: ProvisionPhase::Process,
+            source: MediaPmError::Workflow(format!(
+                "mediapm self-binary payload: '{PAYLOAD_README_FILE_NAME}' is already a content-map key"
+            )),
+        });
+    }
+    Ok(())
 }
 
 /// Provisions a single tool entry: resolve metadata, skip checks, and fetch

@@ -67,6 +67,7 @@ const SUB_ENTRY_CHUNK: u64 = 65536;
 const CONTENT_CACHE_IDENTITY_SEPARATOR: &str = "#identity=";
 
 pub(crate) use crate::tools::PAYLOAD_README_FILE_NAME;
+use crate::tools::payload_readme::{PayloadReadmeRow, render_payload_readme};
 
 /// OS label order used by the payload README's asset table.
 ///
@@ -1235,7 +1236,7 @@ pub async fn process_tool_sources(
     // every other payload entry. An empty map (a source-less builtin) gets no
     // README: it would turn an empty payload into a non-empty one.
     if !assets.is_empty() {
-        let readme = render_payload_readme(&downloaded.tool_id, &assets);
+        let readme = render_payload_readme(&downloaded.tool_id, &ordered_readme_rows(&assets));
         let hash = cas
             .put(bytes::Bytes::from(readme.into_bytes()))
             .await
@@ -1276,6 +1277,33 @@ struct PayloadAsset {
     source: DeclaredSourceUrl,
 }
 
+/// Orders the payload assets for the README: platform matrix order, then OS
+/// label, then content-map path.
+///
+/// The README is a pure function of its rows, so the order sources were
+/// processed in must not reach it.
+fn ordered_readme_rows(assets: &BTreeMap<String, PayloadAsset>) -> Vec<PayloadReadmeRow<'_>> {
+    let mut ordered: Vec<(&str, &PayloadAsset)> =
+        assets.iter().map(|(path, asset)| (path.as_str(), asset)).collect();
+    ordered.sort_by(|left, right| {
+        fn os_label(path: &str) -> &str {
+            path.split('/').next().unwrap_or("")
+        }
+        payload_readme_os_rank(os_label(left.0))
+            .cmp(&payload_readme_os_rank(os_label(right.0)))
+            .then_with(|| os_label(left.0).cmp(os_label(right.0)))
+            .then_with(|| left.0.cmp(right.0))
+    });
+    ordered
+        .into_iter()
+        .map(|(path, asset)| PayloadReadmeRow {
+            path,
+            sha256: asset.sha256.as_str(),
+            declared_source: asset.source.as_str(),
+        })
+        .collect()
+}
+
 /// A source URL reduced to what is safe to persist: scheme, host, port and
 /// path.
 ///
@@ -1303,75 +1331,6 @@ impl DeclaredSourceUrl {
     fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Escapes one Markdown table cell: `|` cannot start a column, a backslash is
-/// escaped so an injected `\|` stays literal, and a line break would end the
-/// row entirely.
-#[cfg(feature = "tool-presets")]
-fn escape_markdown_table_cell(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '|' => escaped.push_str("\\|"),
-            '\n' | '\r' => escaped.push(' '),
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
-/// Renders the deterministic README written at the payload root.
-///
-/// A pure function of the tool id and the per-asset SHA-256 and sanitized
-/// declared URL: no timestamp, no host path, and no run-specific text. Rows
-/// are ordered by OS in platform matrix order, then by path, so the bytes do
-/// not depend on the order sources were processed in. A version line is
-/// deliberately absent: `process_tool_sources` receives no version, and
-/// inventing or fetching one here would break determinism.
-#[cfg(feature = "tool-presets")]
-fn render_payload_readme(tool_id: &str, assets: &BTreeMap<String, PayloadAsset>) -> String {
-    let mut rows: Vec<(&str, &PayloadAsset)> =
-        assets.iter().map(|(path, asset)| (path.as_str(), asset)).collect();
-    rows.sort_by(|left, right| {
-        fn os_label(path: &str) -> &str {
-            path.split('/').next().unwrap_or("")
-        }
-        payload_readme_os_rank(os_label(left.0))
-            .cmp(&payload_readme_os_rank(os_label(right.0)))
-            .then_with(|| os_label(left.0).cmp(os_label(right.0)))
-            .then_with(|| left.0.cmp(right.0))
-    });
-
-    let table = rows
-        .iter()
-        .map(|(path, asset)| {
-            format!(
-                "| {} | {} | {} |",
-                escape_markdown_table_cell(path),
-                asset.sha256,
-                escape_markdown_table_cell(asset.source.as_str())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "# mediapm tool payload: {tool_id}\n\n\
-         ## Assets\n\n\
-         | path | sha256 | source |\n| --- | --- | --- |\n\
-         {table}\n\n\
-         ## Provenance\n\n\
-         Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
-         serve these bytes from the content cache instead of fetching them. The source\n\
-         column names each source's first declared candidate, not necessarily the\n\
-         candidate that served it. Each hash is the\n\
-         SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
-         materializes, not a file on disk, so this table is not directly consumable by\n\
-         `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
-         ## Contents\n\n\
-         Managed by mediapm. Editing this file changes the payload content map.\n"
-    )
 }
 
 /// The per-OS-label source counts and the per-label set of architecture
@@ -5871,7 +5830,7 @@ mod tests {
                 source: DeclaredSourceUrl("https://example.com/a|b".to_string()),
             },
         )]);
-        let readme = render_payload_readme("t", &assets);
+        let readme = render_payload_readme("t", &ordered_readme_rows(&assets));
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"

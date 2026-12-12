@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 
 use mediapm_platforms::PLATFORMS;
+use sha2::Digest;
 
 fn write_fake_binary(path: &Path, contents: &[u8]) {
     if let Some(parent) = path.parent() {
@@ -133,7 +134,12 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
         super::restore_self_binary_test_env_dir(previous.as_deref(), &guard);
     }
 
-    assert_eq!(payload.content_map.len(), 3, "one entry per platform: {:?}", payload.content_map);
+    assert_eq!(
+        payload.content_map.len(),
+        PLATFORMS.len() + 1,
+        "one entry per platform plus the payload README: {:?}",
+        payload.content_map
+    );
     assert_eq!(
         payload.os_exec_paths.len(),
         3,
@@ -147,18 +153,22 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     assert_eq!(payload.os_exec_paths.get("macos").map(String::as_str), Some("mediapm"));
     assert_eq!(payload.os_exec_paths.get("windows").map(String::as_str), Some("mediapm.exe"));
 
-    // Three distinct hashes (different bytes per platform).
+    // Distinct hashes: different bytes per platform, plus the README.
     let hashes: std::collections::BTreeSet<_> = payload.content_map.values().cloned().collect();
     assert_eq!(
         hashes.len(),
-        3,
-        "each platform binary must hash distinctly: {:?}",
+        PLATFORMS.len() + 1,
+        "each platform binary and the README must hash distinctly: {:?}",
         payload.content_map
     );
 
     // Keys and os_exec_paths come from the same platform table (R79): same OS set.
-    let key_oses: std::collections::BTreeSet<_> =
-        payload.content_map.keys().map(|k| k.split('/').next().unwrap().to_string()).collect();
+    let key_oses: std::collections::BTreeSet<_> = payload
+        .content_map
+        .keys()
+        .filter(|key| key.as_str() != PAYLOAD_README_FILE_NAME)
+        .map(|k| k.split('/').next().unwrap().to_string())
+        .collect();
     let exec_oses: std::collections::BTreeSet<_> = payload.os_exec_paths.keys().cloned().collect();
     assert_eq!(key_oses, exec_oses, "content_map and os_exec_paths must cover same OS set");
 }
@@ -183,6 +193,109 @@ fn two_platform_map_is_refused() {
         .filter(|os| !two.keys().any(|k| k.starts_with(&format!("{os}/"))))
         .collect::<Vec<_>>();
     assert_eq!(missing, vec!["windows"], "a two-platform map must be detected as missing a slot");
+}
+
+/// Stages the three-platform payload set and provisions it into `cas`.
+///
+/// Any in-matrix entry answers the host check; staging itself does not depend
+/// on which one, so this runs on an out-of-matrix host too.
+async fn provision_fixture_payload(bin_dir: &Path, cas: &FileSystemCas) -> FetchedToolPayload {
+    write_fake_binary(&bin_dir.join("mediapm"), b"host");
+    write_payload_set(bin_dir, |_| false);
+    provision_self_binary_payload_with_host(cas, &bin_dir.join("mediapm"), Some(&PLATFORMS[0]))
+        .await
+        .expect("an in-matrix host stages every platform payload")
+}
+
+/// Reads the payload README back out of the CAS through its content-map entry.
+async fn readme_text(payload: &FetchedToolPayload, cas: &FileSystemCas) -> String {
+    let hash = payload
+        .content_map
+        .get(mediapm_conductor::tools::PAYLOAD_README_FILE_NAME)
+        .expect("README.md is recorded in the content map")
+        .parse::<Hash>()
+        .expect("the README content-map entry is a valid hash");
+    let bytes = cas.get(hash).await.expect("the README is stored in the CAS");
+    String::from_utf8(bytes.to_vec()).expect("the README is UTF-8")
+}
+
+/// The self-binary payload documents itself like a downloaded one: one README
+/// at the payload root, inside the content map, tabulating every platform
+/// asset's SHA-256 and the release layout it came from.
+#[tokio::test]
+async fn self_binary_payload_readme_tabulates_every_platform_asset() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let payload = provision_fixture_payload(&bin_dir, &cas).await;
+
+    assert_eq!(
+        payload.content_map.len(),
+        PLATFORMS.len() + 1,
+        "one entry per platform plus the payload README: {:?}",
+        payload.content_map
+    );
+    assert_eq!(payload.os_exec_paths.len(), PLATFORMS.len(), "one exec path per platform");
+
+    let readme = readme_text(&payload, &cas).await;
+    let mut expected_rows = Vec::new();
+    for platform in PLATFORMS {
+        let bytes = std::fs::read(bin_dir.join(platform.release_name()))
+            .expect("the fixture payload is on disk");
+        let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        expected_rows.push(format!(
+            "| {} | {} | {} |",
+            platform.content_key(),
+            sha256,
+            platform.release_name()
+        ));
+    }
+    let table_rows: Vec<&str> = readme
+        .lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| path "))
+        .filter(|line| !line.starts_with("| ---"))
+        .collect();
+    assert_eq!(
+        table_rows, expected_rows,
+        "the table lists exactly the three platform keys with their hashes in matrix order:\n{readme}"
+    );
+
+    // The source column names the release layout: no URL, timestamp, or
+    // absolute path can leak into the payload identity.
+    let date_like = regex::Regex::new(r"\b\d{4}[-/]\d{2}[-/]\d{2}\b|\b\d{2}:\d{2}\b|\b\d{10}\b")
+        .expect("valid regex");
+    for row in &table_rows {
+        assert!(!row.contains("://"), "the source column is not a URL: {row}");
+        assert!(!row.contains(" / "), "the source column is not an absolute path: {row}");
+        assert!(!date_like.is_match(row), "the source column carries no timestamp: {row}");
+    }
+}
+
+/// The README is a pure function of the payload: two provisions of the same
+/// fixture produce the same bytes and the same content map.
+#[tokio::test]
+async fn self_binary_payload_readme_is_byte_identical_across_two_runs() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let cas_dir = tmp.path().join("cas");
+    std::fs::create_dir_all(&cas_dir).expect("cas dir");
+    let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
+
+    let first = provision_fixture_payload(&bin_dir, &cas).await;
+    let second = provision_fixture_payload(&bin_dir, &cas).await;
+
+    assert_eq!(
+        readme_text(&first, &cas).await,
+        readme_text(&second, &cas).await,
+        "the README bytes are a pure function of the payload"
+    );
+    assert_eq!(first.content_map, second.content_map, "the content map does not churn");
+    assert_eq!(first.os_exec_paths, second.os_exec_paths, "no executable path churns");
 }
 
 /// Staged payloads for every platform, shimmed where `shim` selects.
@@ -258,7 +371,11 @@ async fn foreign_os_shim_is_accepted_as_an_executable() {
     let payload = provision_self_binary_payload_with_host(&cas, &fake_exe, Some(&PLATFORMS[0]))
         .await
         .expect("a foreign-OS shim is payload, not the running executable");
-    assert_eq!(payload.content_map.len(), 3, "one entry per platform");
+    assert_eq!(
+        payload.content_map.len(),
+        PLATFORMS.len() + 1,
+        "one entry per platform plus the payload README"
+    );
 }
 
 /// An out-of-matrix host owns no payload: staging must fail before reading any
@@ -308,6 +425,10 @@ async fn in_matrix_host_stages_all_platform_payloads() {
     let payload = provision_self_binary_payload_with_host(&cas, &fake_exe, Some(&PLATFORMS[0]))
         .await
         .expect("an in-matrix host stages every platform payload");
-    assert_eq!(payload.content_map.len(), 3, "one entry per platform");
+    assert_eq!(
+        payload.content_map.len(),
+        PLATFORMS.len() + 1,
+        "one entry per platform plus the payload README"
+    );
     assert_eq!(payload.os_exec_paths.len(), 3, "one exec path per platform");
 }

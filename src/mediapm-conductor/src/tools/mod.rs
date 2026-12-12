@@ -23,6 +23,7 @@
 
 pub mod helpers;
 pub mod host_builtin;
+pub mod payload_readme;
 pub mod preset;
 pub mod provider;
 #[cfg(feature = "tool-presets")]
@@ -43,7 +44,7 @@ use std::collections::HashSet;
 ///
 /// It is the single content-map key that is not an OS asset, so consumers
 /// that iterate the map by OS slot (the generated dotenv) skip it by name.
-pub(crate) const PAYLOAD_README_FILE_NAME: &str = "README.md";
+pub const PAYLOAD_README_FILE_NAME: &str = "README.md";
 
 // ---------------------------------------------------------------------------
 // Builtin registry
