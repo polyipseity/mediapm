@@ -317,9 +317,10 @@ async fn provision_self_binary_payload(
     {
         // Default test fallback: use hermetic fixtures so existing sync tests
         // that provision self-payload tools remain runnable without 3 real
-        // cross-built platform binaries on disk.
-        let dir = ensure_self_binary_test_fixtures();
-        let fake_exe = dir.join("mediapm");
+        // cross-built platform binaries on disk. The fixture is bound here so
+        // its root lives exactly as long as this provisioning call.
+        let fixture = SelfBinaryTestFixture::create();
+        let fake_exe = fixture.dir().join("mediapm");
         return provision_self_binary_payload_from_exe(workspace_cas, &fake_exe).await;
     }
     #[cfg(not(test))]
@@ -2923,28 +2924,31 @@ pub(crate) fn set_self_binary_test_env_dir(dir: &Path, _guard: &std::sync::Mutex
     unsafe { std::env::set_var("MEDIAPM_SELF_BINARY_DIR", dir) };
 }
 
-/// Creates 3 fake self-binary fixtures once per test process. No env mutation.
+/// A hermetic self-binary fixture root owned by one caller's scope.
 ///
-/// The fixture root is a fresh `mediapm-output-*` directory owned by a static,
-/// so it is unique to this process: two nextest processes can never share a
-/// path and read each other's half-written fixture. Every fixture is created
-/// with `create_new`, which refuses an existing path (including a symlink)
-/// rather than following it.
+/// Holds the three release-named stand-ins `resolve_self_binary_platforms`
+/// looks for. The root is a fresh `mediapm-output-*` directory, unique per
+/// call: two nextest processes can never share a path and read each other's
+/// half-written fixture. Every file is created with `create_new`, which refuses
+/// an existing path (including a symlink) rather than following it. Dropping the
+/// fixture removes the root, so a caller never keeps just the path.
 #[cfg(test)]
-fn create_self_binary_test_fixtures() -> std::path::PathBuf {
-    use std::io::Write;
-    /// The fixture root, held for the process lifetime.
-    static ROOT: std::sync::OnceLock<mediapm_utils::temp::ManagedTempDir> =
-        std::sync::OnceLock::new();
-    /// The same root as a plain path, handed back to every caller.
-    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let root = ROOT.get_or_init(|| {
-            mediapm_utils::temp::output_dir().expect("create self-binary fixture dir")
-        });
-        let base = root.path().to_path_buf();
+struct SelfBinaryTestFixture {
+    /// The root holding the platform stand-ins.
+    root: mediapm_utils::temp::ManagedTempDir,
+}
+
+#[cfg(test)]
+impl SelfBinaryTestFixture {
+    /// Writes the three release-named stand-ins under a fresh root.
+    ///
+    /// No env mutation: the caller owns the fixture for its scope and may point
+    /// `MEDIAPM_SELF_BINARY_DIR` at [`Self::dir`] while it lives.
+    fn create() -> Self {
+        use std::io::Write;
+        let root = mediapm_utils::temp::output_dir().expect("create self-binary fixture dir");
         for platform in PLATFORMS {
-            let path = base.join(platform.release_name());
+            let path = root.path().join(platform.release_name());
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -2960,25 +2964,32 @@ fn create_self_binary_test_fixtures() -> std::path::PathBuf {
                 std::fs::set_permissions(&path, perms).expect("chmod");
             }
         }
-        base
-    })
-    .clone()
+        Self { root }
+    }
+
+    /// The fixture root, holding the platform stand-ins.
+    fn dir(&self) -> &Path {
+        self.root.path()
+    }
 }
 
-/// Test helper: ensures 3 fake self-binary fixtures exist and points the
-/// process-global `MEDIAPM_SELF_BINARY_DIR` hook at them while holding the
-/// env lock.
+/// Restores the process-global `MEDIAPM_SELF_BINARY_DIR` hook to the value it
+/// had before a test override, while the env lock is held.
 ///
-/// T8 (D12) requires provisioning to resolve all 3 platform binaries. Existing
-/// sync tests that provision self-payload tools need this hook. The dir is
-/// created once per test process and the env var is set while serialized.
+/// `None` removes the variable, which is the normal state of a test process:
+/// nothing else provides the hook there.
 #[cfg(test)]
-pub(crate) fn ensure_self_binary_test_fixtures() -> std::path::PathBuf {
-    let guard =
-        self_binary_test_env_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = create_self_binary_test_fixtures();
-    set_self_binary_test_env_dir(&dir, &guard);
-    dir
+pub(crate) fn restore_self_binary_test_env_dir(
+    previous: Option<&std::ffi::OsStr>,
+    _guard: &std::sync::MutexGuard<'_, ()>,
+) {
+    // SAFETY: process-global env mutation; serialized by `self_binary_test_env_lock`.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("MEDIAPM_SELF_BINARY_DIR", value),
+            None => std::env::remove_var("MEDIAPM_SELF_BINARY_DIR"),
+        }
+    }
 }
 
 #[cfg(test)]

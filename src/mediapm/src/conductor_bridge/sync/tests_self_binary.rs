@@ -111,25 +111,26 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
 
     // Point the resolver at our fixture dir. The hook is process-global, so
     // keep the scope tight and always restore it.
-    {
+    let previous = {
         let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = std::env::var_os("MEDIAPM_SELF_BINARY_DIR");
         super::set_self_binary_test_env_dir(&bin_dir, &guard);
-    }
+        previous
+    };
 
     let cas_dir = tmp.path().join("cas");
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
     let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
 
     let payload = provision_self_binary_payload(&cas).await.expect("provisions");
-    // Restore the default fixture dir so other tests keep working.
-    let default = super::create_self_binary_test_fixtures();
+    // Restore the hook so other tests keep working.
     {
         let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::set_self_binary_test_env_dir(&default, &guard);
+        super::restore_self_binary_test_env_dir(previous.as_deref(), &guard);
     }
 
     assert_eq!(payload.content_map.len(), 3, "one entry per platform: {:?}", payload.content_map);
