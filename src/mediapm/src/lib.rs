@@ -611,14 +611,21 @@ pub fn merge_runtime_storage(
                 && override_value.instance_key_secret.require_generated_format,
         },
         path_sanitization: override_value.path_sanitization.clone(),
-
-        tools: {
-            let mut m = config_value.tools.clone();
-            m.extend(override_value.tools.clone());
-            m
-        },
+        tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),
+        self_binary_dir_override: override_value.self_binary_dir_override.clone(),
     }
+}
+
+/// Merges the two tool requirement maps, the override winning per tool id.
+#[must_use]
+fn merge_tool_requirements(
+    config: &BTreeMap<String, ToolRequirement>,
+    override_value: &BTreeMap<String, ToolRequirement>,
+) -> BTreeMap<String, ToolRequirement> {
+    let mut merged = config.clone();
+    merged.extend(override_value.clone());
+    merged
 }
 
 /// Picks the override path when it is set, otherwise falls back to the

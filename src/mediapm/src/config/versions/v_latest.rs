@@ -403,5 +403,6 @@ pub fn resolve_runtime_storage(
 
         tools: latest.tools.clone(),
         cache_root_override: None,
+        self_binary_dir_override: None,
     }
 }

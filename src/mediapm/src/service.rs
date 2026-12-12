@@ -1284,6 +1284,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             recheck_override,
             &state,
             runtime_storage.cache_root_override.as_deref(),
+            runtime_storage.self_binary_dir_override.as_deref(),
             &tool_screen,
             Some(Arc::new(tool_overall)),
         )

@@ -81,22 +81,29 @@ pub(crate) fn read_doc(path: &Path) -> mediapm::MediaPmDocument {
     mediapm::load_mediapm_document(path).expect("mediapm.ncl should load")
 }
 
-/// Installs hermetic self-binary fixtures for the process once.
+/// Writes the self-binary stand-ins under `root` and returns the directory
+/// to pass as `self_binary_dir_override`.
 ///
 /// A tool sync provisions the `mediapm` executable itself for every supported
 /// platform, resolving one release-layout sibling per platform next to the
 /// running binary. Integration tests run the real provisioner (the in-crate
-/// fallback is `cfg(test)`-only, and this is a separate crate), so the
-/// `MEDIAPM_SELF_BINARY_DIR` hook points at generated stand-ins. The platform
-/// list comes from `mediapm`'s matrix, never from a copy here.
-pub(crate) fn install_self_binary_fixtures() {
-    // The hook is process-global and stays set; the directory is under the
-    // system temp root for the janitor to reclaim. The env lock serializes the
-    // one write against every other test that mutates process env.
-    let _env_lock = mediapm::example_isolation::lock_process_env();
-    let _fixture_dir = mediapm_test_support::ensure_self_binary_test_fixtures(
-        &mediapm::self_binary_spec::platforms(),
-    );
+/// fallback is `cfg(test)`-only, and this is a separate crate), so the service
+/// reads generated stand-ins from this directory. The platform list comes from
+/// `mediapm`'s matrix, never from a copy here.
+pub(crate) fn write_self_binary_fixtures(root: &Path) -> std::path::PathBuf {
+    let dir = root.join("self-binary");
+    std::fs::create_dir_all(&dir).expect("create self-binary fixture dir");
+    // A root can host more than one service in sequence, so only the
+    // stand-ins that are still missing are written.
+    let missing: Vec<_> = mediapm::self_binary_spec::platforms()
+        .into_iter()
+        .filter(|(_, _, name)| !dir.join(name).is_file())
+        .collect();
+    if !missing.is_empty() {
+        mediapm_test_support::write_self_binary_fixtures(&dir, &missing)
+            .expect("write self-binary fixtures");
+    }
+    dir
 }
 
 /// Creates a `MediaPmService` with a hermetic cache override: a fresh
@@ -114,10 +121,10 @@ pub(crate) async fn service_with_cache(
     ),
     mediapm::MediaPmError,
 > {
-    install_self_binary_fixtures();
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
     runtime.cache_root_override = Some(cache_root.path().to_path_buf());
+    runtime.self_binary_dir_override = Some(write_self_binary_fixtures(root.path()));
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
     Ok((service, root, cache_root))
@@ -133,9 +140,13 @@ pub(crate) async fn service_in_tempdir() -> Result<
     (MediaPmService<mediapm_cas::FileSystemCas>, mediapm_utils::temp::ManagedTempDir),
     mediapm::MediaPmError,
 > {
-    install_self_binary_fixtures();
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
-    let service = MediaPmService::new_fs_at(root.path()).await?;
+    let runtime = MediaRuntimeStorage {
+        self_binary_dir_override: Some(write_self_binary_fixtures(root.path())),
+        ..MediaRuntimeStorage::default()
+    };
+    let service =
+        MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime).await?;
     Ok((service, root))
 }
 
@@ -149,9 +160,9 @@ pub(crate) async fn service_at(
     root: &Path,
     _hierarchy_root_dir: Option<&str>,
 ) -> Result<MediaPmService<mediapm_cas::FileSystemCas>, mediapm::MediaPmError> {
-    install_self_binary_fixtures();
     let runtime_storage = MediaRuntimeStorage {
         cache_root_override: Some(root.join("tool-cache")),
+        self_binary_dir_override: Some(write_self_binary_fixtures(root)),
         ..MediaRuntimeStorage::default()
     };
     MediaPmService::new_fs_at_with_runtime_storage_overrides(root, runtime_storage).await

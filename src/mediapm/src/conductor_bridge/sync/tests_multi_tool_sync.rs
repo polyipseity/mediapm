@@ -169,6 +169,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         None,
         &state,
         Some(cache_root_tmp.path()),
+        None,
         &tracker,
         None,
     )
@@ -300,6 +301,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         None,
         &state,
         Some(cache_root_tmp.path()),
+        None,
         &tracker,
         None,
     )
@@ -427,6 +429,7 @@ async fn sync_parallel_fetch_is_deterministic() {
         None,
         &state,
         Some(cache1.path()),
+        None,
         &tracker1,
         None,
     )
@@ -446,6 +449,7 @@ async fn sync_parallel_fetch_is_deterministic() {
         None,
         &state,
         Some(cache2.path()),
+        None,
         &tracker2,
         None,
     )

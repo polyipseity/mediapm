@@ -110,29 +110,12 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     write_fake_binary(&bin_dir.join("mediapm-macos-aarch64"), b"macos-payload");
     write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
 
-    // Point the resolver at our fixture dir. The hook is process-global, so
-    // keep the scope tight and always restore it.
-    let previous = {
-        let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = std::env::var_os("MEDIAPM_SELF_BINARY_DIR");
-        super::set_self_binary_test_env_dir(&bin_dir, &guard);
-        previous
-    };
-
+    // The override is this test's own fixture dir; no process env is touched.
     let cas_dir = tmp.path().join("cas");
     std::fs::create_dir_all(&cas_dir).expect("cas dir");
     let cas = mediapm_cas::FileSystemCas::open(&cas_dir).await.expect("open cas");
 
-    let payload = provision_self_binary_payload(&cas).await.expect("provisions");
-    // Restore the hook so other tests keep working.
-    {
-        let guard = crate::conductor_bridge::sync::self_binary_test_env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::restore_self_binary_test_env_dir(previous.as_deref(), &guard);
-    }
+    let payload = provision_self_binary_payload(&cas, Some(&bin_dir)).await.expect("provisions");
 
     assert_eq!(
         payload.content_map.len(),
@@ -450,4 +433,28 @@ async fn in_matrix_host_stages_all_platform_payloads() {
         "one entry per platform plus the payload README"
     );
     assert_eq!(payload.os_exec_paths.len(), 3, "one exec path per platform");
+}
+
+/// Precedence is the whole contract: the caller-set override beats the
+/// environment hook, which beats the running executable's own directory.
+#[test]
+fn self_binary_source_dir_prefers_override_then_env_then_exe_sibling() {
+    let override_dir = Path::new("/override");
+    let env_dir = Path::new("/env");
+
+    assert_eq!(
+        self_binary_source_dir(Some(override_dir), Some(env_dir)),
+        Some(override_dir),
+        "the runtime-storage override wins over the env hook"
+    );
+    assert_eq!(
+        self_binary_source_dir(None, Some(env_dir)),
+        Some(env_dir),
+        "the env hook wins over the executable's sibling layout"
+    );
+    assert_eq!(
+        self_binary_source_dir(None, None),
+        None,
+        "no source means the executable's own directory"
+    );
 }

@@ -69,6 +69,15 @@ use crate::tools::provider;
 /// Environment override for tool provisioning concurrency.
 const ENV_TOOL_PROVISION_CONCURRENCY: &str = "MEDIAPM_TOOL_PROVISION_CONCURRENCY";
 
+/// Environment hook pointing the self-binary resolver at a directory of
+/// release-layout stand-ins.
+///
+/// A caller that sets [`MediaRuntimeStorage::self_binary_dir_override`] wins
+/// over it; the running executable's own directory is the fallback.
+///
+/// [`MediaRuntimeStorage::self_binary_dir_override`]: crate::config::MediaRuntimeStorage::self_binary_dir_override
+const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
+
 /// Returns the maximum number of provisioning entries resolved/fetched/processed at once.
 ///
 /// Reads `MEDIAPM_TOOL_PROVISION_CONCURRENCY` from env. Falls back to the
@@ -310,12 +319,13 @@ fn resolve_self_binary_platforms(
 
 async fn provision_self_binary_payload(
     workspace_cas: &FileSystemCas,
+    self_binary_dir_override: Option<&Path>,
 ) -> Result<crate::conductor_bridge::sync::provision::FetchedToolPayload, ProvisionFailure> {
-    // Test hook: when set, resolve installed-layout siblings from this
-    // directory. Keeps end-to-end sync tests hermetic without cross-builds.
-    if let Ok(dir) = std::env::var("MEDIAPM_SELF_BINARY_DIR") {
-        let fake_exe = Path::new(&dir).join("mediapm");
-        return provision_self_binary_payload_from_exe(workspace_cas, &fake_exe).await;
+    // The caller-set override is a host fact and wins over the test hook; the
+    // running executable's directory is the fallback for a real installation.
+    let env_dir = std::env::var_os(SELF_BINARY_DIR_ENV).map(std::path::PathBuf::from);
+    if let Some(dir) = self_binary_source_dir(self_binary_dir_override, env_dir.as_deref()) {
+        return provision_self_binary_payload_from_exe(workspace_cas, &dir.join("mediapm")).await;
     }
     #[cfg(test)]
     {
@@ -335,6 +345,17 @@ async fn provision_self_binary_payload(
         })?;
         provision_self_binary_payload_from_exe(workspace_cas, &exe).await
     }
+}
+
+/// Picks the directory the self-binary payload resolves its siblings from.
+///
+/// Precedence: the caller-set override, then `MEDIAPM_SELF_BINARY_DIR`, then
+/// `None`, which means the running executable's own directory.
+fn self_binary_source_dir<'a>(
+    override_dir: Option<&'a Path>,
+    env_dir: Option<&'a Path>,
+) -> Option<&'a Path> {
+    override_dir.or(env_dir)
 }
 
 /// First line of an example-only shim payload.
@@ -533,7 +554,7 @@ async fn record_self_binary_readme(
 /// provisioning.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, progress screen, recheck override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
+    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, progress screen, recheck override, self-binary directory override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
 )]
 #[expect(
     clippy::too_many_lines,
@@ -548,6 +569,7 @@ async fn provision_entry(
     cache: &ToolDownloadCache,
     effective_group: &dyn ProgressScreenApi,
     recheck_override: Option<ToolRecheck>,
+    self_binary_dir_override: Option<&Path>,
     gates: &pool::DepGates,
     publisher: &mut pool::DepPublisher,
     dep_indices: &BTreeMap<String, usize>,
@@ -823,7 +845,7 @@ async fn provision_entry(
     // Fetch and import tool payload.
     let payload_result = match crate::tools::preset::payload_source_for_tool_id(tool_id) {
         crate::tools::preset::PayloadSource::SelfBinary => {
-            provision_self_binary_payload(workspace_cas).await.map(Some)
+            provision_self_binary_payload(workspace_cas, self_binary_dir_override).await.map(Some)
         }
         crate::tools::preset::PayloadSource::Fetch => {
             fetch_and_import_tool_payload(
@@ -2324,7 +2346,7 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 11 parameters are distinct required inputs"
+    reason = "reconciliation entrypoint; all 12 parameters are distinct required inputs"
 )]
 pub(crate) async fn reconcile_desired_tools(
     workspace_cas: Arc<FileSystemCas>,
@@ -2336,6 +2358,7 @@ pub(crate) async fn reconcile_desired_tools(
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
     cache_root_override: Option<&Path>,
+    self_binary_dir_override: Option<&Path>,
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
@@ -2558,6 +2581,7 @@ pub(crate) async fn reconcile_desired_tools(
             cache_view,
             progress_group,
             recheck_override,
+            self_binary_dir_override,
             &gates,
             &mut publisher,
             dep_view,
@@ -2980,22 +3004,6 @@ mod tests_tool_change_counts;
 #[cfg(test)]
 mod tests_tool_pinning;
 
-/// Serializes tests that mutate the process-global `MEDIAPM_SELF_BINARY_DIR`
-/// hook.
-#[cfg(test)]
-pub(crate) fn self_binary_test_env_lock() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
-
-/// Sets the process-global `MEDIAPM_SELF_BINARY_DIR` hook while the env lock is
-/// held. All mutations of this env var must go through this helper.
-#[cfg(test)]
-pub(crate) fn set_self_binary_test_env_dir(dir: &Path, _guard: &std::sync::MutexGuard<'_, ()>) {
-    // SAFETY: process-global env mutation; serialized by `self_binary_test_env_lock`.
-    unsafe { std::env::set_var("MEDIAPM_SELF_BINARY_DIR", dir) };
-}
-
 /// A hermetic self-binary fixture root owned by one caller's scope.
 ///
 /// Holds the three release-named stand-ins `resolve_self_binary_platforms`
@@ -3042,25 +3050,6 @@ impl SelfBinaryTestFixture {
     /// The fixture root, holding the platform stand-ins.
     fn dir(&self) -> &Path {
         self.root.path()
-    }
-}
-
-/// Restores the process-global `MEDIAPM_SELF_BINARY_DIR` hook to the value it
-/// had before a test override, while the env lock is held.
-///
-/// `None` removes the variable, which is the normal state of a test process:
-/// nothing else provides the hook there.
-#[cfg(test)]
-pub(crate) fn restore_self_binary_test_env_dir(
-    previous: Option<&std::ffi::OsStr>,
-    _guard: &std::sync::MutexGuard<'_, ()>,
-) {
-    // SAFETY: process-global env mutation; serialized by `self_binary_test_env_lock`.
-    unsafe {
-        match previous {
-            Some(value) => std::env::set_var("MEDIAPM_SELF_BINARY_DIR", value),
-            None => std::env::remove_var("MEDIAPM_SELF_BINARY_DIR"),
-        }
     }
 }
 

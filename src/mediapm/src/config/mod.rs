@@ -464,13 +464,24 @@ pub struct MediaRuntimeStorage {
 
     #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
-    /// Sole exception to the no-`Option` policy: the only field a caller sets
-    /// after the document is resolved, because a cache root is a host fact
-    /// rather than document policy. `mediapm --tool-cache-dir` and every
-    /// hermetic test route set it; unset resolves the OS user cache.
+    /// One of two exceptions to the no-`Option` policy (see
+    /// [`Self::self_binary_dir_override`]): a field a caller sets after the
+    /// document is resolved, because a cache root is a host fact rather than
+    /// document policy. `mediapm --tool-cache-dir` and every hermetic test
+    /// route set it; unset resolves the OS user cache.
     #[doc(hidden)]
     #[serde(skip)]
     pub cache_root_override: Option<PathBuf>,
+    /// Directory holding the release-layout siblings of the running binary.
+    ///
+    /// The second field a caller sets after the document is resolved, beside
+    /// [`Self::cache_root_override`]: where the executable's per-platform
+    /// siblings live is a host fact, not document policy. Hermetic tests point
+    /// it at stand-in fixtures; unset resolves `MEDIAPM_SELF_BINARY_DIR` first
+    /// and the sibling of the running executable last.
+    #[doc(hidden)]
+    #[serde(default, skip)]
+    pub self_binary_dir_override: Option<PathBuf>,
 }
 
 impl MediaRuntimeStorage {
@@ -533,6 +544,7 @@ impl Default for MediaRuntimeStorage {
 
             tools: BTreeMap::new(),
             cache_root_override: None,
+            self_binary_dir_override: None,
         }
     }
 }

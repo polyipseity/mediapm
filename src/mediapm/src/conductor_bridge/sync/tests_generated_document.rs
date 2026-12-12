@@ -328,6 +328,7 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -419,6 +420,7 @@ async fn stale_generated_document_with_old_tag_writer_tool_id_is_regenerated() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -472,6 +474,7 @@ async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -535,6 +538,7 @@ async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -893,6 +897,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -958,6 +963,7 @@ async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_pre
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
@@ -1018,6 +1024,7 @@ async fn user_runtime_override_reaches_builtin_spec() {
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
+        None,
         &ProgressScreen::disabled(),
         None,
     )

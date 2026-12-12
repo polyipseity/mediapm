@@ -145,6 +145,7 @@ async fn run_pass(
         None,
         state,
         Some(cache_root),
+        None,
         &ProgressScreen::disabled(),
         None,
     )
