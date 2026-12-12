@@ -1589,8 +1589,8 @@ mod tests {
                 );
             }
             assert!(
-                urls[0].contains("-shared") && !urls[1].contains("-shared"),
-                "{}: the shared alias still leads the non-shared one: {urls:?}",
+                !urls[0].contains("-shared") && urls[1].contains("-shared"),
+                "{}: the non-shared alias still leads the shared one: {urls:?}",
                 source.os
             );
         }
@@ -1905,8 +1905,8 @@ mod tests {
                 "ffmpeg canonical version mismatch"
             );
             assert!(!fetch.sources.is_empty(), "ffmpeg should have sources");
-            // Each FFmpeg-Builds leg names the tag's shared asset first, then its
-            // non-shared asset, then the two `latest/download` aliases; the
+            // Each FFmpeg-Builds leg names the tag's non-shared asset first, then
+            // its shared asset, then the two `latest/download` aliases; the
             // martin-riedl permalink and jellyfin fallback carry neither shape.
             for source in &fetch.sources {
                 let SourceProducer::Fetch { urls } = &source.producer;
@@ -1927,8 +1927,8 @@ mod tests {
                     );
                 }
                 assert!(
-                    urls[0].contains("-shared") && !urls[1].contains("-shared"),
-                    "{}: the shared build is preferred within each pair: {urls:?}",
+                    !urls[0].contains("-shared") && urls[1].contains("-shared"),
+                    "{}: the non-shared build is preferred within each pair: {urls:?}",
                     source.os
                 );
                 for url in &urls[2..] {
@@ -1939,8 +1939,8 @@ mod tests {
                     );
                 }
                 assert!(
-                    urls[2].contains("-shared") && !urls[3].contains("-shared"),
-                    "{}: the shared alias comes before the non-shared one: {urls:?}",
+                    !urls[2].contains("-shared") && urls[3].contains("-shared"),
+                    "{}: the non-shared alias comes before the shared one: {urls:?}",
                     source.os
                 );
             }
@@ -2030,7 +2030,7 @@ mod tests {
         }
 
         // — ffmpeg (composite canonical; each FFmpeg-Builds leg names the tag's
-        //    shared and non-shared assets first, then keeps the two
+        //    non-shared and shared assets first, then keeps the two
         //    `latest/download` aliases as the fallback; macOS is a martin-riedl
         //    permalink + jellyfin fallback chain per arch) —
         {
@@ -2054,18 +2054,19 @@ mod tests {
             assert_eq!(urls.len(), 4);
             assert!(
                 urls[0].contains("/releases/download/autobuild-2025-07-15-12-00/")
-                    && urls[0].contains("ffmpeg-master-latest-win64-gpl-shared.zip"),
-                "ffmpeg windows primary URL is the tag's shared asset: {}",
+                    && urls[0].contains("ffmpeg-master-latest-win64-gpl.zip"),
+                "ffmpeg windows primary URL is the tag's non-shared asset: {}",
                 urls[0]
             );
             assert!(
-                urls[1].contains("ffmpeg-master-latest-win64-gpl.zip"),
-                "ffmpeg windows second URL is the tag's non-shared asset: {}",
+                urls[1].contains("ffmpeg-master-latest-win64-gpl-shared.zip"),
+                "ffmpeg windows second URL is the tag's shared asset: {}",
                 urls[1]
             );
             assert!(
-                urls[2].contains("/releases/latest/download/"),
-                "ffmpeg windows third URL is the shared alias: {}",
+                urls[2].contains("/releases/latest/download/")
+                    && urls[2].contains("ffmpeg-master-latest-win64-gpl.zip"),
+                "ffmpeg windows third URL is the non-shared alias: {}",
                 urls[2]
             );
 
@@ -2103,13 +2104,14 @@ mod tests {
             assert_eq!(urls.len(), 4);
             assert!(
                 urls[0].contains("/releases/download/autobuild-2025-07-15-12-00/")
-                    && urls[0].contains("ffmpeg-master-latest-linux64-gpl-shared.tar.xz"),
-                "ffmpeg linux primary URL is the tag's shared asset: {}",
+                    && urls[0].contains("ffmpeg-master-latest-linux64-gpl.tar.xz"),
+                "ffmpeg linux primary URL is the tag's non-shared asset: {}",
                 urls[0]
             );
             assert!(
-                urls[3].contains("/releases/latest/download/"),
-                "ffmpeg linux last URL is the non-shared alias: {}",
+                urls[3].contains("/releases/latest/download/")
+                    && urls[3].contains("ffmpeg-master-latest-linux64-gpl-shared.tar.xz"),
+                "ffmpeg linux last URL is the shared alias: {}",
                 urls[3]
             );
         }

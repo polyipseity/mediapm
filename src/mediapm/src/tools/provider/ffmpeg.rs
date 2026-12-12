@@ -1,9 +1,10 @@
 //! Provider source definitions for `ffmpeg`.
 //!
 //! Windows and Linux come from FFmpeg-Builds/FFmpeg-Builds (up to four URL
-//! candidates each, tried in order): the resolved autobuild tag's shared and
-//! non-shared assets, then the two `releases/latest/download` aliases. macOS is
-//! a per-architecture chain: the martin-riedl.de
+//! candidates each, tried in order): the resolved autobuild tag's plain and
+//! `-shared` assets, then the two `releases/latest/download` aliases. The plain
+//! build is the runnable one; the `-shared` flavor is a link-time artifact kept
+//! only as a fallback. macOS is a per-architecture chain: the martin-riedl.de
 //! `snapshot` permalink (primary), that site's `release` permalink, then the
 //! newest jellyfin-ffmpeg archive. `aarch64` and `x86_64` are two sources on
 //! one OS label, so the sync layer keys their payloads `macos/{arch}/…`. The
@@ -499,9 +500,11 @@ fn select_tag_asset<'a>(
 
 /// Builds one platform leg's candidate URLs for a resolved autobuild tag.
 ///
-/// The tag's own assets come first, shared build before non-shared, because
-/// they are the addresses that serve. The two `releases/latest/download`
-/// aliases trail as the fallback, which is why an empty `assets` list still
+/// The tag's own assets come first, plain build before `-shared`, because the
+/// plain build is the one that runs: a single self-contained binary. The
+/// `-shared` flavor is a link-time artifact (libraries plus `libavcodec.so`
+/// shortcuts), kept only as a fallback. The two `releases/latest/download`
+/// aliases trail in the same order, which is why an empty `assets` list still
 /// yields a usable leg rather than an empty one.
 ///
 /// The alias names are fixed upstream, so they are built from the same token
@@ -510,7 +513,7 @@ fn select_tag_asset<'a>(
 /// been renamed.
 fn leg_urls(autobuild_tag: &str, assets: &[String], token: &str, suffix: &str) -> Vec<String> {
     let mut urls = Vec::new();
-    for shared in [true, false] {
+    for shared in [false, true] {
         if let Some(name) = select_tag_asset(assets, token, suffix, shared) {
             urls.push(super::github_release_asset_url(
                 "FFmpeg-Builds",
@@ -520,7 +523,7 @@ fn leg_urls(autobuild_tag: &str, assets: &[String], token: &str, suffix: &str) -
             ));
         }
     }
-    for shared in [true, false] {
+    for shared in [false, true] {
         let flavor = if shared { "-shared" } else { "" };
         urls.push(format!(
             "{}/FFmpeg-Builds/FFmpeg-Builds/releases/latest/download/\
@@ -1019,8 +1022,8 @@ mod tests {
         urls
     }
 
-    /// Builds the four URLs one leg is expected to hold: the shared tag asset,
-    /// the non-shared tag asset, then the two `latest/download` aliases.
+    /// Builds the four URLs one leg is expected to hold: the non-shared tag
+    /// asset, the shared tag asset, then the two `latest/download` aliases.
     ///
     /// The strings are spelled out rather than produced through the production
     /// builder, so a change to the composition fails this assertion instead of
@@ -1037,14 +1040,14 @@ mod tests {
         vec![
             format!(
                 "{download}/FFmpeg-Builds/FFmpeg-Builds/releases/download/{tag}/\
-                 ffmpeg-master-latest-{token}-shared{suffix}"
+                 ffmpeg-master-latest-{token}{suffix}"
             ),
             format!(
                 "{download}/FFmpeg-Builds/FFmpeg-Builds/releases/download/{tag}/\
-                 ffmpeg-master-latest-{token}{suffix}"
+                 ffmpeg-master-latest-{token}-shared{suffix}"
             ),
-            alias("-shared"),
             alias(""),
+            alias("-shared"),
         ]
     }
 
@@ -1052,9 +1055,9 @@ mod tests {
     /// `latest/download` aliases behind them.
     ///
     /// The order is the contract: the tag is what serves, and the aliases are a
-    /// fallback a missing asset list can leave on its own. A shared build is
-    /// preferred over the non-shared one in both halves, so a chain that loses
-    /// the shared asset still has three addresses rather than two.
+    /// fallback a missing asset list can leave on its own. The plain build is
+    /// preferred over the shared one in both halves, so a chain that loses the
+    /// shared asset still has three addresses rather than two.
     #[test]
     fn sources_prefers_tag_assets_then_keeps_the_latest_fallbacks() {
         let _env = crate::example_isolation::lock_process_env();
@@ -1068,18 +1071,18 @@ mod tests {
         assert_eq!(
             leg_urls_of(&fetch, "windows"),
             expected_leg_urls("win64-gpl", ".zip"),
-            "windows: shared tag asset, non-shared tag asset, then the two aliases"
+            "windows: plain tag asset, shared tag asset, then the two aliases"
         );
         assert_eq!(
             leg_urls_of(&fetch, "linux"),
             expected_leg_urls("linux64-gpl", ".tar.xz"),
-            "linux: shared tag asset, non-shared tag asset, then the two aliases"
+            "linux: plain tag asset, shared tag asset, then the two aliases"
         );
 
-        // One flavor present: the shared tag asset leads and the non-shared
-        // alias is still last, because the alias list does not depend on the
-        // resolved names. Both Windows and Linux legs are checked, since each
-        // selects its own asset pair.
+        // One flavor present: the shared tag asset leads and the shared alias
+        // is still last, because the alias list does not depend on the resolved
+        // names. Both Windows and Linux legs are checked, since each selects
+        // its own asset pair.
         let shared_only =
             vec![TEST_AUTOBUILD_ASSETS[0].to_string(), TEST_AUTOBUILD_ASSETS[2].to_string()];
         let fetch =
@@ -1091,13 +1094,13 @@ mod tests {
             assert_eq!(urls.len(), 3, "{os}: one tag asset plus the two aliases: {urls:?}");
             assert_eq!(
                 urls[0],
-                expected_leg_urls(token, suffix)[0],
-                "{os}: shared tag asset leads"
+                expected_leg_urls(token, suffix)[1],
+                "{os}: the shared tag asset is selected when the plain one is missing"
             );
             assert_eq!(
                 urls[2],
                 expected_leg_urls(token, suffix)[3],
-                "{os}: the non-shared alias is still last"
+                "{os}: the shared alias is still last"
             );
         }
 
