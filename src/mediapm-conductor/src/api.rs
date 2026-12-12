@@ -397,6 +397,7 @@ pub async fn resolve_managed_tool_executable_with_filesystem_cas(
 /// foreign-platform directories.
 fn find_executable_in_payload(payload_dir: &Path) -> Option<PathBuf> {
     use crate::provision::FOREIGN_PLATFORM_DIRS;
+    use crate::tools::PAYLOAD_README_FILE_NAME;
 
     let entries = std::fs::read_dir(payload_dir).ok()?;
     for entry in entries {
@@ -412,6 +413,11 @@ fn find_executable_in_payload(payload_dir: &Path) -> Option<PathBuf> {
                 return Some(found);
             }
         } else if entry.file_type().is_ok_and(|t| t.is_file()) {
+            // The payload README sits at the root beside the OS assets; it is
+            // documentation, never an executable.
+            if name == PAYLOAD_README_FILE_NAME {
+                continue;
+            }
             return Some(entry.path());
         }
     }
@@ -456,5 +462,63 @@ mod tests {
         );
         assert_eq!(paths.cas_store_dir, Path::new("/tmp/conductor/custom-store"));
         assert_eq!(paths.conductor_tools_dir, Path::new("/absolute/tools"));
+    }
+
+    /// Host platform payload directory, matching the names the provisioner
+    /// writes (see `FOREIGN_PLATFORM_DIRS`).
+    fn host_platform_dir_name() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "windows"
+        }
+    }
+
+    /// Writes `files` (payload-relative path, bytes) under a fresh payload root.
+    fn payload_root(files: &[(&str, &[u8])]) -> mediapm_utils::temp::ManagedTempDir {
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        for (relative, bytes) in files {
+            let path = root.path().join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create payload parent");
+            }
+            std::fs::write(&path, bytes).expect("write payload file");
+        }
+        root
+    }
+
+    /// A payload root holding only the README resolves no executable: the
+    /// README is documentation, and `read_dir` order must not decide.
+    #[test]
+    fn payload_root_with_only_the_readme_resolves_no_executable() {
+        let root = payload_root(&[(crate::tools::PAYLOAD_README_FILE_NAME, b"readme")]);
+        assert_eq!(find_executable_in_payload(root.path()), None);
+    }
+
+    /// A root-level executable beside the README still resolves.
+    #[test]
+    fn payload_root_readme_does_not_shadow_a_root_executable() {
+        let root = payload_root(&[
+            (crate::tools::PAYLOAD_README_FILE_NAME, b"readme"),
+            ("tool", b"binary"),
+        ]);
+        assert_eq!(find_executable_in_payload(root.path()), Some(root.path().join("tool")));
+    }
+
+    /// OS-subdir layout: every platform directory carries an executable and
+    /// the lookup returns the host platform's one, never the README.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn payload_root_readme_does_not_shadow_an_os_dir_executable() {
+        let root = payload_root(&[
+            (crate::tools::PAYLOAD_README_FILE_NAME, b"readme"),
+            ("macos/tool", b"binary"),
+            ("linux/tool", b"binary"),
+            ("windows/tool", b"binary"),
+        ]);
+        let resolved = find_executable_in_payload(root.path()).expect("host executable");
+        assert_eq!(resolved, root.path().join(host_platform_dir_name()).join("tool"));
     }
 }
