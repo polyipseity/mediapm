@@ -72,4 +72,4 @@ Five boolean-only switches (never secret bytes): `MEDIAPM_CONDUCTOR_` + `USE_INS
 
 ## Testing and pointers
 
-Hermetic tests: no real user cache; `cache_root_override`/`MEDIAPM_EXAMPLE_CACHE_ROOT` + temp dirs; cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm-conductor/src/provision/`, `src/mediapm/src/tools/dependency.rs`.
+Hermetic tests only (`temp-and-paths.instructions.md`); cover skip/full provisioning, skip tests seed generated-doc/state. Pointers: `src/mediapm-conductor/src/provision/`, `src/mediapm/src/tools/dependency.rs`.

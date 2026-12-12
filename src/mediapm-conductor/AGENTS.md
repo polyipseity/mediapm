@@ -10,7 +10,7 @@
 
 ## Configuration and state
 
-- User `conductor.ncl`, machine `conductor.generated.ncl`, runtime state `RuntimeStoragePaths.state_file_path` (default `.conductor/state.json`, pretty JSON with own `version`, not Nickel).
+- User `conductor.ncl`, machine `conductor.generated.ncl`, runtime state `RuntimeStoragePaths.state_file_path` (default `.conductor/state.json`, pretty JSON with own `version`, not Nickel) (`state-and-versioning.instructions.md`).
 - Merge user + generated; state loads/saves separately. Unresolvable conflicts fail fast, manual resolution; automation mutates only generated doc.
 - Paths from `RunWorkflowOptions.runtime_storage_paths` (not doc fields except runtime behavior/platform inherited env config). Contract export writes evaluated Nickel sources (`mod.ncl` + imports) before execution; `export-schemas` exports Nickel, not JSON schema.
 - `max_concurrent_calls`: `null` (default) or >=1; `max_retries` 3 default, `0` = one attempt; step override only `step.runtime.max_retries`; no impurity gate (state pointer moves only on success, D4a).
@@ -51,4 +51,4 @@ Single-writer discipline, no stale lock takeover; facade state gate for read-mod
 
 ## Key references
 
-`conductor_impl.rs`, `instance_key.rs`, `provision/`, `tools/`, `gc.rs`; `mediapm-architecture`, `tool-provisioning`, `state-and-versioning`, `workflow-runtime`, `temp-and-paths`, `sdd-tdd`, `rust-workflow` instructions.
+Instructions: `mediapm-architecture`, `tool-provisioning`, `state-and-versioning`, `workflow-runtime`, `temp-and-paths`, `sdd-tdd`, `rust-workflow`.

@@ -8,13 +8,12 @@ applyTo: "src/**/*.rs"
 
 ## Cross-crate principles
 
-- Deterministic, auditable state transitions; planning separate from side effects. Pure core (planning/diffing/key derivation), imperative shell (fs/process/network) at boundaries.
-- Incremental, explicit content-addressed keys. Tokio + `async-trait`; `ractor` typed messages.
-- Strong enums/newtypes; `Option` resolved at config boundaries via serde defaults (not domain code); defaults in `config/defaults.rs`. Deterministic `serde`/`serde_json` for content-addressed data.
+- Deterministic, auditable state transitions; planning separate from side effects (root `AGENTS.md`).
+- Explicit content-addressed keys; `Option` resolved at config boundaries via serde defaults (not domain code); defaults in `config/defaults.rs`. Deterministic `serde`/`serde_json` for content-addressed data.
 
 ## Identity and storage
 
-- Identity = URI (`canonical_uri`); BLAKE3 at `.mediapm/store/blobs/v1/blake3/<0..2>/<2..4>/<4..>`.
+- Identity = URI (`canonical_uri`); CAS hash and blob layout in `mediapm-cas/AGENTS.md`.
 - CAS objects immutable/read-only: `FileSystemBlobStore` sets mode on commit (`atomic_write`/`write_from_reader`/`write_stream`), restores missing mode on skip, clears read-only before Windows delete; hardlinks inherit mode.
 - No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor instance outputs; library sidecars only tool-written (yt-dlp).
 - `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize; platform-independent `is_rejected_char`). Load + Nickel schema judge no `media` key.

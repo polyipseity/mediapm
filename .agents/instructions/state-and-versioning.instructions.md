@@ -14,8 +14,7 @@ applyTo: "src/**/*.rs, **/*.ncl"
 ## Conductor state v7 and instance keys
 
 - Conductor state is V7: `instance_key_secret_verifier` holds a keyed verifier or explicit `null`, and older states migrate to V7 on load. The verifier is not the secret.
-- The active instance-key version is integer `9`. Versions `7` and `8` stay as migration inputs only; new keys are derived at `9`.
-- Keyed digests use the `blake3-keyed:` prefix and can occupy derived key fields. CAS hashes keep `blake3:` and are never keyed.
+- Instance-key versioning, keyed digests, and secret handling: `src/mediapm-conductor/AGENTS.md`.
 
 ## State format reality
 
@@ -26,7 +25,7 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 ## Credentials outside state
 
-Versioned `auth.json` (default `<runtime_root>/auth.json`; override `auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+Versioned `auth.json` (default path in `temp-and-paths.instructions.md`; override `auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
 
 ## mediapm state shape
 

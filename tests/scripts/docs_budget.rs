@@ -8,6 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const COMBINED_BUDGET: usize = 100_000;
+/// Kept free so a new rule fits without an immediate pruning detour.
+const HEADROOM_FLOOR: usize = 2_000;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,11 +84,17 @@ fn agent_docs_stay_within_combined_budget() {
         }
     }
 
+    let headroom = COMBINED_BUDGET.saturating_sub(total);
+    println!(
+        "agent docs: {total} B of {COMBINED_BUDGET} B budget, {headroom} B headroom across {} files",
+        files.len()
+    );
     assert!(
-        total <= COMBINED_BUDGET,
-        "agent docs total exceeds budget: total is {total} B, budget is {COMBINED_BUDGET} B, \
-         overage is {} B across {} files; largest is {} at {}",
-        total - COMBINED_BUDGET,
+        total <= COMBINED_BUDGET - HEADROOM_FLOOR,
+        "agent docs leave too little headroom: total is {total} B, budget is {COMBINED_BUDGET} B, \
+         headroom is {headroom} B, floor is {HEADROOM_FLOOR} B, overage is {} B across {} files; \
+         largest is {} at {}",
+        total.saturating_sub(COMBINED_BUDGET - HEADROOM_FLOOR),
         files.len(),
         largest.0,
         display_path(&largest.1, &root),

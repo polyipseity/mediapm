@@ -43,16 +43,6 @@ Every field: `unknown`/`not captured` if missing, never guess.
 
 Older runs: git history before `91776606`.
 
-## Warmed exact-key CI cache pair
-
-Before 44865482029 (`6847623b`, 2026-11-21) partial->saved exact; after 44900229817 (`9188a9dc`, 2026-11-21) exact. 44880796368 excluded (scheduler flake).
-
-| Job | Before | After | Before wall | After wall |
-| --- | --- | --- | --- | --- |
-| Build & Test | `v0-rust-ci-build-Linux-x64-bbe94a93-8274b117` partial, `full match: false` | same key, `full match: true` | 846 s | 797 s |
-| Feature Matrix | `v0-rust-ci-feature-matrix-Linux-x64-bbe94a93-a142a65c` partial, `full match: false` | `v0-rust-ci-feature-matrix-Linux-x64-9c09dd5e-8274b117`, `full match: true` | 51 s | 102 s |
-| Release Build | `v0-rust-ci-release-Linux-x64-bbe94a93-a142a65c` partial, `full match: false` | `v0-rust-ci-release-Linux-x64-bbe94a93-8274b117`, `full match: true` | 152 s | 127 s |
-
 ## Newest local baseline
 
 | Field | Value |
@@ -72,9 +62,9 @@ Before 44865482029 (`6847623b`, 2026-11-21) partial->saved exact; after 44900229
 | Item | Disposition | Rest |
 | --- | --- | --- |
 | R12 | No-go closure scope. | D5/D0 history; owner-approved plan only. |
-| Feature-matrix D1/D2 contention, safety, P5 accounting | No-go proof-gated; sequential D0. | WP5 (`.superpowers/sdd/2026-11-16-task-5-feature-matrix-parallelism-proof-plan/wp5-disposition.md`). |
+| Feature-matrix D1/D2 contention, safety, P5 accounting | No-go proof-gated; sequential D0. | WP5 disposition in plan history. |
 | CI per-combination rows | Measured 44865482029; D3.2 history. | Add future rows here. |
-| Warmed post-cache pair | Closed by 44865482029 + 44900229817. | Table above; 44880796368 red. |
+| Warmed post-cache pair | Closed by 44865482029 + 44900229817. | 44880796368 red. |
 | Runner hardware / queue internals | Accepted constraint. | GitHub Actions did not expose. |
 | Windows-local runs | Accepted constraint. | CI Windows in history. |
 | `/tmp` diagnostics ephemeral | Accepted; transcriptions in history. | Re-stage logs if needed. |

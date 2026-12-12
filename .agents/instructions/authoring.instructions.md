@@ -28,12 +28,6 @@ Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenC
 - Portability: explicit errors, predictable exits, idempotence; no Bash-only `sh` features unless documented; PowerShell cmdlet names over aliases. `pwsh -File script.ps1 --token` (`-File`) leaves dash tokens in `$args`: fold first into empty positional param. POSIX `cmd` in `var="$(cmd)"` aborts under `set -e`: use `if var="$(cmd)"; then` or `|| true` annotated `# check-suppress:suppression_doc:` + reason.
 - Keep scripts aligned with CI/`AGENTS.md`/prompts; re-check `.github/workflows/ci.yml`, `.vscode/settings.json`, instruction references on change.
 
-## Stack and tooling detection
-
-- Order: `AGENTS.md`, manifests/lockfiles, build/test/lint configs, CI/scripts, source, editor config; prefer multiple signals, document ambiguity.
-- Detect stack from manifests/configs/scripts/CI/source (strong evidence), not empty dirs/comments (weak); confirm commands from configs/scripts/CI/docs. No JS ecosystem: `package.json`/JS lockfile must be reported and removed.
-- Detected stack gets a focused instruction file (narrow `applyTo`, commands/configs/tests/failure modes, canonical links); repo-wide discovery stays in `AGENTS.md`.
-
 ## Commit message policy
 
 `type(scope): subject`, scope mandatory; no crate prefixes (`mediapm:`, `conductor:`, `cas:`, `<crate-or-tool>:`); identity in `scope`. Subject alone unless misleading; body only for deleted mechanism, behaviour differing from a rule, or accepted trade-off; max three lines of why, no diff/file/test narration.

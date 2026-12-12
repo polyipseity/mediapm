@@ -27,14 +27,14 @@ Pointers `src/mediapm/src/`, `.agents/instructions/mediapm-architecture.instruct
 
 ## Config documents
 
-| Document | Default path | Owner | Purpose |
-| --- | --- | --- | --- |
-| `mediapm.ncl` | `<root>/mediapm.ncl` | User | Media/hierarchy/tools/runtime |
-| `mediapm.conductor.ncl` | `<root>/mediapm.conductor.ncl` | User | Intent; no reconcile save |
-| `mediapm.conductor.generated.ncl` | `<root>/mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
-| `state.json` | `<runtime_root>/state.json` | Machine | Files/tool deployments |
+| Document | Owner | Purpose |
+| --- | --- | --- |
+| `mediapm.ncl` | User | Media/hierarchy/tools/runtime |
+| `mediapm.conductor.ncl` | User | Intent; no reconcile save |
+| `mediapm.conductor.generated.ncl` | Machine | Registry/hashes |
+| `state.json` | Machine | Files/tool deployments |
 
-Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
+Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`config/versions/`); `save` default `"auto"` (`config/output_types.rs`). See `state-and-versioning.instructions.md`.
 
 ## CLI overview
 
@@ -42,33 +42,31 @@ Top-level `version` on all; active schema v4, v1-v3 via Nickel migrations (`conf
 
 ## Conductor integration
 
-- Composes CAS+Conductor; no direct dep on `mediapm-conductor-builtins/*`; volatile writes under `<mediapm_dir>`; exports Nickel, not JSON schema.
-- Bridge owns generated doc/state writes; `mediapm.conductor.ncl` user intent, generated machine-managed, conflicts fail fast.
+- Composes CAS+Conductor (root `AGENTS.md`); volatile writes under `<mediapm_dir>`; exports Nickel, not JSON schema. Bridge owns generated doc/state writes.
 - `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id, shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
 
 ## Output retention and rerun
 
-The `save` policy lives in `mediapm-architecture.instructions.md`; materialized `false` is refused as `MPM-E010`. Tool upgrades keep step identity; invalidate explicitly.
+Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step identity; invalidate explicitly.
 
 ## Managed tool provisioning
 
-- Tools `yt-dlp`, `ffmpeg`, `deno`, `rsgain`, `sd` (external), `media-tagger`/`media-tag-edit` (mediapm builtins, self-binary payload), `import` (media tool configuring conductor builtin `import@v1`, no payload); details in `tool-provisioning.instructions.md`.
-- Content-addressed all-platform provisioning. Conductor id distinct; cache keys use it; `canonical_version` includes direct SameStep segments.
+- Tool set and identity: `tool-provisioning.instructions.md`. Conductor id is distinct from the tool id; cache keys use it.
 - Companion deps `deps/{mediapm_tool_id}/{os}/{filename}` use `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
 
 ## Mediapm builtin: media-tagger
 
-`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and executed as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Not a conductor builtin. Retired `leading_args`, `trailing_args`, and `enable_acoustid` are refused. A past command-part change altered instance keys, so recorded instances re-execute once. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). The tagger resolves track/disc positions from the release payload alone and never reads a file's existing tags for them.
+`media-tagger` is a mediapm builtin (media tool, payload = mediapm self-binary), provisioned/keyed/stamped like an external tool and executed as `mediapm tool media-tagger --sandbox . ...` (same for `media-tag-edit`). Not a conductor builtin. Network/cache is bounded and injectable (`builtins/media_tagger/{mod,musicbrainz,cover_art}.rs`). The tagger resolves track/disc positions from the release payload alone and never reads a file's existing tags for them.
 
 ## Cache, materialization, CAS integrity
 
-- `<runtime>/cache/`: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media-tagger/index.json`; global `mediapm global tool-cache status|prune`.
-- Materialization CAS -> target directly, no staging commit; skip compares recorded bytes and `zip_member` hash/length; remove read-only targets first; fallback order `hardlink, symlink, reflink, copy` is a notice.
-- CAS verify `VerifyTriggerStrategy` (`Always`, `Modified`, `Sample`, `Stale`); hash mismatch has no fallback. NFD rules live in `mediapm-architecture.instructions.md`.
+- Local caches: ffprobe `mediapm/metadata.json` (1-day TTL), tagger `media-tagger/index.json`; `mediapm global tool-cache status|prune`.
+- Materialization: CAS -> target directly, no staging; remove read-only targets first; skip by recorded bytes and `zip_member` hash/length; fallback order is a notice (`mediapm-architecture.instructions.md`).
+- CAS verify triggers and corruption fallback: `mediapm-cas/AGENTS.md`; hash mismatch has no fallback.
 
 ## Testing and validation
 
-Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Hermetic `IsolatedExampleRoots`, `output_dir()/cache_dir()`, overrides; no real OS cache. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual, update with behavior. Features `cli,media-tagger` by default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
+Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual. Features `cli,media-tagger` by default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
 
 ## References
 

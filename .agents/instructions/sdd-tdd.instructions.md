@@ -8,8 +8,8 @@ applyTo: "**/*"
 
 ## Workflow
 
-- Artifacts in `.pi/plans/` (gitignored by `~/.config/git/ignore`); never `docs/`; facts in instructions/`AGENTS.md`/matrix.
-- Feature: spec (`AGENTS.md` invariants/contracts/edges) -> tests (unit `#[cfg(test)]`, integration `tests/int/`/`tests/e2e/`, property `#[cfg(feature = "proptest")]`, demos) -> implement -> coverage matrix. Every `src/*/examples/` example exercises `main()` via embedded test; nondeterministic tests assert selected path, never skip (`examples-and-demos.instructions.md`). Bug: failing reproduction, fix, `cargo test --no-fail-fast`, spec entry for gaps. Terminal tests use `assert_eq!(actual, expected)` + `concat!(...)`; substring/count only in `rust-workflow.instructions.md` exceptions.
+- Artifacts in `.pi/plans/` (gitignored), never `docs/`; facts in instructions/`AGENTS.md`/matrix.
+- Feature: spec (`AGENTS.md` invariants/contracts/edges) -> tests (unit `#[cfg(test)]`, integration `tests/int/`/`tests/e2e/`, property `#[cfg(feature = "proptest")]`, demos) -> implement -> coverage matrix. Nondeterministic tests assert the selected path and never skip. Bug: failing reproduction, fix, `cargo test --no-fail-fast`, spec entry for gaps.
 
 ## Regression requirements (schema strictness)
 
@@ -17,7 +17,7 @@ R1 `regression_*` reject per closed hole with clear diagnostic; R2 round-trip pr
 
 ## Validation gates
 
-`prek`: `cargo fmt`, lint, checks; development `cargo test -p <crate>`; pre-push `cargo test --no-fail-fast`, `cargo run --example mediapm_demo`/`_online`. Example changes: embedded `main()` tests + explicit run. Per release: spec items vs tests.
+`prek`: `cargo fmt`, lint, checks; gates and example runs per `rust-workflow.instructions.md`. Example changes: embedded `main()` tests + explicit run. Per release: spec items vs tests.
 
 ## Coverage matrix
 
