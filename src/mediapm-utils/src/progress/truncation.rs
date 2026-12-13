@@ -83,6 +83,19 @@ pub trait BarLabelTruncation: Send + Sync {
         let _ = color_code;
         self.truncate_suffix(max_width, suffix)
     }
+
+    /// Return the suffix width the layout must reserve before the prefix may
+    /// grow, in visible columns.
+    ///
+    /// The layout gives the prefix the columns left after this reservation and
+    /// then gives the suffix the remainder. The default reserves the whole
+    /// suffix, which keeps the suffix's priority over the prefix: a suffix
+    /// that cannot yield must not be starved to widen a label. A label whose
+    /// suffix ends in an elastic field overrides this to return the width
+    /// without it, so that field absorbs the squeeze instead of the prefix.
+    fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
+        crate::progress::inner::visible_width(&self.truncate_suffix(max_width, suffix))
+    }
 }
 
 /// How a segment yields width when the bar line does not fit.
@@ -122,11 +135,12 @@ pub enum Shrink {
     /// this is [`Front`](Self::Front) taken from the other end: the two modes
     /// differ only in which end of the value survives.
     ///
-    /// One production label builds this mode, `StepBarLabel::version`, and
-    /// nothing on the production path fills that field: the conductor has no
-    /// versioned tool to read, so a live workflow bar renders no head-keeping
-    /// segment and this mode never runs there. The workflow example supplies
-    /// a literal version and is the only caller that renders it.
+    /// The conductor's worker row builds this mode for its step id and its
+    /// tool identity: a step names itself from its first characters and a
+    /// tool identity is a name followed by digest. `StepBarLabel`'s version
+    /// uses it too, though nothing on the production path fills that field:
+    /// the conductor has no versioned tool to read. The workflow example
+    /// supplies a literal version.
     Head,
 }
 

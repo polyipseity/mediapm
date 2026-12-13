@@ -306,8 +306,14 @@ impl ProgressRenderer {
     /// Measures the rendered prefix/suffix width of each bound slot (via
     /// [`SharedState::snapshot`](super::tracked::SharedState::snapshot)), takes the max across all bound slots, and
     /// spends the terminal's columns on them: what is left after the spinner,
-    /// the separators and [`MIN_BAR_FILL`] is split between the two, the
-    /// suffix taking what it measured first and the prefix the remainder.
+    /// the separators and [`MIN_BAR_FILL`] is split between the two. The
+    /// prefix takes its columns first, up to the width the suffix reserved
+    /// through
+    /// [`BarLabelTruncation::suffix_reserved_width`](crate::progress::BarLabelTruncation::suffix_reserved_width),
+    /// and the suffix gets the remainder. A suffix that reserves itself whole
+    /// therefore keeps its priority over the prefix, while a label whose
+    /// elastic trailing field yields reports only its non-yielding part and
+    /// lets the prefix grow.
     ///
     /// The result is stored in the `prefix_w`/`suffix_w`/`draw_fill` cells,
     /// and every consumer — the slot cache sync
@@ -369,6 +375,11 @@ impl ProgressRenderer {
         let suffix_ceiling = max_suffix_width(cols);
         let mut max_prefix = 0usize;
         let mut max_suffix = 0usize;
+        // Widest suffix reservation: the columns a suffix cannot yield must
+        // keep before the prefix may grow. Equal to `max_suffix` for a label
+        // that reserves its whole suffix (see `suffix_reserved_width`), and
+        // narrower for a label with an elastic trailing field.
+        let mut max_reserved = 0usize;
         // The composed suffix with the frame's timing stripped, and the
         // client's truncation, for every bound slot in slot order. Filled on
         // the first pass so the fill-threshold second pass can measure it
@@ -437,28 +448,38 @@ impl ProgressRenderer {
                 let suffix_width =
                     measure_suffix_width(suffix_ceiling, &suffix_with_timing, truncation.as_ref());
                 max_suffix = max_suffix.max(suffix_width);
+                let reserved = match truncation {
+                    Some(ref t) => t
+                        .suffix_reserved_width(suffix_ceiling, &suffix_with_timing)
+                        .min(suffix_ceiling),
+                    None => suffix_width,
+                };
+                max_reserved = max_reserved.max(reserved);
             }
         }
         // What is left of the line once the spinner, the separators and a
         // floor under the fill are paid for. Both label fields come out of it.
         // The suffix is settled first because it is the field that must not
         // wrap: a suffix past the end of the line spills onto the row below,
-        // where it reads as a second bar.
+        // where it reads as a second bar. The prefix then takes what is left
+        // after the suffix's reserved width, so an elastic suffix field yields
+        // to the prefix instead of starving it.
         //
-        // Settling a width is pure arithmetic over the two measured maxima, so
+        // Settling a width is pure arithmetic over the measured maxima, so
         // the fill-threshold second pass below reuses it rather than repeating
         // the suffix and prefix caps by hand.
         // The prefix cap carries the terminal term on purpose: without it the
         // slot is the widest seed label on screen, and a bar seeded with a short
         // placeholder never grows past it however much room the line has.
-        let settle = |label_columns: usize, max_suffix: usize| {
-            let suffix_w = max_suffix.min(label_columns);
-            let prefix_w = max_prefix.min(prefix_ceiling).min(label_columns - suffix_w);
+        let settle = |label_columns: usize, max_suffix: usize, max_reserved: usize| {
+            let reserved = max_reserved.min(label_columns);
+            let prefix_w = max_prefix.min(prefix_ceiling).min(label_columns - reserved);
+            let suffix_w = max_suffix.min(label_columns - prefix_w);
             (prefix_w, suffix_w)
         };
         let reserved_columns =
             usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS + MIN_BAR_FILL);
-        let (prefix_w, suffix_w) = settle(reserved_columns, max_suffix);
+        let (prefix_w, suffix_w) = settle(reserved_columns, max_suffix, max_reserved);
         // A fill at the floor is four cells of `░░░░` or `████`, which says
         // nothing the count beside it does not. Once the labels take the rest
         // of the line the fill is pinned there at every narrower width, so this
@@ -480,14 +501,17 @@ impl ProgressRenderer {
             // the same `compose_suffix` the draw path composes with, so the
             // two are the same string rather than two rules that agree today.
             max_suffix = 0;
+            let mut reserved = 0;
             for (suffix, truncation) in &measured {
-                max_suffix = max_suffix.max(measure_suffix_width(
-                    suffix_ceiling,
-                    suffix,
-                    truncation.as_ref(),
-                ));
+                let width = measure_suffix_width(suffix_ceiling, suffix, truncation.as_ref());
+                max_suffix = max_suffix.max(width);
+                let reserved_width = match truncation {
+                    Some(t) => t.suffix_reserved_width(suffix_ceiling, suffix).min(suffix_ceiling),
+                    None => width,
+                };
+                reserved = reserved.max(reserved_width);
             }
-            settle(usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS), max_suffix)
+            settle(usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS), max_suffix, reserved)
         };
         self.prefix_w.set(prefix_w);
         self.suffix_w.set(suffix_w);

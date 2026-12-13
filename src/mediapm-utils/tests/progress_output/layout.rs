@@ -21,8 +21,9 @@ use super::common::{
 
 /// A worker row's label, laid out the way
 /// `mediapm_conductor::orchestration::progress_labels::WorkerBarLabel` lays it
-/// out: the workflow and step identifiers come first, the parenthesised tool
-/// name and the activity marker trail them.
+/// out: the workflow identifier (tail kept) and step identifier (head kept)
+/// come first, the activity marker trails them, and the tool identity is the
+/// suffix's last field, drawn bare with its head kept.
 ///
 /// Duplicated here because `mediapm-utils` cannot depend on the conductor.
 /// What these tests are about is the budget the renderer hands the label, and
@@ -38,18 +39,9 @@ struct WorkerRowLabel {
     activity: String,
 }
 
-impl BarLabelTruncation for WorkerRowLabel {
-    fn truncate_prefix(&self, max_width: usize) -> String {
-        let segments = vec![
-            Segment::keep(self.workflow_id.clone()),
-            Segment::keep(self.step_id.clone()),
-            Segment::elastic(self.tool.clone()).brackets(Brackets::Round),
-            Segment::keep(self.activity.clone()).brackets(Brackets::Square),
-        ];
-        fit_segments(&segments, max_width)
-    }
-
-    fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+impl WorkerRowLabel {
+    /// The suffix fields that cannot yield: everything but the tool.
+    fn reserved_suffix(suffix: &SuffixComponents) -> Vec<Segment> {
         let mut segments = Vec::new();
         if !suffix.elapsed.is_empty() {
             segments.push(Segment::keep(suffix.elapsed.clone()));
@@ -60,7 +52,38 @@ impl BarLabelTruncation for WorkerRowLabel {
         if let Some(ref eta) = suffix.eta {
             segments.push(Segment::keep(eta.clone()));
         }
+        segments
+    }
+}
+
+impl BarLabelTruncation for WorkerRowLabel {
+    fn truncate_prefix(&self, max_width: usize) -> String {
+        let mut segments = Vec::new();
+        if !self.workflow_id.is_empty() {
+            segments.push(Segment::elastic(self.workflow_id.clone()));
+        }
+        if !self.step_id.is_empty() {
+            segments.push(Segment::elastic_head(self.step_id.clone()));
+        }
+        if !self.activity.is_empty() {
+            segments.push(Segment::keep(self.activity.clone()).brackets(Brackets::Square));
+        }
         fit_segments(&segments, max_width)
+    }
+
+    fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+        let mut segments = Self::reserved_suffix(suffix);
+        if !self.tool.is_empty() {
+            // The conductor caps the identity at 40 columns; the cap goes
+            // through the fitter so the head-keeping rule stays one rule.
+            let capped = fit_segments(&[Segment::elastic_head(self.tool.clone())], 40);
+            segments.push(Segment::elastic_head(capped));
+        }
+        fit_segments(&segments, max_width)
+    }
+
+    fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
+        fit_segments(&Self::reserved_suffix(suffix), max_width).chars().count()
     }
 }
 
@@ -713,14 +736,13 @@ fn resolve_label_multiword_no_bracket_keeps_whole_label() {
 }
 
 /// A worker slot seeded with the coordinator's `idle` still draws its tool name
-/// at 80 columns.
+/// at 80 columns, in the suffix after the timing.
 ///
 /// The seed is four columns and a client label can only be shortened by
 /// [`fit_segments`], never lengthened, so a prefix slot sized from the seed
 /// leaves the label nothing to grow into. The 80-column line has room for
-/// `default s3 (yt-dlp) [active]` before the suffix, and a run that drops the
-/// tool name here loses the only thing that says which tool the slot is
-/// running.
+/// `default s3 [active]` and a tool behind the timing, and a run that drops the
+/// tool here loses the only thing that says which tool the slot is running.
 #[test]
 fn prefix_slot_is_not_pinned_to_the_seed_label() {
     let (terminal, term) = mk_with_capacity(4, 80, 3);
@@ -736,7 +758,8 @@ fn prefix_slot_is_not_pinned_to_the_seed_label() {
     screen.tick();
 
     let contents = term.contents();
-    assert!(contents.contains("(yt-dlp)"), "worker row lost its tool name: {contents:?}");
+    assert!(contents.contains("yt-dlp"), "worker row lost its tool name: {contents:?}");
+    assert!(!contents.contains("(yt-dlp)"), "the tool identity is drawn bare: {contents:?}");
 }
 
 /// A frame whose fill would be at its floor draws no bar, and the columns the
@@ -1076,5 +1099,50 @@ fn every_row_shares_one_prefix_slot_whatever_its_label_is() {
     assert!(
         ends[2] > labels[2].chars().count() + 2,
         "a short label must be padded out to the slot rather than sit against the spinner:\n{contents:?}"
+    );
+}
+
+/// The workflow row end to end: the prefix carries the names and the activity
+/// tag only, and the bare tool identity is the suffix's last field, at a wide
+/// and at a narrow width.
+///
+/// The narrow frame is the interesting one: the tool must shorten rather than
+/// disappear, and it must keep its head while the workflow id keeps its tail.
+#[test]
+fn workflow_row_keeps_the_tool_in_the_suffix_at_wide_and_narrow_widths() {
+    let render = |cols: u16| {
+        let (terminal, term) = mk_with_capacity(3, cols, 2);
+        let (screen, overall) = terminal.screen().with_overall("overall", 1).build();
+        let worker = screen.add_bar(5, "idle");
+        worker.set_suppress_rate_eta(true);
+        worker.set_truncation(Arc::new(WorkerRowLabel {
+            workflow_id: "default".to_string(),
+            step_id: "s3".to_string(),
+            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be91142e00e681cfecedc5333c0b2200458bd511119ed83c79e4d5a".to_string(),
+            activity: "active".to_string(),
+        }));
+        worker.set_animating(true);
+        overall.set_animating(true);
+        worker.set_position(0);
+        screen.tick();
+        term.contents()
+    };
+    assert_eq!(
+        render(100),
+        concat!(
+            "\n",
+            "⠋     default s3 [active] ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9\n",
+            "⠋                 overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+        ),
+        "workflow row at 100 columns"
+    );
+    assert_eq!(
+        render(55),
+        concat!(
+            "\n",
+            "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:\n",
+            "⠋                 overall  0/1",
+        ),
+        "workflow row at 55 columns"
     );
 }
