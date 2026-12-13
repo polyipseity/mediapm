@@ -18,14 +18,14 @@ Never hand-write frames in docs; examples/tests are the rendered-output authorit
 ## Layout
 
 - Constants `MIN_PREFIX_WIDTH=0`, `MAX_PREFIX_WIDTH=40`, `MIN_SUFFIX_WIDTH=0`, `MAX_SUFFIX_WIDTH=65`, `FRAME_OVERHEAD_COLUMNS=4`, `MIN_BAR_FILL=4`.
-- `settle_layout`: `reserved = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_FILL)`; suffix first (no wrap), prefix, remainder; `draw_fill` = `fill > MIN_BAR_FILL`. No fill: re-settle over `cols - FRAME_OVERHEAD_COLUMNS`, suffix without timing where possible; `keeps_timing`/`without_timing` decide timing when a row would empty.
+- `settle_layout`: `reserved = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_FILL)`; prefix first, up to `reserved` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, the whole suffix by default), then suffix (no wrap), remainder; `draw_fill` = `fill > MIN_BAR_FILL`. No fill: re-settle over `cols - FRAME_OVERHEAD_COLUMNS`, suffix without timing where possible; `keeps_timing`/`without_timing` decide timing when a row would empty.
 - No row wraps or empties: label, count/timing, or timing-only fallback. With client truncation, measure slot from rendered output (`settle_layout` at ceiling for client labels, markers for built-ins).
 
 ## Truncation and labels
 
 - Client rows implement `BarLabelTruncation`, `truncate_prefix`/`truncate_suffix`; renderer prepends `\x1b[0m` to client prefixes. Suffix uses merged `SuffixComponents`; timing may drop on no-fill unless row empties. Built-ins use `PrefixComponents`/`semantic_truncate_prefix`/`render_prefix_components`; marker overhead 13 for `Failed`/`Warning`, else 4.
 - `fit_segments`: most-important-first, walk tail, shorten elastic from front, drop whole tail segments, brackets only when all members whole; no cut marker; order is contract.
-- `StepBarLabel` (`src/mediapm-conductor/src/orchestration/progress_labels.rs`): example step rows (workflow/step/tool/version/tally), not installed by production coordinator. `WorkerBarLabel` (`progress_labels.rs`): worker slots, status/workflow/step/tool/activity + tally; rate/eta suppressed on Screen B. `MaterializationBarLabel` (`src/mediapm/src/materializer/progress_labels.rs`): status_marker/media_id/variant/entry_name + timing, no count/total. Ranking: `prefix_segments`/`suffix_segments` in implementations.
+- `StepBarLabel` (`src/mediapm-conductor/src/orchestration/progress_labels.rs`): example step rows (workflow/step/tool/version/tally), not installed by production coordinator. `WorkerBarLabel` (`progress_labels.rs`): worker slots, prefix marker/workflow/step/activity (workflow tail, step head, halves), suffix tally/timing then the bare tool identity last, head-keeping and capped at 40 columns; rate/eta suppressed on Screen B; `suffix_reserved_width` reserves all but the tool. `MaterializationBarLabel` (`src/mediapm/src/materializer/progress_labels.rs`): status_marker/media_id/variant/entry_name + timing, no count/total. Ranking: `prefix_segments`/`suffix_segments`/`suffix_reserved_width` in implementations.
 
 ## Rendering
 
