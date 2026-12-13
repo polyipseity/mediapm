@@ -752,10 +752,11 @@ async fn three_step_same_level_progress_ops() {
 }
 
 /// Regression: a slot that is not running a step stops at its activity
-/// marker. `WorkerBarLabel` renders `tool` parenthesized, so the `tool`
-/// placeholder the non-active states used to carry drew `(idle)` next to the
+/// marker. `WorkerBarLabel` renders `tool` in the suffix, so the `tool`
+/// placeholder the non-active states used to carry drew `idle` next to the
 /// `[idle]` that `activity` had already said. The active state keeps its
-/// tool name, so `default s1 (broken) [active]` has to survive the change.
+/// tool name in the suffix, so `default s1 [active]` plus `broken` has to
+/// survive the change.
 #[tokio::test]
 async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
     fix_worker_pool_size();
@@ -781,10 +782,12 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
 
     let mut idle = BTreeSet::new();
     let mut active = Vec::new();
+    let mut active_suffixes = Vec::new();
     for op in tracker.ops() {
-        let ProgressOp::SetTruncation { prefix, .. } = op else { continue };
+        let ProgressOp::SetTruncation { prefix, suffix } = op else { continue };
         if prefix.contains("[active]") {
             active.push(prefix);
+            active_suffixes.push(suffix);
         } else {
             idle.insert(prefix);
         }
@@ -800,8 +803,12 @@ async fn regression_idle_slot_prefix_stops_at_the_activity_marker() {
     );
     assert_eq!(
         active,
-        vec!["default s1 (broken) [active]".to_string(); 3],
-        "a slot running a step still names workflow, step and tool"
+        vec!["default s1 [active]".to_string(); 3],
+        "a slot running a step names workflow and step in the prefix"
+    );
+    assert!(
+        active_suffixes.iter().all(|suffix| suffix.contains("broken")),
+        "a slot running a step still names its tool, in the suffix: {active_suffixes:?}"
     );
     tc.shutdown().await;
 }

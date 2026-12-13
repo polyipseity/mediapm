@@ -60,10 +60,11 @@ fn worker_label_ignores_a_populated_tally_in_the_suffix() {
     assert!(!out.contains("3/10"), "worker suffix must not carry a tally: {out:?}");
     assert!(out.contains("2m 05s"), "worker suffix lost elapsed: {out:?}");
 
-    // The prefix names the workflow, the step, and the tool, then closes with
-    // the activity marker.
+    // The prefix names the workflow and the step, then closes with the
+    // activity marker; the tool identity lives in the suffix.
     let wide = label.truncate_prefix(80);
-    assert_eq!(wide, "wf s1 (echo@v1) [active]");
+    assert_eq!(wide, "wf s1 [active]");
+    assert!(out.ends_with("echo@v1"), "the tool is the suffix's last field: {out:?}");
 }
 
 #[test]
@@ -77,13 +78,15 @@ fn worker_label_tight_prefix_keeps_the_names_and_sheds_the_tag() {
         completed: String::new(),
         total: String::new(),
     };
-    // Narrow enough that the names need the room: each is held at its
-    // 4-column floor and the tool — which outranks both — gives columns
-    // back, clipping from the front and dropping its brackets with the
-    // clip. The activity tag yields first, so at this width it is gone.
-    let tight = label.truncate_prefix(14);
-    assert_eq!(tight, "wf s1 -archive");
+    // The tool no longer competes for prefix columns, so both short names
+    // survive whole; the activity tag is what yields, and at 12 columns
+    // there is no room left for it.
+    let tight = label.truncate_prefix(12);
+    assert_eq!(tight, "wf s1");
     assert!(!tight.contains("[active]"), "activity yields before the names: {tight:?}");
+    // One column pair wider and the tag returns: it is dropped whole, not
+    // shortened.
+    assert_eq!(label.truncate_prefix(14), "wf s1 [active]");
 }
 
 #[test]
@@ -100,7 +103,9 @@ fn worker_label_idle_renders_its_activity_marker() {
     // The tool name is deliberately not "idle", so it cannot stand in for the
     // marker; the assertion is on the bracketed form the label renders.
     let prefix = label.truncate_prefix(40);
-    assert_eq!(prefix, "(archive) [idle]");
+    assert_eq!(prefix, "[idle]");
+    // The tool identity is in the suffix, bare.
+    assert_eq!(label.truncate_suffix(40, &SuffixComponents::default()), "archive");
 }
 
 #[test]
@@ -261,10 +266,10 @@ fn worker_label_head_survives_across_narrow_widths() {
 }
 
 #[test]
-fn worker_label_sheds_the_activity_tag_after_the_names_and_tool() {
-    // The activity tag is drawn only from columns left after the marker,
-    // tool and names, so at the widths where identifiers and tool fill the
-    // row the tag is gone; it returns as soon as one column more frees up.
+fn worker_label_sheds_the_activity_tag_before_the_names() {
+    // The activity tag is drawn only from columns left after the marker and
+    // names, so it is the first field gone and comes back whole as soon as
+    // the row has room for all eight of its columns.
     let label = WorkerBarLabel {
         status_marker: "F".into(),
         workflow_id: "wf".into(),
@@ -276,13 +281,10 @@ fn worker_label_sheds_the_activity_tag_after_the_names_and_tool() {
     };
     // The worker marker is red: its escapes take no visible columns.
     let red_f = "\x1b[31m[F]\x1b[0m";
-    // 18: names at floor, tool clipped bare to what the floor left, no
-    // room for the 8-column tag.
-    assert_eq!(label.truncate_prefix(18), format!("{red_f} wf s1 echo@v1"));
-    // 27: tool back in brackets, still no room for the tag.
-    assert_eq!(label.truncate_prefix(27), format!("{red_f} wf s1 (echo@v1)"));
-    // 28: exactly enough left after the row for the tag.
-    assert_eq!(label.truncate_prefix(28), format!("{red_f} wf s1 (echo@v1) [active]"));
+    // 17: marker and names fit, the 8-column tag does not (one column short).
+    assert_eq!(label.truncate_prefix(17), format!("{red_f} wf s1"));
+    // 18: exactly enough left after the row for the tag.
+    assert_eq!(label.truncate_prefix(18), format!("{red_f} wf s1 [active]"));
 }
 
 #[test]
@@ -345,11 +347,10 @@ fn step_label_clips_a_long_tool_name_after_the_version_is_gone() {
 }
 
 #[test]
-fn worker_label_clips_a_very_long_tool_name_from_the_front() {
-    // A tool name longer than the budget is clipped to its tail, so the row
-    // keeps the informative end of the name. The tool fills the whole row at
-    // its clip, so the activity tag — drawn only from columns left after the
-    // tool — yields before the name loses a column.
+fn worker_tool_in_the_suffix_keeps_its_head() {
+    // A tool identity longer than its budget is clipped from the end, so the
+    // row keeps the part that names the tool. The prefix, which no longer
+    // holds the tool at all, still renders its activity tag.
     let label = WorkerBarLabel {
         status_marker: String::new(),
         workflow_id: String::new(),
@@ -359,10 +360,10 @@ fn worker_label_clips_a_very_long_tool_name_from_the_front() {
         completed: String::new(),
         total: String::new(),
     };
-    let tight = label.truncate_prefix(20);
-    assert_eq!(tight, "-maximum-width-limit");
+    let tight = label.truncate_suffix(20, &SuffixComponents::default());
+    assert_eq!(tight, "a-very-long-tool-nam");
     assert_eq!(tight.chars().count(), 20, "the clip must fill the budget: {tight:?}");
-    assert!(!tight.contains("[active]"), "the tag yields before the name: {tight:?}");
+    assert_eq!(label.truncate_prefix(20), "[active]");
 }
 
 #[test]
