@@ -337,6 +337,7 @@ mod tests {
     use super::*;
 
     use std::cell::RefCell;
+    #[cfg(debug_assertions)]
     use std::ffi::OsString;
 
     use crate::auth::store::{AuthFile, AuthServices};
