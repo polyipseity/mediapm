@@ -455,6 +455,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                     ))
                 })?
                 .map(|credential| credential.token);
+            // A point-in-time check has no report to warn into, so it discards
+            // the rejection record: a rejected token falls back to anonymous,
+            // exactly as the sync path does.
+            let github_auth = github_token.as_deref().map(crate::tools::provider::GitHubAuth::new);
             // Resolve the canonical version from the provider and compare
             // against the recorded canonical_version in state. Use the SAME
             // cache root the sync path uses so the resolved canonical_version
@@ -514,7 +518,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 &VersionSpec::from(&desired.unwrap().version_spec),
                 Some((&cache, "tool_metadata")),
                 crate::tools::provider::CacheBypass::default(),
-                github_token.as_deref(),
+                github_auth.as_ref(),
             )
             .await
             {
@@ -1372,6 +1376,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 pruned_tools: report.pruned_tools,
                 removed_tools: report.tools_removed,
                 unchanged_tools: report.tools_skipped,
+                github_account: report.github_account,
                 warnings: report.warnings,
             },
             outcome.payload_guards,
@@ -2042,6 +2047,9 @@ impl MediaPmService<FileSystemCas> {
                 removed: report.removed_tools,
                 unchanged: report.unchanged_tools,
             });
+        // The tools phase is the only phase that speaks to GitHub, so it owns
+        // the account line: a pass that authenticated no request names nobody.
+        let github_account = tools_report.as_ref().and_then(|report| report.github_account.clone());
 
         Ok(SyncSummary {
             version: SYNC_REPORT_VERSION,
@@ -2054,6 +2062,7 @@ impl MediaPmService<FileSystemCas> {
                 blocked: workflow_blocked_steps,
             },
             materialize: materialize_step,
+            github_account,
             warnings,
         })
     }

@@ -109,17 +109,18 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
 /// The warnings go through the same renderer as the other summaries, so one
 /// notice has one line shape across every command.
 fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
-    print_result(
-        mediapm::output::tool_sync_icon(summary),
-        "tools synced",
-        &[
-            ("added", &summary.added_tools as &dyn std::fmt::Display),
-            ("updated", &summary.updated_tools),
-            ("pruned", &summary.pruned_tools),
-            ("removed", &summary.removed_tools),
-        ],
-        None,
-    );
+    let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![
+        ("added", &summary.added_tools as &dyn std::fmt::Display),
+        ("updated", &summary.updated_tools),
+        ("pruned", &summary.pruned_tools),
+        ("removed", &summary.removed_tools),
+    ];
+    // The account rides the result line rather than a line of its own: one
+    // sync reports it once, and it names who authenticated, not a count.
+    if let Some(account) = &summary.github_account {
+        fields.push(("github", account));
+    }
+    print_result(mediapm::output::tool_sync_icon(summary), "tools synced", &fields, None);
     print_summary_diagnostics(&summary.warnings, &[]);
 }
 
@@ -2105,6 +2106,7 @@ mod tests {
             workflow: mediapm::WorkflowStep::default(),
             materialize: mediapm::MaterializeStep::default(),
             steps: vec![],
+            github_account: None,
             warnings: vec![],
         }
     }
@@ -2200,6 +2202,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            github_account: None,
             warnings: vec![],
         }
     }

@@ -17,7 +17,7 @@ pub(crate) mod rsgain;
 pub(crate) mod sd;
 pub(crate) mod yt_dlp;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use mediapm_conductor::cache::Cache;
@@ -292,11 +292,96 @@ const GITHUB_API_MAX_DELAY_MS: u64 = 2_000;
 /// Whole-request budget shared by every attempt and every sleep.
 const GITHUB_API_TOTAL_DEADLINE: Duration = Duration::from_secs(60);
 
+/// Warning a sync reports when `GitHub` answered the stored token with 401.
+///
+/// The token was rejected outright, so the fix is to store a new one. The
+/// message never carries the token itself.
+pub(crate) const GITHUB_UNAUTHORIZED_WARNING: &str =
+    "GitHub rejected the stored token (HTTP 401); run `mediapm auth login github` to replace it";
+
+/// Warning a sync reports when `GitHub` answered the stored token with 403.
+///
+/// Distinct from the 401 text on purpose: a 403 says the token was understood
+/// but is throttled or lacks access, which a fresh login does not necessarily
+/// cure.
+pub(crate) const GITHUB_FORBIDDEN_WARNING: &str =
+    "GitHub refused the stored token (HTTP 403); it is throttled or lacks access to the repository";
+
+/// A stored `GitHub` credential for one sync, plus what the requests made with
+/// it learned about it.
+///
+/// One value is shared by every request of the sync, so a rejection is
+/// recorded once per sync rather than once per request: the flags below are
+/// set by whichever request saw the status first and read back after the pass.
+/// The token is never logged or formatted.
+pub(crate) struct GitHubAuth<'a> {
+    /// Personal access token sent as a bearer credential.
+    token: &'a str,
+    /// Whether a request actually used the token.
+    used: AtomicBool,
+    /// Whether a request was answered with 401.
+    unauthorized: AtomicBool,
+    /// Whether a request was answered with 403.
+    forbidden: AtomicBool,
+}
+
+impl<'a> GitHubAuth<'a> {
+    /// Wraps one stored token for the duration of a sync.
+    pub(crate) fn new(token: &'a str) -> Self {
+        Self {
+            token,
+            used: AtomicBool::new(false),
+            unauthorized: AtomicBool::new(false),
+            forbidden: AtomicBool::new(false),
+        }
+    }
+
+    /// The token to send as a bearer credential.
+    fn token(&self) -> &str {
+        self.token
+    }
+
+    /// Records that one request was sent with the token.
+    pub(crate) fn note_request(&self) {
+        self.used.store(true, Ordering::Relaxed);
+    }
+
+    /// Records that `status` rejected the token.
+    pub(crate) fn note_rejection(&self, status: reqwest::StatusCode) {
+        let flag = match status {
+            reqwest::StatusCode::UNAUTHORIZED => &self.unauthorized,
+            reqwest::StatusCode::FORBIDDEN => &self.forbidden,
+            _ => return,
+        };
+        flag.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether any request of the sync authenticated with the token.
+    pub(crate) fn was_used(&self) -> bool {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// The one warning the sync reports for an unusable credential, if any.
+    ///
+    /// A 401 outranks a 403: a rejected token explains a forbidden answer too,
+    /// and one sync reports one cause however many requests failed.
+    pub(crate) fn rejection_warning(&self) -> Option<&'static str> {
+        if self.unauthorized.load(Ordering::Relaxed) {
+            Some(GITHUB_UNAUTHORIZED_WARNING)
+        } else if self.forbidden.load(Ordering::Relaxed) {
+            Some(GITHUB_FORBIDDEN_WARNING)
+        } else {
+            None
+        }
+    }
+}
+
 /// Whether a response status is worth retrying.
 ///
 /// 408 and 429 are the two 4xx answers that mean "try later"; every 5xx is
-/// treated as transient. Other 4xx statuses (a 404 for a moved release, a 403
-/// for a rejected token) cannot improve on retry, so they fail immediately.
+/// treated as transient. Other 4xx statuses (a 404 for a moved release, a 401
+/// or 403 for a rejected token) cannot improve on retry, so they fail
+/// immediately.
 fn is_retryable_github_status(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::REQUEST_TIMEOUT
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -335,18 +420,21 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 
 /// Performs a GitHub API GET, retrying transient failures with backoff.
 ///
-/// `token` is the stored GitHub credential for this sync, when one exists. It
+/// `auth` is the stored GitHub credential for this sync, when one exists. It
 /// is attached as a bearer credential on every attempt; it is never logged or
-/// placed in an error message. Without a token the request is anonymous.
+/// placed in an error message. Without one the request is anonymous.
 ///
 /// One attempt is one `send()` plus reading its body, bounded by what remains
 /// of the budget. A transport error (a failed send or body read), a timeout, a
 /// 408, a 429, or any 5xx is retried up to [`GITHUB_API_MAX_ATTEMPTS`] times,
 /// sleeping [`github_api_backoff`] between attempts (or the server's
 /// `Retry-After` when it names one), and never sleeping past
-/// [`GITHUB_API_TOTAL_DEADLINE`]. Any other non-success status fails on the
-/// first answer. The returned bytes are the body of a successful response;
-/// parsing stays with the caller, which knows which document it asked for.
+/// [`GITHUB_API_TOTAL_DEADLINE`]. A 401 or 403 against a stored credential is
+/// recorded on `auth` and the request is retried anonymously, because
+/// anonymous is the documented default and a rejected credential must not end
+/// the sync. Any other non-success status fails on the first answer. The
+/// returned bytes are the body of a successful response; parsing stays with
+/// the caller, which knows which document it asked for.
 ///
 /// # Errors
 ///
@@ -355,9 +443,9 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 async fn github_api_get(
     client: &reqwest::Client,
     url: &str,
-    token: Option<&str>,
+    auth: Option<&GitHubAuth<'_>>,
 ) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
-    github_api_get_within(client, url, token, GITHUB_API_TOTAL_DEADLINE).await
+    github_api_get_within(client, url, auth, GITHUB_API_TOTAL_DEADLINE).await
 }
 
 /// Performs a GitHub API GET under an explicit whole-request budget.
@@ -367,7 +455,7 @@ async fn github_api_get(
 async fn github_api_get_within(
     client: &reqwest::Client,
     url: &str,
-    token: Option<&str>,
+    auth: Option<&GitHubAuth<'_>>,
     budget: Duration,
 ) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
     // The budget bounds wall-clock waiting, so it is measured on the standard
@@ -375,20 +463,44 @@ async fn github_api_get_within(
     // paused test clock it also jumps ahead to unrelated timers while a real
     // socket read is pending, which would spend the budget on no work.
     let deadline = std::time::Instant::now() + budget;
+    let mut auth = auth;
     let mut attempt = 1;
     loop {
         // The shared client's request timeout is 30 minutes, far past the
         // budget, so one attempt is bounded by the remaining budget instead.
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let (failure, retry_after) =
-            match tokio::time::timeout(remaining, github_api_attempt(client, url, token)).await {
-                Ok(GitHubApiAttempt::Body(body)) => return Ok(body),
-                Ok(GitHubApiAttempt::Fatal(message)) => {
-                    return Err(mediapm_conductor::ConductorError::Workflow(message));
+        let (failure, retry_after) = match tokio::time::timeout(
+            remaining,
+            github_api_attempt(client, url, auth),
+        )
+        .await
+        {
+            Ok(GitHubApiAttempt::Body(body)) => return Ok(body),
+            Ok(GitHubApiAttempt::Fatal(message)) => {
+                return Err(mediapm_conductor::ConductorError::Workflow(message));
+            }
+            Ok(GitHubApiAttempt::Rejected { status }) => {
+                // The stored credential is unusable, but anonymous is the
+                // documented default: record the rejection for the sync
+                // warning and retry without it rather than failing here.
+                let Some(rejected) = auth else {
+                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                        "GitHub API request failed: {url}: HTTP {status}"
+                    )));
+                };
+                rejected.note_rejection(status);
+                auth = None;
+                if attempt >= GITHUB_API_MAX_ATTEMPTS {
+                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                        "GitHub API request failed: {url}: HTTP {status} after {attempt} attempts"
+                    )));
                 }
-                Ok(GitHubApiAttempt::Retryable { failure, retry_after }) => (failure, retry_after),
-                Err(_elapsed) => ("transport error: request timed out".to_string(), None),
-            };
+                attempt += 1;
+                continue;
+            }
+            Ok(GitHubApiAttempt::Retryable { failure, retry_after }) => (failure, retry_after),
+            Err(_elapsed) => ("transport error: request timed out".to_string(), None),
+        };
         if attempt >= GITHUB_API_MAX_ATTEMPTS {
             return Err(mediapm_conductor::ConductorError::Workflow(format!(
                 "GitHub API request failed: {url}: {failure} after {attempt} attempts"
@@ -430,6 +542,12 @@ enum GitHubApiAttempt {
         /// Server-directed delay, when the response named one.
         retry_after: Option<Duration>,
     },
+    /// The stored credential was rejected; retrying anonymously may still
+    /// serve the request.
+    Rejected {
+        /// Status that rejected the credential.
+        status: reqwest::StatusCode,
+    },
     /// The attempt failed in a way a retry cannot cure; the message is final.
     Fatal(String),
 }
@@ -438,10 +556,13 @@ enum GitHubApiAttempt {
 async fn github_api_attempt(
     client: &reqwest::Client,
     url: &str,
-    token: Option<&str>,
+    auth: Option<&GitHubAuth<'_>>,
 ) -> GitHubApiAttempt {
-    let request = match token {
-        Some(token) => client.get(url).bearer_auth(token),
+    let request = match auth {
+        Some(auth) => {
+            auth.note_request();
+            client.get(url).bearer_auth(auth.token())
+        }
         None => client.get(url),
     };
     match request.send().await {
@@ -459,6 +580,13 @@ async fn github_api_attempt(
                     failure: format!("HTTP {status}"),
                     retry_after: retry_after_delay(&response),
                 }
+            } else if auth.is_some()
+                && matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                )
+            {
+                GitHubApiAttempt::Rejected { status }
             } else {
                 GitHubApiAttempt::Fatal(format!("GitHub API request failed: {url}: HTTP {status}"))
             }
@@ -491,7 +619,7 @@ async fn resolve_github_tag_commit_hash(
     owner: &str,
     repo: &str,
     tag: &str,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<String, mediapm_conductor::ConductorError> {
     // Resolve git commit hash from the tag ref.
     let ref_url = format!("{}/repos/{owner}/{repo}/git/refs/tags/{tag}", github_api_base());
@@ -612,7 +740,7 @@ pub(crate) async fn resolve_latest_github_tag(
     owner: &str,
     repo: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/latest", github_api_base());
 
@@ -686,7 +814,7 @@ pub(crate) async fn resolve_github_tag_release(
     repo: &str,
     tag: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<(String, Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
@@ -807,7 +935,7 @@ pub(crate) async fn resolve_release_asset_names(
     repo: &str,
     tag: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<(Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
@@ -934,7 +1062,7 @@ async fn resolve_pinned_github_tool(
         &str,
         &[String],
     ) -> Result<ResolvedToolFetch, mediapm_conductor::ConductorError>,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
     let (commit_hash, assets, metadata_cached) =
         resolve_github_tag_release(owner, repo, tag, tracker, token).await?;
@@ -977,7 +1105,7 @@ pub(crate) async fn resolve_latest_autobuild_tag(
     owner: &str,
     repo: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&str>,
+    token: Option<&GitHubAuth<'_>>,
 ) -> Result<(String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases?per_page=10", github_api_base());
 
@@ -1133,7 +1261,7 @@ pub(crate) async fn resolve_tool_fetch(
     version_target: &VersionSpec,
     metadata_cache: Option<(&Cache, &str)>,
     cache_bypass: CacheBypass,
-    github_token: Option<&str>,
+    github_token: Option<&GitHubAuth<'_>>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
     let tracker = metadata_cache
         .map(|(cache, domain)| MetadataCacheTracker::with_bypass(cache, domain, cache_bypass));

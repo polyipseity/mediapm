@@ -26,7 +26,8 @@ async fn github_api_get_sends_the_stored_token_as_a_bearer_header() {
         .await;
 
     let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
-    let body = github_api_get(&reqwest::Client::new(), &url, Some(TOKEN))
+    let auth = GitHubAuth::new(TOKEN);
+    let body = github_api_get(&reqwest::Client::new(), &url, Some(&auth))
         .await
         .expect("an authenticated request succeeds");
     assert_eq!(body, b"release");
@@ -84,7 +85,8 @@ async fn a_stored_credential_authenticates_the_request() {
         .await;
 
     let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
-    github_api_get(&reqwest::Client::new(), &url, Some(&token))
+    let auth = GitHubAuth::new(&token);
+    github_api_get(&reqwest::Client::new(), &url, Some(&auth))
         .await
         .expect("the stored credential authenticates the request");
 }
@@ -116,7 +118,8 @@ async fn resolve_latest_github_tag_authenticates_every_request() {
     unsafe {
         std::env::set_var(GITHUB_API_BASE_ENV, server.uri());
     }
-    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", None, Some(TOKEN)).await;
+    let auth = GitHubAuth::new(TOKEN);
+    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", None, Some(&auth)).await;
     // SAFETY: same env-lock scope as the set above.
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -125,4 +128,67 @@ async fn resolve_latest_github_tag_authenticates_every_request() {
 
     let (tag, hash, cached) = resolved.expect("an authenticated resolve succeeds");
     assert_eq!((tag.as_str(), hash.as_str(), cached), ("2025.07.15", "commit-sha", false));
+}
+
+/// Serves `rejected` to any request carrying the bearer token and `release`
+/// to an anonymous one.
+async fn rejects_only_the_token(rejected: u16) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(move |request: &wiremock::Request| {
+            if request.headers.get(reqwest::header::AUTHORIZATION).is_some() {
+                ResponseTemplate::new(rejected)
+            } else {
+                ResponseTemplate::new(200).set_body_string("release")
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A 401 against the stored token is recorded and the request retries
+/// anonymously, so a rejected credential does not end the sync.
+#[tokio::test]
+async fn a_rejected_token_is_recorded_and_retried_anonymously() {
+    let server = rejects_only_the_token(401).await;
+    let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
+    let auth = GitHubAuth::new(TOKEN);
+
+    let body = github_api_get(&reqwest::Client::new(), &url, Some(&auth))
+        .await
+        .expect("the anonymous retry serves the request");
+
+    assert_eq!(body, b"release");
+    assert!(auth.was_used(), "the token was sent before the rejection");
+    assert_eq!(auth.rejection_warning(), Some(GITHUB_UNAUTHORIZED_WARNING));
+}
+
+/// A 403 is recorded as its own cause, not as a 401.
+#[tokio::test]
+async fn a_forbidden_token_is_recorded_with_its_own_cause() {
+    let server = rejects_only_the_token(403).await;
+    let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
+    let auth = GitHubAuth::new(TOKEN);
+
+    github_api_get(&reqwest::Client::new(), &url, Some(&auth))
+        .await
+        .expect("the anonymous retry serves the request");
+
+    assert_eq!(auth.rejection_warning(), Some(GITHUB_FORBIDDEN_WARNING));
+}
+
+/// Without a credential a 401 stays the final answer: there is nothing to
+/// downgrade from.
+#[tokio::test]
+async fn a_401_without_a_credential_stays_fatal() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(401)).mount(&server).await;
+    let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
+
+    let error = github_api_get(&reqwest::Client::new(), &url, None)
+        .await
+        .expect_err("an anonymous 401 cannot be retried away");
+
+    assert!(error.to_string().contains("HTTP 401"), "{error}");
 }

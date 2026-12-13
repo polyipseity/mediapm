@@ -74,6 +74,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 3,
+            github_account: None,
             warnings: vec![],
         };
         let icon = if s.added_tools > 0 || s.updated_tools > 0 {
@@ -152,6 +153,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            github_account: None,
             warnings,
         }
     }
@@ -219,6 +221,7 @@ mod tests {
                 missing,
                 removed_empty: 0,
             },
+            github_account: None,
             warnings: vec![],
         }
     }
@@ -713,6 +716,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            github_account: None,
             warnings: vec![],
         }));
         obs.on_phase(SyncPhaseReport::Workflow(WorkflowSyncSummary {

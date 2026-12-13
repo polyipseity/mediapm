@@ -64,7 +64,7 @@ use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::paths::MediaPmPaths;
 use crate::source_metadata::resolve_conductor_cas_root;
 use crate::tools::downloader::ToolDownloadCache;
-use crate::tools::provider;
+use crate::tools::provider::{self, GitHubAuth};
 
 /// Environment override for tool provisioning concurrency.
 const ENV_TOOL_PROVISION_CONCURRENCY: &str = "MEDIAPM_TOOL_PROVISION_CONCURRENCY";
@@ -567,7 +567,7 @@ async fn provision_entry(
     live_state: &HashMap<String, Vec<ToolRegistryEntry>>,
     workspace_cas: &FileSystemCas,
     cache: &ToolDownloadCache,
-    github_token: Option<&str>,
+    github_token: Option<&GitHubAuth<'_>>,
     effective_group: &dyn ProgressScreenApi,
     recheck_override: Option<ToolRecheck>,
     self_binary_dir_override: Option<&Path>,
@@ -1600,6 +1600,10 @@ pub(crate) struct ToolSyncReport {
     pub(crate) pruned_tools: usize,
     /// Non-fatal warnings collected during reconciliation.
     pub(crate) warnings: Vec<String>,
+    /// Account login of the stored `GitHub` credential, when this pass
+    /// authenticated at least one request with it. `None` means the pass ran
+    /// anonymously (no credential, or none used).
+    pub(crate) github_account: Option<String>,
     /// Per-tool deployment records populated during provisioning.
     /// Flat list ordered by iteration order of `desired_tools`.
     pub(crate) tool_records: Vec<ToolRegistryEntry>,
@@ -1608,6 +1612,25 @@ pub(crate) struct ToolSyncReport {
     /// provisioned. Applied in place to the persisted registry by the service
     /// layer (fills `None` resolved fields only).
     pub(crate) resolved_field_backfills: Vec<ToolRegistryEntry>,
+}
+
+/// Records what the sync's `GitHub` requests learned about the credential.
+///
+/// The account is named only when a request authenticated with it: a pass
+/// served entirely from cache used no credential and has nothing to say. A
+/// rejection yields one warning per sync, whichever request saw it first.
+fn record_github_auth(
+    report: &mut ToolSyncReport,
+    credential: Option<&crate::auth::store::GitHubCredential>,
+    auth: Option<&GitHubAuth<'_>>,
+) {
+    report.github_account = credential
+        .filter(|credential| !credential.login.trim().is_empty())
+        .filter(|_credential| auth.is_some_and(GitHubAuth::was_used))
+        .map(|credential| credential.login.clone());
+    if let Some(warning) = auth.and_then(GitHubAuth::rejection_warning) {
+        report.warnings.push(warning.to_owned());
+    }
 }
 
 /// Applies skip-path resolved-field backfills to the persisted managed-tool
@@ -2371,14 +2394,18 @@ pub(crate) async fn reconcile_desired_tools(
     // Load the GitHub credential once for the whole sync: every provider
     // request in this pass shares it, and a malformed auth file must fail the
     // sync loudly instead of silently falling back to anonymous requests.
-    let github_token = crate::auth::github::credentials(&paths.auth_file)
-        .map_err(|error| {
+    let github_credential =
+        crate::auth::github::credentials(&paths.auth_file).map_err(|error| {
             MediaPmError::Workflow(format!(
                 "reading the GitHub credential from {}: {error}",
                 paths.auth_file.display()
             ))
-        })?
-        .map(|credential| credential.token);
+        })?;
+    // One auth value per sync: every request records its outcome here, so a
+    // rejected credential produces one warning and one account line however
+    // many requests failed.
+    let github_auth =
+        github_credential.as_ref().map(|credential| GitHubAuth::new(&credential.token));
 
     // Decode every declared requirement once. Everything below reads this map —
     // the validation loop, the staging choices and the provisioning entries —
@@ -2583,7 +2610,7 @@ pub(crate) async fn reconcile_desired_tools(
     let live_view: &HashMap<String, Vec<ToolRegistryEntry>> = &live_state;
     let cas_view: &FileSystemCas = workspace_cas.as_ref();
     let cache_view: &ToolDownloadCache = &cache;
-    let github_token_view: Option<&str> = github_token.as_deref();
+    let github_token_view: Option<&GitHubAuth<'_>> = github_auth.as_ref();
     let dep_view: &BTreeMap<String, usize> = &dep_indices;
     let progress_view: &OverallProgress = &progress;
     let deployments_view: &ToolDeployments = &deployments;
@@ -2917,6 +2944,7 @@ pub(crate) async fn reconcile_desired_tools(
     };
 
     report.pruned_tools = pruned_tools;
+    record_github_auth(&mut report, github_credential.as_ref(), github_auth.as_ref());
 
     // Finish the overall bar last, once every warning the pass can produce is
     // in: the prune sweep above appends its own warnings, so a run whose only
@@ -2996,6 +3024,8 @@ mod tests_dependency_specs;
 mod tests_fetch_warnings;
 #[cfg(test)]
 mod tests_generated_document;
+#[cfg(test)]
+mod tests_github_auth;
 #[cfg(test)]
 mod tests_managed_tools_registry;
 #[cfg(test)]

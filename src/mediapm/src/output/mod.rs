@@ -336,6 +336,12 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
             ("removed_empty", materialize.removed_empty),
         ],
     ));
+    // An authenticated run names the account once, below the step lines. It is
+    // a notice, not a warning: it never colours the run or the exit status.
+    if let Some(account) = &summary.github_account {
+        writeln!(rendered, "  {} GitHub account: {account}", style("\u{2192}").cyan().bold())
+            .expect("writing to a String cannot fail");
+    }
     rendered
 }
 
@@ -383,6 +389,23 @@ mod tests {
             !rendered.contains("sync complete"),
             "the closing line is gone; the three step lines are the report: {rendered}"
         );
+    }
+
+    /// An authenticated run names the stored account once, and an anonymous
+    /// run says nothing about it.
+    #[test]
+    fn sync_report_names_the_github_account_only_when_authenticated() {
+        let anonymous = SyncSummary::default();
+        assert!(
+            !render_sync_report(&anonymous).contains("GitHub account"),
+            "an anonymous run must not name an account"
+        );
+
+        let authenticated =
+            SyncSummary { github_account: Some("octocat".to_string()), ..SyncSummary::default() };
+        let rendered = render_sync_report(&authenticated);
+        assert_eq!(rendered.matches("GitHub account: octocat").count(), 1);
+        assert!(rendered.ends_with("  \u{2192} GitHub account: octocat\n"), "{rendered}");
     }
 
     /// This test is a compile gate. It exists so that a rename of either field

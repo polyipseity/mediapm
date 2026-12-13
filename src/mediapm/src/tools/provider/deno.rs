@@ -25,7 +25,7 @@ use super::MetadataCacheTracker;
 /// cache.
 pub(crate) async fn resolve_tag(
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
-    token: Option<&str>,
+    token: Option<&super::GitHubAuth<'_>>,
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
     super::resolve_latest_github_tag("denoland", "deno", metadata_cache, token).await
 }
