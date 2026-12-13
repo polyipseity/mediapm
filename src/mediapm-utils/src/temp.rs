@@ -283,10 +283,8 @@ fn is_retryable_os_error(error: &io::Error) -> bool {
     }
     #[cfg(windows)]
     {
-        // ERROR_SHARING_VIOLATION, ERROR_DIR_NOT_EMPTY. The second is also
-        // classified by kind; the raw code keeps the classification when a
-        // toolchain maps it to `Other` instead.
-        code == 32 || code == 145
+        // ERROR_SHARING_VIOLATION.
+        code == 32
     }
 }
 
@@ -413,12 +411,6 @@ mod tests {
             is_retryable_os_error(&io::Error::from(io::ErrorKind::DirectoryNotEmpty)),
             "a directory that still holds a delete-pending child must be retried"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn remove_retry_classifies_dir_not_empty_code() {
-        assert!(is_retryable_os_error(&io::Error::from_raw_os_error(145)));
     }
 
     /// A transient "directory not empty" must be retried, not reported.
