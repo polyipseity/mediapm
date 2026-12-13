@@ -2512,10 +2512,28 @@ fn find_os_executable(os_dir: &std::path::Path, tool_id: &str) -> Option<String>
     let candidates = [tool_id.to_string(), format!("{tool_id}.exe")];
     for name in &candidates {
         if let Some(rel) = find_file_relative(os_dir, os_dir, name) {
-            return Some(rel.to_string_lossy().to_string());
+            return Some(wire_path(&rel));
         }
     }
     None
+}
+
+/// Renders a relative filesystem path as a wire path: its components joined
+/// with `/`, never the host separator.
+///
+/// The executable path is a wire format, not a host path: it is prepended with
+/// an OS label and embedded in `os_exec_paths`, the payload README table, the
+/// generated dotenv, and each step's OS-conditional command selector, all of
+/// which are consumed on every platform (and split on `/`). `Path` renders `\`
+/// on Windows, so joining components keeps the wire form stable there.
+///
+/// The input must be relative; callers pass paths derived from `os_dir`.
+#[cfg(feature = "tool-presets")]
+fn wire_path(path: &std::path::Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Returns the name a binary source is stored under, applying the layout's
@@ -2574,7 +2592,7 @@ fn canonical_exec_path(
             error,
         )
     })?;
-    Ok(destination.to_string_lossy().to_string())
+    Ok(wire_path(&destination))
 }
 
 /// Computes the total size of all regular files under `dir`, recursively.
@@ -2839,6 +2857,18 @@ mod tests {
     fn find_os_exec_not_found_returns_none() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         assert!(find_os_executable(dir.path(), "nonexistent").is_none());
+    }
+
+    // ── wire_path ────────────────────────────────────────────────────
+
+    #[test]
+    fn wire_path_is_component_joined_not_host_rendered() {
+        // Redundant separators collapse because the wire path is built from
+        // components, never from the host's rendered path string.
+        assert_eq!(wire_path(std::path::Path::new("bin//ffmpeg")), "bin/ffmpeg");
+        // `Path::join` renders the host separator (`\` on Windows); the wire
+        // form that reaches the dotenv, README, and command selector is `/`.
+        assert_eq!(wire_path(&std::path::Path::new("bin").join("ffmpeg")), "bin/ffmpeg");
     }
 
     // ── process_single_source (with InMemoryCas) ─────────────────────

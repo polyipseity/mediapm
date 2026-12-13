@@ -143,7 +143,7 @@ impl<'a> MetadataCacheTracker<'a> {
     /// Records that stale bytes were served because the request failed.
     ///
     /// The message carries the cache key, the age, and the failure that made
-    /// the network unusable; [`super::resolve_tool_fetch`] prefixes the tool id
+    /// the network unusable; [`resolve_tool_fetch`] prefixes the tool id
     /// when it drains these into the resolved metadata.
     fn record_stale_served(&self, key: &str, age_seconds: u64, cause: &str) {
         let warning = format!(
@@ -170,7 +170,7 @@ impl<'a> MetadataCacheTracker<'a> {
         self.inner.store_bytes(&self.domain, key, payload).await;
     }
 
-    /// Returns the number of `lookup_bytes` calls made so far.
+    /// Returns the number of metadata lookups made so far.
     #[must_use]
     pub(crate) fn lookup_count(&self) -> u32 {
         self.count.load(Ordering::Relaxed)
@@ -197,7 +197,7 @@ pub(crate) struct ResolvedToolMetadata {
     /// `true` when all version/tag lookups were served from the metadata cache.
     pub(crate) metadata_cached: bool,
     /// Number of individual version/tag lookups performed, auto-derived from
-    /// [`MetadataCacheTracker::lookup_bytes`] calls (e.g., ffmpeg = 6, all
+    /// [`MetadataCacheTracker::lookup_metadata`] calls (e.g., ffmpeg = 6, all
     /// others = 1).
     pub(crate) metadata_fetch_count: u32,
     /// Resolved upstream git tag, or `None` when the provider has no tag.
@@ -1278,7 +1278,7 @@ pub(crate) fn canonical_version_after_fetch(
 /// - `metadata_cached`: `true` when all version/tag lookups were served from
 ///   the metadata cache.
 /// - `metadata_fetch_count`: number of individual version/tag lookups
-///   performed, auto-derived by counting [`MetadataCacheTracker::lookup_bytes`]
+///   performed, auto-derived by counting [`MetadataCacheTracker::lookup_metadata`]
 ///   calls (e.g., ffmpeg = 6, all others = 1).
 /// - `resolved_tag` / `resolved_version` / `resolved_vcs_hash`: resolved
 ///   provenance fields, each `Option<String>` — `None` when the provider has
