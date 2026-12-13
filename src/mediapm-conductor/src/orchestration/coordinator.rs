@@ -631,6 +631,12 @@ impl BarLabelTruncation for WorkerElapsedLabel {
         suffix.elapsed = format_worker_elapsed(self.elapsed());
         self.label.truncate_suffix_colored(max_width, &suffix, color_code)
     }
+
+    fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
+        let mut suffix = suffix.clone();
+        suffix.elapsed = format_worker_elapsed(self.elapsed());
+        self.label.suffix_reserved_width(max_width, &suffix)
+    }
 }
 
 /// Install a worker label carrying the slot's accumulated active time.
@@ -2204,5 +2210,40 @@ mod tests {
 
         assert!(!tool_at_concurrency_cap(&tools, "mediapm.tools.echo@somehash", 1).unwrap());
         assert!(tool_at_concurrency_cap(&tools, "mediapm.tools.echo@somehash", 2).unwrap());
+    }
+
+    /// The wrapper reserves the suffix without its tool, as the inner label does.
+    ///
+    /// The layout hands the prefix whatever the reservation leaves, so a
+    /// wrapper that fell back to the trait default would reserve the tool's
+    /// columns too and the prefix-first layout would never bind on the worker
+    /// screen. Every active and terminal row is wrapped: only the initial idle
+    /// row is installed without this wrapper.
+    #[cfg(feature = "progress")]
+    #[test]
+    fn worker_elapsed_label_reserves_the_suffix_without_its_tool() {
+        use mediapm_utils::progress::recording::RecordingTrackedHandle;
+
+        let bar: Arc<dyn ProgressBarApi> = Arc::new(RecordingTrackedHandle::new(0));
+        let label = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be9".into(),
+            activity: String::new(),
+            completed: "3".into(),
+            total: "5".into(),
+        };
+        let wrapper = WorkerElapsedLabel::new(&bar, label, Duration::from_secs(125), false);
+        let suffix = SuffixComponents { elapsed: "59s".into(), ..Default::default() };
+
+        // The wrapper rewrites elapsed to its accumulated total: `3/5 2m5s`.
+        let reserved = wrapper.suffix_reserved_width(65, &suffix);
+        assert_eq!(reserved, 8, "only the tally and the rewritten timing are reserved");
+        let drawn = wrapper.truncate_suffix(65, &suffix);
+        assert!(
+            reserved < drawn.chars().count(),
+            "the tool must not be reserved: reserved {reserved} of drawn {drawn:?}"
+        );
     }
 }

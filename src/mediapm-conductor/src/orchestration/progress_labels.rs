@@ -500,7 +500,7 @@ fn split_names(
 /// measures both the marker and the drawn row, so escapes spend no columns
 /// and the activity tag's room stays in columns rather than bytes.
 ///
-/// Both names are cut from one end rather than snapped to a word boundary,
+/// Each name is cut from one end rather than snapped to a word boundary,
 /// which makes the row's length monotone in `width`: a narrower slot never
 /// draws a longer row, which is what stops a resizing terminal from reading
 /// as jitter.
