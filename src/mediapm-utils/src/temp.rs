@@ -203,6 +203,18 @@ const REMOVE_DIR_ALL_BUDGET_MS: u64 =
 /// error message names the attempt count and the budget so a survivor can be
 /// diagnosed from the log alone.
 pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
+    remove_dir_all_with_retry_using(path, |path| fs::remove_dir_all(path))
+}
+
+/// [`remove_dir_all_with_retry`] over an injectable removal.
+///
+/// The retry policy is the subject of its regression tests, and the Windows
+/// transient it waits for (a delete-pending child) cannot be staged on every
+/// host, so tests inject the removal instead of the clock.
+fn remove_dir_all_with_retry_using(
+    path: &Path,
+    mut remove: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     const ATTEMPTS: usize = REMOVE_DIR_ALL_ATTEMPTS;
     const BACKOFF_MS: u64 = REMOVE_DIR_ALL_BACKOFF_MS;
 
@@ -213,7 +225,7 @@ pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
     let mut last_error: Option<io::Error> = None;
 
     for attempt in 0..ATTEMPTS {
-        match fs::remove_dir_all(path) {
+        match remove(path) {
             Ok(()) => return Ok(()),
             Err(error) => {
                 if !path.exists() {
@@ -248,8 +260,14 @@ pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
 /// `ERROR_SHARING_VIOLATION` (raw code 32). macOS raw 32 is `EPIPE`, which
 /// `remove_dir_all` never produces, so it is deliberately NOT retryable on
 /// Unix — classifying it so would mask a real failure.
+///
+/// [`io::ErrorKind::DirectoryNotEmpty`] is retryable too: on Windows a child
+/// that was just unlinked keeps its name until the last handle closes, so
+/// removing the parent answers `ERROR_DIR_NOT_EMPTY` during that window. The
+/// error means "not finished yet", never "this can never work", and the retry
+/// is bounded like every other one.
 fn is_retryable_os_error(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::PermissionDenied {
+    if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::DirectoryNotEmpty) {
         return true;
     }
     let Some(code) = error.raw_os_error() else {
@@ -265,7 +283,10 @@ fn is_retryable_os_error(error: &io::Error) -> bool {
     }
     #[cfg(windows)]
     {
-        code == 32 // ERROR_SHARING_VIOLATION
+        // ERROR_SHARING_VIOLATION, ERROR_DIR_NOT_EMPTY. The second is also
+        // classified by kind; the raw code keeps the classification when a
+        // toolchain maps it to `Other` instead.
+        code == 32 || code == 145
     }
 }
 
@@ -383,6 +404,54 @@ mod tests {
     #[test]
     fn remove_retry_classifies_permission_denied() {
         assert!(is_retryable_os_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+    }
+
+    /// A delete-pending child leaves the parent non-empty, which is transient.
+    #[test]
+    fn remove_retry_classifies_directory_not_empty() {
+        assert!(
+            is_retryable_os_error(&io::Error::from(io::ErrorKind::DirectoryNotEmpty)),
+            "a directory that still holds a delete-pending child must be retried"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_retry_classifies_dir_not_empty_code() {
+        assert!(is_retryable_os_error(&io::Error::from_raw_os_error(145)));
+    }
+
+    /// A transient "directory not empty" must be retried, not reported.
+    ///
+    /// This is the reported CI leftover's shape: an output root holding
+    /// `tmp/sandbox`, the conductor runtime tmp tree under a step sandbox.
+    /// Windows keeps a deleted child's name until the last handle closes, so
+    /// removing the parent answers `ERROR_DIR_NOT_EMPTY` for a while after the
+    /// child was unlinked; treating that as permanent abandoned the tree on the
+    /// first attempt. The window needs Windows handle semantics, so the removal
+    /// is injected: it answers the transient for the first attempts and then
+    /// removes for real.
+    #[test]
+    fn a_transient_not_empty_is_retried_until_the_tree_is_gone() {
+        let root = output_dir().expect("output dir");
+        let output_root = root.path().to_path_buf();
+        let sandbox = output_root.join("tmp").join("sandbox");
+        fs::create_dir_all(&sandbox).expect("create the reported leftover shape");
+        fs::write(sandbox.join("payload"), b"payload").expect("write a sandbox file");
+
+        let attempts = std::cell::Cell::new(0_u32);
+        remove_dir_all_with_retry_using(&output_root, |path| {
+            let attempt = attempts.get();
+            attempts.set(attempt + 1);
+            if attempt < 3 {
+                return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+            }
+            fs::remove_dir_all(path)
+        })
+        .expect("the retry must outwait the delete-pending window");
+
+        assert!(!output_root.exists(), "the output root must be gone, not just its children");
+        assert_eq!(attempts.get(), 4, "three transient failures then one real removal");
     }
 
     #[cfg(unix)]
