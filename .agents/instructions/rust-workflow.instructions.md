@@ -12,13 +12,12 @@ applyTo: "**/*.rs, Cargo.toml, Cargo.lock, rust-toolchain.toml, .rustfmt.toml, .
 
 ## Validation workflow
 
-Fast inner loop; full/parity gates are checkpoints.
-
 - Inner loop: narrowest check — `cargo test -p <crate> <test_name>`, `cargo test-pkg <crate>`, `cargo clippy-pkg <crate>`, `cargo build-pkg <crate>`, targeted `cargo check`/`cargo fmt-check`/`cargo bin rumdl check`.
-- Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`; `test-doc-all` = doctests + rustdoc link gate. Pre-push: `cargo-check`, `clippy`, `test-runner test`, `test-runner doc`.
+- Checkpoints: `cargo fmt-check`, `cargo bin rumdl check`, `cargo clippy-all`, `cargo test-all`, `cargo test-doc-all`, `cargo build-all`/feature-matrix. `test-all`/`test-doc-all` via `test-runner`.
+- Closeout beyond the fast loop: a slice touching `#[cfg(not(unix))]` code runs `cargo clippy -p <crate> --all-targets --target x86_64-pc-windows-msvc -- -D warnings`; one touching doc comments runs `cargo doc -p <crate> --no-deps`. `clippy-all` on macOS never compiles the non-unix arm, and CI runs rustdoc with `-D warnings`.
 - Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` siblings from `mediapm_platforms::PLATFORMS`; cross toolchains (`zig`+`cargo-zigbuild` linux/gnu, `clang`+`cargo-xwin` windows/msvc) are host- or CI-provisioned, never installed here, and a missing one exits non-zero naming its provisioning line.
 - Disk: root `AGENTS.md` policy; janitor in `temp-and-paths.instructions.md`.
-- `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause, no bare suppression.
+- `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause.
 - libtest args after `--`.
 - Stale artifact: `passthrough_conductor_tool_run_help_is_routable` in `src/mediapm/src/main.rs`; `cargo clean -p mediapm -p mediapm-conductor`.
 - Before completion run `cargo run --package mediapm --example mediapm_demo` and `mediapm_demo_online`; full online runs for `src/mediapm/**` only at push/pre-push unless requested. Report source/config gaps.
