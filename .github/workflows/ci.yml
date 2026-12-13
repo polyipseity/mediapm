@@ -199,10 +199,10 @@ jobs:
       # The three names are exact, from `Platform::release_name()` in
       # src/mediapm-platforms: no glob and no prefix match, so macOS is
       # `mediapm-macos-aarch64` only. Any extra or missing file fails here,
-      # before upload, with the release directory listed.
+      # before upload, with the staging directory listed.
       - name: Verify the three names and write checksums
         shell: bash
-        working-directory: target/release
+        working-directory: target/release/libexec/mediapm
         run: |
           set -euo pipefail
           expected="$(printf '%s\n' mediapm-linux-x86_64 mediapm-macos-aarch64 mediapm-windows-x86_64.exe | sort)"
@@ -230,10 +230,10 @@ jobs:
         with:
           name: mediapm-platforms
           path: |
-            target/release/mediapm-linux-x86_64
-            target/release/mediapm-macos-aarch64
-            target/release/mediapm-windows-x86_64.exe
-            target/release/checksums.txt
+            target/release/libexec/mediapm/mediapm-linux-x86_64
+            target/release/libexec/mediapm/mediapm-macos-aarch64
+            target/release/libexec/mediapm/mediapm-windows-x86_64.exe
+            target/release/libexec/mediapm/checksums.txt
           if-no-files-found: error
 
   # Release: the profile the shipped artifacts are built in.

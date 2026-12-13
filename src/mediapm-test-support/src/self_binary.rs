@@ -28,8 +28,10 @@ pub const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
 /// distinct hashes, which is what the strict three-platform contract checks.
 /// The architecture is part of the name, not of the bytes.
 ///
-/// The caller owns `dir`: create it first, keep it alive for as long as the
-/// service reads it, and pass it as `self_binary_dir_override`.
+/// `dir` is `<exe-dir>/libexec/mediapm`, the layout an installation has. The
+/// caller owns it: create it first, keep it alive for as long as the service
+/// reads it, and pass `<exe-dir>` as `self_binary_dir_override`; the service
+/// resolves `libexec/mediapm/` under that directory.
 ///
 /// Every file is created with `create_new`, which refuses an existing path
 /// (including a symlink) rather than following it.

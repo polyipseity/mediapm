@@ -52,6 +52,7 @@ fn installed_layout_discovers_mediapm_os_arch_siblings() {
     assert_eq!(resolved[2].source_path, payload_dir.join("mediapm-windows-x86_64.exe"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn development_layout_discovers_target_triple_profile_binaries() {
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -73,6 +74,7 @@ fn development_layout_discovers_target_triple_profile_binaries() {
     assert_eq!(resolved[2].source_path, windows);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn missing_platform_errors_naming_both_candidates_and_build_command() {
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -131,32 +133,25 @@ fn debug_error_names_the_development_candidate_as_never_production() {
     assert!(message.contains("debug/mediapm.exe"), "names the target candidate: {message}");
 }
 
-#[cfg(debug_assertions)]
+/// The profile is the argument, so one test build asserts both arms: a debug
+/// build consults the development candidate, a release build never does.
 #[test]
-fn debug_builds_consult_the_development_candidate() {
+fn candidate_selection_consults_development_only_in_a_debug_build() {
     let exe = Path::new("/workspace/target/x86_64-unknown-linux-gnu/debug/mediapm");
-    let (installed, development) = self_binary_candidates(PLATFORMS[0], exe);
-
-    assert_eq!(
-        installed,
-        Path::new(
-            "/workspace/target/x86_64-unknown-linux-gnu/debug/libexec/mediapm/mediapm-linux-x86_64"
-        )
+    let installed = Path::new(
+        "/workspace/target/x86_64-unknown-linux-gnu/debug/libexec/mediapm/mediapm-linux-x86_64",
     );
-    assert_eq!(
-        development,
-        Some(PathBuf::from("/workspace/target/x86_64-unknown-linux-gnu/debug/mediapm"))
-    );
-}
+    let development = PathBuf::from("/workspace/target/x86_64-unknown-linux-gnu/debug/mediapm");
 
-#[cfg(not(debug_assertions))]
-#[test]
-fn release_builds_have_no_development_candidate() {
-    let exe = Path::new("/opt/mediapm/bin/mediapm");
-    let (installed, development) = self_binary_candidates(PLATFORMS[0], exe);
+    let (debug_installed, debug_development) =
+        self_binary_candidates_for(PLATFORMS[0], exe, BuildProfile::Debug);
+    assert_eq!(debug_installed, installed);
+    assert_eq!(debug_development, Some(development));
 
-    assert_eq!(installed, Path::new("/opt/mediapm/bin/libexec/mediapm/mediapm-linux-x86_64"));
-    assert_eq!(development, None, "a release build never consults the target directory");
+    let (release_installed, release_development) =
+        self_binary_candidates_for(PLATFORMS[0], exe, BuildProfile::Release);
+    assert_eq!(release_installed, installed);
+    assert_eq!(release_development, None, "a release build never consults the target directory");
 }
 
 #[test]
@@ -229,7 +224,6 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     assert_eq!(key_oses, exec_oses, "content_map and os_exec_paths must cover same OS set");
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn target_profile_from_exe_detects_custom_profile_under_target_triple() {
     let exe = Path::new("/workspace/target/x86_64-unknown-linux-gnu/release-lto/mediapm");

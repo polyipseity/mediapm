@@ -121,7 +121,7 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_SELF_BINARY_DIR",
             default: "",
-            doc: "test-only: directory of hermetic self-binary fixtures for sync provisioning tests.",
+            doc: "test-only: directory standing in for the running executable; its libexec/mediapm/ holds hermetic self-binary fixtures for sync provisioning tests.",
             group: EnvVarGroup::TestOnly,
         },
         EnvVarEntry {

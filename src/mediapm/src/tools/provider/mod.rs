@@ -3513,13 +3513,24 @@ mod tests {
         }
     }
 
-    /// Fails when one processed payload keeps a wrapper directory around its
-    /// executable.
+    /// Whether a single-entry payload root is a redundant release wrapper.
+    ///
+    /// A release wrapper is named after the tool and its release
+    /// (`{tool}-<version or triple>`), so it carries no meaning beyond the
+    /// release it came from. A structural directory such as `bin/` is the
+    /// payload's own layout: a payload rooted at `bin/` alone is legitimate.
+    fn is_redundant_wrapper_root(tool: &str, root: &str, exec_path: &str) -> bool {
+        exec_path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
+            && root.starts_with(&format!("{tool}-"))
+    }
+
+    /// Fails when one processed payload keeps a release wrapper directory
+    /// around its executable.
     ///
     /// The payload root is judged from the imported bytes: the packed
     /// extraction directory for an archive, the single file for a binary. A
-    /// root holding exactly one entry that is a prefix of the executable path
-    /// is that wrapper.
+    /// root holding exactly one entry that is a release wrapper containing the
+    /// executable path is that wrapper; a structural root is not.
     async fn assert_payload_root_has_no_wrapper(
         tool: &str,
         result: &mediapm_conductor::tools::provider::ProvisionResult,
@@ -3566,14 +3577,13 @@ mod tests {
 
         if root_entries.len() == 1 {
             let only = root_entries.iter().next().expect("one entry");
-            let wrapper_holds_executable =
-                exec_path.strip_prefix(only.as_str()).is_some_and(|rest| rest.starts_with('/'));
             assert!(
-                !wrapper_holds_executable,
-                "policy: no tool payload may keep a redundant wrapper directory, but tool \
-                 {tool}'s payload root holds only '{only}' and its executable '{exec_path}' is \
-                 inside it; declare strip_components = 1 in its ArchiveLayout (StripPlanner \
-                 applies the declared strip, nothing collapses the root)"
+                !is_redundant_wrapper_root(tool, only, exec_path),
+                "policy: only a release wrapper directory at the payload root must be \
+                 stripped, but tool {tool}'s payload root holds only '{only}' and its \
+                 executable '{exec_path}' is inside it; declare strip_components = 1 in its \
+                 ArchiveLayout (StripPlanner applies the declared strip, nothing collapses \
+                 the root)"
             );
         }
     }
@@ -3601,14 +3611,22 @@ mod tests {
             match crate::tools::preset::payload_source_for_tool_id(tool) {
                 PayloadSource::Fetch => {}
                 PayloadSource::NoPayload => {
-                    // `import` configures the conductor's `import@v1` builtin:
-                    // it has no payload, hence no archive layout and no wrapper
-                    // directory to judge.
-                    let fetch = import::sources();
-                    assert!(
-                        fetch.sources.is_empty(),
-                        "tool {tool}: a conductor builtin must resolve no payload sources"
-                    );
+                    match tool {
+                        // `import` configures the conductor's `import@v1`
+                        // builtin: it has no payload, hence no archive layout
+                        // and no wrapper directory to judge.
+                        "import" => {
+                            let fetch = import::sources();
+                            assert!(
+                                fetch.sources.is_empty(),
+                                "tool {tool}: a conductor builtin must resolve no payload sources"
+                            );
+                        }
+                        other => panic!(
+                            "tool {other}: add a no-payload representative, or this policy walk \
+                             skips it silently"
+                        ),
+                    }
                     continue;
                 }
                 PayloadSource::SelfBinary => {
@@ -3641,6 +3659,59 @@ mod tests {
                 .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
             assert_payload_root_has_no_wrapper(tool, &result, &cas).await;
         }
+    }
+
+    /// Processes `entries` as one linux archive for `tool`, keeping the CAS
+    /// that holds the packed payload alive for the caller's assertions.
+    async fn provision_wrapper_payload(
+        tool: &str,
+        entries: &[(&str, &[u8])],
+    ) -> (mediapm_conductor::tools::provider::ProvisionResult, mediapm_cas::InMemoryCas) {
+        use mediapm_conductor::tools::provider::{
+            ArchiveLayout, DownloadedSource, DownloadedSources, SourceProducer,
+            process_tool_sources,
+        };
+
+        let cas = mediapm_cas::InMemoryCas::default();
+        let downloaded = DownloadedSources {
+            tool_id: tool.to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("https://example.com/{tool}.zip")],
+                },
+                bytes: wrapper_policy_zip(entries),
+                expected_size: None,
+                actual_url: None,
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let result = process_tool_sources(&downloaded, &cas, None)
+            .await
+            .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+        (result, cas)
+    }
+
+    /// A structural root is the payload's own layout, not a redundant wrapper:
+    /// a payload rooted at `bin/` alone is accepted.
+    #[tokio::test]
+    async fn a_structural_payload_root_is_accepted() {
+        let (result, cas) = provision_wrapper_payload("ffmpeg", &[("bin/ffmpeg", b"ffmpeg")]).await;
+        assert_payload_root_has_no_wrapper("ffmpeg", &result, &cas).await;
+    }
+
+    /// A release-named root around the executable is a redundant wrapper and
+    /// must be rejected.
+    #[tokio::test]
+    #[should_panic(expected = "release wrapper")]
+    async fn a_release_wrapper_payload_root_is_rejected() {
+        let (result, cas) =
+            provision_wrapper_payload("sd", &[("sd-v1.1.0-x86_64-unknown-linux-gnu/sd", b"sd")])
+                .await;
+        assert_payload_root_has_no_wrapper("sd", &result, &cas).await;
     }
 
     /// The payload README is inside the content map, so it keys the tool like

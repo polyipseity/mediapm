@@ -213,6 +213,25 @@ struct ResolvedSelfBinary {
     source_path: std::path::PathBuf,
 }
 
+/// The cargo profile a build runs as, as far as self-binary candidate
+/// selection cares.
+///
+/// Only a debug build consults the development candidate under `target/`; a
+/// release build must never resolve a payload from a directory that exists
+/// only on a developer's machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildProfile {
+    Debug,
+    Release,
+}
+
+impl BuildProfile {
+    /// The profile this binary was compiled as.
+    fn current() -> Self {
+        if cfg!(debug_assertions) { Self::Debug } else { Self::Release }
+    }
+}
+
 /// Returns the Cargo profile name implied by `current_exe()`, when it sits
 /// under a `target/` directory (`.../target/<triple?>/<profile>/...`).
 ///
@@ -220,10 +239,6 @@ struct ResolvedSelfBinary {
 /// binary is at `target/<profile>/name`, or the component under the triple
 /// when at `target/<triple>/<profile>/name`. Returns `None` when the exe is
 /// not under a `target/` directory.
-///
-/// Debug builds only: the development candidate is compiled out of release
-/// builds (see [`development_self_binary_path`]).
-#[cfg(debug_assertions)]
 fn target_profile_from_exe(exe: &Path) -> Option<String> {
     let components: Vec<_> = exe.components().collect();
     let target_pos =
@@ -255,8 +270,7 @@ fn target_profile_from_exe(exe: &Path) -> Option<String> {
 
 /// Returns the `target/` directory containing `current_exe()`, if any.
 ///
-/// Debug builds only, with [`target_profile_from_exe`].
-#[cfg(debug_assertions)]
+/// Used with [`target_profile_from_exe`] to place the development candidate.
 fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
     let components: Vec<_> = exe.components().collect();
     let target_pos =
@@ -285,10 +299,10 @@ fn installed_self_binary_path(platform: Platform, current_exe: &Path) -> std::pa
 
 /// The development-only candidate: `target/<triple>/<profile>/mediapm[.exe]`.
 ///
-/// Compiled only into debug builds. It is a convenience for a source checkout,
-/// never a production source: a release build must not depend on a cargo
-/// target directory that exists only on a developer's machine.
-#[cfg(debug_assertions)]
+/// Consulted only by a debug build (see [`BuildProfile`]). It is a convenience
+/// for a source checkout, never a production source: a release build must not
+/// depend on a cargo target directory that exists only on a developer's
+/// machine.
 fn development_self_binary_path(platform: Platform, current_exe: &Path) -> std::path::PathBuf {
     let profile = target_profile_from_exe(current_exe).unwrap_or_else(|| "release".to_string());
     target_dir_from_exe(current_exe)
@@ -298,21 +312,30 @@ fn development_self_binary_path(platform: Platform, current_exe: &Path) -> std::
         .join(format!("mediapm{}", platform.exe_suffix))
 }
 
-/// Candidate paths in resolution order.
+/// Candidate paths in resolution order for a build of `profile`.
 ///
-/// The second entry is `Some` only in a debug build: `#[cfg(debug_assertions)]`
-/// removes the development lookup from release builds entirely, so a release
-/// binary can never resolve a payload from `target/`.
+/// The second entry is `Some` only for [`BuildProfile::Debug`], so a release
+/// build never resolves a payload from `target/`. Taking the profile as an
+/// argument keeps both arms executable in any test build.
+fn self_binary_candidates_for(
+    platform: Platform,
+    current_exe: &Path,
+    profile: BuildProfile,
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    let installed = installed_self_binary_path(platform, current_exe);
+    let development = match profile {
+        BuildProfile::Debug => Some(development_self_binary_path(platform, current_exe)),
+        BuildProfile::Release => None,
+    };
+    (installed, development)
+}
+
+/// Candidate paths in resolution order for this build.
 fn self_binary_candidates(
     platform: Platform,
     current_exe: &Path,
 ) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
-    let installed = installed_self_binary_path(platform, current_exe);
-    #[cfg(debug_assertions)]
-    let development = Some(development_self_binary_path(platform, current_exe));
-    #[cfg(not(debug_assertions))]
-    let development = None;
-    (installed, development)
+    self_binary_candidates_for(platform, current_exe, BuildProfile::current())
 }
 
 /// The hard error for a platform with no payload on disk.
@@ -345,10 +368,10 @@ fn missing_self_binary_message(
 /// Discovery order per platform:
 /// 1. installed layout (production) — `<exe-dir>/libexec/mediapm/` named
 ///    `mediapm-<os>-<arch>[.exe]`;
-/// 2. development layout (debug builds only) —
+/// 2. development layout (consulted by debug builds only) —
 ///    `target/<triple>/<profile>/mediapm[.exe]`, where `<profile>` comes from
 ///    the running binary's own path when it sits under `target/`, else
-///    `release`. Release builds compile this candidate out; it is never
+///    `release`. A release build never consults this candidate; it is never
 ///    production.
 ///
 /// A missing platform is a hard error naming every candidate the build
