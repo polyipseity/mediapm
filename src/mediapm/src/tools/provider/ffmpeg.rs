@@ -460,8 +460,10 @@ pub(crate) fn macos_leg_from_url(url: &str) -> Option<String> {
 /// the result was served from the metadata cache.
 pub(crate) async fn resolve_autobuild_tag(
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", metadata_cache).await
+    super::resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", metadata_cache, token)
+        .await
 }
 
 /// Resolves the asset names the resolved autobuild tag publishes.
@@ -474,12 +476,14 @@ pub(crate) async fn resolve_autobuild_tag(
 pub(crate) async fn resolve_autobuild_assets(
     autobuild_tag: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> (Vec<String>, bool) {
     match super::resolve_release_asset_names(
         "FFmpeg-Builds",
         "FFmpeg-Builds",
         autobuild_tag,
         metadata_cache,
+        token,
     )
     .await
     {

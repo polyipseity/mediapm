@@ -326,6 +326,10 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 
 /// Performs a GitHub API GET, retrying transient failures with backoff.
 ///
+/// `token` is the stored GitHub credential for this sync, when one exists. It
+/// is attached as a bearer credential on every attempt; it is never logged or
+/// placed in an error message. Without a token the request is anonymous.
+///
 /// One attempt is one `send()` plus reading its body. A transport error (a
 /// failed send or body read), a 408, a 429, or any 5xx is retried up to
 /// [`GITHUB_API_MAX_ATTEMPTS`] times, sleeping [`github_api_backoff`] between
@@ -342,6 +346,7 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 async fn github_api_get(
     client: &reqwest::Client,
     url: &str,
+    token: Option<&str>,
 ) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
     // The budget bounds wall-clock waiting, so it is measured on the standard
     // clock: tokio's clock is the right one for the sleeps below, but under a
@@ -350,7 +355,11 @@ async fn github_api_get(
     let deadline = std::time::Instant::now() + GITHUB_API_TOTAL_DEADLINE;
     let mut attempt = 1;
     loop {
-        let (failure, retry_after) = match client.get(url).send().await {
+        let request = match token {
+            Some(token) => client.get(url).bearer_auth(token),
+            None => client.get(url),
+        };
+        let (failure, retry_after) = match request.send().await {
             Ok(response) if response.status().is_success() => match response.bytes().await {
                 Ok(body) => return Ok(body.to_vec()),
                 Err(error) => (format!("reading the response body failed: {error}"), None),
@@ -411,10 +420,11 @@ async fn resolve_github_tag_commit_hash(
     owner: &str,
     repo: &str,
     tag: &str,
+    token: Option<&str>,
 ) -> Result<String, mediapm_conductor::ConductorError> {
     // Resolve git commit hash from the tag ref.
     let ref_url = format!("{}/repos/{owner}/{repo}/git/refs/tags/{tag}", github_api_base());
-    let ref_response = github_api_get(http_client, &ref_url).await?;
+    let ref_response = github_api_get(http_client, &ref_url, token).await?;
 
     let ref_value: serde_json::Value = serde_json::from_slice(&ref_response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
@@ -428,7 +438,7 @@ async fn resolve_github_tag_commit_hash(
             // Annotated tag — dereference one more level.
             let tag_sha = ref_value["object"]["sha"].as_str().unwrap_or(tag);
             let tag_url = format!("{}/repos/{owner}/{repo}/git/tags/{tag_sha}", github_api_base());
-            let tag_response = github_api_get(http_client, &tag_url).await?;
+            let tag_response = github_api_get(http_client, &tag_url, token).await?;
             let tag_value: serde_json::Value =
                 serde_json::from_slice(&tag_response).map_err(|e| {
                     mediapm_conductor::ConductorError::Workflow(format!(
@@ -530,6 +540,7 @@ pub(crate) async fn resolve_latest_github_tag(
     owner: &str,
     repo: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/latest", github_api_base());
 
@@ -542,7 +553,7 @@ pub(crate) async fn resolve_latest_github_tag(
                     ))
                 })?;
 
-            let response = github_api_get(http_client, &api_url).await?;
+            let response = github_api_get(http_client, &api_url, token).await?;
 
             let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
                 mediapm_conductor::ConductorError::Workflow(format!(
@@ -557,7 +568,8 @@ pub(crate) async fn resolve_latest_github_tag(
             })?;
             let tag = tag.to_string();
 
-            let commit_sha = resolve_github_tag_commit_hash(http_client, owner, repo, &tag).await?;
+            let commit_sha =
+                resolve_github_tag_commit_hash(http_client, owner, repo, &tag, token).await?;
 
             // Store in metadata cache. Do NOT call touch() — TTL is
             // creation-time-based.
@@ -602,6 +614,7 @@ pub(crate) async fn resolve_github_tag_release(
     repo: &str,
     tag: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
@@ -614,7 +627,7 @@ pub(crate) async fn resolve_github_tag_release(
                     ))
                 })?;
 
-            let response = github_api_get(http_client, &api_url).await?;
+            let response = github_api_get(http_client, &api_url, token).await?;
 
             let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
                 mediapm_conductor::ConductorError::Workflow(format!(
@@ -643,7 +656,8 @@ pub(crate) async fn resolve_github_tag_release(
             // asset match reports which platform slot found nothing, with tool
             // context.
 
-            let commit_hash = resolve_github_tag_commit_hash(http_client, owner, repo, tag).await?;
+            let commit_hash =
+                resolve_github_tag_commit_hash(http_client, owner, repo, tag, token).await?;
 
             // A pinned canonical version must be the tag's commit, not the tag
             // name echoed back: `resolve_github_tag_commit_hash` falls back to
@@ -721,6 +735,7 @@ pub(crate) async fn resolve_release_asset_names(
     repo: &str,
     tag: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
@@ -732,7 +747,7 @@ pub(crate) async fn resolve_release_asset_names(
                         "HTTP client unavailable: {e}"
                     ))
                 })?;
-            let response = github_api_get(http_client, &api_url).await?;
+            let response = github_api_get(http_client, &api_url, token).await?;
             let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
                 mediapm_conductor::ConductorError::Workflow(format!(
                     "GitHub API release assets response parse failed: {e}"
@@ -847,9 +862,10 @@ async fn resolve_pinned_github_tool(
         &str,
         &[String],
     ) -> Result<ResolvedToolFetch, mediapm_conductor::ConductorError>,
+    token: Option<&str>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
     let (commit_hash, assets, metadata_cached) =
-        resolve_github_tag_release(owner, repo, tag, tracker).await?;
+        resolve_github_tag_release(owner, repo, tag, tracker, token).await?;
     let fetch = sources_for_release(tag, &assets)?;
     Ok((
         fetch,
@@ -889,6 +905,7 @@ pub(crate) async fn resolve_latest_autobuild_tag(
     owner: &str,
     repo: &str,
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases?per_page=10", github_api_base());
 
@@ -900,7 +917,7 @@ pub(crate) async fn resolve_latest_autobuild_tag(
                         "HTTP client unavailable: {e}"
                     ))
                 })?;
-            let response = github_api_get(http_client, &api_url).await?;
+            let response = github_api_get(http_client, &api_url, token).await?;
             let releases: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
                 mediapm_conductor::ConductorError::Workflow(format!(
                     "GitHub API releases list response parse failed: {e}"
@@ -1028,6 +1045,10 @@ pub(crate) fn canonical_version_after_fetch(
 /// The consumer must NOT call `touch()` on the metadata cache — its TTL is
 /// creation-time-based.
 ///
+/// `github_token` is the stored GitHub credential for the current sync, or
+/// `None` for an anonymous request. It authenticates every GitHub API request
+/// this resolve makes and is never logged.
+///
 /// # Errors
 ///
 /// Returns an error when the tool name is not recognised.
@@ -1040,6 +1061,7 @@ pub(crate) async fn resolve_tool_fetch(
     version_target: &VersionSpec,
     metadata_cache: Option<(&Cache, &str)>,
     cache_bypass: CacheBypass,
+    github_token: Option<&str>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
     let tracker = metadata_cache
         .map(|(cache, domain)| MetadataCacheTracker::with_bypass(cache, domain, cache_bypass));
@@ -1054,10 +1076,12 @@ pub(crate) async fn resolve_tool_fetch(
                     tag,
                     tracker_ref,
                     yt_dlp::sources_for_release,
+                    github_token,
                 )
                 .await?
             } else {
-                let (tag, commit_hash, mc) = yt_dlp::resolve_latest_tag(tracker_ref).await?;
+                let (tag, commit_hash, mc) =
+                    yt_dlp::resolve_latest_tag(tracker_ref, github_token).await?;
                 let mut fetch = yt_dlp::sources();
                 for source in &mut fetch.sources {
                     let SourceProducer::Fetch { urls } = &mut source.producer;
@@ -1093,12 +1117,12 @@ pub(crate) async fn resolve_tool_fetch(
                 ));
             }
             let (autobuild_tag, autobuild_cached) =
-                ffmpeg::resolve_autobuild_tag(tracker_ref).await?;
+                ffmpeg::resolve_autobuild_tag(tracker_ref, github_token).await?;
             // The tag's own assets are the source that serves; the
             // `latest/download` aliases trail them as the fallback, so a
             // release document that cannot be read shortens the chain.
             let (autobuild_assets, assets_cached) =
-                ffmpeg::resolve_autobuild_assets(&autobuild_tag, tracker_ref).await;
+                ffmpeg::resolve_autobuild_assets(&autobuild_tag, tracker_ref, github_token).await;
             // The jellyfin fallback is resolved before the leg because the
             // leg records the version the fallback would serve when the
             // permalink probe cannot identify a build. The leg is advisory
@@ -1155,10 +1179,11 @@ pub(crate) async fn resolve_tool_fetch(
                     tag,
                     tracker_ref,
                     deno::sources_for_release,
+                    github_token,
                 )
                 .await?
             } else {
-                let (tag, commit_hash, mc) = deno::resolve_tag(tracker_ref).await?;
+                let (tag, commit_hash, mc) = deno::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = deno::sources();
                 for source in &mut fetch.sources {
                     let SourceProducer::Fetch { urls } = &mut source.producer;
@@ -1189,10 +1214,11 @@ pub(crate) async fn resolve_tool_fetch(
                     tag,
                     tracker_ref,
                     rsgain::sources_for_release,
+                    github_token,
                 )
                 .await?
             } else {
-                let (tag, commit_hash, mc) = rsgain::resolve_tag(tracker_ref).await?;
+                let (tag, commit_hash, mc) = rsgain::resolve_tag(tracker_ref, github_token).await?;
                 let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
                 let mut fetch = rsgain::sources();
                 for source in &mut fetch.sources {
@@ -1282,10 +1308,17 @@ pub(crate) async fn resolve_tool_fetch(
         }
         n if n.eq_ignore_ascii_case("sd") => {
             if let Some(tag) = pinned_tag(version_target) {
-                resolve_pinned_github_tool("chmln", "sd", tag, tracker_ref, sd::sources_for_release)
-                    .await?
+                resolve_pinned_github_tool(
+                    "chmln",
+                    "sd",
+                    tag,
+                    tracker_ref,
+                    sd::sources_for_release,
+                    github_token,
+                )
+                .await?
             } else {
-                let (tag, commit_hash, mc) = sd::resolve_tag(tracker_ref).await?;
+                let (tag, commit_hash, mc) = sd::resolve_tag(tracker_ref, github_token).await?;
                 let mut fetch = sd::sources();
                 for source in &mut fetch.sources {
                     let SourceProducer::Fetch { urls } = &mut source.producer;
@@ -1332,6 +1365,8 @@ pub(crate) async fn resolve_tool_fetch(
 
 #[cfg(test)]
 mod tests_github_api_retry;
+#[cfg(test)]
+mod tests_github_auth;
 #[cfg(test)]
 mod tests_stale_metadata;
 #[cfg(test)]
@@ -1418,6 +1453,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await;
             assert!(result.is_ok(), "tool {name}: resolve should succeed");
@@ -1489,9 +1525,14 @@ mod tests {
     #[tokio::test]
     async fn resolve_tool_fetch_rejects_unknown() {
         let _env = lock_process_env();
-        let result =
-            resolve_tool_fetch("no-such-tool", &VersionSpec::Latest, None, CacheBypass::default())
-                .await;
+        let result = resolve_tool_fetch(
+            "no-such-tool",
+            &VersionSpec::Latest,
+            None,
+            CacheBypass::default(),
+            None,
+        )
+        .await;
         assert!(result.is_err(), "unknown tool should return error");
     }
 
@@ -1660,6 +1701,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await
         .expect("ffmpeg resolve should succeed");
@@ -1702,6 +1744,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await
         .expect("ffmpeg resolve should succeed");
@@ -1738,6 +1781,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await
         .expect("ffmpeg resolve should succeed");
@@ -1768,6 +1812,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await
         .expect("media-tagger resolve should succeed");
@@ -1825,6 +1870,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await;
 
@@ -1912,6 +1958,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "default")),
             CacheBypass::default(),
+            None,
         )
         .await;
 
@@ -2018,6 +2065,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2110,6 +2158,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2162,6 +2211,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2235,7 +2285,7 @@ mod tests {
             .await;
 
         let (tag, commit_hash, _metadata_cached) =
-            resolve_latest_github_tag(owner, repo, Some(&tracker))
+            resolve_latest_github_tag(owner, repo, Some(&tracker), None)
                 .await
                 .expect("resolve_latest_github_tag should succeed with cached data");
 
@@ -2264,6 +2314,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2306,6 +2357,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2390,6 +2442,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2438,6 +2491,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2482,6 +2536,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2527,10 +2582,15 @@ mod tests {
     #[tokio::test]
     async fn resolve_tool_fetch_media_tagger_canonical_is_git_hash() {
         let _env = lock_process_env();
-        let (_, metadata) =
-            resolve_tool_fetch("media-tagger", &VersionSpec::Latest, None, CacheBypass::default())
-                .await
-                .unwrap();
+        let (_, metadata) = resolve_tool_fetch(
+            "media-tagger",
+            &VersionSpec::Latest,
+            None,
+            CacheBypass::default(),
+            None,
+        )
+        .await
+        .unwrap();
         let canonical = metadata.canonical_version;
         // MEDIAPM_GIT_HASH is the compile-time constant — it may be empty in some
         // test environments without .git, but it must not panic.
@@ -2607,6 +2667,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2615,6 +2676,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2680,6 +2742,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap_or_else(|e| panic!("resolve {name}: {e}"));
@@ -2700,6 +2763,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap();
@@ -2728,7 +2792,7 @@ mod tests {
         let api_url = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
         cache.store_bytes("default", &api_url, b"\xff\xfe\x00latest").await;
 
-        let err = resolve_latest_github_tag(owner, repo, Some(&tracker)).await.unwrap_err();
+        let err = resolve_latest_github_tag(owner, repo, Some(&tracker), None).await.unwrap_err();
         let msg = format!("{err}");
         assert!(
             msg.contains("GitHub API request failed")
@@ -2751,7 +2815,7 @@ mod tests {
         cache.store_bytes("default", api_url, b"autobuild-2025-07-15-12-00").await;
 
         let (tag, _metadata_cached) =
-            resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", Some(&tracker))
+            resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", Some(&tracker), None)
                 .await
                 .expect("should return cached autobuild tag");
         assert_eq!(tag, "autobuild-2025-07-15-12-00");
@@ -2791,7 +2855,7 @@ mod tests {
         }
 
         let (tag, metadata_cached) =
-            resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", Some(&tracker))
+            resolve_latest_autobuild_tag("FFmpeg-Builds", "FFmpeg-Builds", Some(&tracker), None)
                 .await
                 .expect("seam-routed releases list should resolve");
         assert_eq!(tag, "autobuild-2025-07-15-12-00", "first autobuild-* tag wins");
@@ -2822,7 +2886,7 @@ mod tests {
             .await;
 
         let (tag, commit_hash, _metadata_cached) =
-            resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker))
+            resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker), None)
                 .await
                 .expect("should return cached (tag, hash)");
         assert_eq!(tag, "2025.07.15");
@@ -3026,6 +3090,7 @@ mod tests {
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
                 CacheBypass::default(),
+                None,
             )
             .await
             .unwrap_or_else(|error| panic!("tool {name}: resolve should succeed, got {error:?}"));

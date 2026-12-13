@@ -26,8 +26,9 @@ use super::MetadataCacheTracker;
 /// cache.
 pub(crate) async fn resolve_tag(
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("chmln", "sd", metadata_cache).await
+    super::resolve_latest_github_tag("chmln", "sd", metadata_cache, token).await
 }
 
 /// Returns the per-OS asset slots as `(os, asset-name suffix, arch, size hint)`.

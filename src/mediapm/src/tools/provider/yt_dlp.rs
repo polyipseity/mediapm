@@ -33,8 +33,9 @@ use super::MetadataCacheTracker;
 /// cache.
 pub(crate) async fn resolve_latest_tag(
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    token: Option<&str>,
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
-    super::resolve_latest_github_tag("yt-dlp", "yt-dlp", metadata_cache).await
+    super::resolve_latest_github_tag("yt-dlp", "yt-dlp", metadata_cache, token).await
 }
 
 /// Returns the arch label for one OS slot.

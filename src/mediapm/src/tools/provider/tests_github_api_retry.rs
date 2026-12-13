@@ -68,8 +68,9 @@ async fn github_api_get_retries_two_502s_then_succeeds() {
     .await;
 
     let url = format!("{}/repos/x/y/releases/latest", server.uri());
-    let body =
-        github_api_get(&retry_test_client(), &url).await.expect("two 502s then a 200 must succeed");
+    let body = github_api_get(&retry_test_client(), &url, None)
+        .await
+        .expect("two 502s then a 200 must succeed");
 
     assert_eq!(body, b"release");
     assert_eq!(calls.load(Ordering::SeqCst), 3, "two retries, then the success");
@@ -93,7 +94,8 @@ async fn retry_after_is_honoured_on_429() {
 
     let url = format!("{}/repos/x/y/releases/latest", server.uri());
     let started = tokio::time::Instant::now();
-    let body = github_api_get(&retry_test_client(), &url).await.expect("429 then 200 must succeed");
+    let body =
+        github_api_get(&retry_test_client(), &url, None).await.expect("429 then 200 must succeed");
     let elapsed = started.elapsed();
 
     assert_eq!(body, b"ok");
@@ -112,8 +114,9 @@ async fn permanent_502_exhausts_the_attempt_budget() {
     let calls = mount_sequenced_get(&server, vec![wiremock::ResponseTemplate::new(502)]).await;
 
     let url = format!("{}/repos/x/y/releases/latest", server.uri());
-    let error =
-        github_api_get(&retry_test_client(), &url).await.expect_err("a permanent 502 must fail");
+    let error = github_api_get(&retry_test_client(), &url, None)
+        .await
+        .expect_err("a permanent 502 must fail");
 
     let message = error.to_string();
     assert!(message.contains("GitHub API request failed"), "{message}");
@@ -130,7 +133,7 @@ async fn transport_failure_reports_the_typed_error() {
     // Port 1 is never a listening mediapm service, so the connection is
     // refused immediately and the retry loop is what the test measures.
     let url = "http://127.0.0.1:1/repos/x/y/releases/latest";
-    let error = github_api_get(&retry_test_client(), url)
+    let error = github_api_get(&retry_test_client(), url, None)
         .await
         .expect_err("a refused connection must fail");
 

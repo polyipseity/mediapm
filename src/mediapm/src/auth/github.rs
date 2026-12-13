@@ -131,6 +131,17 @@ async fn login_with_endpoint(
     }))
 }
 
+/// Reads the stored `GitHub` credential, if any.
+///
+/// The caller decides whether the token is used; this never prints it.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when the auth file cannot be read or decoded.
+pub fn credentials(auth_file: &Path) -> Result<Option<GitHubCredential>, AuthError> {
+    Ok(load_auth_file(auth_file)?.and_then(|auth| auth.services.github))
+}
+
 /// Reports whether the auth file holds a `GitHub` token, without printing it.
 ///
 /// # Errors
@@ -412,6 +423,36 @@ mod tests {
         let error = logout(&auth_file, &prompt).expect_err("nothing to log out of");
         assert!(error.to_string().contains("already logged out"), "{error}");
         assert!(error.to_string().contains("mediapm auth login github"), "{error}");
+    }
+
+    #[test]
+    fn credentials_read_the_stored_token_and_refuse_a_malformed_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        assert_eq!(credentials(&auth_file).expect("an absent file reads as none"), None);
+
+        save_auth_file(
+            &auth_file,
+            &AuthFile {
+                services: AuthServices {
+                    github: Some(GitHubCredential {
+                        token: "stored-token".to_owned(),
+                        login: "octocat".to_owned(),
+                    }),
+                    ..AuthServices::default()
+                },
+                ..AuthFile::default()
+            },
+        )
+        .expect("seed");
+        let stored = credentials(&auth_file).expect("read").expect("present");
+        assert_eq!(stored.token, "stored-token");
+
+        std::fs::write(&auth_file, b"{not json").expect("seed malformed file");
+        assert!(
+            credentials(&auth_file).is_err(),
+            "a malformed auth file must fail loudly, never read as an anonymous request"
+        );
     }
 
     #[test]

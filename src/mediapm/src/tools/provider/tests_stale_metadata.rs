@@ -102,7 +102,7 @@ async fn fresh_metadata_entry_is_served_without_a_request() {
     cache.store_bytes(METADATA_DOMAIN, &yt_dlp_latest_url(), b"cached-tag\ncached-hash").await;
     let tracker = MetadataCacheTracker::new(&cache, METADATA_DOMAIN);
 
-    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker)).await;
+    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker), None).await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -150,7 +150,7 @@ async fn stale_metadata_entry_loses_to_a_working_network() {
     cache.store_bytes(METADATA_DOMAIN, &yt_dlp_latest_url(), b"cached-tag\ncached-hash").await;
     let tracker = MetadataCacheTracker::new(&cache, METADATA_DOMAIN);
 
-    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker)).await;
+    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker), None).await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -199,6 +199,7 @@ async fn failed_request_serves_the_stale_entry_with_one_warning() {
         &VersionSpec::Latest,
         Some((&cache, METADATA_DOMAIN)),
         CacheBypass::Allowed,
+        None,
     )
     .await;
 
@@ -242,7 +243,7 @@ async fn unparsable_stale_entry_is_a_miss() {
     cache.store_bytes(METADATA_DOMAIN, &yt_dlp_latest_url(), b"garbage").await;
     let tracker = MetadataCacheTracker::new(&cache, METADATA_DOMAIN);
 
-    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker)).await;
+    let resolved = resolve_latest_github_tag("yt-dlp", "yt-dlp", Some(&tracker), None).await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);

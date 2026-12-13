@@ -824,6 +824,7 @@ async fn seed_tool_download_cache(
         &VersionSpec::Latest,
         Some((&cache, "tool_metadata")),
         CacheBypass::default(),
+        None,
     )
     .await
     .unwrap_or_else(|error| panic!("resolve {tool} against the seeded metadata: {error}"));

@@ -598,6 +598,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "tool_metadata")),
             crate::tools::provider::CacheBypass::default(),
+            None,
         )
         .await;
         assert!(resolve_result.is_err(), "resolve_tool_fetch should reject unknown tools");
@@ -744,6 +745,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&*cache, "tool_metadata")),
             crate::tools::provider::CacheBypass::default(),
+            None,
         )
         .await
         .unwrap();
@@ -2120,6 +2122,7 @@ mod tests {
             &VersionSpec::Latest,
             Some((&cache, "tool_metadata")),
             CacheBypass::Allowed,
+            None,
         )
         .await
         .expect("the stale entry covers the failed request");

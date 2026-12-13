@@ -554,7 +554,7 @@ async fn record_self_binary_readme(
 /// provisioning.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, progress screen, recheck override, self-binary directory override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
+    reason = "the parameters are the distinct collaborators the pass reads (the generated document, live tool state, workspace CAS, tool cache, GitHub credential, progress screen, recheck override, self-binary directory override, per-edge gates/publisher and dep-index map); gathering them into a struct would relocate the list without narrowing any borrow"
 )]
 #[expect(
     clippy::too_many_lines,
@@ -567,6 +567,7 @@ async fn provision_entry(
     live_state: &HashMap<String, Vec<ToolRegistryEntry>>,
     workspace_cas: &FileSystemCas,
     cache: &ToolDownloadCache,
+    github_token: Option<&str>,
     effective_group: &dyn ProgressScreenApi,
     recheck_override: Option<ToolRecheck>,
     self_binary_dir_override: Option<&Path>,
@@ -660,6 +661,7 @@ async fn provision_entry(
         &version_target,
         Some((cache, "tool_metadata")),
         cache_bypass,
+        github_token,
     )
     .await
     {
@@ -2336,10 +2338,11 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
 /// # Errors
 ///
 /// Returns an error when any critical step (document loading, builtin
-/// registration, content-map import) fails, and when a declared tool
-/// requirement does not decode: every requirement is decoded once at the top of
-/// the pass, naming the tool it cannot read. Non-critical failures are reported
-/// as warnings in [`ToolSyncReport`].
+/// registration, content-map import) fails, when the GitHub credential cannot
+/// be read from the auth file, and when a declared tool requirement does not
+/// decode: every requirement is decoded once at the top of the pass, naming
+/// the tool it cannot read. Non-critical failures are reported as warnings in
+/// [`ToolSyncReport`].
 #[expect(
     clippy::too_many_lines,
     reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
@@ -2364,6 +2367,18 @@ pub(crate) async fn reconcile_desired_tools(
 ) -> Result<ToolSyncOutcome, MediaPmError> {
     let mut report = ToolSyncReport::default();
     let deployments = ToolDeployments::from_records(&state.managed_tools);
+
+    // Load the GitHub credential once for the whole sync: every provider
+    // request in this pass shares it, and a malformed auth file must fail the
+    // sync loudly instead of silently falling back to anonymous requests.
+    let github_token = crate::auth::github::credentials(&paths.auth_file)
+        .map_err(|error| {
+            MediaPmError::Workflow(format!(
+                "reading the GitHub credential from {}: {error}",
+                paths.auth_file.display()
+            ))
+        })?
+        .map(|credential| credential.token);
 
     // Decode every declared requirement once. Everything below reads this map —
     // the validation loop, the staging choices and the provisioning entries —
@@ -2568,6 +2583,7 @@ pub(crate) async fn reconcile_desired_tools(
     let live_view: &HashMap<String, Vec<ToolRegistryEntry>> = &live_state;
     let cas_view: &FileSystemCas = workspace_cas.as_ref();
     let cache_view: &ToolDownloadCache = &cache;
+    let github_token_view: Option<&str> = github_token.as_deref();
     let dep_view: &BTreeMap<String, usize> = &dep_indices;
     let progress_view: &OverallProgress = &progress;
     let deployments_view: &ToolDeployments = &deployments;
@@ -2579,6 +2595,7 @@ pub(crate) async fn reconcile_desired_tools(
             live_view,
             cas_view,
             cache_view,
+            github_token_view,
             progress_group,
             recheck_override,
             self_binary_dir_override,

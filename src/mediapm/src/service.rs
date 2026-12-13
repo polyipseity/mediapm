@@ -443,6 +443,18 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             if desired.is_none() {
                 return Ok(false);
             }
+            // Authenticate the provider lookup with the stored GitHub
+            // credential, exactly as the sync path does. A malformed auth
+            // file is an error, never a silent anonymous request.
+            let auth_file = self.resolve_effective_paths()?.auth_file;
+            let github_token = crate::auth::github::credentials(&auth_file)
+                .map_err(|error| {
+                    MediaPmError::Workflow(format!(
+                        "reading the GitHub credential from {}: {error}",
+                        auth_file.display()
+                    ))
+                })?
+                .map(|credential| credential.token);
             // Resolve the canonical version from the provider and compare
             // against the recorded canonical_version in state. Use the SAME
             // cache root the sync path uses so the resolved canonical_version
@@ -502,6 +514,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 &VersionSpec::from(&desired.unwrap().version_spec),
                 Some((&cache, "tool_metadata")),
                 crate::tools::provider::CacheBypass::default(),
+                github_token.as_deref(),
             )
             .await
             {
