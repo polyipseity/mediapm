@@ -5,7 +5,7 @@
 //! binary. An example never cross-builds, so [`ensure_self_binaries`] stages the
 //! set under the example's isolated cache root instead: the host platform is
 //! the real `mediapm` binary cargo built beside the example, and every other
-//! platform is a marked shim. [`SELF_BINARY_DIR_ENV`](crate::SELF_BINARY_DIR_ENV)
+//! platform is a marked shim. [`SELF_BINARY_DIR_ENV`]
 //! then points the provisioner at that directory.
 //!
 //! The host platform is [`mediapm_platforms::host`]'s answer, which is `None` on
