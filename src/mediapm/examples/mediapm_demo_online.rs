@@ -6369,6 +6369,7 @@ mod tests {
                     api_key: "demo-acoustid-key".to_owned(),
                     user_api_key: "demo-acoustid-user-key".to_owned(),
                 }),
+                github: None,
             },
             cache: mediapm::auth::store::AuthCache {
                 musicbrainz_identity: Some(mediapm::auth::store::CacheEntry {
@@ -6417,6 +6418,7 @@ mod tests {
                     api_key: "demo-acoustid-key".to_owned(),
                     user_api_key: "demo-acoustid-user-key".to_owned(),
                 }),
+                github: None,
             },
             cache: mediapm::auth::store::AuthCache::default(),
         };
