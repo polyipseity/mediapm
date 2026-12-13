@@ -17,7 +17,7 @@ applyTo: "**/*.rs, Cargo.toml, Cargo.lock, rust-toolchain.toml, .rustfmt.toml, .
 - Closeout beyond the fast loop: a slice touching `#[cfg(not(unix))]` code runs `cargo clippy -p <crate> --all-targets --target x86_64-pc-windows-msvc -- -D warnings`; one touching doc comments runs `cargo doc -p <crate> --no-deps`. `clippy-all` on macOS never compiles the non-unix arm, and CI runs rustdoc with `-D warnings`.
 - Platforms: `cargo platforms status|build` stages the three `mediapm-<os>-<arch>` siblings from `mediapm_platforms::PLATFORMS`; cross toolchains (`zig`+`cargo-zigbuild` linux/gnu, `clang`+`cargo-xwin` windows/msvc) are host- or CI-provisioned, never installed here, and a missing one exits non-zero naming its provisioning line.
 - Disk: root `AGENTS.md` policy; janitor in `temp-and-paths.instructions.md`.
-- `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause.
+- `-D warnings` in CI and locally (`.cargo/config.toml` `rustflags`); fix the root cause, no bare suppression.
 - libtest args after `--`.
 - Stale artifact: `passthrough_conductor_tool_run_help_is_routable` in `src/mediapm/src/main.rs`; `cargo clean -p mediapm -p mediapm-conductor`.
 - Before completion run `cargo run --package mediapm --example mediapm_demo` and `mediapm_demo_online`; full online runs for `src/mediapm/**` only at push/pre-push unless requested. Report source/config gaps.

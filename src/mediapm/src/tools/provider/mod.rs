@@ -142,11 +142,13 @@ impl<'a> MetadataCacheTracker<'a> {
 
     /// Records that stale bytes were served because the request failed.
     ///
-    /// The message carries the cache key and the age; [`super::resolve_tool_fetch`]
-    /// prefixes the tool id when it drains these into the resolved metadata.
-    fn record_stale_served(&self, key: &str, age_seconds: u64) {
+    /// The message carries the cache key, the age, and the failure that made
+    /// the network unusable; [`super::resolve_tool_fetch`] prefixes the tool id
+    /// when it drains these into the resolved metadata.
+    fn record_stale_served(&self, key: &str, age_seconds: u64, cause: &str) {
         let warning = format!(
-            "served stale metadata for {key} ({age_seconds}s old) because the request failed"
+            "served stale metadata for {key} ({age_seconds}s old) because the request failed: \
+             {cause}"
         );
         match self.warnings.lock() {
             Ok(mut warnings) => warnings.push(warning),
@@ -283,8 +285,9 @@ const GITHUB_API_MAX_ATTEMPTS: u32 = 5;
 const GITHUB_API_BASE_DELAY_MS: u64 = 250;
 
 /// Ceiling for one backoff sleep in milliseconds, so a long retry chain stays
-/// bounded.
-const GITHUB_API_MAX_DELAY_MS: u64 = 8_000;
+/// bounded. The exponential ceiling reaches it on the last retry the attempt
+/// budget allows.
+const GITHUB_API_MAX_DELAY_MS: u64 = 2_000;
 
 /// Whole-request budget shared by every attempt and every sleep.
 const GITHUB_API_TOTAL_DEADLINE: Duration = Duration::from_secs(60);
@@ -307,11 +310,17 @@ fn is_retryable_github_status(status: reqwest::StatusCode) -> bool {
 /// actual sleep is uniform in `0..=ceiling`, which spreads retries from
 /// concurrent resolves instead of synchronizing them.
 fn github_api_backoff(attempt: u32) -> Duration {
-    // 2^5 * 250ms reaches the 8s cap; capping the exponent keeps the
-    // multiplication from overflowing.
+    Duration::from_millis(rand::thread_rng().gen_range(0..=github_api_backoff_ceiling_ms(attempt)))
+}
+
+/// Exponential ceiling in milliseconds before retry number `attempt`.
+///
+/// Doubles from [`GITHUB_API_BASE_DELAY_MS`] and stops at
+/// [`GITHUB_API_MAX_DELAY_MS`]. The exponent is capped so the multiplication
+/// cannot overflow however large `attempt` grows.
+fn github_api_backoff_ceiling_ms(attempt: u32) -> u64 {
     let exponent = attempt.saturating_sub(1).min(5);
-    let ceiling = GITHUB_API_MAX_DELAY_MS.min(GITHUB_API_BASE_DELAY_MS * 2u64.pow(exponent));
-    Duration::from_millis(rand::thread_rng().gen_range(0..=ceiling))
+    GITHUB_API_MAX_DELAY_MS.min(GITHUB_API_BASE_DELAY_MS * 2u64.pow(exponent))
 }
 
 /// Reads `Retry-After` as a delay, when the server sends the seconds form.
@@ -330,14 +339,14 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 /// is attached as a bearer credential on every attempt; it is never logged or
 /// placed in an error message. Without a token the request is anonymous.
 ///
-/// One attempt is one `send()` plus reading its body. A transport error (a
-/// failed send or body read), a 408, a 429, or any 5xx is retried up to
-/// [`GITHUB_API_MAX_ATTEMPTS`] times, sleeping [`github_api_backoff`] between
-/// attempts (or the server's `Retry-After` when it names one), and never
-/// sleeping past [`GITHUB_API_TOTAL_DEADLINE`]. Any other non-success status
-/// fails on the first answer. The returned bytes are the body of a successful
-/// response; parsing stays with the caller, which knows which document it
-/// asked for.
+/// One attempt is one `send()` plus reading its body, bounded by what remains
+/// of the budget. A transport error (a failed send or body read), a timeout, a
+/// 408, a 429, or any 5xx is retried up to [`GITHUB_API_MAX_ATTEMPTS`] times,
+/// sleeping [`github_api_backoff`] between attempts (or the server's
+/// `Retry-After` when it names one), and never sleeping past
+/// [`GITHUB_API_TOTAL_DEADLINE`]. Any other non-success status fails on the
+/// first answer. The returned bytes are the body of a successful response;
+/// parsing stays with the caller, which knows which document it asked for.
 ///
 /// # Errors
 ///
@@ -348,40 +357,48 @@ async fn github_api_get(
     url: &str,
     token: Option<&str>,
 ) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
+    github_api_get_within(client, url, token, GITHUB_API_TOTAL_DEADLINE).await
+}
+
+/// Performs a GitHub API GET under an explicit whole-request budget.
+///
+/// [`github_api_get`] passes [`GITHUB_API_TOTAL_DEADLINE`]; a test passes a
+/// short budget so the deadline path runs without a real 60 s wait.
+async fn github_api_get_within(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    budget: Duration,
+) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
     // The budget bounds wall-clock waiting, so it is measured on the standard
     // clock: tokio's clock is the right one for the sleeps below, but under a
     // paused test clock it also jumps ahead to unrelated timers while a real
     // socket read is pending, which would spend the budget on no work.
-    let deadline = std::time::Instant::now() + GITHUB_API_TOTAL_DEADLINE;
+    let deadline = std::time::Instant::now() + budget;
     let mut attempt = 1;
     loop {
-        let request = match token {
-            Some(token) => client.get(url).bearer_auth(token),
-            None => client.get(url),
-        };
-        let (failure, retry_after) = match request.send().await {
-            Ok(response) if response.status().is_success() => match response.bytes().await {
-                Ok(body) => return Ok(body.to_vec()),
-                Err(error) => (format!("reading the response body failed: {error}"), None),
-            },
-            Ok(response) => {
-                let status = response.status();
-                if !is_retryable_github_status(status) {
-                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
-                        "GitHub API request failed: {url}: HTTP {status}"
-                    )));
+        // The shared client's request timeout is 30 minutes, far past the
+        // budget, so one attempt is bounded by the remaining budget instead.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let (failure, retry_after) =
+            match tokio::time::timeout(remaining, github_api_attempt(client, url, token)).await {
+                Ok(GitHubApiAttempt::Body(body)) => return Ok(body),
+                Ok(GitHubApiAttempt::Fatal(message)) => {
+                    return Err(mediapm_conductor::ConductorError::Workflow(message));
                 }
-                (format!("HTTP {status}"), retry_after_delay(&response))
-            }
-            Err(error) => (format!("transport error: {error}"), None),
-        };
+                Ok(GitHubApiAttempt::Retryable { failure, retry_after }) => (failure, retry_after),
+                Err(_elapsed) => ("transport error: request timed out".to_string(), None),
+            };
         if attempt >= GITHUB_API_MAX_ATTEMPTS {
             return Err(mediapm_conductor::ConductorError::Workflow(format!(
                 "GitHub API request failed: {url}: {failure} after {attempt} attempts"
             )));
         }
         let delay = retry_after.unwrap_or_else(|| github_api_backoff(attempt));
-        if std::time::Instant::now() + delay >= deadline {
+        // A hostile `Retry-After` can name more seconds than the clock can add;
+        // an unrepresentable retry time is past any deadline by definition.
+        let retry_at = std::time::Instant::now().checked_add(delay);
+        if retry_at.is_none_or(|retry_at| retry_at >= deadline) {
             return Err(mediapm_conductor::ConductorError::Workflow(format!(
                 "GitHub API request failed: {url}: {failure} after {attempt} attempts \
                  (retry deadline exceeded)"
@@ -396,6 +413,60 @@ async fn github_api_get(
         );
         tokio::time::sleep(delay).await;
         attempt += 1;
+    }
+}
+
+/// One [`github_api_get_within`] attempt, classified for the retry loop.
+///
+/// Split from the loop so the whole attempt (send plus body read) is wrapped in
+/// a single deadline-bounded [`tokio::time::timeout`].
+enum GitHubApiAttempt {
+    /// The request succeeded and produced the response body.
+    Body(Vec<u8>),
+    /// The attempt failed in a way a retry may cure.
+    Retryable {
+        /// Short failure description for the retry and deadline messages.
+        failure: String,
+        /// Server-directed delay, when the response named one.
+        retry_after: Option<Duration>,
+    },
+    /// The attempt failed in a way a retry cannot cure; the message is final.
+    Fatal(String),
+}
+
+/// Runs one GitHub API GET attempt.
+async fn github_api_attempt(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> GitHubApiAttempt {
+    let request = match token {
+        Some(token) => client.get(url).bearer_auth(token),
+        None => client.get(url),
+    };
+    match request.send().await {
+        Ok(response) if response.status().is_success() => match response.bytes().await {
+            Ok(body) => GitHubApiAttempt::Body(body.to_vec()),
+            Err(error) => GitHubApiAttempt::Retryable {
+                failure: format!("reading the response body failed: {error}"),
+                retry_after: None,
+            },
+        },
+        Ok(response) => {
+            let status = response.status();
+            if is_retryable_github_status(status) {
+                GitHubApiAttempt::Retryable {
+                    failure: format!("HTTP {status}"),
+                    retry_after: retry_after_delay(&response),
+                }
+            } else {
+                GitHubApiAttempt::Fatal(format!("GitHub API request failed: {url}: HTTP {status}"))
+            }
+        }
+        Err(error) => GitHubApiAttempt::Retryable {
+            failure: format!("transport error: {error}"),
+            retry_after: None,
+        },
     }
 }
 
@@ -459,9 +530,9 @@ async fn resolve_github_tag_commit_hash(
 ///
 /// A fresh cache entry is returned without a request. A stale entry is never
 /// preferred over the network: `fetch` runs, and only when it fails is the
-/// stale value served, with one warning recorded on the tracker. A stale entry
-/// that no longer parses is a miss, so stale bytes can never reintroduce
-/// garbage. `fetch` is an already-built future: an async block is lazy, so no
+/// stale value served, with one warning naming the failure recorded on the
+/// tracker. A stale entry that no longer parses is a miss, so stale bytes can
+/// never reintroduce garbage. `fetch` is an already-built future: an async block is lazy, so no
 /// request starts unless it is awaited here.
 ///
 async fn cached_or_fetch<T, E, P, F>(
@@ -472,6 +543,7 @@ async fn cached_or_fetch<T, E, P, F>(
 ) -> Result<(T, bool), E>
 where
     P: Fn(&[u8]) -> Option<T>,
+    E: std::fmt::Display,
     F: std::future::Future<Output = Result<T, E>>,
 {
     let lookup = match metadata_cache {
@@ -495,7 +567,7 @@ where
         Err(error) => match stale {
             Some((value, age_seconds)) => {
                 if let Some(cache) = metadata_cache {
-                    cache.record_stale_served(key, age_seconds);
+                    cache.record_stale_served(key, age_seconds, &error.to_string());
                 }
                 Ok((value, true))
             }

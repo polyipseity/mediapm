@@ -2,8 +2,9 @@
 //!
 //! A fresh entry is served without a request; a stale entry is never
 //! preferred over the network; when every request attempt fails the stale
-//! value is served and one warning names the tool and the staleness. Stale
-//! bytes that no longer parse are a miss, never garbage served.
+//! value is served and one warning names the tool, the staleness, and the
+//! failure that made the network unusable. Stale bytes that no longer parse
+//! are a miss, never garbage served.
 //!
 //! Every test here drives the real `Cache` (opened without the background
 //! prune loop, so a zero TTL cannot race a prune pass) and a local `wiremock`
@@ -220,6 +221,10 @@ async fn failed_request_serves_the_stale_entry_with_one_warning() {
     let warning = &metadata.warnings[0];
     assert!(warning.contains("yt-dlp"), "the warning names the tool: {warning}");
     assert!(warning.contains("stale"), "the warning names the staleness: {warning}");
+    assert!(
+        warning.contains("HTTP 404"),
+        "the warning names the cause, so a 401 reads differently from a 5xx: {warning}"
+    );
     cache.shutdown().await;
 }
 

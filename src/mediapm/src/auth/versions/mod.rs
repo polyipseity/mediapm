@@ -151,8 +151,8 @@ fn wire_cache_to_domain(
     Ok(domain)
 }
 
-/// Returns a targeted decode error when a v4 or v6 record declares a session
-/// with no token.
+/// Returns a targeted decode error when a v4, v5, or v6 record declares a
+/// session with no token.
 ///
 /// A session without a token is unrepresentable in the domain model, so the
 /// wire shape rejects it and this helper names the command that creates a

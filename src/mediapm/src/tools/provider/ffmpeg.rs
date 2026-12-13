@@ -312,7 +312,7 @@ async fn fetch_text(
         async {
             let Ok(client) = mediapm_conductor::http::client::shared_http_client() else {
                 tracing::warn!("HTTP client unavailable while reading {url}");
-                return Err(());
+                return Err("the HTTP client is unavailable".to_string());
             };
             match client.get(url).send().await {
                 Ok(response) if response.status().is_success() => match response.text().await {
@@ -324,16 +324,16 @@ async fn fetch_text(
                     }
                     Err(e) => {
                         tracing::warn!("could not read the body of {url}: {e}");
-                        Err(())
+                        Err(format!("could not read the body of {url}: {e}"))
                     }
                 },
                 Ok(response) => {
                     tracing::warn!("{url} answered GET with {}", response.status());
-                    Err(())
+                    Err(format!("{url} answered GET with {}", response.status()))
                 }
                 Err(e) => {
                     tracing::warn!("could not reach {url}: {e}");
-                    Err(())
+                    Err(format!("could not reach {url}: {e}"))
                 }
             }
         },
@@ -341,7 +341,7 @@ async fn fetch_text(
     .await;
     match resolved {
         Ok((text, cached)) => (Some(text), cached),
-        Err(()) => (None, false),
+        Err(_) => (None, false),
     }
 }
 
@@ -615,7 +615,7 @@ pub(crate) async fn resolve_macos_leg(
                     }
                     Ok(build_id)
                 }
-                None => Err(()),
+                None => Err("the macOS build-id probe failed".to_string()),
             }
         },
     )
