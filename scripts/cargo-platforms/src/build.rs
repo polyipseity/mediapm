@@ -139,9 +139,12 @@ fn unavailable_reason(platform: Platform, host: Option<Platform>) -> Option<Stri
 }
 
 /// Where a platform's staged sibling lives.
+///
+/// One `libexec/mediapm/` directory per profile, the same shape an installed
+/// tree has, so a development tree resolves through the production path.
 #[must_use]
 pub fn staged_path(target_dir: &Path, profile: &str, platform: Platform) -> PathBuf {
-    target_dir.join(profile).join(platform.release_name())
+    target_dir.join(profile).join("libexec").join("mediapm").join(platform.release_name())
 }
 
 /// Where cargo writes `platform`'s binary before staging.
@@ -525,6 +528,19 @@ mod tests {
     // repeating the matrix's naming rule.
     fn staged_file(target: &Path, platform: mediapm_platforms::Platform) -> std::path::PathBuf {
         staged_path(target, "release", platform)
+    }
+
+    #[test]
+    fn staging_uses_one_libexec_directory_for_every_platform() {
+        let target = Path::new("/workspace/target");
+        assert_eq!(
+            staged_path(target, "release", PLATFORMS[0]),
+            Path::new("/workspace/target/release/libexec/mediapm/mediapm-linux-x86_64")
+        );
+        assert_eq!(
+            staged_path(target, "release", PLATFORMS[2]),
+            Path::new("/workspace/target/release/libexec/mediapm/mediapm-windows-x86_64.exe")
+        );
     }
 
     #[test]

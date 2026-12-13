@@ -1,9 +1,9 @@
 //! `cargo platforms`: report and build the mediapm self-binary matrix.
 //!
-//! The provisioner resolves one sibling binary per matrix platform next to the
-//! running executable, named `mediapm-<os>-<arch>[.exe]`. This tool reports
-//! which of those siblings exist and which toolchain is missing, and builds
-//! them into the same layout. It never installs a toolchain: a missing tool is
+//! The provisioner resolves one sibling binary per matrix platform under
+//! `libexec/mediapm/` beside the running executable, named
+//! `mediapm-<os>-<arch>[.exe]`. This tool reports which of those siblings exist
+//! and which toolchain is missing, and builds them into the same layout. It never installs a toolchain: a missing tool is
 //! reported with its exact install command and the build exits non-zero.
 
 mod build;

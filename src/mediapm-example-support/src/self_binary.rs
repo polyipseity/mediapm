@@ -9,8 +9,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Environment hook that makes the provisioner resolve release-layout
-/// siblings from this directory instead of the running binary's directory.
+/// Environment hook that makes the provisioner treat this directory as the
+/// running binary's directory, resolving `libexec/mediapm/` under it.
 pub const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
 
 /// The `mediapm` executable cargo built beside the running example.

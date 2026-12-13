@@ -4,6 +4,7 @@ use super::*;
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 use mediapm_platforms::PLATFORMS;
 use sha2::Digest;
@@ -21,6 +22,11 @@ fn write_fake_binary(path: &Path, contents: &[u8]) {
     }
 }
 
+/// The payload directory the installed layout resolves from `exe_dir`.
+fn payload_dir(exe_dir: &Path) -> PathBuf {
+    exe_dir.join("libexec").join("mediapm")
+}
+
 #[test]
 fn installed_layout_discovers_mediapm_os_arch_siblings() {
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -31,18 +37,19 @@ fn installed_layout_discovers_mediapm_os_arch_siblings() {
     write_fake_binary(&current_exe, b"host");
 
     let macos_name = "mediapm-macos-aarch64";
-    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-bytes");
-    write_fake_binary(&bin_dir.join(macos_name), b"macos-bytes");
-    write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-bytes");
+    let payload_dir = bin_dir.join("libexec").join("mediapm");
+    write_fake_binary(&payload_dir.join("mediapm-linux-x86_64"), b"linux-bytes");
+    write_fake_binary(&payload_dir.join(macos_name), b"macos-bytes");
+    write_fake_binary(&payload_dir.join("mediapm-windows-x86_64.exe"), b"windows-bytes");
 
     let resolved = resolve_self_binary_platforms(&current_exe).expect("resolves");
     assert_eq!(resolved.len(), 3);
     assert_eq!(resolved[0].platform.os, "linux");
-    assert_eq!(resolved[0].source_path, bin_dir.join("mediapm-linux-x86_64"));
+    assert_eq!(resolved[0].source_path, payload_dir.join("mediapm-linux-x86_64"));
     assert_eq!(resolved[1].platform.os, "macos");
-    assert_eq!(resolved[1].source_path, bin_dir.join(macos_name));
+    assert_eq!(resolved[1].source_path, payload_dir.join(macos_name));
     assert_eq!(resolved[2].platform.os, "windows");
-    assert_eq!(resolved[2].source_path, bin_dir.join("mediapm-windows-x86_64.exe"));
+    assert_eq!(resolved[2].source_path, payload_dir.join("mediapm-windows-x86_64.exe"));
 }
 
 #[test]
@@ -73,8 +80,9 @@ fn missing_platform_errors_naming_both_candidates_and_build_command() {
     write_fake_binary(&current_exe, b"host");
     // Provide only linux and macos; windows missing.
     let bin_dir = tmp.path().join("target/release");
-    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux");
-    write_fake_binary(&bin_dir.join("mediapm-macos-aarch64"), b"macos");
+    let payload_dir = payload_dir(&bin_dir);
+    write_fake_binary(&payload_dir.join("mediapm-linux-x86_64"), b"linux");
+    write_fake_binary(&payload_dir.join("mediapm-macos-aarch64"), b"macos");
 
     let err = resolve_self_binary_platforms(&current_exe).expect_err("windows missing");
     let msg = err.source.to_string();
@@ -85,6 +93,70 @@ fn missing_platform_errors_naming_both_candidates_and_build_command() {
         msg.contains("cargo build --release --target x86_64-pc-windows-msvc"),
         "names exact build command: {msg}"
     );
+}
+
+#[test]
+fn release_error_names_only_the_production_candidate() {
+    let installed = Path::new("/opt/mediapm/bin/libexec/mediapm/mediapm-windows-x86_64.exe");
+    let message = missing_self_binary_message(PLATFORMS[2], installed, None);
+
+    assert!(message.contains("libexec/mediapm/mediapm-windows-x86_64.exe"), "{message}");
+    assert!(
+        !message.contains("development"),
+        "a release build never names a dev candidate: {message}"
+    );
+    assert!(
+        !message.contains("target/"),
+        "a release build never names a target directory: {message}"
+    );
+    assert_eq!(
+        message.matches("mediapm-windows-x86_64.exe").count(),
+        1,
+        "the production path appears once: {message}"
+    );
+    assert!(
+        message.contains("cargo build --release --target x86_64-pc-windows-msvc"),
+        "names the build command: {message}"
+    );
+}
+
+#[test]
+fn debug_error_names_the_development_candidate_as_never_production() {
+    let installed = Path::new("/opt/mediapm/bin/libexec/mediapm/mediapm-windows-x86_64.exe");
+    let development = Path::new("/workspace/target/x86_64-pc-windows-msvc/debug/mediapm.exe");
+    let message = missing_self_binary_message(PLATFORMS[2], installed, Some(development));
+
+    assert!(message.contains("development-only"), "marks the candidate: {message}");
+    assert!(message.contains("never production"), "says it is not a production source: {message}");
+    assert!(message.contains("debug/mediapm.exe"), "names the target candidate: {message}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn debug_builds_consult_the_development_candidate() {
+    let exe = Path::new("/workspace/target/x86_64-unknown-linux-gnu/debug/mediapm");
+    let (installed, development) = self_binary_candidates(PLATFORMS[0], exe);
+
+    assert_eq!(
+        installed,
+        Path::new(
+            "/workspace/target/x86_64-unknown-linux-gnu/debug/libexec/mediapm/mediapm-linux-x86_64"
+        )
+    );
+    assert_eq!(
+        development,
+        Some(PathBuf::from("/workspace/target/x86_64-unknown-linux-gnu/debug/mediapm"))
+    );
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn release_builds_have_no_development_candidate() {
+    let exe = Path::new("/opt/mediapm/bin/mediapm");
+    let (installed, development) = self_binary_candidates(PLATFORMS[0], exe);
+
+    assert_eq!(installed, Path::new("/opt/mediapm/bin/libexec/mediapm/mediapm-linux-x86_64"));
+    assert_eq!(development, None, "a release build never consults the target directory");
 }
 
 #[test]
@@ -106,9 +178,10 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    write_fake_binary(&bin_dir.join("mediapm-linux-x86_64"), b"linux-payload");
-    write_fake_binary(&bin_dir.join("mediapm-macos-aarch64"), b"macos-payload");
-    write_fake_binary(&bin_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
+    let payload_dir = payload_dir(&bin_dir);
+    write_fake_binary(&payload_dir.join("mediapm-linux-x86_64"), b"linux-payload");
+    write_fake_binary(&payload_dir.join("mediapm-macos-aarch64"), b"macos-payload");
+    write_fake_binary(&payload_dir.join("mediapm-windows-x86_64.exe"), b"windows-payload");
 
     // The override is this test's own fixture dir; no process env is touched.
     let cas_dir = tmp.path().join("cas");
@@ -156,6 +229,7 @@ async fn end_to_end_sync_with_three_fixture_binaries_yields_three_hashes_and_exe
     assert_eq!(key_oses, exec_oses, "content_map and os_exec_paths must cover same OS set");
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn target_profile_from_exe_detects_custom_profile_under_target_triple() {
     let exe = Path::new("/workspace/target/x86_64-unknown-linux-gnu/release-lto/mediapm");
@@ -227,7 +301,7 @@ async fn self_binary_payload_readme_tabulates_every_platform_asset() {
     let readme = readme_text(&payload, &cas).await;
     let mut expected_rows = Vec::new();
     for platform in PLATFORMS {
-        let bytes = std::fs::read(bin_dir.join(platform.release_name()))
+        let bytes = std::fs::read(payload_dir(&bin_dir).join(platform.release_name()))
             .expect("the fixture payload is on disk");
         let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
         expected_rows.push(format!(
@@ -302,8 +376,9 @@ async fn self_binary_payload_readme_is_byte_identical_across_two_runs() {
 
 /// Staged payloads for every platform, shimmed where `shim` selects.
 fn write_payload_set(bin_dir: &Path, shim: impl Fn(Platform) -> bool) {
+    let payload_dir = payload_dir(bin_dir);
     for platform in PLATFORMS {
-        let path = bin_dir.join(platform.release_name());
+        let path = payload_dir.join(platform.release_name());
         let contents = if shim(platform) {
             format!("mediapm-shim v1\nos={}\narch={}\n", platform.os, platform.arch)
         } else {
@@ -471,8 +546,14 @@ async fn self_binary_override_wins_over_the_env_hook() {
     let override_dir = mediapm_utils::temp::output_dir().expect("override fixture");
     let override_payload = b"override-payload";
     for platform in PLATFORMS {
-        write_fake_binary(&env_dir.path().join(platform.release_name()), b"env-payload");
-        write_fake_binary(&override_dir.path().join(platform.release_name()), override_payload);
+        write_fake_binary(
+            &payload_dir(env_dir.path()).join(platform.release_name()),
+            b"env-payload",
+        );
+        write_fake_binary(
+            &payload_dir(override_dir.path()).join(platform.release_name()),
+            override_payload,
+        );
     }
 
     let cas_dir = mediapm_utils::temp::output_dir().expect("cas dir");

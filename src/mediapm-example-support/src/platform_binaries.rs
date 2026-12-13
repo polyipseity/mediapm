@@ -1,12 +1,14 @@
 //! Example preflight for the self-binary payload set.
 //!
 //! A tool sync provisions the `mediapm` executable itself for every supported
-//! platform: one release-layout sibling per platform next to the running
-//! binary. An example never cross-builds, so [`ensure_self_binaries`] stages the
-//! set under the example's isolated cache root instead: the host platform is
-//! the real `mediapm` binary cargo built beside the example, and every other
-//! platform is a marked shim. [`SELF_BINARY_DIR_ENV`]
-//! then points the provisioner at that directory.
+//! platform: one release-layout sibling per platform under
+//! `libexec/mediapm/` beside the running binary. An example never cross-builds,
+//! so [`ensure_self_binaries`] stages the set under the example's isolated cache
+//! root instead: the host platform is the real `mediapm` binary cargo built
+//! beside the example, and every other platform is a marked shim.
+//! [`SELF_BINARY_DIR_ENV`] then points the provisioner at the directory
+//! standing in for the executable, so it resolves the same
+//! `libexec/mediapm/<release-name>` layout an installation has.
 //!
 //! The host platform is [`mediapm_platforms::host`]'s answer, which is `None` on
 //! a host outside the matrix (an `x86_64` macOS host, since the matrix's macOS
@@ -43,7 +45,10 @@ pub const SHIM_HEADER: &str = "mediapm-shim v1";
 pub const SKIP_CROSS_BUILD_ENV: &str = "MEDIAPM_SKIP_CROSS_BUILD";
 
 /// Subdirectory of the example cache root holding the staged payload set.
-const PAYLOAD_SUBDIR: &str = "self-binaries";
+///
+/// The same `libexec/mediapm` shape an installation has, so a staged example
+/// resolves through exactly the production path.
+const PAYLOAD_SUBDIR: &str = "libexec/mediapm";
 
 /// What the preflight should do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,8 +79,9 @@ pub struct PreflightReport {
 
 /// Stages the self-binary payload set for every platform under `root`.
 ///
-/// The files land in `root/self-binaries/<release-layout sibling name>` and the
-/// [`SELF_BINARY_DIR_ENV`] hook is set to that directory. The host platform is
+/// The files land in `root/libexec/mediapm/<release-layout sibling name>` and
+/// the [`SELF_BINARY_DIR_ENV`] hook is set to `root`, the directory standing in
+/// for the running executable. The host platform is
 /// a hard link to the `mediapm` binary cargo built beside the running example,
 /// or a copy when a link is impossible (a different filesystem, or a Windows
 /// account without link privilege). Every other platform, and every platform on
@@ -117,7 +123,7 @@ pub fn ensure_self_binaries(root: &Path, opts: PreflightOptions) -> io::Result<P
     // SAFETY: example callers hold `mediapm::example_isolation`'s process env
     // lock around this call, and the value is written once before the tool sync
     // that reads it starts. The test binary serializes its own calls the same way.
-    unsafe { std::env::set_var(SELF_BINARY_DIR_ENV, &dir) };
+    unsafe { std::env::set_var(SELF_BINARY_DIR_ENV, root) };
     Ok(report)
 }
 

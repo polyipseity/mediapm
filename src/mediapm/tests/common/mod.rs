@@ -85,13 +85,15 @@ pub(crate) fn read_doc(path: &Path) -> mediapm::MediaPmDocument {
 /// to pass as `self_binary_dir_override`.
 ///
 /// A tool sync provisions the `mediapm` executable itself for every supported
-/// platform, resolving one release-layout sibling per platform next to the
-/// running binary. Integration tests run the real provisioner (the in-crate
-/// fallback is `cfg(test)`-only, and this is a separate crate), so the service
-/// reads generated stand-ins from this directory. The platform list comes from
+/// platform, resolving one release-layout sibling per platform under
+/// `libexec/mediapm/` beside the running binary. Integration tests run the real
+/// provisioner (the in-crate fallback is `cfg(test)`-only, and this is a
+/// separate crate), so the service reads generated stand-ins from this
+/// directory, shaped exactly like an installation. The platform list comes from
 /// `mediapm`'s matrix, never from a copy here.
 pub(crate) fn write_self_binary_fixtures(root: &Path) -> std::path::PathBuf {
-    let dir = root.join("self-binary");
+    let exe_dir = root.join("self-binary");
+    let dir = exe_dir.join("libexec").join("mediapm");
     std::fs::create_dir_all(&dir).expect("create self-binary fixture dir");
     // A root can host more than one service in sequence, so only the
     // stand-ins that are still missing are written.
@@ -103,7 +105,7 @@ pub(crate) fn write_self_binary_fixtures(root: &Path) -> std::path::PathBuf {
         mediapm_test_support::write_self_binary_fixtures(&dir, &missing)
             .expect("write self-binary fixtures");
     }
-    dir
+    exe_dir
 }
 
 /// Creates a `MediaPmService` with a hermetic cache override: a fresh

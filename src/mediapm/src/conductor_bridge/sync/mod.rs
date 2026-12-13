@@ -69,11 +69,12 @@ use crate::tools::provider::{self, GitHubAuth};
 /// Environment override for tool provisioning concurrency.
 const ENV_TOOL_PROVISION_CONCURRENCY: &str = "MEDIAPM_TOOL_PROVISION_CONCURRENCY";
 
-/// Environment hook pointing the self-binary resolver at a directory of
-/// release-layout stand-ins.
+/// Environment hook standing in for the running executable's directory.
 ///
-/// A caller that sets [`MediaRuntimeStorage::self_binary_dir_override`] wins
-/// over it; the running executable's own directory is the fallback.
+/// The resolver looks for the payload set under `libexec/mediapm/` there, the
+/// same shape an installation has. A caller that sets
+/// [`MediaRuntimeStorage::self_binary_dir_override`] wins over it; the running
+/// executable's own directory is the fallback.
 ///
 /// [`MediaRuntimeStorage::self_binary_dir_override`]: crate::config::MediaRuntimeStorage::self_binary_dir_override
 const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
@@ -219,6 +220,10 @@ struct ResolvedSelfBinary {
 /// binary is at `target/<profile>/name`, or the component under the triple
 /// when at `target/<triple>/<profile>/name`. Returns `None` when the exe is
 /// not under a `target/` directory.
+///
+/// Debug builds only: the development candidate is compiled out of release
+/// builds (see [`development_self_binary_path`]).
+#[cfg(debug_assertions)]
 fn target_profile_from_exe(exe: &Path) -> Option<String> {
     let components: Vec<_> = exe.components().collect();
     let target_pos =
@@ -249,6 +254,9 @@ fn target_profile_from_exe(exe: &Path) -> Option<String> {
 }
 
 /// Returns the `target/` directory containing `current_exe()`, if any.
+///
+/// Debug builds only, with [`target_profile_from_exe`].
+#[cfg(debug_assertions)]
 fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
     let components: Vec<_> = exe.components().collect();
     let target_pos =
@@ -260,31 +268,98 @@ fn target_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
+/// The directory holding the installed self-binary payload set:
+/// `<exe-dir>/libexec/mediapm/`.
+///
+/// FHS reserves `libexec/<app>/` for programs another program runs, which is
+/// exactly what this payload set is, so the per-platform binaries sit one
+/// directory below the executable instead of beside it.
+fn installed_self_binary_dir(current_exe: &Path) -> std::path::PathBuf {
+    current_exe.parent().unwrap_or_else(|| Path::new(".")).join("libexec").join("mediapm")
+}
+
+/// The production candidate: `<exe-dir>/libexec/mediapm/<release-name>`.
+fn installed_self_binary_path(platform: Platform, current_exe: &Path) -> std::path::PathBuf {
+    installed_self_binary_dir(current_exe).join(platform.release_name())
+}
+
+/// The development-only candidate: `target/<triple>/<profile>/mediapm[.exe]`.
+///
+/// Compiled only into debug builds. It is a convenience for a source checkout,
+/// never a production source: a release build must not depend on a cargo
+/// target directory that exists only on a developer's machine.
+#[cfg(debug_assertions)]
+fn development_self_binary_path(platform: Platform, current_exe: &Path) -> std::path::PathBuf {
+    let profile = target_profile_from_exe(current_exe).unwrap_or_else(|| "release".to_string());
+    target_dir_from_exe(current_exe)
+        .unwrap_or_else(|| std::path::PathBuf::from("target"))
+        .join(platform.target_triple)
+        .join(profile)
+        .join(format!("mediapm{}", platform.exe_suffix))
+}
+
+/// Candidate paths in resolution order.
+///
+/// The second entry is `Some` only in a debug build: `#[cfg(debug_assertions)]`
+/// removes the development lookup from release builds entirely, so a release
+/// binary can never resolve a payload from `target/`.
+fn self_binary_candidates(
+    platform: Platform,
+    current_exe: &Path,
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    let installed = installed_self_binary_path(platform, current_exe);
+    #[cfg(debug_assertions)]
+    let development = Some(development_self_binary_path(platform, current_exe));
+    #[cfg(not(debug_assertions))]
+    let development = None;
+    (installed, development)
+}
+
+/// The hard error for a platform with no payload on disk.
+///
+/// A release build names exactly one production path. A debug build also names
+/// the development target candidate in one sentence, marked development-only:
+/// it is never a production source.
+fn missing_self_binary_message(
+    platform: Platform,
+    installed: &Path,
+    development: Option<&Path>,
+) -> String {
+    let development = development.map_or_else(String::new, |path| {
+        format!(
+            " and development-only '{}' (a debug build consults it; never production)",
+            path.display()
+        )
+    });
+    format!(
+        "self-binary payload for {os}/{arch} is missing: looked for installed '{installed}'{development}; build it with `{command}`",
+        os = platform.os,
+        arch = platform.arch,
+        installed = installed.display(),
+        command = platform.build_command(),
+    )
+}
+
 /// Resolves the mediapm executable for one platform (D12).
 ///
 /// Discovery order per platform:
-/// 1. installed layout — sibling of `current_exe()` named
+/// 1. installed layout (production) — `<exe-dir>/libexec/mediapm/` named
 ///    `mediapm-<os>-<arch>[.exe]`;
-/// 2. development layout — `target/<triple>/<profile>/mediapm[.exe]`, where
-///    `<profile>` comes from the running binary's own path when it sits under
-///    `target/`, else `release`.
+/// 2. development layout (debug builds only) —
+///    `target/<triple>/<profile>/mediapm[.exe]`, where `<profile>` comes from
+///    the running binary's own path when it sits under `target/`, else
+///    `release`. Release builds compile this candidate out; it is never
+///    production.
 ///
-/// A missing platform is a hard error naming both candidate paths and the
-/// exact build command.
+/// A missing platform is a hard error naming every candidate the build
+/// consulted and the exact build command.
 fn resolve_self_binary_for_platform(
     platform: Platform,
     current_exe: &Path,
 ) -> Result<ResolvedSelfBinary, ProvisionFailure> {
-    let installed =
-        current_exe.parent().unwrap_or_else(|| Path::new(".")).join(platform.release_name());
-    let profile = target_profile_from_exe(current_exe).unwrap_or_else(|| "release".to_string());
-    let dev = target_dir_from_exe(current_exe)
-        .unwrap_or_else(|| std::path::PathBuf::from("target"))
-        .join(platform.target_triple)
-        .join(&profile)
-        .join(format!("mediapm{}", platform.exe_suffix));
+    let (installed, development) = self_binary_candidates(platform, current_exe);
 
-    for candidate in [&installed, &dev] {
+    for candidate in std::iter::once(&installed).chain(development.iter()) {
         if candidate.is_file() {
             return Ok(ResolvedSelfBinary { platform, source_path: candidate.clone() });
         }
@@ -292,13 +367,10 @@ fn resolve_self_binary_for_platform(
 
     Err(ProvisionFailure {
         phase: ProvisionPhase::Fetch,
-        source: MediaPmError::Workflow(format!(
-            "self-binary payload for {os}/{arch} is missing: looked for installed sibling '{}' and development target '{}'; build it with `{}`",
-            installed.display(),
-            dev.display(),
-            platform.build_command(),
-            os = platform.os,
-            arch = platform.arch,
+        source: MediaPmError::Workflow(missing_self_binary_message(
+            platform,
+            &installed,
+            development.as_deref(),
         )),
     })
 }
@@ -3054,7 +3126,7 @@ mod tests_tool_pinning;
 /// A hermetic self-binary fixture root owned by one caller's scope.
 ///
 /// Holds the three release-named stand-ins `resolve_self_binary_platforms`
-/// looks for. The root is a fresh `mediapm-output-*` directory, unique per
+/// looks for under `libexec/mediapm/`, the installed layout. The root is a fresh `mediapm-output-*` directory, unique per
 /// call: two nextest processes can never share a path and read each other's
 /// half-written fixture. Every file is created with `create_new`, which refuses
 /// an existing path (including a symlink) rather than following it. Dropping the
@@ -3071,8 +3143,10 @@ impl SelfBinaryTestFixture {
     fn create() -> Self {
         use std::io::Write;
         let root = mediapm_utils::temp::output_dir().expect("create self-binary fixture dir");
+        let payload_dir = root.path().join("libexec").join("mediapm");
+        std::fs::create_dir_all(&payload_dir).expect("create self-binary payload dir");
         for platform in PLATFORMS {
-            let path = root.path().join(platform.release_name());
+            let path = payload_dir.join(platform.release_name());
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -3091,7 +3165,7 @@ impl SelfBinaryTestFixture {
         Self { root }
     }
 
-    /// The fixture root, holding the platform stand-ins.
+    /// The fixture root, standing in for the executable's directory.
     fn dir(&self) -> &Path {
         self.root.path()
     }

@@ -1,8 +1,8 @@
 //! Hermetic stand-ins for the self-binary payloads a tool sync provisions.
 //!
 //! A sync provisions the `mediapm` executable itself for every supported
-//! platform, resolving one release-layout sibling per platform next to the
-//! running binary. Integration tests compile the crate without `cfg(test)` and
+//! platform, resolving one release-layout sibling per platform under
+//! `libexec/mediapm/` beside the running binary. Integration tests compile the crate without `cfg(test)` and
 //! take the real path, so they write those siblings themselves and point the
 //! service's `self_binary_dir_override` at them.
 //!
@@ -13,8 +13,8 @@
 use std::io::Write;
 use std::path::Path;
 
-/// Environment hook that makes the provisioner resolve release-layout
-/// siblings from this directory instead of the running binary's directory.
+/// Environment hook that makes the provisioner treat this directory as the
+/// running binary's directory, resolving `libexec/mediapm/` under it.
 ///
 /// The runtime-storage override wins over it; integration tests keep it absent
 /// and use the override.

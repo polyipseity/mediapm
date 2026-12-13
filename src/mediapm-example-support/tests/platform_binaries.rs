@@ -75,8 +75,10 @@ fn host_platform_is_real_and_the_other_two_are_marked_shims() {
         assert_eq!(report.shimmed, PLATFORMS.to_vec(), "an unsupported host shims every platform");
     }
 
-    let hook = std::env::var_os(SELF_BINARY_DIR_ENV).expect("the hook points at the payload set");
-    let dir = PathBuf::from(hook);
+    let hook = std::env::var_os(SELF_BINARY_DIR_ENV).expect("the hook points at the exe directory");
+    let exe_dir = PathBuf::from(hook);
+    assert_eq!(exe_dir, root.path(), "the hook names the directory standing in for the executable");
+    let dir = exe_dir.join("libexec").join("mediapm");
     assert!(dir.starts_with(root.path()), "payloads live under the given root: {}", dir.display());
     for platform in PLATFORMS {
         let path = dir.join(platform.release_name());
@@ -142,8 +144,8 @@ fn an_existing_symlink_is_replaced_not_followed() {
         .into_iter()
         .find(|platform| host_platform() != Some(*platform))
         .expect("a non-host platform exists");
-    let dir = root.path().join("self-binaries");
-    std::fs::create_dir(&dir).expect("payload dir");
+    let dir = root.path().join("libexec").join("mediapm");
+    std::fs::create_dir_all(&dir).expect("payload dir");
     let target = root.path().join("outside");
     std::fs::write(&target, b"outside").expect("write target");
     std::os::unix::fs::symlink(&target, dir.join(foreign.release_name())).expect("symlink");

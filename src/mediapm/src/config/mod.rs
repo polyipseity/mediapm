@@ -472,13 +472,14 @@ pub struct MediaRuntimeStorage {
     #[doc(hidden)]
     #[serde(skip)]
     pub cache_root_override: Option<PathBuf>,
-    /// Directory holding the release-layout siblings of the running binary.
+    /// Directory standing in for the running binary's directory.
     ///
     /// The second field a caller sets after the document is resolved, beside
     /// [`Self::cache_root_override`]: where the executable's per-platform
-    /// siblings live is a host fact, not document policy. Hermetic tests point
+    /// siblings live is a host fact, not document policy. The provisioner
+    /// resolves `libexec/mediapm/<release-name>` under it. Hermetic tests point
     /// it at stand-in fixtures; unset resolves `MEDIAPM_SELF_BINARY_DIR` first
-    /// and the sibling of the running executable last.
+    /// and the running executable's own directory last.
     #[doc(hidden)]
     #[serde(default, skip)]
     pub self_binary_dir_override: Option<PathBuf>,
