@@ -1,7 +1,8 @@
 //! `GitHub` authentication with a fine-grained personal access token.
 //!
-//! The token is created at `https://github.com/settings/tokens` with read-only
-//! access. Login verifies it against `GET https://api.github.com/user` and
+//! The token is fine-grained and read-only, and it only needs access to public
+//! repository metadata; [`GITHUB_TOKEN_URL`] is the page that creates and
+//! revokes it. Login verifies it against `GET https://api.github.com/user` and
 //! stores the account login beside it, so status can name the account without a
 //! network call.
 
@@ -19,8 +20,22 @@ use super::store::{GitHubCredential, load_auth_file, remove_service, save_auth_f
 /// Canonical `GitHub` API endpoint returning the authenticated account.
 pub const DEFAULT_GITHUB_API_ENDPOINT: &str = "https://api.github.com/user";
 
-/// Page that creates and revokes personal access tokens.
-pub const GITHUB_TOKEN_URL: &str = "https://github.com/settings/tokens";
+/// The fine-grained personal access token page, as a literal for `concat!`.
+///
+/// `concat!` accepts literals only, so the notice constants in
+/// [`super::notices`] embed the URL through this macro. [`GITHUB_TOKEN_URL`] is
+/// the same value for code that needs a `&str`.
+macro_rules! github_token_url {
+    () => {
+        "https://github.com/settings/personal-access-tokens"
+    };
+}
+pub(crate) use github_token_url;
+
+/// Page that creates and revokes fine-grained personal access tokens.
+///
+/// The token only needs read-only access to public repository metadata.
+pub const GITHUB_TOKEN_URL: &str = github_token_url!();
 
 /// Account payload returned by the user endpoint.
 ///
@@ -460,5 +475,10 @@ mod tests {
         assert_eq!(DEFAULT_GITHUB_API_ENDPOINT, "https://api.github.com/user");
         assert!(GITHUB_LOGIN_HELP.contains(GITHUB_TOKEN_URL));
         assert!(GITHUB_LOGOUT_HELP.contains(GITHUB_TOKEN_URL));
+    }
+
+    #[test]
+    fn the_token_page_is_the_fine_grained_one() {
+        assert_eq!(GITHUB_TOKEN_URL, "https://github.com/settings/personal-access-tokens");
     }
 }

@@ -124,8 +124,9 @@ pub struct AcoustIdCredential {
 
 /// Stored `GitHub` personal access token.
 ///
-/// The token is a fine-grained, read-only personal access token created at
-/// `https://github.com/settings/tokens`. The account login is kept beside it so
+/// The token is a fine-grained, read-only personal access token with public
+/// repository metadata access, created at
+/// [`super::github::GITHUB_TOKEN_URL`]. The account login is kept beside it so
 /// status can name the account without a network call; an empty login means the
 /// token was stored offline and has never been verified.
 #[derive(Clone, PartialEq, Eq)]

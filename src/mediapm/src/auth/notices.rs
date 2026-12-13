@@ -1,5 +1,6 @@
 //! Help text printed before an auth action prompts for anything.
 
+use super::github::github_token_url;
 use super::service::AuthServiceId;
 
 /// Returns the `MusicBrainz` login walkthrough for this invocation.
@@ -46,15 +47,19 @@ pub const ACOUSTID_LOGOUT_HELP: &str = concat!(
 /// Help printed before a `GitHub` login collects anything.
 pub const GITHUB_LOGIN_HELP: &str = concat!(
     "To log in to GitHub:\n",
-    "1. Create a fine-grained personal access token at https://github.com/settings/tokens.\n",
-    "2. Grant it read-only access to the repositories mediapm uses.\n",
+    "1. Create a fine-grained personal access token at ",
+    github_token_url!(),
+    ".\n",
+    "2. Grant it read-only access to public repositories only; mediapm needs only public repository metadata.\n",
     "3. Run `mediapm auth login github` and paste the token when prompted.",
 );
 
 /// Help printed before a `GitHub` logout runs.
 pub const GITHUB_LOGOUT_HELP: &str = concat!(
     "Logging out of GitHub removes the local token.\n",
-    "The token stays valid until you delete it at https://github.com/settings/tokens.",
+    "The token stays valid until you delete it at ",
+    github_token_url!(),
+    ".",
 );
 
 /// Help printed before a login collects anything.
@@ -83,6 +88,7 @@ pub fn logout_help(service: AuthServiceId) -> &'static str {
 mod tests {
     use super::*;
     use crate::auth::acoustid::{ACOUSTID_APPLICATION_KEY_URL, ACOUSTID_USER_KEY_URL};
+    use crate::auth::github::GITHUB_TOKEN_URL;
     use crate::auth::musicbrainz::MUSICBRAINZ_APP_REGISTRATION_URL;
 
     #[test]
@@ -132,17 +138,25 @@ mod tests {
         );
         assert_eq!(acoustid, acoustid_expected);
         assert!(acoustid.contains(ACOUSTID_USER_KEY_URL));
+
+        let github = logout_help(AuthServiceId::GitHub);
+        assert!(github.contains(GITHUB_TOKEN_URL));
+        assert!(!github.contains("https://github.com/settings/tokens"));
     }
 
     #[test]
     fn github_login_help_is_a_numbered_walkthrough() {
         let expected = concat!(
             "To log in to GitHub:\n",
-            "1. Create a fine-grained personal access token at https://github.com/settings/tokens.\n",
-            "2. Grant it read-only access to the repositories mediapm uses.\n",
+            "1. Create a fine-grained personal access token at ",
+            github_token_url!(),
+            ".\n",
+            "2. Grant it read-only access to public repositories only; mediapm needs only public repository metadata.\n",
             "3. Run `mediapm auth login github` and paste the token when prompted.",
         );
         assert_eq!(GITHUB_LOGIN_HELP, expected);
+        assert!(GITHUB_LOGIN_HELP.contains(GITHUB_TOKEN_URL));
+        assert!(!GITHUB_LOGIN_HELP.contains("https://github.com/settings/tokens"));
     }
 
     #[test]
