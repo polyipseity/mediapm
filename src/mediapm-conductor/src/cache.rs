@@ -664,23 +664,49 @@ impl Cache {
 
     /// Looks up cached payload bytes for one logical key in a domain.
     ///
-    /// Corrupt or stale key rows are treated as cache misses and cleaned up
-    /// lazily so execution can continue without hard failures.
+    /// This is the fresh-only view: an entry whose age has reached its domain
+    /// TTL is a miss here, even before the prune pass removes it. The TTL
+    /// boundary is the prune's own comparison, so a read and a prune agree on
+    /// what is expired. A caller that may serve expired bytes as a last resort
+    /// (the tool metadata resolver, when the network is down) uses
+    /// [`Cache::lookup_bytes_with_age`] instead.
+    ///
+    /// Corrupt or unreferenced key rows are treated as cache misses and
+    /// cleaned up lazily so execution can continue without hard failures.
     #[must_use]
     pub async fn lookup_bytes(&self, domain: &str, key: &str) -> Option<Vec<u8>> {
+        let (bytes, age_seconds) = self.lookup_bytes_with_age(domain, key).await?;
+        let ttl_seconds = self.domain_entry_ttl_seconds(domain)?;
+        (age_seconds < ttl_seconds).then_some(bytes)
+    }
+
+    /// Looks up cached payload bytes together with the entry's age.
+    ///
+    /// The age is the number of seconds since the entry's last recorded write
+    /// or access (`last_access_unix_seconds`), measured on the cache's clock:
+    /// the same timestamp and comparison the prune pass uses to decide
+    /// expiry, so `age >= domain_entry_ttl_seconds` means the entry is stale.
+    ///
+    /// Unlike [`Cache::lookup_bytes`], this lets a caller decide between a
+    /// fresh entry (serve it) and a stale one (prefer the network, fall back
+    /// to it only on failure).
+    #[must_use]
+    pub async fn lookup_bytes_with_age(&self, domain: &str, key: &str) -> Option<(Vec<u8>, u64)> {
         let domain_state = self.domains.get(domain)?;
-        let hash = {
+        let (hash, age_seconds) = {
             let index = domain_state.index.lock().ok()?;
-            let entry = index.entries.get(key).cloned()?;
+            let entry = index.entries.get(key)?.clone();
             let Ok(hash) = Hash::from_str(entry.hash.trim()) else {
                 // Hash text corrupted — remove the bad entry.
+                drop(index);
                 self.remove_index_entry(domain, key);
                 return None;
             };
-            hash
+            let age_seconds = self.clock.now().saturating_sub(entry.last_access_unix_seconds);
+            (hash, age_seconds)
         };
         match self.cas.get(hash).await {
-            Ok(bytes) => Some(bytes.to_vec()),
+            Ok(bytes) => Some((bytes.to_vec(), age_seconds)),
             Err(CasError::NotFound(_)) => {
                 // Payload disappeared — remove stale entry.
                 self.remove_index_entry(domain, key);
@@ -693,6 +719,16 @@ impl Cache {
                 None
             }
         }
+    }
+
+    /// Returns the configured entry TTL in seconds for one domain.
+    ///
+    /// `None` when the domain is not registered. Paired with
+    /// [`Cache::lookup_bytes_with_age`] so a caller can classify an entry as
+    /// fresh or stale with the same boundary the prune uses.
+    #[must_use]
+    pub fn domain_entry_ttl_seconds(&self, domain: &str) -> Option<u64> {
+        self.domains.get(domain).map(|state| state.entry_ttl_seconds)
     }
 
     /// Stores payload bytes under one logical key in a domain.
@@ -1581,6 +1617,68 @@ mod tests {
         cache.shutdown().await;
     }
 
+    /// The age-aware lookup reports the seconds since the entry's last write,
+    /// which is the number a caller compares against the domain TTL.
+    #[tokio::test]
+    async fn lookup_bytes_with_age_reports_seconds_since_write() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let clock = TestClock::new(1_000);
+        let cache = Cache::with_test_clock(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: 100,
+            }],
+            &clock,
+        )
+        .await;
+        cache.store_bytes("test", "key", b"data").await;
+        clock.set(1_025);
+        assert_eq!(
+            cache.lookup_bytes_with_age("test", "key").await,
+            Some((b"data".to_vec(), 25)),
+            "the age is the seconds elapsed since the entry was written"
+        );
+        assert_eq!(cache.domain_entry_ttl_seconds("test"), Some(100));
+        assert_eq!(cache.domain_entry_ttl_seconds("no-such-domain"), None);
+        cache.shutdown().await;
+    }
+
+    /// The plain lookup is fresh-only at the TTL boundary, while the
+    /// age-aware lookup still returns the expired entry for a caller that may
+    /// serve it as a last resort.
+    #[tokio::test]
+    async fn lookup_bytes_with_age_returns_expired_entry() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let clock = TestClock::new(1_000);
+        let cache = Cache::with_test_clock(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: 10,
+            }],
+            &clock,
+        )
+        .await;
+        cache.store_bytes("test", "key", b"data").await;
+        // At the TTL boundary the prune's own comparison (`last_access <=
+        // cutoff`) calls the entry expired.
+        clock.set(1_010);
+        assert_eq!(
+            cache.lookup_bytes("test", "key").await,
+            None,
+            "the plain lookup treats an entry at its TTL as a miss"
+        );
+        assert_eq!(
+            cache.lookup_bytes_with_age("test", "key").await,
+            Some((b"data".to_vec(), 10)),
+            "the age-aware lookup still returns the expired entry for a fallback caller"
+        );
+        cache.shutdown().await;
+    }
+
     /// Verifies that storing a second value under the same key overwrites the
     /// first and that the new payload is returned on lookup.
     #[tokio::test]
@@ -1805,9 +1903,11 @@ mod tests {
         let report = cache.prune_expired_entries("content").await.expect("prune content");
         assert!(report.removed_entries >= 1, "key-a must be pruned");
 
-        // Payload still accessible via metadata domain.
-        let retrieved = cache.lookup_bytes("metadata", "key-b").await;
-        assert_eq!(retrieved, Some(payload), "payload must survive cross-domain GC");
+        // Payload still accessible via metadata domain; the zero TTL makes
+        // the fresh-only lookup miss it, so the raw view is what proves the
+        // bytes survived.
+        let retrieved = cache.lookup_bytes_with_age("metadata", "key-b").await;
+        assert_eq!(retrieved, Some((payload, 0)), "payload must survive cross-domain GC");
         cache.shutdown().await;
     }
 
@@ -2275,9 +2375,11 @@ mod tests {
         assert_eq!(report.removed_entries, 0, "cooldown must prevent pruning");
         assert_eq!(report.removed_payloads, 0, "cooldown must prevent payload removal");
 
-        // Fresh entry survives because prune didn't run.
-        let retrieved = cache.lookup_bytes("test", "fresh-key").await;
-        assert_eq!(retrieved, Some(b"fresh".to_vec()));
+        // The entry survives because prune didn't run; the age-aware lookup
+        // proves it is still in the index although the zero TTL makes the
+        // fresh-only lookup miss it.
+        let retrieved = cache.lookup_bytes_with_age("test", "fresh-key").await;
+        assert_eq!(retrieved, Some((b"fresh".to_vec(), 0)));
         cache.shutdown().await;
     }
 
@@ -2714,11 +2816,11 @@ mod tests {
         )
         .await;
         cache.store_bytes("test", "expiring-key", b"ephemeral").await;
-        // `lookup_bytes` does not consult the ttl, so this row is visible until
-        // a prune pass removes it: the row going missing below is the loop's
+        // The age-aware view ignores the ttl, so this row is visible until a
+        // prune pass removes it: the row going missing below is the loop's
         // work, not an expiry-aware read.
         assert!(
-            cache.lookup_bytes("test", "expiring-key").await.is_some(),
+            cache.lookup_bytes_with_age("test", "expiring-key").await.is_some(),
             "entry must exist before the maintenance tick"
         );
         // One second past the store puts the row past its ttl.
@@ -2732,13 +2834,13 @@ mod tests {
         // thread, so the advance's single yield does not always reach it. Each
         // virtual millisecond is instant.
         for _ in 0..128 {
-            if cache.lookup_bytes("test", "expiring-key").await.is_none() {
+            if cache.lookup_bytes_with_age("test", "expiring-key").await.is_none() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert!(
-            cache.lookup_bytes("test", "expiring-key").await.is_none(),
+            cache.lookup_bytes_with_age("test", "expiring-key").await.is_none(),
             "expired entry must be pruned by background task within 128 virtual waits"
         );
         cache.shutdown().await;

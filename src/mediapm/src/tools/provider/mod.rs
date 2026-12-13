@@ -46,17 +46,38 @@ pub enum CacheBypass {
     Forced,
 }
 
-/// Wraps a [`Cache`] reference and domain, counting every `lookup_bytes` call.
+/// One metadata-cache read, classified against the domain TTL.
+///
+/// The TTL is the same boundary the prune pass uses, so `Stale` here means
+/// "the prune would remove this entry", not merely "old".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MetadataLookup {
+    /// Within the TTL: usable without a request.
+    Fresh(Vec<u8>),
+    /// Past the TTL: usable only when every request attempt fails.
+    Stale { bytes: Vec<u8>, age_seconds: u64 },
+    /// Nothing usable is cached (or the cache was bypassed).
+    Miss,
+}
+
+/// Wraps a [`Cache`] reference and domain, counting every metadata lookup.
 ///
 /// This enables `resolve_tool_fetch` to auto-derive `metadata_fetch_count` from
 /// the actual number of metadata cache lookups performed, rather than requiring
 /// a manually maintained per-tool count that drifts when resolvers are added or
 /// removed.
+///
+/// It is also the one place that decides whether a cached metadata entry is
+/// fresh enough to serve: no resolver reads the metadata domain directly.
 pub(crate) struct MetadataCacheTracker<'a> {
     inner: &'a Cache,
     domain: String,
     count: AtomicU32,
     bypass: CacheBypass,
+    /// Warnings from cache reads, drained after the resolve. A `Mutex` rather
+    /// than a cell because the tracker is shared by reference across the
+    /// resolver's awaits.
+    warnings: std::sync::Mutex<Vec<String>>,
 }
 
 impl<'a> MetadataCacheTracker<'a> {
@@ -73,26 +94,72 @@ impl<'a> MetadataCacheTracker<'a> {
             domain: domain.to_string(),
             count: AtomicU32::new(0),
             bypass: CacheBypass::Allowed,
+            warnings: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// Creates a new tracker with the given cache-bypass decision.
     #[must_use]
     pub(crate) fn with_bypass(inner: &'a Cache, domain: &str, bypass: CacheBypass) -> Self {
-        Self { inner, domain: domain.to_string(), count: AtomicU32::new(0), bypass }
+        Self {
+            inner,
+            domain: domain.to_string(),
+            count: AtomicU32::new(0),
+            bypass,
+            warnings: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
-    /// Delegates to [`Cache::lookup_bytes`] for the tracked domain and
-    /// increments the internal lookup counter.
+    /// Reads one metadata entry, classified against its domain TTL, and counts
+    /// the lookup.
     ///
-    /// When the bypass is [`CacheBypass::Forced`], always returns `None`
-    /// (skipping cache) but still counts the lookup for telemetry.
-    pub(crate) async fn lookup_bytes(&self, key: &str) -> Option<Vec<u8>> {
+    /// When the bypass is [`CacheBypass::Forced`], always returns
+    /// [`MetadataLookup::Miss`] (skipping the cache) but still counts the
+    /// lookup for telemetry.
+    pub(crate) async fn lookup_metadata(&self, key: &str) -> MetadataLookup {
         self.count.fetch_add(1, Ordering::Relaxed);
         if self.bypass == CacheBypass::Forced {
-            return None;
+            return MetadataLookup::Miss;
         }
-        self.inner.lookup_bytes(&self.domain, key).await
+        let Some((bytes, age_seconds)) = self.inner.lookup_bytes_with_age(&self.domain, key).await
+        else {
+            return MetadataLookup::Miss;
+        };
+        let Some(ttl_seconds) = self.inner.domain_entry_ttl_seconds(&self.domain) else {
+            // Unreachable: the bytes were just read from this domain's index,
+            // and the domain map is immutable after open. A miss keeps the
+            // caller on the network instead of serving bytes whose freshness
+            // cannot be judged.
+            tracing::warn!("metadata cache domain '{}' vanished during a lookup", self.domain);
+            return MetadataLookup::Miss;
+        };
+        if age_seconds < ttl_seconds {
+            MetadataLookup::Fresh(bytes)
+        } else {
+            MetadataLookup::Stale { bytes, age_seconds }
+        }
+    }
+
+    /// Records that stale bytes were served because the request failed.
+    ///
+    /// The message carries the cache key and the age; [`super::resolve_tool_fetch`]
+    /// prefixes the tool id when it drains these into the resolved metadata.
+    fn record_stale_served(&self, key: &str, age_seconds: u64) {
+        let warning = format!(
+            "served stale metadata for {key} ({age_seconds}s old) because the request failed"
+        );
+        match self.warnings.lock() {
+            Ok(mut warnings) => warnings.push(warning),
+            Err(poisoned) => poisoned.into_inner().push(warning),
+        }
+    }
+
+    /// Drains the warnings recorded by cache reads.
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        match self.warnings.lock() {
+            Ok(mut warnings) => std::mem::take(&mut warnings),
+            Err(poisoned) => std::mem::take(&mut poisoned.into_inner()),
+        }
     }
 
     /// Delegates to [`Cache::store_bytes`] for the tracked domain (not
@@ -139,6 +206,10 @@ pub(crate) struct ResolvedToolMetadata {
     /// Resolved upstream VCS commit hash, or `None` when the provider has no
     /// hash.
     pub(crate) resolved_vcs_hash: Option<String>,
+    /// Non-fatal notices from the metadata cache, each already prefixed with
+    /// the tool id: currently a stale entry served after the request failed.
+    /// Empty when every lookup was fresh, upstream, or absent.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// Production GitHub REST API base URL.
@@ -154,12 +225,12 @@ const GITHUB_DOWNLOAD_BASE_DEFAULT: &str = "https://github.com";
 ///
 /// A test points it at a local `wiremock` server to exercise tag-pinned
 /// resolution without real network access.
-const GITHUB_API_BASE_ENV: &str = "MEDIAPM_GITHUB_API_BASE";
+pub(crate) const GITHUB_API_BASE_ENV: &str = "MEDIAPM_GITHUB_API_BASE";
 
 /// Environment variable overriding the GitHub release-download base URL.
 ///
 /// Same rule as [`GITHUB_API_BASE_ENV`].
-const GITHUB_DOWNLOAD_BASE_ENV: &str = "MEDIAPM_GITHUB_DOWNLOAD_BASE";
+pub(crate) const GITHUB_DOWNLOAD_BASE_ENV: &str = "MEDIAPM_GITHUB_DOWNLOAD_BASE";
 
 /// Returns the GitHub REST API base URL.
 ///
@@ -374,17 +445,75 @@ async fn resolve_github_tag_commit_hash(
     Ok(commit_sha)
 }
 
+/// Resolves one metadata document under the stale-fallback policy.
+///
+/// A fresh cache entry is returned without a request. A stale entry is never
+/// preferred over the network: `fetch` runs, and only when it fails is the
+/// stale value served, with one warning recorded on the tracker. A stale entry
+/// that no longer parses is a miss, so stale bytes can never reintroduce
+/// garbage. `fetch` is an already-built future: an async block is lazy, so no
+/// request starts unless it is awaited here.
+///
+async fn cached_or_fetch<T, E, P, F>(
+    metadata_cache: Option<&MetadataCacheTracker<'_>>,
+    key: &str,
+    parse: P,
+    fetch: F,
+) -> Result<(T, bool), E>
+where
+    P: Fn(&[u8]) -> Option<T>,
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    let lookup = match metadata_cache {
+        Some(cache) => cache.lookup_metadata(key).await,
+        None => MetadataLookup::Miss,
+    };
+    let stale = match &lookup {
+        MetadataLookup::Fresh(bytes) => {
+            if let Some(value) = parse(bytes) {
+                return Ok((value, true));
+            }
+            None
+        }
+        MetadataLookup::Stale { bytes, age_seconds } => {
+            parse(bytes).map(|value| (value, *age_seconds))
+        }
+        MetadataLookup::Miss => None,
+    };
+    match fetch.await {
+        Ok(value) => Ok((value, false)),
+        Err(error) => match stale {
+            Some((value, age_seconds)) => {
+                if let Some(cache) = metadata_cache {
+                    cache.record_stale_served(key, age_seconds);
+                }
+                Ok((value, true))
+            }
+            None => Err(error),
+        },
+    }
+}
+
+/// Parses the `releases/latest` cache payload: `"{tag}\n{commit_hash}"`.
+fn parse_latest_release(bytes: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (tag, hash) = text.split_once('\n')?;
+    (!tag.is_empty() && !hash.is_empty()).then(|| (tag.to_string(), hash.to_string()))
+}
+
 /// Resolves the latest GitHub release tag and its commit hash for `owner/repo`.
 ///
 /// Returns `(tag, commit_hash, metadata_cached)` where `tag` is the version
 /// string for URL substitution and `commit_hash` is the git commit SHA for
 /// canonical version tracking. `metadata_cached` is `true` when the result
-/// was served from the metadata cache.
+/// was served from the metadata cache (a stale entry served after a failed
+/// request counts: it did come from the cache, and the warning says so).
 ///
 /// Uses the metadata cache to avoid repeated GitHub API calls. The cache key
 /// is the GitHub API endpoint URL itself, stored as `"{tag}\n{commit_hash}"`.
-/// The caller must NOT call `touch()` on the metadata cache — the 1-day TTL is
-/// anchored to creation time, not last use.
+/// A fresh entry short-circuits the request; a stale entry is used only when
+/// the request fails. The caller must NOT call `touch()` on the metadata cache
+/// — the 1-day TTL is anchored to creation time, not last use.
 ///
 /// # HTTP client policy
 ///
@@ -396,7 +525,7 @@ async fn resolve_github_tag_commit_hash(
 /// # Errors
 ///
 /// Returns [`mediapm_conductor::ConductorError`] when the HTTP request or
-/// cache I/O fails.
+/// cache I/O fails and no stale entry can cover it.
 pub(crate) async fn resolve_latest_github_tag(
     owner: &str,
     repo: &str,
@@ -404,47 +533,43 @@ pub(crate) async fn resolve_latest_github_tag(
 ) -> Result<(String, String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/latest", github_api_base());
 
-    // Try cache first. A fully valid cached entry (UTF-8, non-empty
-    // tag+hash pair) short-circuits the HTTP fetch below. A malformed or
-    // non-UTF-8 entry falls through to re-fetch.
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(&api_url).await
-        && let Ok(s) = String::from_utf8(bytes.clone())
-        && let Some((tag, hash)) = s.split_once('\n')
-        && !tag.is_empty()
-        && !hash.is_empty()
-    {
-        return Ok((tag.to_string(), hash.to_string(), true));
-    }
+    let ((tag, commit_sha), metadata_cached) =
+        cached_or_fetch(metadata_cache, &api_url, parse_latest_release, async {
+            let http_client =
+                mediapm_conductor::http::client::shared_http_client().map_err(|e| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "HTTP client unavailable: {e}"
+                    ))
+                })?;
 
-    // Fetch from GitHub API.
-    let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
-    })?;
+            let response = github_api_get(http_client, &api_url).await?;
 
-    let response = github_api_get(http_client, &api_url).await?;
+            let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API response parse failed: {e}"
+                ))
+            })?;
 
-    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API response parse failed: {e}"
-        ))
-    })?;
+            let tag = release["tag_name"].as_str().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API response missing tag_name".to_string(),
+                )
+            })?;
+            let tag = tag.to_string();
 
-    let tag = release["tag_name"].as_str().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API response missing tag_name".to_string(),
-        )
-    })?;
-    let tag = tag.to_string();
+            let commit_sha = resolve_github_tag_commit_hash(http_client, owner, repo, &tag).await?;
 
-    let commit_sha = resolve_github_tag_commit_hash(http_client, owner, repo, &tag).await?;
+            // Store in metadata cache. Do NOT call touch() — TTL is
+            // creation-time-based.
+            if let Some(cache) = metadata_cache {
+                cache.store_bytes(&api_url, format!("{tag}\n{commit_sha}").as_bytes()).await;
+            }
 
-    // Store in metadata cache. Do NOT call touch() — TTL is creation-time-based.
-    if let Some(cache) = metadata_cache {
-        cache.store_bytes(&api_url, format!("{tag}\n{commit_sha}").as_bytes()).await;
-    }
+            Ok::<_, mediapm_conductor::ConductorError>((tag, commit_sha))
+        })
+        .await?;
 
-    Ok((tag, commit_sha, false))
+    Ok((tag, commit_sha, metadata_cached))
 }
 
 /// Resolves a tag-pinned GitHub release: its commit hash and asset names.
@@ -480,83 +605,91 @@ pub(crate) async fn resolve_github_tag_release(
 ) -> Result<(String, Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
-    // Try cache first. A fully valid entry (UTF-8, non-empty hash plus at
-    // least one asset name) short-circuits the HTTP fetch below. An entry
-    // whose "hash" is the tag itself is the old non-dereferencing fallback
-    // recorded as a commit — it falls through to the re-resolve, which now
-    // refuses such a ref loudly.
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(&api_url).await
-        && let Ok(s) = String::from_utf8(bytes)
-        && let Some((hash, rest)) = s.split_once('\n')
-        && !hash.is_empty()
-        && hash != tag
-    {
-        let assets: Vec<String> =
-            rest.split('\n').filter(|n| !n.is_empty()).map(str::to_string).collect();
-        if !assets.is_empty() {
-            return Ok((hash.to_string(), assets, true));
-        }
+    let ((commit_hash, asset_names), metadata_cached) =
+        cached_or_fetch(metadata_cache, &api_url, |bytes| parse_tag_release(bytes, tag), async {
+            let http_client =
+                mediapm_conductor::http::client::shared_http_client().map_err(|e| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "HTTP client unavailable: {e}"
+                    ))
+                })?;
+
+            let response = github_api_get(http_client, &api_url).await?;
+
+            let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API release-by-tag response parse failed: {e}"
+                ))
+            })?;
+
+            let returned_tag = release["tag_name"].as_str().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API release-by-tag response missing tag_name".to_string(),
+                )
+            })?;
+            if returned_tag != tag {
+                return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API release-by-tag returned tag {returned_tag} for requested {tag}"
+                )));
+            }
+            let assets = release["assets"].as_array().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API release-by-tag response missing assets array".to_string(),
+                )
+            })?;
+            let asset_names: Vec<String> =
+                assets.iter().filter_map(|a| a["name"].as_str()).map(str::to_string).collect();
+            // A release with no named assets is not refused here: the per-tool
+            // asset match reports which platform slot found nothing, with tool
+            // context.
+
+            let commit_hash = resolve_github_tag_commit_hash(http_client, owner, repo, tag).await?;
+
+            // A pinned canonical version must be the tag's commit, not the tag
+            // name echoed back: `resolve_github_tag_commit_hash` falls back to
+            // the tag string when the ref carries no dereferenceable SHA, which
+            // is tolerable for a `Latest` resolve (comparison re-resolves) but
+            // silently wrong for a pin — the stored "commit" would never match
+            // a real one, forcing a re-provision on every sync while never
+            // proving what was deployed.
+            if commit_hash == tag {
+                return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                    "{owner}/{repo}: ref for tag {tag} did not dereference to a commit"
+                )));
+            }
+
+            // Store in metadata cache. Do NOT call touch() — TTL is
+            // creation-time-based.
+            if let Some(cache) = metadata_cache {
+                let mut payload = commit_hash.clone();
+                for name in &asset_names {
+                    payload.push('\n');
+                    payload.push_str(name);
+                }
+                cache.store_bytes(&api_url, payload.as_bytes()).await;
+            }
+
+            Ok((commit_hash, asset_names))
+        })
+        .await?;
+
+    Ok((commit_hash, asset_names, metadata_cached))
+}
+
+/// Parses the release-by-tag cache payload: `"{commit_hash}\n{asset}..."`.
+///
+/// An entry whose "hash" is the tag itself is the old non-dereferencing
+/// fallback recorded as a commit; it is rejected so the caller re-resolves
+/// (which now refuses such a ref loudly).
+fn parse_tag_release(bytes: &[u8], tag: &str) -> Option<(String, Vec<String>)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (hash, rest) = text.split_once('\n')?;
+    if hash.is_empty() || hash == tag {
+        return None;
     }
-
-    // Fetch the release-by-tag document from GitHub API.
-    let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
-    })?;
-
-    let response = github_api_get(http_client, &api_url).await?;
-
-    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release-by-tag response parse failed: {e}"
-        ))
-    })?;
-
-    let returned_tag = release["tag_name"].as_str().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API release-by-tag response missing tag_name".to_string(),
-        )
-    })?;
-    if returned_tag != tag {
-        return Err(mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release-by-tag returned tag {returned_tag} for requested {tag}"
-        )));
-    }
-    let assets = release["assets"].as_array().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API release-by-tag response missing assets array".to_string(),
-        )
-    })?;
-    let asset_names: Vec<String> =
-        assets.iter().filter_map(|a| a["name"].as_str()).map(str::to_string).collect();
-    // A release with no named assets is not refused here: the per-tool asset
-    // match reports which platform slot found nothing, with tool context.
-
-    let commit_hash = resolve_github_tag_commit_hash(http_client, owner, repo, tag).await?;
-
-    // A pinned canonical version must be the tag's commit, not the tag name
-    // echoed back: `resolve_github_tag_commit_hash` falls back to the tag
-    // string when the ref carries no dereferenceable SHA, which is tolerable
-    // for a `Latest` resolve (comparison re-resolves) but silently wrong for
-    // a pin — the stored "commit" would never match a real one, forcing a
-    // re-provision on every sync while never proving what was deployed.
-    if commit_hash == tag {
-        return Err(mediapm_conductor::ConductorError::Workflow(format!(
-            "{owner}/{repo}: ref for tag {tag} did not dereference to a commit"
-        )));
-    }
-
-    // Store in metadata cache. Do NOT call touch() — TTL is creation-time-based.
-    if let Some(cache) = metadata_cache {
-        let mut payload = commit_hash.clone();
-        for name in &asset_names {
-            payload.push('\n');
-            payload.push_str(name);
-        }
-        cache.store_bytes(&api_url, payload.as_bytes()).await;
-    }
-
-    Ok((commit_hash, asset_names, false))
+    let assets: Vec<String> =
+        rest.split('\n').filter(|name| !name.is_empty()).map(str::to_string).collect();
+    (!assets.is_empty()).then(|| (hash.to_string(), assets))
 }
 
 /// Resolves the asset names one GitHub release tag publishes.
@@ -591,59 +724,69 @@ pub(crate) async fn resolve_release_asset_names(
 ) -> Result<(Vec<String>, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases/tags/{tag}", github_api_base());
 
-    // The guard rejects an empty or non-UTF-8 entry, nothing more: a payload
-    // the commit-dereferencing resolver writes (`{hash}\n{names}`) would be read
-    // here as names, which is why the two consumers must not serve one tag.
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(&api_url).await
-        && let Ok(text) = String::from_utf8(bytes)
-    {
-        let names: Vec<String> =
-            text.split('\n').filter(|name| !name.is_empty()).map(str::to_string).collect();
-        if !names.is_empty() {
-            return Ok((names, true));
-        }
-    }
+    let (names, metadata_cached) =
+        cached_or_fetch(metadata_cache, &api_url, parse_asset_names, async {
+            let http_client =
+                mediapm_conductor::http::client::shared_http_client().map_err(|e| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "HTTP client unavailable: {e}"
+                    ))
+                })?;
+            let response = github_api_get(http_client, &api_url).await?;
+            let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API release assets response parse failed: {e}"
+                ))
+            })?;
 
-    let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
-    })?;
-    let response = github_api_get(http_client, &api_url).await?;
-    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release assets response parse failed: {e}"
-        ))
-    })?;
+            // The tag check keeps a redirect or a moved route from answering
+            // for a different release: the asset names are only meaningful for
+            // the tag the caller asked about.
+            let returned_tag = release["tag_name"].as_str().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API release assets response missing tag_name".to_string(),
+                )
+            })?;
+            if returned_tag != tag {
+                return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API release assets returned tag {returned_tag} for requested {tag}"
+                )));
+            }
+            let assets = release["assets"].as_array().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API release assets response missing assets array".to_string(),
+                )
+            })?;
+            let names: Vec<String> = assets
+                .iter()
+                .filter_map(|asset| asset["name"].as_str())
+                .map(str::to_string)
+                .collect();
 
-    // The tag check keeps a redirect or a moved route from answering for a
-    // different release: the asset names are only meaningful for the tag the
-    // caller asked about.
-    let returned_tag = release["tag_name"].as_str().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API release assets response missing tag_name".to_string(),
-        )
-    })?;
-    if returned_tag != tag {
-        return Err(mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release assets returned tag {returned_tag} for requested {tag}"
-        )));
-    }
-    let assets = release["assets"].as_array().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API release assets response missing assets array".to_string(),
-        )
-    })?;
+            // Do NOT call touch(): the metadata TTL is creation-time based.
+            if !names.is_empty()
+                && let Some(cache) = metadata_cache
+            {
+                cache.store_bytes(&api_url, names.join("\n").as_bytes()).await;
+            }
+
+            Ok(names)
+        })
+        .await?;
+
+    Ok((names, metadata_cached))
+}
+
+/// Parses the asset-names cache payload, one name per line.
+///
+/// The guard rejects an empty or non-UTF-8 entry, nothing more: a payload the
+/// commit-dereferencing resolver writes (`{hash}\n{names}`) would be read here
+/// as names, which is why the two consumers must not serve one tag.
+fn parse_asset_names(bytes: &[u8]) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(bytes).ok()?;
     let names: Vec<String> =
-        assets.iter().filter_map(|asset| asset["name"].as_str()).map(str::to_string).collect();
-
-    // Do NOT call touch(): the metadata TTL is creation-time based.
-    if !names.is_empty()
-        && let Some(cache) = metadata_cache
-    {
-        cache.store_bytes(&api_url, names.join("\n").as_bytes()).await;
-    }
-
-    Ok((names, false))
+        text.split('\n').filter(|name| !name.is_empty()).map(str::to_string).collect();
+    (!names.is_empty()).then_some(names)
 }
 
 /// Returns the tag the version target pins, if the target pins one.
@@ -718,6 +861,7 @@ async fn resolve_pinned_github_tool(
             resolved_tag: Some(tag.to_string()),
             resolved_version: Some(tag.to_string()),
             resolved_vcs_hash: Some(commit_hash),
+            warnings: Vec::new(),
         },
     ))
 }
@@ -748,50 +892,54 @@ pub(crate) async fn resolve_latest_autobuild_tag(
 ) -> Result<(String, bool), mediapm_conductor::ConductorError> {
     let api_url = format!("{}/repos/{owner}/{repo}/releases?per_page=10", github_api_base());
 
-    // Try cache first.
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(&api_url).await
-        && let Ok(tag) = String::from_utf8(bytes.clone())
-        && tag.starts_with("autobuild-")
-    {
-        return Ok((tag, true));
-    }
-    // Invalid/non-UTF-8 cache entry — fall through.
+    let (tag, metadata_cached) =
+        cached_or_fetch(metadata_cache, &api_url, parse_autobuild_tag, async {
+            let http_client =
+                mediapm_conductor::http::client::shared_http_client().map_err(|e| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "HTTP client unavailable: {e}"
+                    ))
+                })?;
+            let response = github_api_get(http_client, &api_url).await?;
+            let releases: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
+                mediapm_conductor::ConductorError::Workflow(format!(
+                    "GitHub API releases list response parse failed: {e}"
+                ))
+            })?;
+            let releases = releases.as_array().ok_or_else(|| {
+                mediapm_conductor::ConductorError::Workflow(
+                    "GitHub API releases list response is not an array".to_string(),
+                )
+            })?;
 
-    // Fetch releases list from GitHub API.
-    let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
-    })?;
-    let response = github_api_get(http_client, &api_url).await?;
-    let releases: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API releases list response parse failed: {e}"
-        ))
-    })?;
-    let releases = releases.as_array().ok_or_else(|| {
-        mediapm_conductor::ConductorError::Workflow(
-            "GitHub API releases list response is not an array".to_string(),
-        )
-    })?;
+            // Find first non-placeholder autobuild tag.
+            let tag = releases
+                .iter()
+                .filter_map(|r| r["tag_name"].as_str())
+                .find(|t| t.starts_with("autobuild-"))
+                .ok_or_else(|| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "no autobuild-* tag found for {owner}/{repo}"
+                    ))
+                })?;
+            let tag = tag.to_string();
 
-    // Find first non-placeholder autobuild tag.
-    let tag = releases
-        .iter()
-        .filter_map(|r| r["tag_name"].as_str())
-        .find(|t| t.starts_with("autobuild-"))
-        .ok_or_else(|| {
-            mediapm_conductor::ConductorError::Workflow(format!(
-                "no autobuild-* tag found for {owner}/{repo}"
-            ))
-        })?;
-    let tag = tag.to_string();
+            // Cache it.
+            if let Some(cache) = metadata_cache {
+                cache.store_bytes(&api_url, tag.as_bytes()).await;
+            }
 
-    // Cache it.
-    if let Some(cache) = metadata_cache {
-        cache.store_bytes(&api_url, tag.as_bytes()).await;
-    }
+            Ok::<_, mediapm_conductor::ConductorError>(tag)
+        })
+        .await?;
 
-    Ok((tag, false))
+    Ok((tag, metadata_cached))
+}
+
+/// Parses the releases-list cache payload: the chosen `autobuild-*` tag.
+fn parse_autobuild_tag(bytes: &[u8]) -> Option<String> {
+    let tag = std::str::from_utf8(bytes).ok()?;
+    tag.starts_with("autobuild-").then(|| tag.to_string())
 }
 
 /// Corrects a tool's canonical version from the sources that actually
@@ -927,6 +1075,7 @@ pub(crate) async fn resolve_tool_fetch(
                         resolved_tag: Some(tag.clone()),
                         resolved_version: Some(tag),
                         resolved_vcs_hash: Some(commit_hash),
+                        warnings: Vec::new(),
                     },
                 )
             }
@@ -994,6 +1143,7 @@ pub(crate) async fn resolve_tool_fetch(
                     // and neither martin-riedl build ids nor jellyfin-ffmpeg
                     // versions identify the whole artifact set. Resolvable != meaningful.
                     resolved_vcs_hash: None,
+                    warnings: Vec::new(),
                 },
             )
         }
@@ -1026,6 +1176,7 @@ pub(crate) async fn resolve_tool_fetch(
                         resolved_tag: Some(tag.clone()),
                         resolved_version: Some(tag),
                         resolved_vcs_hash: Some(commit_hash),
+                        warnings: Vec::new(),
                     },
                 )
             }
@@ -1062,6 +1213,7 @@ pub(crate) async fn resolve_tool_fetch(
                         resolved_tag: Some(tag.clone()),
                         resolved_version: Some(tag),
                         resolved_vcs_hash: Some(commit_hash),
+                        warnings: Vec::new(),
                     },
                 )
             }
@@ -1082,6 +1234,7 @@ pub(crate) async fn resolve_tool_fetch(
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     resolved_vcs_hash: Some(canonical),
+                    warnings: Vec::new(),
                 },
             )
         }
@@ -1099,6 +1252,7 @@ pub(crate) async fn resolve_tool_fetch(
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     resolved_vcs_hash: Some(canonical),
+                    warnings: Vec::new(),
                 },
             )
         }
@@ -1122,6 +1276,7 @@ pub(crate) async fn resolve_tool_fetch(
                     resolved_tag: None,
                     resolved_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     resolved_vcs_hash: Some(canonical),
+                    warnings: Vec::new(),
                 },
             )
         }
@@ -1150,6 +1305,7 @@ pub(crate) async fn resolve_tool_fetch(
                         resolved_tag: Some(tag.clone()),
                         resolved_version: Some(tag),
                         resolved_vcs_hash: Some(commit_hash),
+                        warnings: Vec::new(),
                     },
                 )
             }
@@ -1160,12 +1316,24 @@ pub(crate) async fn resolve_tool_fetch(
             )));
         }
     };
-    metadata.metadata_fetch_count = tracker_ref.map_or(0, MetadataCacheTracker::lookup_count);
+    if let Some(tracker) = tracker_ref {
+        metadata.metadata_fetch_count = tracker.lookup_count();
+        // A stale metadata entry served after a failed request is a
+        // non-fatal notice: prefix the tool id so the sync warning is
+        // actionable on its own.
+        metadata.warnings = tracker
+            .warnings()
+            .into_iter()
+            .map(|warning| format!("tool {tool_name}: {warning}"))
+            .collect();
+    }
     Ok((fetch, metadata))
 }
 
 #[cfg(test)]
 mod tests_github_api_retry;
+#[cfg(test)]
+mod tests_stale_metadata;
 #[cfg(test)]
 mod tests_version_targeting;
 

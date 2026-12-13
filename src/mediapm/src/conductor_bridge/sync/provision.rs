@@ -257,6 +257,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         resolved_tag,
         resolved_version,
         resolved_vcs_hash,
+        metadata_warnings,
     ) = match outcome {
         PreResolveOutcome::Resolved(f, metadata) => {
             if metadata.metadata_cached {
@@ -278,6 +279,7 @@ pub(super) async fn fetch_and_import_tool_payload(
                 metadata.resolved_tag,
                 metadata.resolved_version,
                 metadata.resolved_vcs_hash,
+                metadata.warnings,
             )
         }
         PreResolveOutcome::Skip { metadata_cached, metadata_fetch_count, .. } => {
@@ -314,7 +316,9 @@ pub(super) async fn fetch_and_import_tool_payload(
 
     if fetch.sources.is_empty() {
         // No sources to fetch — return None without error bars since
-        // no bars beyond resolve were created.
+        // no bars beyond resolve were created. Tools that perform metadata
+        // lookups always have sources, so a metadata warning cannot be lost
+        // here; one that did would be unreachable.
         return Ok(None);
     }
 
@@ -419,9 +423,11 @@ pub(super) async fn fetch_and_import_tool_payload(
     );
 
     // Both phases report non-fatal problems through the same channel: the
-    // fetch's covered candidates and the process phase's skipped archive
-    // entries. The sync summary treats a non-empty list as a warning.
-    let mut warnings = downloaded.warnings;
+    // fetch's covered candidates, the process phase's skipped archive entries,
+    // and the resolve's stale-metadata notice. The sync summary treats a
+    // non-empty list as a warning.
+    let mut warnings = metadata_warnings;
+    warnings.extend(downloaded.warnings);
     warnings.extend(result.warnings);
 
     Ok(Some(FetchedToolPayload {
@@ -557,6 +563,7 @@ mod tests {
             resolved_tag: None,
             resolved_version: None,
             resolved_vcs_hash: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -2030,6 +2037,151 @@ mod tests {
             report.warnings,
             vec!["tool ffmpeg: skipped 1 link or special archive entries".to_string()],
             "exactly the one process warning reaches the report"
+        );
+        cache.shutdown().await;
+    }
+
+    /// A stale metadata entry served after a failed request reaches the sync
+    /// report, not only the resolve metadata.
+    ///
+    /// The real resolve reads a stale metadata entry, its GitHub API request
+    /// fails, and the stale tag is served with one warning. The real
+    /// fetch/process pipeline then produces the payload from that tag's
+    /// stubbed asset URLs, and the apply pass appends the warning to the
+    /// report: every hop is production code except the HTTP answers.
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the test provisions the real resolve, fetch, process, and apply path end to end; splitting it would hide which hop a failure came from"
+    )]
+    async fn served_stale_metadata_warning_reaches_the_sync_report() {
+        use crate::conductor_bridge::sync::{
+            EntryKind, EntryOutcome, OverallProgress, ProvisionEntry, ToolDeployments,
+            ToolSyncReport, apply_entry_outcome,
+        };
+        use crate::config::ToolRequirement;
+        use crate::output::{ProgressBarApi, ProgressScreen};
+        use crate::tools::provider::{CacheBypass, GITHUB_API_BASE_ENV, GITHUB_DOWNLOAD_BASE_ENV};
+        use mediapm_conductor::NickelDocument;
+
+        let tag = "cached-tag";
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/yt-dlp/yt-dlp/releases/latest"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        for asset in ["yt-dlp.exe", "yt-dlp_macos", "yt-dlp_linux"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/yt-dlp/yt-dlp/releases/download/{tag}/{asset}")))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"stub binary".to_vec()))
+                .mount(&server)
+                .await;
+        }
+
+        let env_lock = lock_process_env();
+        // SAFETY: the env lock the guard holds scopes these process-global
+        // seams to this test, per the documented MEDIAPM_* mutation-scope rule.
+        unsafe {
+            std::env::set_var(GITHUB_API_BASE_ENV, server.uri());
+            std::env::set_var(GITHUB_DOWNLOAD_BASE_ENV, server.uri());
+        }
+
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache = Cache::open_without_background(
+            tmp.path(),
+            &[
+                CacheDomainConfig {
+                    domain: "tool_metadata".to_string(),
+                    index_file_name: "tool_metadata.json".to_string(),
+                    // Zero TTL: the seeded entry is stale, and the loop-free
+                    // cache never prunes it away before the resolve reads it.
+                    entry_ttl_seconds: 0,
+                },
+                CacheDomainConfig {
+                    domain: "tools".to_string(),
+                    index_file_name: "tools.json".to_string(),
+                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                },
+            ],
+        )
+        .await
+        .expect("cache open");
+        let api_url = format!(
+            "{}/repos/yt-dlp/yt-dlp/releases/latest",
+            crate::tools::provider::github_api_base()
+        );
+        cache
+            .store_bytes("tool_metadata", &api_url, format!("{tag}\ncached-hash").as_bytes())
+            .await;
+
+        let (fetch, metadata) = crate::tools::provider::resolve_tool_fetch(
+            "yt-dlp",
+            &VersionSpec::Latest,
+            Some((&cache, "tool_metadata")),
+            CacheBypass::Allowed,
+        )
+        .await
+        .expect("the stale entry covers the failed request");
+        assert_eq!(
+            metadata.warnings.len(),
+            1,
+            "the resolve served stale metadata: {:?}",
+            metadata.warnings
+        );
+        let expected_warning = metadata.warnings[0].clone();
+
+        let cache = UserLevelCache::from_cache(cache);
+        let cas = new_in_memory_cas();
+        let screen = ProgressScreen::disabled();
+        let payload = fetch_and_import_tool_payload(
+            &cas,
+            "yt-dlp",
+            &cache,
+            &screen,
+            PreResolveOutcome::Resolved(fetch, metadata),
+        )
+        .await
+        .expect("the stub payload provisions")
+        .expect("yt-dlp yields a payload");
+
+        unsafe {
+            std::env::remove_var(GITHUB_API_BASE_ENV);
+            std::env::remove_var(GITHUB_DOWNLOAD_BASE_ENV);
+        }
+        drop(env_lock);
+
+        assert_eq!(
+            payload.warnings,
+            vec![expected_warning.clone()],
+            "the metadata warning rides the payload's warning channel"
+        );
+
+        let bar: Arc<dyn ProgressBarApi> = Arc::new(screen.add_bar(0, "fetched"));
+        let progress = OverallProgress::new(&bar);
+        let entry = ProvisionEntry {
+            tool_id: "yt-dlp".to_string(),
+            tool_requirement: ToolRequirement::default(),
+            kind: EntryKind::Explicit,
+        };
+        let mut generated_doc = NickelDocument::default();
+        let mut report = ToolSyncReport::default();
+        let mut live_state = std::collections::HashMap::new();
+        apply_entry_outcome(
+            &entry,
+            EntryOutcome::Fetched { tool_id: "yt-dlp".to_string(), payload },
+            &mut generated_doc,
+            &ToolDeployments::empty(),
+            &mut report,
+            &mut live_state,
+            0,
+            &progress,
+        );
+
+        assert_eq!(
+            report.warnings,
+            vec![expected_warning],
+            "the sync report carries exactly the stale-served warning"
         );
         cache.shutdown().await;
     }

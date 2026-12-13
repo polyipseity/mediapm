@@ -305,37 +305,43 @@ async fn fetch_text(
     metadata_cache: Option<&MetadataCacheTracker<'_>>,
     url: &str,
 ) -> (Option<String>, bool) {
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(url).await
-        && let Ok(text) = String::from_utf8(bytes)
-    {
-        return (Some(text), true);
-    }
-    let Ok(client) = mediapm_conductor::http::client::shared_http_client() else {
-        tracing::warn!("HTTP client unavailable while reading {url}");
-        return (None, false);
-    };
-    match client.get(url).send().await {
-        Ok(response) if response.status().is_success() => match response.text().await {
-            Ok(text) => {
-                if let Some(cache) = metadata_cache {
-                    cache.store_bytes(url, text.as_bytes()).await;
+    let resolved = super::cached_or_fetch(
+        metadata_cache,
+        url,
+        |bytes| String::from_utf8(bytes.to_vec()).ok(),
+        async {
+            let Ok(client) = mediapm_conductor::http::client::shared_http_client() else {
+                tracing::warn!("HTTP client unavailable while reading {url}");
+                return Err(());
+            };
+            match client.get(url).send().await {
+                Ok(response) if response.status().is_success() => match response.text().await {
+                    Ok(text) => {
+                        if let Some(cache) = metadata_cache {
+                            cache.store_bytes(url, text.as_bytes()).await;
+                        }
+                        Ok(text)
+                    }
+                    Err(e) => {
+                        tracing::warn!("could not read the body of {url}: {e}");
+                        Err(())
+                    }
+                },
+                Ok(response) => {
+                    tracing::warn!("{url} answered GET with {}", response.status());
+                    Err(())
                 }
-                (Some(text), false)
-            }
-            Err(e) => {
-                tracing::warn!("could not read the body of {url}: {e}");
-                (None, false)
+                Err(e) => {
+                    tracing::warn!("could not reach {url}: {e}");
+                    Err(())
+                }
             }
         },
-        Ok(response) => {
-            tracing::warn!("{url} answered GET with {}", response.status());
-            (None, false)
-        }
-        Err(e) => {
-            tracing::warn!("could not reach {url}: {e}");
-            (None, false)
-        }
+    )
+    .await;
+    match resolved {
+        Ok((text, cached)) => (Some(text), cached),
+        Err(()) => (None, false),
     }
 }
 
@@ -587,21 +593,32 @@ pub(crate) async fn resolve_macos_leg(
 ) -> (String, bool) {
     let permalink = martin_riedl_permalink("aarch64", MartinRiedlChannel::Snapshot);
 
-    // Cache lookup, keyed by the permalink the fetch phase caches under.
-    if let Some(cache) = metadata_cache
-        && let Some(bytes) = cache.lookup_bytes(&permalink).await
-        && let Ok(build_id) = String::from_utf8(bytes)
-        && !build_id.is_empty()
-    {
-        return (build_id, true);
-    }
+    // Cache lookup, keyed by the permalink the fetch phase caches under. A
+    // fresh entry is the answer; a stale one is only the fallback for a
+    // failed probe.
+    let resolved = super::cached_or_fetch(
+        metadata_cache,
+        &permalink,
+        |bytes| {
+            let build_id = String::from_utf8(bytes.to_vec()).ok()?;
+            (!build_id.is_empty()).then_some(build_id)
+        },
+        async {
+            match probe_macos_build_id(&permalink).await {
+                Some(build_id) => {
+                    if let Some(cache) = metadata_cache {
+                        cache.store_bytes(&permalink, build_id.as_bytes()).await;
+                    }
+                    Ok(build_id)
+                }
+                None => Err(()),
+            }
+        },
+    )
+    .await;
 
-    let probe = probe_macos_build_id(&permalink).await;
-    if let Some(build_id) = probe {
-        if let Some(cache) = metadata_cache {
-            cache.store_bytes(&permalink, build_id.as_bytes()).await;
-        }
-        (build_id, false)
+    if let Ok((build_id, metadata_cached)) = resolved {
+        (build_id, metadata_cached)
     } else {
         // Advisory-only degradation: a failed probe records the jellyfin
         // fallback version as the macOS leg rather than failing the resolve.
