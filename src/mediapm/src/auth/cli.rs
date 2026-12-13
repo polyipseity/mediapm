@@ -39,8 +39,8 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
 
 /// Maps a parsed auth command to the pairs the API runs.
 ///
-/// Login and logout name one service; a bare status names all three,
-/// `MusicBrainz` first, so the printed order is stable across runs.
+/// Login and logout name one service; a bare status names all three, sorted
+/// by display label so a newly added service cannot land out of order.
 #[must_use]
 pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)> {
     let to_id = |service: AuthService| match service {
@@ -54,11 +54,13 @@ pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)
         AuthCommand::Status { service: Some(service) } => {
             vec![(to_id(*service), AuthAction::Status)]
         }
-        AuthCommand::Status { service: None } => vec![
-            (AuthServiceId::MusicBrainz, AuthAction::Status),
-            (AuthServiceId::AcoustId, AuthAction::Status),
-            (AuthServiceId::GitHub, AuthAction::Status),
-        ],
+        AuthCommand::Status { service: None } => {
+            let mut targets =
+                [AuthServiceId::MusicBrainz, AuthServiceId::AcoustId, AuthServiceId::GitHub]
+                    .map(|service| (service, AuthAction::Status));
+            targets.sort_by_key(|(service, _)| service.label());
+            targets.to_vec()
+        }
     }
 }
 
@@ -174,9 +176,9 @@ mod tests {
             (
                 AuthCommand::Status { service: None },
                 vec![
-                    (AuthServiceId::MusicBrainz, Status),
                     (AuthServiceId::AcoustId, Status),
                     (AuthServiceId::GitHub, Status),
+                    (AuthServiceId::MusicBrainz, Status),
                 ],
             ),
         ];
@@ -213,7 +215,7 @@ mod tests {
         }
     }
 
-    /// A bare status reports one line per service, in a stable order.
+    /// A bare status reports one line per service, alphabetically.
     #[tokio::test]
     async fn run_prints_one_line_per_service_for_a_bare_status() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -234,17 +236,17 @@ mod tests {
         assert_eq!(
             outcome.render_plain(),
             concat!(
-                "\u{2013} MusicBrainz: not logged in\n",
                 "\u{2013} AcoustID: not logged in\n",
-                "\u{2013} GitHub: not logged in",
+                "\u{2013} GitHub: not logged in\n",
+                "\u{2013} MusicBrainz: not logged in",
             )
         );
     }
 
-    /// A bare status merges report entries in stable MusicBrainz-then-AcoustID
-    /// order.
+    /// A bare status merges report entries alphabetically by service label, so
+    /// a future service cannot land out of order.
     #[tokio::test]
-    async fn a_bare_status_report_keeps_the_service_order() {
+    async fn a_bare_status_report_is_sorted_by_service_label() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let auth_file = dir.path().join("auth.json");
         let prompt = FixedPrompt::new(Vec::new());
@@ -266,10 +268,17 @@ mod tests {
                 assert_eq!(
                     services,
                     vec![
-                        AuthServiceId::MusicBrainz,
                         AuthServiceId::AcoustId,
-                        AuthServiceId::GitHub
+                        AuthServiceId::GitHub,
+                        AuthServiceId::MusicBrainz
                     ]
+                );
+                assert!(
+                    report
+                        .entries
+                        .windows(2)
+                        .all(|window| window[0].service.label() <= window[1].service.label()),
+                    "bare status entries must be alphabetical: {services:?}"
                 );
             }
             AuthOutcome::Message(message) => {
