@@ -667,9 +667,10 @@ impl Cache {
     /// This is the fresh-only view: an entry whose age has reached its domain
     /// TTL is a miss here, even before the prune pass removes it. The TTL
     /// boundary is the prune's own comparison, so a read and a prune agree on
-    /// what is expired. The TTL is a maximum age, not a lifetime: an entry is
-    /// touched on access, so only an entry left untouched past the TTL
-    /// expires, and re-downloading it then is intended. A caller that may
+    /// what is expired. The TTL is a maximum age, not a lifetime: a caller may
+    /// touch an entry on access (the payload cache does; the metadata resolver
+    /// does not), so only an entry left untouched past the TTL expires, and
+    /// re-downloading it then is intended. A caller that may
     /// serve expired bytes as a last resort
     /// (the tool metadata resolver, when the network is down) uses
     /// [`Cache::lookup_bytes_with_age`] instead.

@@ -49,8 +49,7 @@ async fn mount_sequenced_get(
 /// Deliberately not the shared provider client: that one carries a 30 s
 /// connect and 30 min request timeout, and tokio's paused clock auto-advances
 /// past them while the test waits on real socket I/O, failing the request
-/// before the mock can answer. A timeout-free client leaves the paused clock
-/// governing only the helper's own backoff sleeps.
+/// before the mock can answer.
 fn retry_test_client() -> reqwest::Client {
     reqwest::Client::new()
 }
