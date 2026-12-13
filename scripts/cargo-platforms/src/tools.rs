@@ -118,17 +118,14 @@ fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        metadata.is_file()
     }
 }
 
@@ -171,7 +168,7 @@ fn missing_hints(missing: &[Tool], manager: Option<PackageManager>) -> String {
     )
 }
 
-/// Appends "; install <tool> with <command>" for one tool and manager.
+/// Appends "; install `<tool>` with `<command>`" for one tool and manager.
 fn install_hint(tool: Tool, manager: PackageManager) -> String {
     let mut hint = String::from("; install ");
     hint.push_str(tool.executable());
@@ -181,7 +178,7 @@ fn install_hint(tool: Tool, manager: PackageManager) -> String {
     hint
 }
 
-/// Appends "; <tool> comes from cargo: cargo install <tool>" for one cargo tool.
+/// Appends "; `<tool>` comes from cargo: cargo install `<tool>`" for one cargo tool.
 fn cargo_hint(tool: Tool) -> String {
     let mut hint = String::from("; `");
     hint.push_str(tool.executable());
