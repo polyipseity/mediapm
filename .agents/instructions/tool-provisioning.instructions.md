@@ -15,7 +15,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Coordinator flow
 
-- `reconcile_desired_tools()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune. See `conductor_bridge/sync/mod.rs`, `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
+- `reconcile_desired_tools()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune. See `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
 - First `ProvisionFailure` aborts, cancels, writes nothing (no apply, `state.json`, `conductor.generated.ncl`); warnings non-fatal; `finish_overall_bar()` reflects them. Skip: newest record + hash match + workspace map, full `ToolRegistryEntry` in `report.tool_records`, one Resolved/Skip entry per tool, `resolved_field_backfills` = provenance.
 - `recheck_seconds`: `always` resolve; `never` reuse matching record without upstream (info notice if none); `N` until N s old; independent of metadata TTL, including payload-free builtins.
 - `find_active_tool_spec(doc, deployments, tool_name)` sole resolver; `ToolDeployments` from `state.json`: newest `deployed_at` wins, key from `content_map_hash`, non-empty-map preference fallback only without deployment record. Updates clear superseded siblings' maps: one non-empty map per tool; no inline name-match loops.
@@ -58,13 +58,13 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 ## Cache and HTTP
 
 - User cache (`default_mediapm_user_download_cache_root()` / `<os-cache-dir>/mediapm/cache/`) tiers: content `tools.json` (7d last-use, bytes by URI + resolved identity), metadata `tool_metadata.json` (1d creation TTL, never touch), provision (24h last-use, extracted binaries in workspace tools dir). Workspace `<runtime_root>/tools/` and user cache never interchangeable.
-- `OnceLock` clients: conductor async (30s connect, 30 min request, shared UA, no-redirect), import blocking (`fetch`, 60s/60s); `MEDIAPM_HTTP_TIMEOUT_SECONDS` min 30s. Call sites keep HTTP policy docstring (central client, no local `reqwest::Client`).
+- `OnceLock` clients: conductor async (30s connect, 30 min request, shared UA, no-redirect), import blocking (`fetch`, 60s/60s); `MEDIAPM_HTTP_TIMEOUT_SECONDS` min 30s. Call sites keep the HTTP policy docstring.
 - `mediapm-conductor/src/http/` self-contained: no `use crate::`, no `ConductorError`, copy + Cargo.toml extractable, errors mapped at call sites, `build.rs` enforces; MediaPM/tagger use shared client.
 
 ## Credentials and login gates
 
 - `resolve_gate` (`src/mediapm/src/builtins/media_tagger/gate.rs`) at point of need: `Need::None` or disabled `enable_logged_in_features_<service>` never reads auth state; wanted field under disabled flag dropped with info log; required need under disabled flag errors regardless of login; enabled + wanted/required need + no login errors. No startup precheck/unauthenticated fallback.
-- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid|github>` into `auth.json`; bare `mediapm auth status` reports all. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op/dotenv read. `--offline` skips validation/revocation; AcoustID and GitHub logout have no revocation. MusicBrainz callback: `--callback-port` or `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` (flag>env>default 49311), MusicBrainz-only. `MEDIAPM_ACOUSTID_BASE` debug-only probe, per-call, release-ignored; canonical endpoint in `auth::acoustid` builds without `media-tagger`.
+- Credentials only via hidden prompts on `mediapm auth login <musicbrainz|acoustid|github>` into `<workspace>/.mediapm/auth.json` (`--auth-file`/`MEDIAPM_AUTH_FILE` override, relative to the `mediapm.ncl` parent); `mediapm auth status` reports all. No `ACOUSTID_API_KEY`/MusicBrainz OAuth env fallback; missing hard-errors naming login + MusicBrainz URL, never silent no-op. `--offline` skips validation/revocation; AcoustID/GitHub logout cannot revoke. MusicBrainz callback: `--callback-port`/`MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` (flag>env>default 49311), MusicBrainz-only. `MEDIAPM_ACOUSTID_BASE` debug-only, per-call, release-ignored; canonical endpoint in `auth::acoustid` needs no `media-tagger`.
 
 ## Conductor instance-key switches
 

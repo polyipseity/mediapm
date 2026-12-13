@@ -1,4 +1,10 @@
 //! Resolution of example workspace, cache, and credential paths.
+//!
+//! Credentials default to the repo-root `.mediapm/auth.json` when neither
+//! `--auth-file` nor `MEDIAPM_AUTH_FILE` is given; either overrides it, and the
+//! repo default is accepted only while the workspace root is inside the repo.
+//! `resolve_without_auth` uses the workspace's own `.mediapm/auth.json`
+//! because it never reads credentials.
 
 use std::io;
 use std::path::{Path, PathBuf};
