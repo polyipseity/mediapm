@@ -1462,6 +1462,24 @@ mod tests {
                 mediapm::auth::service::AuthServiceId::MusicBrainz,
                 mediapm::auth::service::AuthAction::Logout,
             ),
+            (
+                vec!["mediapm", "auth", "--offline", "login", "github"],
+                true,
+                mediapm::auth::service::AuthServiceId::GitHub,
+                mediapm::auth::service::AuthAction::Login,
+            ),
+            (
+                vec!["mediapm", "auth", "status", "github"],
+                false,
+                mediapm::auth::service::AuthServiceId::GitHub,
+                mediapm::auth::service::AuthAction::Status,
+            ),
+            (
+                vec!["mediapm", "auth", "logout", "github"],
+                false,
+                mediapm::auth::service::AuthServiceId::GitHub,
+                mediapm::auth::service::AuthAction::Logout,
+            ),
         ];
         for (argv, expected_offline, expected_service, expected_action) in cases {
             let parsed = Cli::try_parse_from(argv.clone()).expect("auth command must parse");

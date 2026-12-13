@@ -43,6 +43,20 @@ pub const ACOUSTID_LOGOUT_HELP: &str = concat!(
     "The keys stay valid until you replace them at https://acoustid.org/api-key.",
 );
 
+/// Help printed before a `GitHub` login collects anything.
+pub const GITHUB_LOGIN_HELP: &str = concat!(
+    "To log in to GitHub:\n",
+    "1. Create a fine-grained personal access token at https://github.com/settings/tokens.\n",
+    "2. Grant it read-only access to the repositories mediapm uses.\n",
+    "3. Run `mediapm auth login github` and paste the token when prompted.",
+);
+
+/// Help printed before a `GitHub` logout runs.
+pub const GITHUB_LOGOUT_HELP: &str = concat!(
+    "Logging out of GitHub removes the local token.\n",
+    "The token stays valid until you delete it at https://github.com/settings/tokens.",
+);
+
 /// Help printed before a login collects anything.
 ///
 /// `musicbrainz_callback_uri` is used only for `MusicBrainz`.
@@ -51,6 +65,7 @@ pub fn login_help(service: AuthServiceId, musicbrainz_callback_uri: &str) -> Str
     match service {
         AuthServiceId::MusicBrainz => musicbrainz_login_help(musicbrainz_callback_uri),
         AuthServiceId::AcoustId => ACOUSTID_LOGIN_HELP.to_owned(),
+        AuthServiceId::GitHub => GITHUB_LOGIN_HELP.to_owned(),
     }
 }
 
@@ -60,6 +75,7 @@ pub fn logout_help(service: AuthServiceId) -> &'static str {
     match service {
         AuthServiceId::MusicBrainz => MUSICBRAINZ_LOGOUT_HELP,
         AuthServiceId::AcoustId => ACOUSTID_LOGOUT_HELP,
+        AuthServiceId::GitHub => GITHUB_LOGOUT_HELP,
     }
 }
 
@@ -119,13 +135,26 @@ mod tests {
     }
 
     #[test]
+    fn github_login_help_is_a_numbered_walkthrough() {
+        let expected = concat!(
+            "To log in to GitHub:\n",
+            "1. Create a fine-grained personal access token at https://github.com/settings/tokens.\n",
+            "2. Grant it read-only access to the repositories mediapm uses.\n",
+            "3. Run `mediapm auth login github` and paste the token when prompted.",
+        );
+        assert_eq!(GITHUB_LOGIN_HELP, expected);
+    }
+
+    #[test]
     fn no_notice_mentions_a_metabrainz_org_application_type() {
         let musicbrainz_login = musicbrainz_login_help("http://127.0.0.1:49311/callback");
         for notice in [
             musicbrainz_login.as_str(),
             ACOUSTID_LOGIN_HELP,
+            GITHUB_LOGIN_HELP,
             MUSICBRAINZ_LOGOUT_HELP,
             ACOUSTID_LOGOUT_HELP,
+            GITHUB_LOGOUT_HELP,
         ] {
             assert!(
                 !notice.contains("metabrainz.org application type"),
@@ -142,5 +171,7 @@ mod tests {
             musicbrainz_login_help(callback_uri)
         );
         assert_eq!(login_help(AuthServiceId::AcoustId, callback_uri), ACOUSTID_LOGIN_HELP);
+        assert_eq!(login_help(AuthServiceId::GitHub, callback_uri), GITHUB_LOGIN_HELP);
+        assert_eq!(logout_help(AuthServiceId::GitHub), GITHUB_LOGOUT_HELP);
     }
 }

@@ -506,9 +506,9 @@ pub enum AuthCommand {
         service: AuthService,
         /// Loopback callback port for the `MusicBrainz` browser flow.
         ///
-        /// Honoured only for `musicbrainz`; `acoustid` rejects it. When unset,
-        /// `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the fixed default
-        /// port is used.
+        /// Honoured only for `musicbrainz`; `acoustid` and `github` reject it.
+        /// When unset, `MEDIAPM_MUSICBRAINZ_CALLBACK_PORT` is read, then the
+        /// fixed default port is used.
         #[arg(long)]
         callback_port: Option<u16>,
     },
@@ -533,6 +533,9 @@ pub enum AuthService {
     /// `AcoustID` API keys.
     #[value(name = "acoustid")]
     AcoustId,
+    /// `GitHub` personal access token.
+    #[value(name = "github")]
+    GitHub,
 }
 
 /// Arguments for `tool media-tagger`.
@@ -928,7 +931,13 @@ mod auth_shape_tests {
         };
         assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::AcoustId) }));
 
-        for bad in ["music-brainz", "acoust_id", "acoust-id"] {
+        let github = Cli::parse_from(["mediapm", "auth", "status", "github"]);
+        let Command::Auth { command, .. } = github.command else {
+            panic!("auth subcommand expected");
+        };
+        assert!(matches!(command, AuthCommand::Status { service: Some(AuthService::GitHub) }));
+
+        for bad in ["music-brainz", "acoust_id", "acoust-id", "git-hub", "github."] {
             let err = Cli::try_parse_from(["mediapm", "auth", "status", bad])
                 .expect_err("wrong brand form must be rejected");
             assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{bad}");

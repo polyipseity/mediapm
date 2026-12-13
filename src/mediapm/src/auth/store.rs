@@ -25,6 +25,8 @@ pub struct AuthServices {
     pub musicbrainz: Option<MusicBrainzCredential>,
     /// `AcoustID` API credential.
     pub acoustid: Option<AcoustIdCredential>,
+    /// `GitHub` personal access token and the account it belongs to.
+    pub github: Option<GitHubCredential>,
 }
 
 /// File-level cache entries, one optional slot per declared cache key.
@@ -120,6 +122,20 @@ pub struct AcoustIdCredential {
     pub user_api_key: String,
 }
 
+/// Stored `GitHub` personal access token.
+///
+/// The token is a fine-grained, read-only personal access token created at
+/// `https://github.com/settings/tokens`. The account login is kept beside it so
+/// status can name the account without a network call; an empty login means the
+/// token was stored offline and has never been verified.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GitHubCredential {
+    /// Personal access token sent as a bearer credential.
+    pub token: String,
+    /// Account login reported by `GET https://api.github.com/user`.
+    pub login: String,
+}
+
 impl fmt::Debug for AuthFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthFile")
@@ -157,6 +173,16 @@ impl fmt::Debug for AuthServices {
         f.debug_struct("AuthServices")
             .field("musicbrainz", &self.musicbrainz)
             .field("acoustid", &self.acoustid)
+            .field("github", &self.github)
+            .finish()
+    }
+}
+
+impl fmt::Debug for GitHubCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitHubCredential")
+            .field("token", &"[REDACTED]")
+            .field("login", &self.login)
             .finish()
     }
 }
@@ -314,9 +340,10 @@ pub fn load_auth_file(path: &Path) -> Result<Option<AuthFile>, AuthError> {
 
 /// Clears one named service record and saves the resulting auth file.
 ///
-/// Callers name services with their wire keys, `musicbrainz` and `acoustid`,
-/// so this store stays independent of the auth command enum. A missing file is
-/// treated as an empty auth file and written with the service cleared.
+/// Callers name services with their wire keys, `musicbrainz`, `acoustid`, and
+/// `github`, so this store stays independent of the auth command enum. A
+/// missing file is treated as an empty auth file and written with the service
+/// cleared.
 ///
 /// # Errors
 ///
@@ -329,6 +356,7 @@ pub fn remove_service(path: &Path, service: impl AsRef<str>) -> Result<(), AuthE
             auth.cache.musicbrainz_identity = None;
         }
         "acoustid" => auth.services.acoustid = None,
+        "github" => auth.services.github = None,
         other => return Err(AuthError::Service(format!("unknown auth service: {other}"))),
     }
     save_auth_file(path, &auth)
@@ -361,6 +389,7 @@ mod tests {
                     api_key: "super-secret".to_owned(),
                     user_api_key: "super-secret-user".to_owned(),
                 }),
+                ..AuthServices::default()
             },
             ..AuthFile::default()
         };
@@ -527,6 +556,7 @@ mod tests {
                     api_key: "key".to_owned(),
                     user_api_key: "user-key".to_owned(),
                 }),
+                ..AuthServices::default()
             },
             ..AuthFile::default()
         };

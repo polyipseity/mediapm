@@ -24,6 +24,8 @@ pub enum AuthServiceId {
     MusicBrainz,
     /// `AcoustID` API key.
     AcoustId,
+    /// `GitHub` personal access token.
+    GitHub,
 }
 
 impl AuthServiceId {
@@ -33,6 +35,7 @@ impl AuthServiceId {
         match self {
             Self::MusicBrainz => "musicbrainz",
             Self::AcoustId => "acoustid",
+            Self::GitHub => "github",
         }
     }
 
@@ -42,6 +45,7 @@ impl AuthServiceId {
         match self {
             Self::MusicBrainz => "MusicBrainz",
             Self::AcoustId => "AcoustID",
+            Self::GitHub => "GitHub",
         }
     }
 }
@@ -68,7 +72,8 @@ pub struct AuthOptions {
     pub identity_cache_ttl_seconds: u64,
     /// Loopback callback port for the `MusicBrainz` browser flow.
     ///
-    /// `None` means use the env/default resolution. Rejected for `AcoustID`.
+    /// `None` means use the env/default resolution. Rejected for `AcoustID`
+    /// and `GitHub`.
     pub callback_port: Option<u16>,
 }
 
@@ -237,6 +242,21 @@ impl AuthEndpointOverrides {
             }
             (AuthServiceId::AcoustId, AuthAction::Logout) => {
                 super::acoustid::logout(runtime.auth_file, runtime.prompt)?
+            }
+            (AuthServiceId::GitHub, AuthAction::Login) => {
+                if options.callback_port.is_some() {
+                    return Err(AuthError::Service(
+                        "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                            .to_owned(),
+                    ));
+                }
+                super::github::login(runtime.auth_file, runtime.prompt, options.offline).await?
+            }
+            (AuthServiceId::GitHub, AuthAction::Status) => {
+                super::github::status(runtime.auth_file)?
+            }
+            (AuthServiceId::GitHub, AuthAction::Logout) => {
+                super::github::logout(runtime.auth_file, runtime.prompt)?
             }
         };
         Ok(outcome)
@@ -482,6 +502,19 @@ pub async fn run_auth_action(
         (AuthServiceId::AcoustId, AuthAction::Logout) => {
             super::acoustid::logout(runtime.auth_file, runtime.prompt)?
         }
+        (AuthServiceId::GitHub, AuthAction::Login) => {
+            if options.callback_port.is_some() {
+                return Err(AuthError::Service(
+                    "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+                        .to_owned(),
+                ));
+            }
+            super::github::login(runtime.auth_file, runtime.prompt, options.offline).await?
+        }
+        (AuthServiceId::GitHub, AuthAction::Status) => super::github::status(runtime.auth_file)?,
+        (AuthServiceId::GitHub, AuthAction::Logout) => {
+            super::github::logout(runtime.auth_file, runtime.prompt)?
+        }
     };
     Ok(outcome)
 }
@@ -503,6 +536,8 @@ mod tests {
     fn auth_service_ids_use_the_wire_keys() {
         assert_eq!(AuthServiceId::MusicBrainz.as_str(), "musicbrainz");
         assert_eq!(AuthServiceId::AcoustId.as_str(), "acoustid");
+        assert_eq!(AuthServiceId::GitHub.as_str(), "github");
+        assert_eq!(AuthServiceId::GitHub.label(), "GitHub");
     }
 
     /// `--offline` keeps a stored `MusicBrainz` identity, while an online status

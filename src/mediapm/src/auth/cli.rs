@@ -39,13 +39,14 @@ impl From<(bool, AuthCommand)> for AuthInvocation {
 
 /// Maps a parsed auth command to the pairs the API runs.
 ///
-/// Login and logout name one service; a bare status names both, `MusicBrainz`
-/// first, so the printed order is stable across runs.
+/// Login and logout name one service; a bare status names all three,
+/// `MusicBrainz` first, so the printed order is stable across runs.
 #[must_use]
 pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)> {
     let to_id = |service: AuthService| match service {
         AuthService::MusicBrainz => AuthServiceId::MusicBrainz,
         AuthService::AcoustId => AuthServiceId::AcoustId,
+        AuthService::GitHub => AuthServiceId::GitHub,
     };
     match command {
         AuthCommand::Login { service, .. } => vec![(to_id(*service), AuthAction::Login)],
@@ -56,6 +57,7 @@ pub fn command_targets(command: &AuthCommand) -> Vec<(AuthServiceId, AuthAction)
         AuthCommand::Status { service: None } => vec![
             (AuthServiceId::MusicBrainz, AuthAction::Status),
             (AuthServiceId::AcoustId, AuthAction::Status),
+            (AuthServiceId::GitHub, AuthAction::Status),
         ],
     }
 }
@@ -158,8 +160,24 @@ mod tests {
                 vec![(AuthServiceId::AcoustId, Status)],
             ),
             (
+                AuthCommand::Login { service: AuthService::GitHub, callback_port: None },
+                vec![(AuthServiceId::GitHub, Login)],
+            ),
+            (
+                AuthCommand::Logout { service: AuthService::GitHub },
+                vec![(AuthServiceId::GitHub, Logout)],
+            ),
+            (
+                AuthCommand::Status { service: Some(AuthService::GitHub) },
+                vec![(AuthServiceId::GitHub, Status)],
+            ),
+            (
                 AuthCommand::Status { service: None },
-                vec![(AuthServiceId::MusicBrainz, Status), (AuthServiceId::AcoustId, Status)],
+                vec![
+                    (AuthServiceId::MusicBrainz, Status),
+                    (AuthServiceId::AcoustId, Status),
+                    (AuthServiceId::GitHub, Status),
+                ],
             ),
         ];
         for (command, expected) in cases {
@@ -215,7 +233,11 @@ mod tests {
 
         assert_eq!(
             outcome.render_plain(),
-            concat!("\u{2013} MusicBrainz: not logged in\n", "\u{2013} AcoustID: not logged in",)
+            concat!(
+                "\u{2013} MusicBrainz: not logged in\n",
+                "\u{2013} AcoustID: not logged in\n",
+                "\u{2013} GitHub: not logged in",
+            )
         );
     }
 
@@ -241,7 +263,14 @@ mod tests {
         match outcome {
             AuthOutcome::Report(report) => {
                 let services = report.entries.iter().map(|entry| entry.service).collect::<Vec<_>>();
-                assert_eq!(services, vec![AuthServiceId::MusicBrainz, AuthServiceId::AcoustId]);
+                assert_eq!(
+                    services,
+                    vec![
+                        AuthServiceId::MusicBrainz,
+                        AuthServiceId::AcoustId,
+                        AuthServiceId::GitHub
+                    ]
+                );
             }
             AuthOutcome::Message(message) => {
                 panic!("bare status should return a merged report, got message: {message}")
@@ -304,6 +333,31 @@ mod tests {
         .expect("status");
 
         assert_eq!(outcome.render_plain(), "\u{2013} MusicBrainz: not logged in");
+    }
+
+    #[tokio::test]
+    async fn run_rejects_callback_port_for_github_login() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let prompt = FixedPrompt::new(Vec::new());
+        let invocation = AuthInvocation::new(
+            false,
+            AuthCommand::Login { service: AuthService::GitHub, callback_port: Some(49312) },
+        );
+
+        let error = run(
+            invocation,
+            &auth_file,
+            &prompt,
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect_err("callback port must be rejected for GitHub");
+        assert_eq!(
+            error.to_string(),
+            "The --callback-port flag is only supported for MusicBrainz login. Run `mediapm auth login musicbrainz --callback-port <PORT>`."
+        );
     }
 
     #[tokio::test]

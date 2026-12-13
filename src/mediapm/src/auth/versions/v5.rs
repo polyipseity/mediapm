@@ -60,14 +60,6 @@ pub(super) struct AuthCacheEntryV5 {
     pub(super) expires_at_unix: u64,
 }
 
-/// Closed per-key value record for the `musicbrainz.identity` cache slot.
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct MusicBrainzIdentityV5 {
-    /// Account name reported by the `MusicBrainz` userinfo endpoint.
-    pub(super) username: String,
-}
-
 /// Closed set of services that version 5 can store.
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

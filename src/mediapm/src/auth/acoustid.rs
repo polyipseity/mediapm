@@ -847,6 +847,7 @@ mod tests {
                         api_key: "application".to_owned(),
                         user_api_key: "user".to_owned(),
                     }),
+                    ..AuthServices::default()
                 },
                 ..AuthFile::default()
             },
