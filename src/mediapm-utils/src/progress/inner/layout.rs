@@ -459,15 +459,17 @@ impl ProgressRenderer {
         }
         // What is left of the line once the spinner, the separators and a
         // floor under the fill are paid for. Both label fields come out of it.
-        // The suffix is settled first because it is the field that must not
-        // wrap: a suffix past the end of the line spills onto the row below,
-        // where it reads as a second bar. The prefix then takes what is left
-        // after the suffix's reserved width, so an elastic suffix field yields
-        // to the prefix instead of starving it.
+        // The suffix's reserved width is settled first because it is what the
+        // prefix may not take: a suffix past the end of the line spills onto
+        // the row below, where it reads as a second bar. The prefix then takes
+        // what is left after that reservation, so an elastic suffix field
+        // yields to the prefix instead of starving it.
         //
         // Settling a width is pure arithmetic over the measured maxima, so
         // the fill-threshold second pass below reuses it rather than repeating
-        // the suffix and prefix caps by hand.
+        // the suffix and prefix caps by hand. That second pass is the
+        // load-bearing one: whenever the reservation above binds, the fill is
+        // at its floor, and the no-fill branch recomputes both slots.
         // The prefix cap carries the terminal term on purpose: without it the
         // slot is the widest seed label on screen, and a bar seeded with a short
         // placeholder never grows past it however much room the line has.

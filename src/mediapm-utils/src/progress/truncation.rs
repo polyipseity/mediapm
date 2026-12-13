@@ -42,7 +42,7 @@ pub fn render_colored_tally(count: &str, total: &str, color_code: &str) -> Strin
 ///
 /// # Width budgets
 ///
-/// The three methods receive these budgets:
+/// The four methods receive these budgets:
 ///
 /// - [`truncate_prefix`](Self::truncate_prefix) receives the prefix slot
 ///   **less** 4 bytes of ANSI overhead, because the renderer prepends the
@@ -51,6 +51,9 @@ pub fn render_colored_tally(count: &str, total: &str, color_code: &str) -> Strin
 ///   [`truncate_suffix_colored`](Self::truncate_suffix_colored) receive the
 ///   **full** suffix slot. The renderer prepends no reset to either suffix
 ///   call, so nothing is subtracted from either budget.
+/// - [`suffix_reserved_width`](Self::suffix_reserved_width) receives the
+///   **full** suffix slot too, with the same merged [`SuffixComponents`]: it
+///   reports how many of those columns the layout must reserve.
 ///
 /// Fill each method to the budget it is actually given. An implementation
 /// that assumes the suffix arrives pre-reduced under-fills it by four columns.
