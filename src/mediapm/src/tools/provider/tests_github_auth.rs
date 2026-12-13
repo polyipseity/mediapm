@@ -178,6 +178,33 @@ async fn a_forbidden_token_is_recorded_with_its_own_cause() {
     assert_eq!(auth.rejection_warning(), Some(GITHUB_FORBIDDEN_WARNING));
 }
 
+/// A rejected token whose anonymous retry also fails still names the login
+/// command: the success-path warning would be lost with the failed sync.
+#[tokio::test]
+async fn a_failed_anonymous_retry_still_names_the_login_command() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(|request: &wiremock::Request| {
+            if request.headers.get(reqwest::header::AUTHORIZATION).is_some() {
+                ResponseTemplate::new(401)
+            } else {
+                ResponseTemplate::new(404)
+            }
+        })
+        .mount(&server)
+        .await;
+    let url = format!("{}/repos/yt-dlp/yt-dlp/releases/latest", server.uri());
+    let auth = GitHubAuth::new(TOKEN);
+
+    let error = github_api_get(&reqwest::Client::new(), &url, Some(&auth))
+        .await
+        .expect_err("the anonymous retry also fails");
+
+    let message = error.to_string();
+    assert!(message.contains("mediapm auth login github"), "{message}");
+    assert!(!message.contains(TOKEN), "the token never reaches the message: {message}");
+}
+
 /// Without a credential a 401 stays the final answer: there is nothing to
 /// downgrade from.
 #[tokio::test]

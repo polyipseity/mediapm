@@ -64,6 +64,7 @@ fn a_rejected_token_warns_once_with_the_login_command() {
 
     record_github_auth(&mut report, Some(&credential("octocat")), Some(&auth));
 
+    assert_eq!(report.github_account, None, "a rejected credential authenticated nothing");
     assert_eq!(report.warnings.len(), 1, "warnings: {:?}", report.warnings);
     assert_eq!(report.warnings[0], crate::tools::provider::GITHUB_UNAUTHORIZED_WARNING);
     assert!(report.warnings[0].contains("mediapm auth login github"));
@@ -82,6 +83,7 @@ fn a_forbidden_token_warns_with_its_own_message() {
 
     record_github_auth(&mut report, Some(&credential("octocat")), Some(&auth));
 
+    assert_eq!(report.github_account, None, "a refused credential authenticated nothing");
     assert_eq!(report.warnings, vec![crate::tools::provider::GITHUB_FORBIDDEN_WARNING.to_string()]);
     assert_ne!(
         crate::tools::provider::GITHUB_FORBIDDEN_WARNING,

@@ -356,9 +356,21 @@ impl<'a> GitHubAuth<'a> {
         flag.store(true, Ordering::Relaxed);
     }
 
-    /// Whether any request of the sync authenticated with the token.
+    /// Whether any request of the sync was sent with the token.
+    ///
+    /// Set before the request is sent, so a rejected credential still counts
+    /// as used; [`Self::authenticated`] is the stricter question the report
+    /// asks.
     pub(crate) fn was_used(&self) -> bool {
         self.used.load(Ordering::Relaxed)
+    }
+
+    /// Whether any request of the sync authenticated with the token.
+    ///
+    /// A token that was sent and then rejected falls back to anonymous, so
+    /// naming its account would claim an authentication that did not happen.
+    pub(crate) fn authenticated(&self) -> bool {
+        self.was_used() && self.rejection_warning().is_none()
     }
 
     /// The one warning the sync reports for an unusable credential, if any.
@@ -439,7 +451,10 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
 /// # Errors
 ///
 /// Returns [`mediapm_conductor::ConductorError::Workflow`] when the request
-/// cannot be completed: the message names the URL and the last failure.
+/// cannot be completed: the message names the URL and the last failure, and
+/// when the stored credential was rejected it also carries that rejection and
+/// the login command, because the success-path warning never reaches the user
+/// on a failed request.
 async fn github_api_get(
     client: &reqwest::Client,
     url: &str,
@@ -464,6 +479,10 @@ async fn github_api_get_within(
     // socket read is pending, which would spend the budget on no work.
     let deadline = std::time::Instant::now() + budget;
     let mut auth = auth;
+    // The status that rejected the stored credential, if any. It is carried
+    // into the final error because the success-path warning is never reported
+    // when this request fails.
+    let mut rejected: Option<reqwest::StatusCode> = None;
     let mut attempt = 1;
     loop {
         // The shared client's request timeout is 30 minutes, far past the
@@ -477,23 +496,28 @@ async fn github_api_get_within(
         {
             Ok(GitHubApiAttempt::Body(body)) => return Ok(body),
             Ok(GitHubApiAttempt::Fatal(message)) => {
-                return Err(mediapm_conductor::ConductorError::Workflow(message));
+                return Err(github_api_failure(message, rejected));
             }
             Ok(GitHubApiAttempt::Rejected { status }) => {
                 // The stored credential is unusable, but anonymous is the
                 // documented default: record the rejection for the sync
                 // warning and retry without it rather than failing here.
-                let Some(rejected) = auth else {
-                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
-                        "GitHub API request failed: {url}: HTTP {status}"
-                    )));
+                let Some(rejected_auth) = auth else {
+                    return Err(github_api_failure(
+                        format!("GitHub API request failed: {url}: HTTP {status}"),
+                        rejected,
+                    ));
                 };
-                rejected.note_rejection(status);
+                rejected_auth.note_rejection(status);
+                rejected = Some(status);
                 auth = None;
                 if attempt >= GITHUB_API_MAX_ATTEMPTS {
-                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
-                        "GitHub API request failed: {url}: HTTP {status} after {attempt} attempts"
-                    )));
+                    return Err(github_api_failure(
+                        format!(
+                            "GitHub API request failed: {url}: HTTP {status} after {attempt} attempts"
+                        ),
+                        rejected,
+                    ));
                 }
                 attempt += 1;
                 continue;
@@ -502,19 +526,23 @@ async fn github_api_get_within(
             Err(_elapsed) => ("transport error: request timed out".to_string(), None),
         };
         if attempt >= GITHUB_API_MAX_ATTEMPTS {
-            return Err(mediapm_conductor::ConductorError::Workflow(format!(
-                "GitHub API request failed: {url}: {failure} after {attempt} attempts"
-            )));
+            return Err(github_api_failure(
+                format!("GitHub API request failed: {url}: {failure} after {attempt} attempts"),
+                rejected,
+            ));
         }
         let delay = retry_after.unwrap_or_else(|| github_api_backoff(attempt));
         // A hostile `Retry-After` can name more seconds than the clock can add;
         // an unrepresentable retry time is past any deadline by definition.
         let retry_at = std::time::Instant::now().checked_add(delay);
         if retry_at.is_none_or(|retry_at| retry_at >= deadline) {
-            return Err(mediapm_conductor::ConductorError::Workflow(format!(
-                "GitHub API request failed: {url}: {failure} after {attempt} attempts \
-                 (retry deadline exceeded)"
-            )));
+            return Err(github_api_failure(
+                format!(
+                    "GitHub API request failed: {url}: {failure} after {attempt} attempts \
+                     (retry deadline exceeded)"
+                ),
+                rejected,
+            ));
         }
         tracing::debug!(
             attempt,
@@ -526,6 +554,26 @@ async fn github_api_get_within(
         tokio::time::sleep(delay).await;
         attempt += 1;
     }
+}
+
+/// Builds a failed request's error, naming a rejected credential.
+///
+/// A 401 or 403 is normally reported as a sync warning, but that warning only
+/// survives a successful reconcile. When the anonymous retry also fails, the
+/// HTTP error would be all the user sees, so the rejection and its fix travel
+/// with the error instead. The token itself is never part of the message.
+fn github_api_failure(
+    message: String,
+    rejected: Option<reqwest::StatusCode>,
+) -> mediapm_conductor::ConductorError {
+    let message = match rejected {
+        Some(status) => format!(
+            "{message}; the stored GitHub credential was rejected with HTTP {status} \
+             (run `mediapm auth login github` to replace it)"
+        ),
+        None => message,
+    };
+    mediapm_conductor::ConductorError::Workflow(message)
 }
 
 /// One [`github_api_get_within`] attempt, classified for the retry loop.

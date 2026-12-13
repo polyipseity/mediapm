@@ -1626,7 +1626,7 @@ fn record_github_auth(
 ) {
     report.github_account = credential
         .filter(|credential| !credential.login.trim().is_empty())
-        .filter(|_credential| auth.is_some_and(GitHubAuth::was_used))
+        .filter(|_credential| auth.is_some_and(GitHubAuth::authenticated))
         .map(|credential| credential.login.clone());
     if let Some(warning) = auth.and_then(GitHubAuth::rejection_warning) {
         report.warnings.push(warning.to_owned());
