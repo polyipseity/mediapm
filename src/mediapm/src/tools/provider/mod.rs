@@ -18,11 +18,13 @@ pub(crate) mod sd;
 pub(crate) mod yt_dlp;
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use mediapm_conductor::cache::Cache;
 use mediapm_conductor::tools::provider::{
     DownloadedSource, ResolvedToolFetch, SourceProducer, VersionSpec,
 };
+use rand::Rng;
 
 #[cfg(test)]
 use crate::tools::downloader::ToolDownloadCache;
@@ -203,6 +205,120 @@ pub(crate) fn github_download_base() -> String {
     }
 }
 
+/// Attempts one GitHub API GET makes before [`github_api_get`] gives up.
+const GITHUB_API_MAX_ATTEMPTS: u32 = 5;
+
+/// First backoff delay in milliseconds; doubled per retry before the cap.
+const GITHUB_API_BASE_DELAY_MS: u64 = 250;
+
+/// Ceiling for one backoff sleep in milliseconds, so a long retry chain stays
+/// bounded.
+const GITHUB_API_MAX_DELAY_MS: u64 = 8_000;
+
+/// Whole-request budget shared by every attempt and every sleep.
+const GITHUB_API_TOTAL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Whether a response status is worth retrying.
+///
+/// 408 and 429 are the two 4xx answers that mean "try later"; every 5xx is
+/// treated as transient. Other 4xx statuses (a 404 for a moved release, a 403
+/// for a rejected token) cannot improve on retry, so they fail immediately.
+fn is_retryable_github_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+/// Computes the jittered backoff before retry number `attempt` (1-based).
+///
+/// Exponential with full jitter: the ceiling doubles from
+/// [`GITHUB_API_BASE_DELAY_MS`] up to [`GITHUB_API_MAX_DELAY_MS`], and the
+/// actual sleep is uniform in `0..=ceiling`, which spreads retries from
+/// concurrent resolves instead of synchronizing them.
+fn github_api_backoff(attempt: u32) -> Duration {
+    // 2^5 * 250ms reaches the 8s cap; capping the exponent keeps the
+    // multiplication from overflowing.
+    let exponent = attempt.saturating_sub(1).min(5);
+    let ceiling = GITHUB_API_MAX_DELAY_MS.min(GITHUB_API_BASE_DELAY_MS * 2u64.pow(exponent));
+    Duration::from_millis(rand::thread_rng().gen_range(0..=ceiling))
+}
+
+/// Reads `Retry-After` as a delay, when the server sends the seconds form.
+///
+/// The HTTP-date form is ignored: the exponential backoff still bounds the
+/// retry, and parsing a date would need a dependency this crate does not
+/// carry for one header.
+fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
+    let value = response.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+}
+
+/// Performs a GitHub API GET, retrying transient failures with backoff.
+///
+/// One attempt is one `send()` plus reading its body. A transport error (a
+/// failed send or body read), a 408, a 429, or any 5xx is retried up to
+/// [`GITHUB_API_MAX_ATTEMPTS`] times, sleeping [`github_api_backoff`] between
+/// attempts (or the server's `Retry-After` when it names one), and never
+/// sleeping past [`GITHUB_API_TOTAL_DEADLINE`]. Any other non-success status
+/// fails on the first answer. The returned bytes are the body of a successful
+/// response; parsing stays with the caller, which knows which document it
+/// asked for.
+///
+/// # Errors
+///
+/// Returns [`mediapm_conductor::ConductorError::Workflow`] when the request
+/// cannot be completed: the message names the URL and the last failure.
+async fn github_api_get(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Vec<u8>, mediapm_conductor::ConductorError> {
+    // The budget bounds wall-clock waiting, so it is measured on the standard
+    // clock: tokio's clock is the right one for the sleeps below, but under a
+    // paused test clock it also jumps ahead to unrelated timers while a real
+    // socket read is pending, which would spend the budget on no work.
+    let deadline = std::time::Instant::now() + GITHUB_API_TOTAL_DEADLINE;
+    let mut attempt = 1;
+    loop {
+        let (failure, retry_after) = match client.get(url).send().await {
+            Ok(response) if response.status().is_success() => match response.bytes().await {
+                Ok(body) => return Ok(body.to_vec()),
+                Err(error) => (format!("reading the response body failed: {error}"), None),
+            },
+            Ok(response) => {
+                let status = response.status();
+                if !is_retryable_github_status(status) {
+                    return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                        "GitHub API request failed: {url}: HTTP {status}"
+                    )));
+                }
+                (format!("HTTP {status}"), retry_after_delay(&response))
+            }
+            Err(error) => (format!("transport error: {error}"), None),
+        };
+        if attempt >= GITHUB_API_MAX_ATTEMPTS {
+            return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                "GitHub API request failed: {url}: {failure} after {attempt} attempts"
+            )));
+        }
+        let delay = retry_after.unwrap_or_else(|| github_api_backoff(attempt));
+        if std::time::Instant::now() + delay >= deadline {
+            return Err(mediapm_conductor::ConductorError::Workflow(format!(
+                "GitHub API request failed: {url}: {failure} after {attempt} attempts \
+                 (retry deadline exceeded)"
+            )));
+        }
+        tracing::debug!(
+            attempt,
+            status = %failure,
+            delay_ms = delay.as_millis(),
+            url,
+            "retrying GitHub API request"
+        );
+        tokio::time::sleep(delay).await;
+        attempt += 1;
+    }
+}
+
 /// Resolves the commit SHA a tag points at, dereferencing annotated tags.
 ///
 /// Shared by [`resolve_latest_github_tag`] (whose callers also pin by tag)
@@ -227,11 +343,9 @@ async fn resolve_github_tag_commit_hash(
 ) -> Result<String, mediapm_conductor::ConductorError> {
     // Resolve git commit hash from the tag ref.
     let ref_url = format!("{}/repos/{owner}/{repo}/git/refs/tags/{tag}", github_api_base());
-    let ref_response = http_client.get(&ref_url).send().await.map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("GitHub API ref request failed: {e}"))
-    })?;
+    let ref_response = github_api_get(http_client, &ref_url).await?;
 
-    let ref_value: serde_json::Value = ref_response.json().await.map_err(|e| {
+    let ref_value: serde_json::Value = serde_json::from_slice(&ref_response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
             "GitHub API ref response parse failed: {e}"
         ))
@@ -243,16 +357,13 @@ async fn resolve_github_tag_commit_hash(
             // Annotated tag — dereference one more level.
             let tag_sha = ref_value["object"]["sha"].as_str().unwrap_or(tag);
             let tag_url = format!("{}/repos/{owner}/{repo}/git/tags/{tag_sha}", github_api_base());
-            let tag_response = http_client.get(&tag_url).send().await.map_err(|e| {
-                mediapm_conductor::ConductorError::Workflow(format!(
-                    "GitHub API annotated tag request failed: {e}"
-                ))
-            })?;
-            let tag_value: serde_json::Value = tag_response.json().await.map_err(|e| {
-                mediapm_conductor::ConductorError::Workflow(format!(
-                    "GitHub API annotated tag response parse failed: {e}"
-                ))
-            })?;
+            let tag_response = github_api_get(http_client, &tag_url).await?;
+            let tag_value: serde_json::Value =
+                serde_json::from_slice(&tag_response).map_err(|e| {
+                    mediapm_conductor::ConductorError::Workflow(format!(
+                        "GitHub API annotated tag response parse failed: {e}"
+                    ))
+                })?;
             tag_value["object"]["sha"].as_str().unwrap_or(tag_sha).to_string()
         }
         // A ref that is neither a commit nor an annotated tag carries no
@@ -311,11 +422,9 @@ pub(crate) async fn resolve_latest_github_tag(
         mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
     })?;
 
-    let response = http_client.get(&api_url).send().await.map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!("GitHub API request failed: {e}"))
-    })?;
+    let response = github_api_get(http_client, &api_url).await?;
 
-    let release: serde_json::Value = response.json().await.map_err(|e| {
+    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
             "GitHub API response parse failed: {e}"
         ))
@@ -395,13 +504,9 @@ pub(crate) async fn resolve_github_tag_release(
         mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
     })?;
 
-    let response = http_client.get(&api_url).send().await.map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release-by-tag request failed: {e}"
-        ))
-    })?;
+    let response = github_api_get(http_client, &api_url).await?;
 
-    let release: serde_json::Value = response.json().await.map_err(|e| {
+    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
             "GitHub API release-by-tag response parse failed: {e}"
         ))
@@ -503,12 +608,8 @@ pub(crate) async fn resolve_release_asset_names(
     let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
     })?;
-    let response = http_client.get(&api_url).send().await.map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API release assets request failed: {e}"
-        ))
-    })?;
-    let release: serde_json::Value = response.json().await.map_err(|e| {
+    let response = github_api_get(http_client, &api_url).await?;
+    let release: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
             "GitHub API release assets response parse failed: {e}"
         ))
@@ -661,12 +762,8 @@ pub(crate) async fn resolve_latest_autobuild_tag(
     let http_client = mediapm_conductor::http::client::shared_http_client().map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!("HTTP client unavailable: {e}"))
     })?;
-    let response = http_client.get(&api_url).send().await.map_err(|e| {
-        mediapm_conductor::ConductorError::Workflow(format!(
-            "GitHub API releases list request failed: {e}"
-        ))
-    })?;
-    let releases: serde_json::Value = response.json().await.map_err(|e| {
+    let response = github_api_get(http_client, &api_url).await?;
+    let releases: serde_json::Value = serde_json::from_slice(&response).map_err(|e| {
         mediapm_conductor::ConductorError::Workflow(format!(
             "GitHub API releases list response parse failed: {e}"
         ))
@@ -1067,6 +1164,8 @@ pub(crate) async fn resolve_tool_fetch(
     Ok((fetch, metadata))
 }
 
+#[cfg(test)]
+mod tests_github_api_retry;
 #[cfg(test)]
 mod tests_version_targeting;
 
