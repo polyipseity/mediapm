@@ -564,17 +564,32 @@ fn slot_entries(tool: &str, slot: &str, stub: Option<&[u8]>) -> Vec<StubEntry> {
         Some(stub) => stub.to_vec(),
         None => format!("{tool} stub for {slot}\n").into_bytes(),
     };
-    let name = slot_executable_name(tool, slot);
-    // FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
-    // `ffmpeg-master-latest-<platform>-gpl/` directory, so the provider strips
-    // one component there. The macOS archives (martin-riedl, jellyfin) are
-    // flat: `ffmpeg` sits at the archive root. Wrap only the rooted slots.
-    let name = if tool == "ffmpeg" && matches!(slot, "windows" | "linux") {
-        format!("ffmpeg-8.0/{name}")
-    } else {
-        name
+    let name = match archive_root(tool, slot) {
+        Some(root) => format!("{root}/{}", slot_executable_name(tool, slot)),
+        None => slot_executable_name(tool, slot),
     };
     vec![StubEntry::executable(name, body)]
+}
+
+/// The wrapper directory an upstream archive is rooted at, if it has one.
+///
+/// FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
+/// `ffmpeg-master-latest-<platform>-gpl/` directory, sd and rsgain assets at
+/// `sd-<tag>-<triple>/` and `rsgain-<version>-<label>/`, so the provider strips
+/// one component for each. The macOS ffmpeg archives (martin-riedl, jellyfin)
+/// and deno's zip are flat: the executable sits at the archive root.
+fn archive_root(tool: &str, slot: &str) -> Option<String> {
+    let rsgain_version = RSGAIN_TAG.strip_prefix('v').unwrap_or(RSGAIN_TAG);
+    match (tool, slot) {
+        ("ffmpeg", "windows" | "linux") => Some("ffmpeg-8.0".to_string()),
+        ("rsgain", "windows") => Some(format!("rsgain-{rsgain_version}-win64")),
+        ("rsgain", "macos") => Some(format!("rsgain-{rsgain_version}-macOS-x86_64")),
+        ("rsgain", "linux") => Some(format!("rsgain-{rsgain_version}-Linux")),
+        ("sd", "windows") => Some(format!("sd-{SD_TAG}-x86_64-pc-windows-msvc")),
+        ("sd", "macos") => Some(format!("sd-{SD_TAG}-{}-apple-darwin", provider_host_arch())),
+        ("sd", "linux") => Some(format!("sd-{SD_TAG}-x86_64-unknown-linux-gnu")),
+        _ => None,
+    }
 }
 
 /// Mounts yt-dlp's upstream traffic: one bare binary per OS slot.
@@ -776,6 +791,18 @@ mod tests {
         for slot in ["aarch64", "x86_64"] {
             let name = slot_entries("ffmpeg", slot, None)[0].name.clone();
             assert_eq!(name, "ffmpeg", "{slot} is a flat macOS archive");
+        }
+    }
+
+    /// sd and rsgain assets are single-rooted on every slot, mirroring the
+    /// provider's strip-one layout.
+    #[test]
+    fn sd_and_rsgain_slot_entries_are_single_rooted() {
+        for (tool, root) in [("sd", "sd-v1.1.0-"), ("rsgain", "rsgain-3.7.0-")] {
+            for slot in ["windows", "macos", "linux"] {
+                let name = slot_entries(tool, slot, None)[0].name.clone();
+                assert!(name.starts_with(root), "{tool} {slot} keeps its archive root: {name}");
+            }
         }
     }
 

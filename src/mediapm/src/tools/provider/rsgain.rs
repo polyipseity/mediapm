@@ -7,15 +7,16 @@
 //! Canonical version: the resolved commit hash (from GitHub API).
 
 use mediapm_conductor::tools::provider::{
-    ArchiveLayout, ResolvedSource, ResolvedToolFetch, SourceProducer,
+    ArchiveLayout, ExecutableName, ResolvedSource, ResolvedToolFetch, SourceProducer,
 };
 
 /// Extraction policy for rsgain release archives.
 ///
-/// The provider code does not establish the archive's internal layout, so no
-/// component is stripped: a guessed strip could drop files. The binary is
-/// already named `rsgain`.
-pub(crate) const LAYOUT: ArchiveLayout = ArchiveLayout::none();
+/// Every published asset is single-rooted (`rsgain-3.8-<label>/rsgain`), so one
+/// leading component is stripped to put the executable at the payload root.
+/// The binary is already named `rsgain`, so its upstream name is kept.
+pub(crate) const LAYOUT: ArchiveLayout =
+    ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
 use super::MetadataCacheTracker;
 

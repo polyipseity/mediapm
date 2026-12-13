@@ -83,16 +83,33 @@ pub(crate) fn archive_entries(tool: &str, slot: &str) -> Vec<StubEntry> {
         StubEntry::executable(tool, body("")),
         StubEntry::executable(format!("{tool}.exe"), body(".exe")),
     ];
-    // FFmpeg-Builds archives (the Windows and Linux slots) are rooted at one
-    // `ffmpeg-master-latest-<platform>-gpl/` directory, so the provider strips
-    // one component there. The macOS archives (martin-riedl, jellyfin) are
-    // flat: `ffmpeg` sits at the archive root. Wrap only the rooted slots.
-    if tool == "ffmpeg" && matches!(slot, "windows" | "linux") {
+    if let Some(root) = archive_root(tool, slot) {
         for entry in &mut entries {
-            entry.name = format!("ffmpeg-8.0/{}", entry.name);
+            entry.name = format!("{root}/{}", entry.name);
         }
     }
     entries
+}
+
+/// The wrapper directory an upstream archive is rooted at, if it has one.
+///
+/// FFmpeg-Builds archives (the Windows and Linux slots), sd, and rsgain are
+/// single-rooted, so the provider strips one component for each. The macOS
+/// ffmpeg archives (martin-riedl, jellyfin) and deno's zip are flat: their
+/// executable sits at the archive root.
+fn archive_root(tool: &str, slot: &str) -> Option<String> {
+    let arch = host_arch_label();
+    let rsgain_version = STUB_RSGAIN_TAG.strip_prefix('v').unwrap_or(STUB_RSGAIN_TAG);
+    match (tool, slot) {
+        ("ffmpeg", "windows" | "linux") => Some("ffmpeg-8.0".to_string()),
+        ("rsgain", "windows") => Some(format!("rsgain-{rsgain_version}-win64")),
+        ("rsgain", "macos") => Some(format!("rsgain-{rsgain_version}-macOS-x86_64")),
+        ("rsgain", "linux") => Some(format!("rsgain-{rsgain_version}-Linux")),
+        ("sd", "windows") => Some(format!("sd-{STUB_SD_TAG}-x86_64-pc-windows-msvc")),
+        ("sd", "macos") => Some(format!("sd-{STUB_SD_TAG}-{arch}-apple-darwin")),
+        ("sd", "linux") => Some(format!("sd-{STUB_SD_TAG}-x86_64-unknown-linux-gnu")),
+        _ => None,
+    }
 }
 
 /// Builds one archive asset with its slot's entries packed inside it.

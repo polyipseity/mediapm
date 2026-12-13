@@ -6,15 +6,17 @@
 //! Canonical version: the resolved commit hash (from GitHub API).
 
 use mediapm_conductor::tools::provider::{
-    ArchiveLayout, ResolvedSource, ResolvedToolFetch, SourceProducer, host_arch_label,
+    ArchiveLayout, ExecutableName, ResolvedSource, ResolvedToolFetch, SourceProducer,
+    host_arch_label,
 };
 
 /// Extraction policy for sd release archives.
 ///
-/// The provider code does not establish the archive's internal layout, so no
-/// component is stripped: a guessed strip could drop files. The binary is
-/// already named `sd`.
-pub(crate) const LAYOUT: ArchiveLayout = ArchiveLayout::none();
+/// Every published asset is single-rooted (`sd-v1.1.0-<triple>/sd`), so one
+/// leading component is stripped to put the executable at the payload root.
+/// The binary is already named `sd`, so its upstream name is kept.
+pub(crate) const LAYOUT: ArchiveLayout =
+    ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
 
 use super::MetadataCacheTracker;
 

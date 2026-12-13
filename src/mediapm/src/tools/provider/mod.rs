@@ -3403,8 +3403,8 @@ mod tests {
 
         let ffmpeg_zip = zip(&[("ffmpeg-master-latest-linux64-gpl/bin/ffmpeg", b"ffmpeg")]);
         let deno_zip = zip(&[("deno/pkg/deno", b"deno")]);
-        let sd_zip = zip(&[("sd-v1.0/sd", b"sd")]);
-        let rsgain_zip = zip(&[("rsgain-3.7/rsgain", b"rsgain")]);
+        let sd_zip = zip(&[("sd-v1.1.0-x86_64-unknown-linux-gnu/sd", b"sd")]);
+        let rsgain_zip = zip(&[("rsgain-3.8-Linux/rsgain", b"rsgain")]);
         let cases: [Case; 5] = [
             (
                 "ffmpeg",
@@ -3416,8 +3416,8 @@ mod tests {
             ),
             ("yt-dlp", yt_dlp::LAYOUT, "yt-dlp_linux", b"yt-dlp", "yt-dlp", "linux/yt-dlp"),
             ("deno", deno::LAYOUT, "deno.zip", &deno_zip, "deno/pkg/deno", "linux/"),
-            ("sd", sd::LAYOUT, "sd.zip", &sd_zip, "sd-v1.0/sd", "linux/"),
-            ("rsgain", rsgain::LAYOUT, "rsgain.zip", &rsgain_zip, "rsgain-3.7/rsgain", "linux/"),
+            ("sd", sd::LAYOUT, "sd.zip", &sd_zip, "sd", "linux/"),
+            ("rsgain", rsgain::LAYOUT, "rsgain.zip", &rsgain_zip, "rsgain", "linux/"),
         ];
         for (tool, layout, download_name, bytes, expected_exec, expected_key) in cases {
             let cas = InMemoryCas::default();
@@ -3460,6 +3460,186 @@ mod tests {
                 cas.get(hash).await.is_ok(),
                 "tool {tool}: the map hash resolves to stored bytes"
             );
+        }
+    }
+
+    /// Packs a ZIP payload from `(name, bytes)` entries for the wrapper policy.
+    fn wrapper_policy_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in entries {
+            writer.start_file(*name, options).expect("zip entry");
+            writer.write_all(content).expect("zip content");
+        }
+        writer.finish().expect("zip finish").into_inner()
+    }
+
+    /// One representative upstream payload per fetch tool, in the shape its
+    /// release publishes: `(download name, bytes, declared layout)`.
+    ///
+    /// The ffmpeg archive carries a sibling next to `bin/` because a real
+    /// FFmpeg-Builds archive does: its payload root legitimately holds more
+    /// than the executable's directory after the strip.
+    fn wrapper_policy_representative(
+        tool: &str,
+    ) -> (&'static str, Vec<u8>, mediapm_conductor::tools::provider::ArchiveLayout) {
+        match tool {
+            "deno" => ("deno.zip", wrapper_policy_zip(&[("deno", b"deno")]), deno::LAYOUT),
+            "ffmpeg" => (
+                "ffmpeg.zip",
+                wrapper_policy_zip(&[
+                    ("ffmpeg-master-latest-linux64-gpl/bin/ffmpeg", b"ffmpeg"),
+                    ("ffmpeg-master-latest-linux64-gpl/LICENSE.txt", b"license"),
+                ]),
+                ffmpeg::FFMPEG_BUILDS_LAYOUT,
+            ),
+            "rsgain" => (
+                "rsgain.zip",
+                wrapper_policy_zip(&[("rsgain-3.8-Linux/rsgain", b"rsgain")]),
+                rsgain::LAYOUT,
+            ),
+            "sd" => (
+                "sd.zip",
+                wrapper_policy_zip(&[("sd-v1.1.0-x86_64-unknown-linux-gnu/sd", b"sd")]),
+                sd::LAYOUT,
+            ),
+            "yt-dlp" => ("yt-dlp_linux", b"yt-dlp".to_vec(), yt_dlp::LAYOUT),
+            other => panic!(
+                "tool {other}: add a representative payload, or this policy walk skips it \
+                 silently"
+            ),
+        }
+    }
+
+    /// Fails when one processed payload keeps a wrapper directory around its
+    /// executable.
+    ///
+    /// The payload root is judged from the imported bytes: the packed
+    /// extraction directory for an archive, the single file for a binary. A
+    /// root holding exactly one entry that is a prefix of the executable path
+    /// is that wrapper.
+    async fn assert_payload_root_has_no_wrapper(
+        tool: &str,
+        result: &mediapm_conductor::tools::provider::ProvisionResult,
+        cas: &mediapm_cas::InMemoryCas,
+    ) {
+        use mediapm_cas::CasApi as _;
+
+        let exec_path = result
+            .os_exec_paths
+            .get("linux")
+            .unwrap_or_else(|| panic!("tool {tool}: no linux executable path"));
+        let (key, hash) = result
+            .content_map
+            .iter()
+            .find(|(key, _)| key.starts_with("linux/"))
+            .unwrap_or_else(|| panic!("tool {tool}: no linux payload entry"));
+        let hash = hash.parse().expect("valid hash");
+        let payload = cas.get(hash).await.expect("payload bytes are stored");
+
+        let root_entries: std::collections::BTreeSet<String> = if key.ends_with('/') {
+            let mut archive =
+                zip::ZipArchive::new(std::io::Cursor::new(payload)).expect("packed payload zip");
+            let mut entries = std::collections::BTreeSet::new();
+            for index in 0..archive.len() {
+                let member = archive.by_index(index).expect("zip member");
+                if let Some(first) = member
+                    .name()
+                    .expect("zip member name")
+                    .split('/')
+                    .next()
+                    .filter(|first| !first.is_empty())
+                {
+                    entries.insert(first.to_string());
+                }
+            }
+            entries
+        } else {
+            std::collections::BTreeSet::from([key
+                .rsplit('/')
+                .next()
+                .expect("binary file name")
+                .to_string()])
+        };
+
+        if root_entries.len() == 1 {
+            let only = root_entries.iter().next().expect("one entry");
+            let wrapper_holds_executable =
+                exec_path.strip_prefix(only.as_str()).is_some_and(|rest| rest.starts_with('/'));
+            assert!(
+                !wrapper_holds_executable,
+                "policy: no tool payload may keep a redundant wrapper directory, but tool \
+                 {tool}'s payload root holds only '{only}' and its executable '{exec_path}' is \
+                 inside it; declare strip_components = 1 in its ArchiveLayout (StripPlanner \
+                 applies the declared strip, nothing collapses the root)"
+            );
+        }
+    }
+
+    /// Repository policy: no tool payload keeps a redundant wrapper directory.
+    ///
+    /// Every upstream archive is single-rooted (`sd-v1.1.0-<triple>/sd`,
+    /// `rsgain-3.8-<label>/rsgain`, `ffmpeg-master-latest-<platform>-gpl/…`),
+    /// and a provider's `ArchiveLayout` is the one place that declares how
+    /// many leading components to drop. A payload root holding exactly one
+    /// directory that contains the declared executable means the layout
+    /// under-declared `strip_components`, so the tool unpacks one level too
+    /// deep. The conductor's `StripPlanner` applies that declaration and
+    /// nothing else collapses a payload root, so this walk is the guard that
+    /// the declarations stay honest for every preset tool.
+    #[tokio::test]
+    async fn no_payload_keeps_a_redundant_wrapper_directory() {
+        use mediapm_conductor::tools::provider::{
+            DownloadedSource, DownloadedSources, SourceProducer, process_tool_sources,
+        };
+
+        use crate::tools::preset::PayloadSource;
+
+        for tool in crate::tools::preset::media_tool_ids() {
+            match crate::tools::preset::payload_source_for_tool_id(tool) {
+                PayloadSource::Fetch => {}
+                PayloadSource::NoPayload => {
+                    // `import` configures the conductor's `import@v1` builtin:
+                    // it has no payload, hence no archive layout and no wrapper
+                    // directory to judge.
+                    let fetch = import::sources();
+                    assert!(
+                        fetch.sources.is_empty(),
+                        "tool {tool}: a conductor builtin must resolve no payload sources"
+                    );
+                    continue;
+                }
+                PayloadSource::SelfBinary => {
+                    // The running mediapm binary is staged directly as the
+                    // payload; there is no upstream archive to unpack.
+                    continue;
+                }
+            }
+
+            let (download_name, bytes, layout) = wrapper_policy_representative(tool);
+            let cas = mediapm_cas::InMemoryCas::default();
+            let downloaded = DownloadedSources {
+                tool_id: tool.to_string(),
+                entries: vec![DownloadedSource {
+                    os: "linux".to_string(),
+                    arch: "x86_64".to_string(),
+                    producer: SourceProducer::Fetch {
+                        urls: vec![format!("https://example.com/{download_name}")],
+                    },
+                    bytes,
+                    expected_size: None,
+                    actual_url: None,
+                    layout,
+                }],
+                cached_count: 0,
+                warnings: Vec::new(),
+            };
+            let result = process_tool_sources(&downloaded, &cas, None)
+                .await
+                .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+            assert_payload_root_has_no_wrapper(tool, &result, &cas).await;
         }
     }
 

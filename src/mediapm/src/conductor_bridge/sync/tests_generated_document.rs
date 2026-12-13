@@ -867,7 +867,8 @@ async fn user_runtime_override_reaches_executable_spec() {
         "sd",
         "v1.1.0",
         "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
-        &one_file_zip("sd", b"fake sd binary"),
+        // The real sd asset is single-rooted; the provider strips that root.
+        &one_file_zip("sd-v1.1.0-x86_64-unknown-linux-gnu/sd", b"fake sd binary"),
     )
     .await;
     let paths = MediaPmPaths::from_root(tmp.path());
