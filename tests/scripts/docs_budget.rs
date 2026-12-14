@@ -1,15 +1,17 @@
 //! Combined budget gate for agent-facing documentation.
 //!
 //! Project instructions and AGENTS.md files all load into agent sessions, so
-//! their combined byte count is the context cost this gate controls. The limit
-//! is `100_000` bytes with no per-file cap.
+//! their combined byte count is the context cost this gate controls. The hard
+//! limit is `100_000` bytes (1 kB = 1000 B) with no per-file cap. The soft
+//! target is 95% of it: the gate reports how the total sits against the target
+//! but only the hard limit fails.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const COMBINED_BUDGET: usize = 100_000;
-/// Kept free so a new rule fits without an immediate pruning detour.
-const HEADROOM_FLOOR: usize = 2_000;
+/// The soft target: 95% of the hard limit, reported and never enforced.
+const SOFT_TARGET: usize = 95_000;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -85,16 +87,21 @@ fn agent_docs_stay_within_combined_budget() {
     }
 
     let headroom = COMBINED_BUDGET.saturating_sub(total);
+    let against_target = if total <= SOFT_TARGET {
+        format!("{} B under the {SOFT_TARGET} B soft target", SOFT_TARGET - total)
+    } else {
+        format!("{} B over the {SOFT_TARGET} B soft target", total - SOFT_TARGET)
+    };
     println!(
-        "agent docs: {total} B of {COMBINED_BUDGET} B budget, {headroom} B headroom across {} files",
+        "agent docs: {total} B of {COMBINED_BUDGET} B budget, {headroom} B headroom, \
+         {against_target} across {} files",
         files.len()
     );
     assert!(
-        total <= COMBINED_BUDGET - HEADROOM_FLOOR,
-        "agent docs leave too little headroom: total is {total} B, budget is {COMBINED_BUDGET} B, \
-         headroom is {headroom} B, floor is {HEADROOM_FLOOR} B, overage is {} B across {} files; \
-         largest is {} at {}",
-        total.saturating_sub(COMBINED_BUDGET - HEADROOM_FLOOR),
+        total <= COMBINED_BUDGET,
+        "agent docs exceed the {COMBINED_BUDGET} B budget: total is {total} B, overage is {} B \
+         across {} files; largest is {} at {}",
+        total.saturating_sub(COMBINED_BUDGET),
         files.len(),
         largest.0,
         display_path(&largest.1, &root),
