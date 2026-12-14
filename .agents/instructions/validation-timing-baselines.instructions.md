@@ -10,23 +10,7 @@ Durable timing/CI evidence; history predates `91776606`. Keep template, newest b
 
 ## R1/R4 metadata template
 
-Every field: `unknown`/`not captured` if missing, never guess.
-
-| Field | Record |
-| --- | --- |
-| ID / date | Unique label, UTC/local |
-| Commit | Full SHA, branch/ref |
-| Commands | Exact lines, order, scope |
-| Environment | Local/CI, runner/host, OS, arch, sandbox |
-| Toolchain | `rustc`, `cargo`, components |
-| Build toolchain | `cc/cxx/ar/ld`, SDK, target, env |
-| `RUSTC_WRAPPER` | Set/unset and value |
-| Target/cache | Warm/cold, size/state |
-| Disk/headroom | Free space before/after |
-| Timing | Real/user/sys, totals |
-| Exit/counts | Exit, pass/fail/skip/slow, totals |
-| Anomalies | Failures, retries, throttling, gaps |
-| Evidence | Log path, run ID/URL, artifact |
+Every field: `unknown`/`not captured` if missing, never guess. Record ID/date (unique label, UTC/local), commit (full SHA, branch/ref), commands (exact lines, order, scope), environment (local/CI, runner/host, OS, arch, sandbox), toolchain (`rustc`, `cargo`, components), build toolchain (`cc/cxx/ar/ld`, SDK, target, env), `RUSTC_WRAPPER` (set/unset and value), target/cache (warm/cold, size/state), disk/headroom (free space before/after), timing (real/user/sys, totals), exit/counts (exit, pass/fail/skip/slow, totals), anomalies (failures, retries, throttling, gaps), and evidence (log path, run ID/URL, artifact).
 
 ## Newest CI baseline
 
@@ -35,10 +19,10 @@ Every field: `unknown`/`not captured` if missing, never guess.
 | Record | `ci-build-test-44900229817`, 2026-11-21T11:40:35Z-11:53:55Z |
 | Commit | `9188a9dcfbe17ebfefd40195a46cb6851ff9d504` (`main`, push, attempt 1, green) |
 | Environment | ubuntu-latest (3 jobs) + windows-latest (1 job) |
-| Result | success ~800 s (Build & Test 797, Feature Matrix 102, Release 127, Windows 303) |
-| Cache | Four exact-key full matches, `full match: true`, `Cache up-to-date` |
+| Result | success ~800 s (B&T 797, Matrix 102, Release 127, Windows 303) |
+| Cache | Four exact-key full matches; `Cache up-to-date` |
 | Counts | `[128.694s] 3061 run: 3061 passed (5 slow), 0 skipped`; matrix 58/58; release green |
-| Steps | cheap 329.5 s, ffprobe 14.0 s, tests 353.4 s, doctests+rustdoc 34.9 s, build 47.6 s |
+| Steps | cheap 329.5, ffprobe 14.0, tests 353.4, doctests+rustdoc 34.9, build 47.6 s |
 | Evidence | <https://github.com/polyipseity/mediapm/actions/runs/44900229817>, `/tmp/ci-evidence/44900229817/` |
 
 Older runs: git history before `91776606`.
@@ -55,20 +39,22 @@ Older runs: git history before `91776606`.
 | Anomalies | No release; disk 97%->93%; compare per command, not 1229.18s (included release). |
 | Evidence | `/tmp/mediapm-diag/r4-bundle-9a25da7a/`; full table in git history |
 
-2026-11-14/15/17 local records: git history before `91776606`.
+2026-11-14/15/17 local records: git history.
+
+Hermetic tool-sync (`local-tool-sync-hermetic-t4c-ddec8e28`): `RUSTC_WRAPPER= cargo test -q -p mediapm --test mod int::all_platform::every_managed_tool_provisions_a_payload_for_every_os_slot -- --exact` (macOS arm64, seeded cache + stub HTTP): 1.41-1.60s, best 1.46s at provision/fetch 2/1; 1 passed. Not comparable to the pre-fusion online baseline (ffmpeg `[pro]` 46s, 1m39s).
 
 ## Residual dispositions
 
 | Item | Disposition | Rest |
 | --- | --- | --- |
 | R12 | No-go closure scope. | D5/D0 history; owner-approved plan only. |
-| Feature-matrix D1/D2 contention, safety, P5 accounting | No-go proof-gated; sequential D0. | WP5 disposition in plan history. |
-| CI per-combination rows | Measured 44865482029; D3.2 history. | Add future rows here. |
+| Feature-matrix D1/D2, safety, P5 accounting | No-go proof-gated; sequential D0. | WP5 disposition in plan history. |
+| CI per-combination rows | Measured 44865482029; D3.2 history. | Add future rows. |
 | Warmed post-cache pair | Closed by 44865482029 + 44900229817. | 44880796368 red. |
-| Runner hardware / queue internals | Accepted constraint. | GitHub Actions did not expose. |
+| Runner hardware / queue internals | Accepted constraint. | CI did not expose. |
 | Windows-local runs | Accepted constraint. | CI Windows in history. |
 | `/tmp` diagnostics ephemeral | Accepted; transcriptions in history. | Re-stage logs if needed. |
-| Nightly `-Z timings` | Excluded from comparisons. | Owner approval to re-run. |
+| Nightly `-Z timings` | Excluded. | Owner approval to re-run. |
 | Fresh local full-suite R4 | Resolved `local-isolated-full-r4-9a25da7a`; no release. | Record release bundle if needed. |
-| Release aggregates / `rmeta_time` / phase attribution | Accepted gap. | Capture with suitable tooling. |
+| Release aggregates / `rmeta_time` / phase attribution | Accepted gap. | Capture later. |
 | Real-online demo `--online` (Task 8) | Resolved `3e0e2d35`, `870cb693`, `aaca1dd2`, `21ef0e57`. | Re-run after capture/demo changes. |
