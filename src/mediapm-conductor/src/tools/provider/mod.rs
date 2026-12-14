@@ -435,7 +435,8 @@ pub struct ProcessedSource {
     /// person cannot check with `sha256sum`; this parallel map is the
     /// verifiable digest the payload README records.
     pub asset_sha256: BTreeMap<String, String>,
-    /// Executable path relative to the extraction root.
+    /// Executable path relative to the stored payload's root (the entry's
+    /// path inside the payload, e.g. `bin/tool`).
     pub exec_path: String,
     /// Archive entries skipped because they were neither a plain file nor a
     /// directory (links, fifos, sockets, devices) while `strip_components`
@@ -1712,6 +1713,26 @@ fn fire_progress(
     cb(ProviderProgressSnapshot { phase, items, bytes });
 }
 
+/// Streams a packed payload file into CAS, hashing the same bytes on the way.
+///
+/// Returns the CAS address and the payload's lowercase hex SHA-256. The file is
+/// read asynchronously and never buffered whole, so a large tool archive is not
+/// held in memory.
+async fn stream_payload_into_cas(
+    packed: &PackedArchive,
+    cas: &impl mediapm_cas::CasApi,
+) -> Result<(mediapm_cas::Hash, String), crate::error::ConductorError> {
+    use crate::error::ConductorError;
+
+    let payload_path = packed.payload_path();
+    let payload_file = tokio::fs::File::open(&payload_path)
+        .await
+        .map_err(|source| ConductorError::io("open payload file", &payload_path, source))?;
+    let mut tee = Sha256Tee::new(payload_file);
+    let hash = cas.put_stream(&mut tee).await.map_err(ConductorError::Cas)?;
+    Ok((hash, tee.finish_hex()))
+}
+
 /// Processes one downloaded source: pack archives or import binaries to CAS.
 ///
 /// For archive formats (ZIP, tar.gz, tar.xz): unpack and pack in one pass →
@@ -1762,18 +1783,6 @@ async fn process_single_source(
     use crate::error::ConductorError;
     use bytes::Bytes;
 
-    let decompress_wrapper = {
-        let progress_cb = progress_cb.cloned();
-        move |pos: u64| {
-            budget.set_pos(item_idx, pos);
-            if let Some(ref cb) = progress_cb {
-                // Decompress is item 0 of this source (not yet completed)
-                fire_progress(cb, ProviderPhase::Process, (items_completed, total_items), budget);
-            }
-        }
-    };
-    let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
-
     if archive_format.is_some() {
         // ── Archive format ────────────────────────────────────────────
         debug_assert_eq!(item_count, 2, "archive sources must use 2 budget items");
@@ -1784,34 +1793,64 @@ async fn process_single_source(
         // via local_cb.
         budget.set_total(item_idx, total_compressed);
 
-        let compress_wrapper = {
-            let progress_cb = progress_cb.cloned();
-            move |pos: u64| {
-                // The content total is only known once the payload is written,
-                // so grow the pre-extraction estimate when it falls short
-                // before recording the position.
-                let (_, total) = budget.snap(compress_idx);
-                if pos > total {
-                    budget.set_total(compress_idx, pos);
+        // The callbacks share a monotone item counter, so they are scoped to
+        // the pack call: the counter is not `Send`, and the payload is
+        // streamed into CAS after this block.
+        let packed = {
+            // The decompress and compress callbacks describe one source's two
+            // consecutive budget items, but they interleave: a member is
+            // written (compress) before its compressed bytes are counted
+            // (decompress), so reporting `items_completed` from one and
+            // `items_completed + 1` from the other makes the `[pro]` prefix
+            // oscillate N <-> N+1 within one source. Both report the highest
+            // count reached instead.
+            let reported_items = Cell::new(items_completed);
+            let decompress_wrapper = {
+                let progress_cb = progress_cb.cloned();
+                let reported_items = &reported_items;
+                move |pos: u64| {
+                    budget.set_pos(item_idx, pos);
+                    if let Some(ref cb) = progress_cb {
+                        // Decompress is item 0 of this source (not yet completed)
+                        let items = reported_items.get().max(items_completed);
+                        reported_items.set(items);
+                        fire_progress(cb, ProviderPhase::Process, (items, total_items), budget);
+                    }
                 }
-                budget.set_pos(compress_idx, pos);
-                if let Some(ref cb) = progress_cb {
-                    // Compress: decompress item (item_idx) of this source is done
-                    let completed = items_completed + 1;
-                    fire_progress(cb, ProviderPhase::Process, (completed, total_items), budget);
-                }
-            }
-        };
-        let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
+            };
+            let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
 
-        let packed = pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb)?;
+            let compress_wrapper = {
+                let progress_cb = progress_cb.cloned();
+                let reported_items = &reported_items;
+                move |pos: u64| {
+                    // The content total is only known once the payload is written,
+                    // so grow the pre-extraction estimate when it falls short
+                    // before recording the position.
+                    let (_, total) = budget.snap(compress_idx);
+                    if pos > total {
+                        budget.set_total(compress_idx, pos);
+                    }
+                    budget.set_pos(compress_idx, pos);
+                    if let Some(ref cb) = progress_cb {
+                        // Compress: decompress item (item_idx) of this source is done
+                        let items = reported_items.get().max(items_completed + 1);
+                        reported_items.set(items);
+                        fire_progress(cb, ProviderPhase::Process, (items, total_items), budget);
+                    }
+                }
+            };
+            let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
+
+            pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb)?
+        };
         // Ensure final pos = total (callbacks may already have set it).
         budget.set_pos(item_idx, total_compressed);
         // Item 1: compress — refine total to the bytes actually written.
         budget.set_total(compress_idx, packed.content_bytes);
         budget.set_pos(compress_idx, packed.content_bytes);
 
-        let exec_path = match packed.exec_candidate {
+        let exec_path = match packed.exec_candidate.clone() {
             Some(found) => found,
             // A skipped entry may have been the executable itself. The bare
             // tool-id fallback below would then record a path that does not
@@ -1827,8 +1866,7 @@ async fn process_single_source(
         };
         let exec_path = canonical_exec_path(exec_path, tool_id, layout.executable);
 
-        let sha256 = sha256_hex(&packed.zip_bytes);
-        let hash = cas.put(Bytes::from(packed.zip_bytes)).await.map_err(ConductorError::Cas)?;
+        let (hash, sha256) = stream_payload_into_cas(&packed, cas).await?;
         let key = format!("{key_prefix}/");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -2154,13 +2192,33 @@ fn read_chunk_len() -> usize {
 /// The single-pass payload written from an archive's member stream.
 #[derive(Debug)]
 struct PackedArchive {
-    /// Uncompressed ZIP payload: one stored entry per regular file member.
-    zip_bytes: Vec<u8>,
+    /// Temp root holding the payload file. Dropping it removes the file, so a
+    /// payload is cleaned up on success and on every error path alike.
+    temp_root: mediapm_utils::temp::ManagedTempDir,
     /// Sum of file-member bytes written, the compress budget's final total.
     content_bytes: u64,
     /// Executable path picked from member names, if one matched the tool id.
     exec_candidate: Option<String>,
     /// Link or special entries skipped while packing.
+    skipped_entries: usize,
+}
+
+/// Name of the payload file inside a [`PackedArchive`]'s temp root.
+const PAYLOAD_FILE_NAME: &str = "payload.zip";
+
+impl PackedArchive {
+    /// The seekable file holding the uncompressed ZIP payload: one stored
+    /// entry per regular file member.
+    fn payload_path(&self) -> std::path::PathBuf {
+        self.temp_root.path().join(PAYLOAD_FILE_NAME)
+    }
+}
+
+/// The payload's own facts, independent of where its file lives.
+#[derive(Debug)]
+struct PayloadMeta {
+    content_bytes: u64,
+    exec_candidate: Option<String>,
     skipped_entries: usize,
 }
 
@@ -2174,7 +2232,7 @@ struct PackedArchive {
 /// the payload's bytes and hash are not stable across archive formats; its
 /// contents (file set and per-file bytes) are the contract.
 struct PayloadSink<'a> {
-    writer: zip::ZipWriter<std::io::Cursor<Vec<u8>>>,
+    writer: zip::ZipWriter<std::fs::File>,
     options: zip::write::SimpleFileOptions,
     compress_cb: Option<&'a dyn Fn(u64)>,
     content_bytes: u64,
@@ -2184,9 +2242,9 @@ struct PayloadSink<'a> {
 }
 
 impl<'a> PayloadSink<'a> {
-    fn new(tool_id: &'a str, compress_cb: Option<&'a dyn Fn(u64)>) -> Self {
+    fn new(tool_id: &'a str, compress_cb: Option<&'a dyn Fn(u64)>, file: std::fs::File) -> Self {
         Self {
-            writer: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())),
+            writer: zip::ZipWriter::new(file),
             options: zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Stored),
             compress_cb,
@@ -2231,15 +2289,17 @@ impl<'a> PayloadSink<'a> {
         Ok(())
     }
 
-    /// Finalizes the payload, returning its bytes, content total, and the
-    /// preferred executable candidate (`{tool_id}` before `{tool_id}.exe`).
-    fn finish(self) -> Result<(Vec<u8>, u64, Option<String>), crate::error::ConductorError> {
+    /// Finalizes the payload, dropping the write handle so the file can be
+    /// reopened for streaming. Returns the content total and the preferred
+    /// executable candidate (`{tool_id}` before `{tool_id}.exe`).
+    fn finish(self) -> Result<(u64, Option<String>), crate::error::ConductorError> {
         use crate::error::ConductorError;
 
-        let cursor = self.writer.finish().map_err(|e| {
+        let Self { writer, content_bytes, exec_direct, exec_exe, .. } = self;
+        writer.finish().map_err(|e| {
             ConductorError::Workflow(format!("failed to finalize zip archive: {e}"))
         })?;
-        Ok((cursor.into_inner(), self.content_bytes, self.exec_direct.or(self.exec_exe)))
+        Ok((content_bytes, exec_direct.or(exec_exe)))
     }
 }
 
@@ -2249,9 +2309,16 @@ impl<'a> PayloadSink<'a> {
 /// `Some(ARCHIVE_TAR_XZ)`. Binary payloads are not packed through this
 /// function — they bypass to direct CAS import.
 ///
+/// The payload is written to a seekable file in a [`ManagedTempDir`]
+/// (`mediapm_utils::temp`), never to a `Vec`: the caller streams the file into
+/// CAS, so a large tool archive is not held in memory twice. The temp root is
+/// owned by the returned [`PackedArchive`] and removed when it drops.
+///
 /// When `local_cb` is `Some`, fires per-entry decompress progress callbacks;
 /// when `compress_cb` is `Some`, fires per-chunk callbacks as member bytes are
 /// written to the payload.
+///
+/// [`ManagedTempDir`]: mediapm_utils::temp::ManagedTempDir
 #[cfg(feature = "tool-presets")]
 fn pack_archive(
     bytes: &[u8],
@@ -2263,7 +2330,38 @@ fn pack_archive(
 ) -> Result<PackedArchive, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
-    let mut sink = PayloadSink::new(tool_id, compress_cb);
+    let temp_root = mediapm_utils::temp::output_dir().map_err(|source| {
+        ConductorError::io("create payload temp dir", std::env::temp_dir(), source)
+    })?;
+    let meta =
+        pack_archive_into(bytes, format, layout, tool_id, local_cb, compress_cb, temp_root.path())?;
+    Ok(PackedArchive {
+        temp_root,
+        content_bytes: meta.content_bytes,
+        exec_candidate: meta.exec_candidate,
+        skipped_entries: meta.skipped_entries,
+    })
+}
+
+/// Writes the payload file into `temp_root`, which the caller owns.
+///
+/// Split from [`pack_archive`] so a caller can supply the temp root and prove
+/// its cleanup; production always goes through [`pack_archive`].
+fn pack_archive_into(
+    bytes: &[u8],
+    format: Option<&str>,
+    layout: ArchiveLayout,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+    compress_cb: Option<&dyn Fn(u64)>,
+    temp_root: &std::path::Path,
+) -> Result<PayloadMeta, crate::error::ConductorError> {
+    use crate::error::ConductorError;
+
+    let payload_path = temp_root.join(PAYLOAD_FILE_NAME);
+    let file = std::fs::File::create(&payload_path)
+        .map_err(|source| ConductorError::io("create payload file", &payload_path, source))?;
+    let mut sink = PayloadSink::new(tool_id, compress_cb, file);
     let skipped_entries = match format {
         Some(ARCHIVE_ZIP) => {
             pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
@@ -2283,8 +2381,49 @@ fn pack_archive(
             ));
         }
     };
-    let (zip_bytes, content_bytes, exec_candidate) = sink.finish()?;
-    Ok(PackedArchive { zip_bytes, content_bytes, exec_candidate, skipped_entries })
+    let (content_bytes, exec_candidate) = sink.finish()?;
+    Ok(PayloadMeta { content_bytes, exec_candidate, skipped_entries })
+}
+
+/// Wraps an async reader and hashes every byte it yields.
+///
+/// The CAS stream is then the only reader of the payload's digest: the SHA-256
+/// recorded in the payload README is the digest of exactly the bytes stored,
+/// not of an earlier buffer that could drift from them.
+struct Sha256Tee<R> {
+    inner: R,
+    hasher: sha2::Sha256,
+}
+
+impl<R> Sha256Tee<R> {
+    fn new(inner: R) -> Self {
+        use sha2::Digest;
+        Self { inner, hasher: sha2::Sha256::new() }
+    }
+
+    /// Lowercase hex of everything read through the tee so far.
+    fn finish_hex(self) -> String {
+        use sha2::Digest;
+        format!("{:x}", self.hasher.finalize())
+    }
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Sha256Tee<R> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use sha2::Digest;
+
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = &result {
+            this.hasher.update(&buf.filled()[before..]);
+        }
+        result
+    }
 }
 
 /// Whether a ZIP member is neither a plain file nor a directory.
@@ -2584,7 +2723,6 @@ mod tests {
 
     fn extract_zip(
         bytes: &[u8],
-        _dir: &std::path::Path,
         strip: u8,
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
@@ -2597,7 +2735,6 @@ mod tests {
 
     fn extract_tar_gz(
         bytes: &[u8],
-        _dir: &std::path::Path,
         strip: u8,
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
@@ -2610,7 +2747,6 @@ mod tests {
 
     fn extract_tar_xz(
         bytes: &[u8],
-        _dir: &std::path::Path,
         strip: u8,
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
@@ -2624,7 +2760,6 @@ mod tests {
     fn extract_archive(
         bytes: &[u8],
         format: Option<&str>,
-        _dir: &std::path::Path,
         layout: ArchiveLayout,
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
@@ -3485,6 +3620,58 @@ mod tests {
         }
     }
 
+    /// The `[pro]` prefix counts completed budget items. Within one source the
+    /// decompress and compress callbacks interleave (a member is written before
+    /// its compressed bytes are counted), so the reported count must never step
+    /// back from N+1 to N.
+    #[tokio::test]
+    async fn process_item_count_is_monotone_within_a_source() {
+        let entries: [(&str, &[u8]); 3] =
+            [("a.bin", &[0u8; 100]), ("b.bin", &[1u8; 200]), ("c.bin", &[2u8; 300])];
+        let zip = synthetic_zip(&entries);
+        let cas = InMemoryCas::default();
+        let mut budget = MultiItemBudget::new();
+        budget.add_item(zip.len() as u64);
+        budget.add_item(0);
+
+        let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap_clone = Arc::clone(&snapshots);
+        let cb: ProviderProgressCallback = Arc::new(move |snap| {
+            snap_clone.lock().unwrap().push(snap);
+        });
+
+        let _ = process_single_source(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            "linux",
+            "tool",
+            "",
+            ArchiveLayout::none(),
+            &cas,
+            &budget,
+            0,
+            2,
+            Some(&cb),
+            0,
+            2,
+        )
+        .await
+        .unwrap();
+
+        let all = snapshots.lock().unwrap().clone();
+        assert!(!all.is_empty(), "the progress callbacks fired");
+        let mut previous = 0u64;
+        for (i, snap) in all.iter().enumerate() {
+            assert!(
+                snap.items.0 >= previous,
+                "item count decreased at snapshot {i}: {} < {previous}",
+                snap.items.0
+            );
+            previous = snap.items.0;
+        }
+    }
+
     // ── process position ≤ total ───────────────────────────────
 
     #[tokio::test]
@@ -3654,10 +3841,8 @@ mod tests {
     #[test]
     fn extract_zip_rejects_tar_xz_bytes() {
         let txz = synthetic_tar_xz(&[("x", &[0u8; 4])]);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         assert!(
-            extract_archive(&txz, Some(ARCHIVE_ZIP), dir.path(), ArchiveLayout::none(), "sd", None)
-                .is_err()
+            extract_archive(&txz, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "sd", None).is_err()
         );
     }
 
@@ -3702,34 +3887,16 @@ mod tests {
     #[test]
     fn extract_tar_gz_rejects_zip_bytes() {
         let zip = synthetic_zip(&[("x", &[0u8; 4])]);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         assert!(
-            extract_archive(
-                &zip,
-                Some(ARCHIVE_TAR_GZ),
-                dir.path(),
-                ArchiveLayout::none(),
-                "sd",
-                None
-            )
-            .is_err()
+            extract_archive(&zip, Some(ARCHIVE_TAR_GZ), ArchiveLayout::none(), "sd", None).is_err()
         );
     }
 
     #[test]
     fn extract_tar_xz_rejects_zip_bytes() {
         let zip = synthetic_zip(&[("x", &[0u8; 4])]);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         assert!(
-            extract_archive(
-                &zip,
-                Some(ARCHIVE_TAR_XZ),
-                dir.path(),
-                ArchiveLayout::none(),
-                "sd",
-                None
-            )
-            .is_err()
+            extract_archive(&zip, Some(ARCHIVE_TAR_XZ), ArchiveLayout::none(), "sd", None).is_err()
         );
     }
 
@@ -3742,7 +3909,8 @@ mod tests {
             pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
                 .unwrap();
         assert_eq!(packed.content_bytes, 6);
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&packed.zip_bytes)).unwrap();
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(packed.payload_path()).unwrap()).unwrap();
         assert_eq!(archive.len(), 2);
 
         let mut names: Vec<String> = (0..archive.len())
@@ -3816,7 +3984,8 @@ mod tests {
 
         let packed = pack_archive(bytes, Some(format), ArchiveLayout::none(), "tool", None, None)
             .expect("archive packs");
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&packed.zip_bytes)).unwrap();
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(packed.payload_path()).unwrap()).unwrap();
         let mut payload = Vec::new();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).unwrap();
@@ -3854,15 +4023,82 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_archive_reports_the_format_error() {
+    fn corrupt_archive_reports_the_format_error_and_leaves_no_payload_file() {
         let txz = synthetic_tar_xz(&[("x", &[0u8; 4])]);
-        let error =
-            pack_archive(&txz, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
-                .expect_err("tar bytes are not a ZIP");
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let root = temp_root.path().to_path_buf();
+        let error = pack_archive_into(
+            &txz,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "tool",
+            None,
+            None,
+            temp_root.path(),
+        )
+        .expect_err("tar bytes are not a ZIP");
         assert!(
             error.to_string().contains("ZIP open error"),
             "today's format error is kept: {error}"
         );
+        drop(temp_root);
+        assert!(!root.exists(), "a failed pack leaves no payload temp tree");
+    }
+
+    /// The payload is streamed into CAS from its temp file, so the SHA-256 the
+    /// README records must be the digest of exactly the stored bytes. The tee
+    /// hashes the same stream the CAS reads, and the CAS hash must match the
+    /// in-memory path's hash for the same bytes.
+    #[tokio::test]
+    async fn streamed_payload_hash_equals_in_memory_hash() {
+        let zip = synthetic_zip(&[("a.txt", b"aaa"), ("dir/b.bin", b"bbbb")]);
+        let packed =
+            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
+                .unwrap();
+        let payload = std::fs::read(packed.payload_path()).unwrap();
+
+        let cas = InMemoryCas::default();
+        let in_memory = cas.put(payload.clone().into()).await.unwrap();
+        let file = tokio::fs::File::open(packed.payload_path()).await.unwrap();
+        let mut tee = Sha256Tee::new(file);
+        let streamed = cas.put_stream(&mut tee).await.unwrap();
+
+        assert_eq!(streamed, in_memory, "the streamed bytes address the same object");
+        assert_eq!(
+            tee.finish_hex(),
+            sha256_hex(&payload),
+            "the tee hashes exactly the bytes the CAS received"
+        );
+    }
+
+    #[test]
+    fn payload_temp_file_is_removed_on_success_and_error() {
+        let zip = synthetic_zip(&[("a.txt", b"aaa")]);
+        let packed =
+            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
+                .unwrap();
+        let success_root = packed.temp_root.path().to_path_buf();
+        assert!(packed.payload_path().exists(), "the payload file exists while packed");
+        drop(packed);
+        assert!(!success_root.exists(), "the payload temp root is removed after success");
+
+        let dir = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let error_root = dir.path().to_path_buf();
+        let txz = synthetic_tar_xz(&[("x", &[0u8; 4])]);
+        assert!(
+            pack_archive_into(
+                &txz,
+                Some(ARCHIVE_ZIP),
+                ArchiveLayout::none(),
+                "tool",
+                None,
+                None,
+                dir.path(),
+            )
+            .is_err()
+        );
+        drop(dir);
+        assert!(!error_root.exists(), "the payload temp root is removed after an error");
     }
 
     // ── Progress callback granularity ─────────────────────────────────
@@ -3893,9 +4129,8 @@ mod tests {
         let entries: [(&str, &[u8]); 3] =
             [("small.bin", &[0u8; 50]), ("medium.bin", &[1u8; 200]), ("large.bin", &[2u8; 800])];
         let zip = synthetic_zip(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (cb, count) = counting_local_cb();
-        extract_zip(&zip, dir.path(), 0, "test", Some(&cb)).unwrap();
+        extract_zip(&zip, 0, "test", Some(&cb)).unwrap();
         let call_count = count.load(Ordering::Relaxed);
         assert!(
             call_count >= entries.len(),
@@ -3913,9 +4148,8 @@ mod tests {
             ("d.bin", &[3u8; 400]),
         ];
         let tgz = synthetic_tar_gz(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (cb, count) = counting_local_cb();
-        extract_tar_gz(&tgz, dir.path(), 0, "test", Some(&cb)).unwrap();
+        extract_tar_gz(&tgz, 0, "test", Some(&cb)).unwrap();
         let call_count = count.load(Ordering::Relaxed);
         assert!(
             call_count >= entries.len(),
@@ -3929,9 +4163,8 @@ mod tests {
         let entries: [(&str, &[u8]); 3] =
             [("x.bin", &[0u8; 64]), ("y.bin", &[1u8; 128]), ("z.bin", &[2u8; 256])];
         let txz = synthetic_tar_xz(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (cb, count) = counting_local_cb();
-        extract_tar_xz(&txz, dir.path(), 0, "test", Some(&cb)).unwrap();
+        extract_tar_xz(&txz, 0, "test", Some(&cb)).unwrap();
         let call_count = count.load(Ordering::Relaxed);
         assert!(
             call_count >= entries.len(),
@@ -3954,9 +4187,8 @@ mod tests {
         let large = pseudo_random_buffer(200_000);
         let entries = [("large.bin", large.as_slice())];
         let zip = synthetic_zip(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (cb, count) = counting_local_cb();
-        extract_zip(&zip, dir.path(), 0, "test", Some(&cb)).unwrap();
+        extract_zip(&zip, 0, "test", Some(&cb)).unwrap();
         let call_count = count.load(Ordering::Relaxed);
         assert!(
             call_count >= 5,
@@ -3969,9 +4201,8 @@ mod tests {
         let large = pseudo_random_buffer(300_000);
         let entries = [("large.bin", large.as_slice())];
         let tgz = synthetic_tar_gz(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (cb, count) = counting_local_cb();
-        extract_tar_gz(&tgz, dir.path(), 0, "test", Some(&cb)).unwrap();
+        extract_tar_gz(&tgz, 0, "test", Some(&cb)).unwrap();
         let call_count = count.load(Ordering::Relaxed);
         assert!(
             call_count >= 3,
@@ -4017,11 +4248,9 @@ mod tests {
             ("d.bin", &[3u8; 800]),
         ];
         let zip_bytes = synthetic_zip(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (recorder, cb) = PositionRecorder::new();
 
-        extract_zip(&zip_bytes, dir.path(), 0, "test", Some(&cb))
-            .expect("extract_zip should succeed");
+        extract_zip(&zip_bytes, 0, "test", Some(&cb)).expect("extract_zip should succeed");
 
         let positions = recorder.positions();
         assert!(!positions.is_empty(), "should have recorded at least one position");
@@ -4042,11 +4271,9 @@ mod tests {
         let entries: [(&str, &[u8]); 3] =
             [("x.bin", &[0u8; 256]), ("y.bin", &[1u8; 512]), ("z.bin", &[2u8; 128])];
         let tgz = synthetic_tar_gz(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (recorder, cb) = PositionRecorder::new();
 
-        extract_tar_gz(&tgz, dir.path(), 0, "test", Some(&cb))
-            .expect("extract_tar_gz should succeed");
+        extract_tar_gz(&tgz, 0, "test", Some(&cb)).expect("extract_tar_gz should succeed");
 
         let positions = recorder.positions();
         assert_ne!(positions.len(), 0, "tar.gz extraction reports progress positions");
@@ -4062,11 +4289,9 @@ mod tests {
     fn extract_tar_xz_progress_position_non_decreasing() {
         let entries: [(&str, &[u8]); 2] = [("a.bin", &[0u8; 200]), ("b.bin", &[1u8; 300])];
         let txz = synthetic_tar_xz(&entries);
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let (recorder, cb) = PositionRecorder::new();
 
-        extract_tar_xz(&txz, dir.path(), 0, "test", Some(&cb))
-            .expect("extract_tar_xz should succeed");
+        extract_tar_xz(&txz, 0, "test", Some(&cb)).expect("extract_tar_xz should succeed");
 
         let positions = recorder.positions();
         assert_ne!(positions.len(), 0, "tar.xz extraction reports progress positions");
@@ -4415,8 +4640,7 @@ mod tests {
         let cb = move |pos: u64| {
             positions_clone.lock().unwrap().push(pos);
         };
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        extract_zip(&zip_buf, dir.path(), 0, "test", Some(&cb)).expect("extract_zip");
+        extract_zip(&zip_buf, 0, "test", Some(&cb)).expect("extract_zip");
 
         let recorded = positions.lock().unwrap();
         assert!(!recorded.is_empty(), "should have recorded positions");
@@ -4450,8 +4674,7 @@ mod tests {
         let cb = move |pos: u64| {
             positions_clone.lock().unwrap().push(pos);
         };
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        extract_zip(&zip_buf, dir.path(), 0, "test", Some(&cb)).expect("extract_zip");
+        extract_zip(&zip_buf, 0, "test", Some(&cb)).expect("extract_zip");
 
         let recorded = positions.lock().unwrap();
         assert!(!recorded.is_empty(), "should have recorded positions");
@@ -4490,8 +4713,7 @@ mod tests {
         let cb = move |pos: u64| {
             recorder.lock().unwrap().push(pos);
         };
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        extract_zip(zip_bytes, dir.path(), 0, "test", Some(&cb)).expect("extract_zip");
+        extract_zip(zip_bytes, 0, "test", Some(&cb)).expect("extract_zip");
         positions.lock().unwrap().clone()
     }
 
