@@ -33,7 +33,7 @@ pub enum Command {
     /// Run the test suite, then the Picard gate, then the tempdir and janitor
     /// gates.
     ///
-    /// Picard runs first because it guards the vendored parity contract before
+    /// Picard runs first because it guards the vendor parity contract before
     /// any host-tree checks. The tempdir gate follows as a pure in-process
     /// scan, so a naming violation is reported without spending a subprocess
     /// on a tree that is already wrong.

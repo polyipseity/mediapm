@@ -1,8 +1,8 @@
 //! Vendored Picard parity gate.
 //!
 //! `test-runner test` runs this after the suite. The driver verifies its own
-//! vendored sources, but the runner repeats that check in Rust so a changed
-//! vendored byte cannot be waved through by a locally edited driver. The gate
+//! vendor sources, but the runner repeats that check in Rust so a changed
+//! vendor byte cannot be waved through by a locally edited driver. The gate
 //! then checks that stdout is one canonical JSON object with the contract's
 //! four keys.
 
@@ -41,9 +41,9 @@ fn python_candidates() -> &'static [&'static str] {
     if cfg!(windows) { &["python", "python3"] } else { &["python3", "python"] }
 }
 
-/// Reads the vendored provenance table.
+/// Reads the vendor provenance table.
 fn provenance(root: &Path) -> Result<Vec<(String, String)>> {
-    let path = root.join("scripts/picard-parity/vendored/provenance.json");
+    let path = root.join("scripts/picard-parity/vendor/provenance.json");
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let value: serde_json::Value =
@@ -68,15 +68,15 @@ fn provenance(root: &Path) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// Recomputes every vendored sha256 before the driver is allowed to run.
+/// Recomputes every vendor sha256 before the driver is allowed to run.
 fn verify_vendored_hashes(root: &Path) -> Result<()> {
     for (rel, expected) in provenance(root)? {
-        let path = root.join("scripts/picard-parity/vendored").join(&rel);
+        let path = root.join("scripts/picard-parity/vendor").join(&rel);
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let actual = format!("{:x}", Sha256::digest(normalized_line_endings(&bytes)));
         if actual != expected {
             bail!(
-                "vendored Picard source hash mismatch for {rel}: expected {expected}, got {actual}"
+                "vendor Picard source hash mismatch for {rel}: expected {expected}, got {actual}"
             );
         }
     }
@@ -178,7 +178,7 @@ mod tests {
     }
 
     /// Runs the real gate against the committed tree so a broken driver,
-    /// vendored hash, or contract shape fails a test-runner test run too.
+    /// vendor hash, or contract shape fails a test-runner test run too.
     #[test]
     fn enforced_gate_accepts_the_committed_vendored_sources() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

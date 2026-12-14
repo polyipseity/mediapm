@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Hermetic Picard 3.0.4 parity oracle for the media tagger.
 
-The committed files under ``vendored/`` are CI truth. This driver verifies
+The committed files under ``vendor/`` are CI truth. This driver verifies
 their sha256 hashes, extracts exact source segments with ``ast``, and executes
 those unmodified segments against in-process stubs. It never imports the
-vendored modules as a whole, and a meta-path guard makes any PyQt import an
+vendor modules as a whole, and a meta-path guard makes any PyQt import an
 explicit error. No network access happens unless ``--refresh`` is passed.
 
 Refresh follows the documented source chain in order:
@@ -15,7 +15,7 @@ Refresh follows the documented source chain in order:
 4. the Debian/Ubuntu source tarball.
 
 A candidate is accepted only when its sha256 matches provenance.json; refresh
-rewrites the vendored bytes and records the URL that actually supplied them.
+rewrites the vendor bytes and records the URL that actually supplied them.
 """
 
 from __future__ import annotations
@@ -39,9 +39,9 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VENDORED = HERE / "vendored"
+VENDOR = HERE / "vendor"
 FIXTURES = HERE / "fixtures"
-PROVENANCE = VENDORED / "provenance.json"
+PROVENANCE = VENDOR / "provenance.json"
 sys.path.insert(0, str(HERE))
 # Importing the local stub must not leave __pycache__ in the repository.
 sys.dont_write_bytecode = True
@@ -88,17 +88,17 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def verify_vendored() -> dict[str, Any]:
-    """Checks every vendored file against its recorded sha256."""
+def verify_vendor() -> dict[str, Any]:
+    """Checks every vendor file against its recorded sha256."""
     provenance = _load_json(PROVENANCE)
     for entry in provenance["files"]:
-        path = VENDORED / entry["path"]
+        path = VENDOR / entry["path"]
         if not path.is_file():
-            raise SystemExit(f"vendored Picard source is missing: {entry['path']}")
+            raise SystemExit(f"vendor Picard source is missing: {entry['path']}")
         actual = _sha256(path.read_bytes())
         if actual != entry["sha256"]:
             raise SystemExit(
-                f"vendored Picard source hash mismatch for {entry['path']}: "
+                f"vendor Picard source hash mismatch for {entry['path']}: "
                 f"expected {entry['sha256']}, got {actual}"
             )
     return provenance
@@ -121,7 +121,7 @@ def _fetch(url: str) -> bytes:
 
 
 def _archive_members(url: str, prefix: str) -> dict[str, bytes]:
-    """Extracts one source tarball into vendored-path -> bytes."""
+    """Extracts one source tarball into vendor-path -> bytes."""
     with tarfile.open(fileobj=io.BytesIO(_fetch(url)), mode="r:gz") as archive:
         members = {}
         for member in archive.getmembers():
@@ -148,8 +148,8 @@ def _debian_members() -> tuple[str, dict[str, bytes]]:
 
 
 def refresh() -> None:
-    """Refreshes vendored bytes and provenance through the four-source chain."""
-    provenance = verify_vendored()
+    """Refreshes vendor bytes and provenance through the four-source chain."""
+    provenance = verify_vendor()
     sdist: tuple[str, dict[str, bytes]] | None = None
     debian: tuple[str, dict[str, bytes]] | None = None
     for entry in provenance["files"]:
@@ -190,8 +190,8 @@ def refresh() -> None:
         if chosen is None:
             raise SystemExit(f"refresh could not verify {rel} against any source in the chain")
         label, data = chosen
-        (VENDORED / rel).parent.mkdir(parents=True, exist_ok=True)
-        (VENDORED / rel).write_bytes(data)
+        (VENDOR / rel).parent.mkdir(parents=True, exist_ok=True)
+        (VENDOR / rel).write_bytes(data)
         entry["source_url"] = label
         print(f"{rel}: {label}")
     PROVENANCE.write_text(
@@ -205,9 +205,9 @@ _SOURCES: dict[str, str] = {}
 
 
 def source(rel: str) -> str:
-    """Reads one vendored source file once."""
+    """Reads one vendor source file once."""
     if rel not in _SOURCES:
-        _SOURCES[rel] = (VENDORED / rel).read_text(encoding="utf-8")
+        _SOURCES[rel] = (VENDOR / rel).read_text(encoding="utf-8")
     return _SOURCES[rel]
 
 
@@ -217,7 +217,7 @@ def _body(tree: ast.Module, class_name: str | None = None) -> list[ast.stmt]:
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
             return node.body
-    raise SystemExit(f"vendored class not found: {class_name}")
+    raise SystemExit(f"vendor class not found: {class_name}")
 
 
 def node_named(rel: str, name: str, class_name: str | None = None) -> ast.stmt:
@@ -236,7 +236,7 @@ def node_named(rel: str, name: str, class_name: str | None = None) -> ast.stmt:
             and node.target.id == name
         ):
             return node
-    raise SystemExit(f"vendored source segment not found: {rel}:{name}")
+    raise SystemExit(f"vendor source segment not found: {rel}:{name}")
 
 
 def segment(rel: str, name: str, class_name: str | None = None) -> str:
@@ -254,7 +254,7 @@ def segment(rel: str, name: str, class_name: str | None = None) -> str:
 def compile_segments(namespace: dict[str, Any], label: str, code: str) -> None:
     """Compiles extracted source only, with deferred annotations."""
     compiled = "from __future__ import annotations\n" + code
-    exec(compile(compiled, label, "exec"), namespace)  # noqa: S102 - vendored source is the oracle
+    exec(compile(compiled, label, "exec"), namespace)  # noqa: S102 - vendor source is the oracle
 
 
 def method_in_class(rel: str, class_name: str, method_name: str, stub_name: str) -> str:
@@ -268,7 +268,7 @@ def method_in_class(rel: str, class_name: str, method_name: str, stub_name: str)
 def inc_builder(
     rel: str, class_name: str, func_name: str, stop_text: str, stub_name: str
 ) -> str:
-    """Extracts the vendored `inc` construction block from an entity load."""
+    """Extracts the vendor `inc` construction block from an entity load."""
     function = node_named(rel, func_name, class_name)
     assert isinstance(function, ast.FunctionDef)
     text = source(rel)
@@ -296,11 +296,11 @@ def inc_builder(
     return f"def {stub_name}(self):\n{body}\n    return inc\n"
 
 
-def load_vendored(namespace: dict[str, Any]) -> None:
+def load_vendor(namespace: dict[str, Any]) -> None:
     """Executes all source segments the parity contract depends on."""
     compile_segments(
         namespace,
-        "vendored/picard/util/__init__.py",
+        "vendor/picard/util/__init__.py",
         "\n\n".join(
             segment("picard/util/__init__.py", name)
             for name in (
@@ -313,7 +313,7 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/item.py",
+        "vendor/picard/item.py",
         "class MetadataItemStub:\n"
         "    def __init__(self):\n"
         "        self._genres = Counter()\n"
@@ -337,7 +337,7 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/track.py",
+        "vendor/picard/track.py",
         segment("picard/track.py", "TagGenreFilter")
         + "\n\n"
         + method_in_class(
@@ -353,7 +353,7 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/mbjson.py",
+        "vendor/picard/mbjson.py",
         "\n\n".join(
             segment("picard/mbjson.py", name)
             for name in (
@@ -370,7 +370,7 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/collection.py",
+        "vendor/picard/collection.py",
         "\n\n".join(
             (
                 segment("picard/collection.py", "user_collections"),
@@ -382,21 +382,21 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/album.py",
+        "vendor/picard/album.py",
         inc_builder(
             "picard/album.py", "Album", "load", "def create_request():", "build_release_inc"
         ),
     )
     compile_segments(
         namespace,
-        "vendored/picard/track.py",
+        "vendor/picard/track.py",
         inc_builder(
             "picard/track.py", "NonAlbumTrack", "load", "get_track_by_id", "build_recording_inc"
         ),
     )
     compile_segments(
         namespace,
-        "vendored/picard/coverart/image.py",
+        "vendor/picard/coverart/image.py",
         "\n\n".join(
             (
                 segment("picard/coverart/image.py", "CoverArtImage"),
@@ -406,12 +406,12 @@ def load_vendored(namespace: dict[str, Any]) -> None:
     )
     compile_segments(
         namespace,
-        "vendored/picard/util/imagelist.py",
+        "vendor/picard/util/imagelist.py",
         segment("picard/util/imagelist.py", "ImageList"),
     )
     compile_segments(
         namespace,
-        "vendored/picard/coverart/providers/caa.py",
+        "vendor/picard/coverart/providers/caa.py",
         "\n\n".join(
             segment("picard/coverart/providers/caa.py", name)
             for name in (
@@ -440,7 +440,7 @@ def build_contract(config: dict[str, Any], node: dict[str, Any]) -> dict[str, An
     """Runs the extracted Picard code and returns the canonical contract."""
     install_stub_modules()
     namespace = stub_environment(config)
-    load_vendored(namespace)
+    load_vendor(namespace)
 
     recording = node["recording"]
     release = node["release"]
@@ -540,13 +540,13 @@ def main() -> None:
     parser.add_argument(
         "--refresh",
         action="store_true",
-        help="fetch the source chain, verify sha256, and rewrite vendored files",
+        help="fetch the source chain, verify sha256, and rewrite vendor files",
     )
     args = parser.parse_args()
     if args.refresh:
         refresh()
         return
-    verify_vendored()
+    verify_vendor()
     config = _load_json(FIXTURES / "config.json")
     node = _load_json(FIXTURES / "mb_node.json")
     contract = build_contract(config, node)

@@ -1,6 +1,6 @@
 //! The `test` subcommand.
 //!
-//! The subcommand owns the suite run plus three gates: vendored Picard
+//! The subcommand owns the suite run plus three gates: vendor Picard
 //! parity, the temp-directory janitor, and the unprefixed-tempdir invariant.
 //! The tempdir gate runs first after parity because it is a pure in-process
 //! scan, so a naming violation is reported without spending a process spawn

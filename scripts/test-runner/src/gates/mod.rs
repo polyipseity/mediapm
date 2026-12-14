@@ -6,7 +6,7 @@
 //! removes the parity requirement instead of maintaining it.
 //!
 //! The Picard gate answers a different question: did the media tagger's
-//! touched behavior stay identical to the vendored Picard 3.0.4 source.
+//! touched behavior stay identical to the vendor Picard 3.0.4 source.
 
 pub mod janitor;
 pub mod picard;

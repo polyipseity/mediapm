@@ -1,6 +1,6 @@
 """In-process stand-ins for the Picard runtime used by the parity driver.
 
-The vendored files are never imported as modules: the driver extracts exact
+The vendor files are never imported as modules: the driver extracts exact
 function/class source segments and compiles them into a namespace built here.
 That is what keeps PyQt out of the process while still executing Picard's own
 code. Every object below exists only to answer the calls those segments make.
@@ -78,7 +78,7 @@ class StubMetadata:
 
 
 class StubUserCollection:
-    """A user collection record created by Picard's vendored helper."""
+    """A user collection record created by Picard's vendor helper."""
 
     def __init__(self, collection_id: str) -> None:
         self.id = collection_id
@@ -107,7 +107,7 @@ def install_stub_modules() -> None:
 
 
 def stub_environment(settings: dict[str, Any]) -> dict[str, Any]:
-    """Builds the globals for every extracted vendored segment.
+    """Builds the globals for every extracted vendor segment.
 
     `settings` is the shared fixture config; the same object is handed to
     Picard's `get_config()` calls and to the cover-art settings argument.

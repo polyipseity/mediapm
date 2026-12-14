@@ -1,4 +1,4 @@
-//! Hermetic client for the vendored Picard 3.0.4 parity driver.
+//! Hermetic client for the vendor Picard 3.0.4 parity driver.
 //!
 //! The driver is a Python script under `scripts/picard-parity/`. This helper
 //! runs it once, parses its canonical JSON, and hands typed values to Rust
@@ -41,7 +41,7 @@ impl<'de> Deserialize<'de> for PicardTag {
 pub struct PicardInc {
     /// Entity the request targets (`recording` or `release`).
     pub entity: String,
-    /// Sorted `inc` tokens Picard's vendored load path produced.
+    /// Sorted `inc` tokens Picard's vendor load path produced.
     pub values: Vec<String>,
 }
 

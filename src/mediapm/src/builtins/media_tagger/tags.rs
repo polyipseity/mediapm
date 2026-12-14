@@ -29,7 +29,7 @@ pub enum TagKey {
     Isrc,
     Album,
     /// Album sort-order title. Plan R24/Task 10 names this key; no
-    /// `albumsort` mapping exists in vendored Picard 3.0.4 mbjson.py and no
+    /// `albumsort` mapping exists in vendor Picard 3.0.4 mbjson.py and no
     /// MusicBrainz payload field is mapped to it by this codebase.
     AlbumSort,
     MusicBrainzAlbumId,
@@ -46,7 +46,7 @@ pub enum TagKey {
     MusicBrainzTrackId,
     /// MusicBrainz release-track MBID (same track.id value as `MusicBrainzTrackId`);
     /// named by plan R24/Task 10. Picard 3.0.4 emits this value as `musicbrainz_trackid`
-    /// (scripts/picard-parity/vendored/picard/mbjson.py:814).
+    /// (scripts/picard-parity/vendor/picard/mbjson.py:814).
     MusicBrainzReleaseTrackId,
     TrackNumber,
     DiscNumber,
@@ -59,7 +59,7 @@ pub enum TagKey {
     TotalDiscs,
     /// Combined track length for the matched medium, in milliseconds (sum of
     /// `track.length` values when all are present). Plan R24 names this key as
-    /// `combinedlength`; Picard 3.0.4 vendored mbjson.py defines `~length` as the
+    /// `combinedlength`; Picard 3.0.4 vendor mbjson.py defines `~length` as the
     /// per-track length (mbjson.py:824,869) and no `combinedlength` key.
     CombinedLength,
     /// `~rating`
@@ -482,7 +482,7 @@ impl TagKey {
     /// Whether this tag needs recording work-relation data (`work-rels`).
     ///
     /// Work-detail tags come from the work object attached to a recording work
-    /// relation (Picard `mbjson.work_to_metadata`, scripts/picard-parity/vendored/
+    /// relation (Picard `mbjson.work_to_metadata`, scripts/picard-parity/vendor/
     /// picard/mbjson.py:872-889). This is exhaustive so a new variant cannot be
     /// added without deciding whether it needs work fetch data.
     #[must_use]
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn picard_relation_companion_keys_are_in_the_vocabulary() {
         // Composer/lyricist/writer companion tags and the dynamic performer
-        // family (scripts/picard-parity/vendored/picard/mbjson.py:224-271).
+        // family (scripts/picard-parity/vendor/picard/mbjson.py:224-271).
         for (token, expected) in [
             ("composersort", "composersort"),
             ("musicbrainz_composerid", "musicbrainz_composerid"),

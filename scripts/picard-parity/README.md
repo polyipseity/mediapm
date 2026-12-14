@@ -1,11 +1,11 @@
 # Picard parity gate
 
 This directory pins the behavior mediapm's media tagger borrows from
-**Picard 3.0.4**. `vendored/` is the committed, byte-for-byte CI truth: CI
-never reaches the network. `driver.py` verifies every vendored file against
-`vendored/provenance.json`, extracts exact source segments with Python's `ast`
+**Picard 3.0.4**. `vendor/` is the committed, byte-for-byte CI truth: CI
+never reaches the network. `driver.py` verifies every vendor file against
+`vendor/provenance.json`, extracts exact source segments with Python's `ast`
 module, and executes those unmodified segments against in-process stubs from
-`stub/`. No vendored module is imported as a whole, so PyQt6/PyQt5 is never
+`stub/`. No vendor module is imported as a whole, so PyQt6/PyQt5 is never
 loaded; the driver installs a meta-path guard that makes any such import a
 loud failure and asserts this with a negative PyQt6 import attempt on every
 run. Python 3.10 or newer is required (the driver uses PEP 604 union types).
@@ -15,7 +15,7 @@ gate is a hard failure with the exact message
 `python3 is required for the Picard parity gate`.
 
 Provenance hashes describe the committed LF bytes. `.gitattributes` does not
-pin line endings for the vendored text files, so the driver and the Rust
+pin line endings for the vendor text files, so the driver and the Rust
 gate both normalize CRLF and lone CR to LF before hashing. A CRLF checkout
 therefore verifies against the same committed hashes without rewriting the
 files.
@@ -33,9 +33,9 @@ accepts a candidate only when its sha256 matches provenance:
 4. Debian/Ubuntu source tarball
    `https://deb.debian.org/debian/pool/main/p/picard/picard_3.0.4.orig.tar.gz`.
 
-Refresh rewrites the vendored bytes and records the URL that actually
-supplied each file, with its sha256, in `vendored/provenance.json`. It never
-edits vendored source contents. `COPYING.txt` carries Picard's GPL license
+Refresh rewrites the vendor bytes and records the URL that actually
+supplied each file, with its sha256, in `vendor/provenance.json`. It never
+edits vendor source contents. `COPYING.txt` carries Picard's GPL license
 text with the same provenance entry.
 
 ## What executes
@@ -57,7 +57,7 @@ The driver runs Picard's own code for the behaviors the media tagger touches:
 - `coverart/image.py` and `util/imagelist.py`: normalized types, image
   ordering, and `to_be_saved_to_tags` one-front embedding.
 - `util/__init__.py`: filter-pattern and titlecase helpers.
-- `coverart/__init__.py`: vendored context for the one-front setting; the
+- `coverart/__init__.py`: vendor context for the one-front setting; the
   executable one-front policy is `ImageList.to_be_saved_to_tags`.
 
 ## Fixtures and output
@@ -95,4 +95,4 @@ selection is hermetic.
 its output. Two unit tests build mediapm's answer from the same fixtures:
 tag keys/values and both `inc` sets in `musicbrainz.rs`, cover-art selection
 in `cover_art.rs`. `scripts/test-runner/src/gates/picard.rs` rechecks the
-vendored hashes and canonical JSON after the suite.
+vendor hashes and canonical JSON after the suite.

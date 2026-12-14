@@ -402,7 +402,7 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
     if shape.track_ars {
         // Track relations are recording-level: Picard adds
         // `recording-level-rels` inside its `track_ars` block only
-        // (scripts/picard-parity/vendored/picard/album.py:969-975).
+        // (scripts/picard-parity/vendor/picard/album.py:969-975).
         includes.extend(["recording-level-rels", "work-level-rels"]);
     }
     // `cover-art-archive` is intentionally not requested as a MusicBrainz release
@@ -1397,7 +1397,7 @@ fn compute_genre_values(payload: &MusicBrainzPayload, genre_config: &GenreConfig
 /// on that medium is missing a length. Track length comes from `track.length`
 /// (milliseconds), the same field used by duration matching in
 /// `resolve.rs` (`track.length` / `abs_diff(duration_ms)`). Picard 3.0.4
-/// vendored mbjson.py sets per-track `m.length` / `~length` (mbjson.py:824,869)
+/// vendor mbjson.py sets per-track `m.length` / `~length` (mbjson.py:824,869)
 /// and does not define a `combinedlength` key; the plan (R24/Task 12) names this
 /// key `combinedlength`.
 fn combined_medium_length_ms(release: &Release, recording_mbid: &str) -> Option<u32> {
@@ -1444,7 +1444,7 @@ pub(super) fn build_ffmetadata_map(
         insert_selected_tag(&mut tags, write_tags, TagKey::Artist, artist);
     }
     // Picard emits per-artist `artists` (multi-value) from the track artist credit
-    // (scripts/picard-parity/vendored/picard/mbjson.py artist_credit_to_metadata:
+    // (scripts/picard-parity/vendor/picard/mbjson.py artist_credit_to_metadata:
     // m['artists'].append(artist['name'])).
     let artists_values: Vec<String> = payload
         .recording
@@ -1457,7 +1457,7 @@ pub(super) fn build_ffmetadata_map(
         .collect();
 
     // Picard primary source for originaldate is release-group first-release-date
-    // (scripts/picard-parity/vendored/picard/mbjson.py:983-984: originaldate =
+    // (scripts/picard-parity/vendor/picard/mbjson.py:983-984: originaldate =
     // ~releasegroup_firstreleasedate, originalyear = originaldate[:4]); recording
     // first-release-date is the factual fallback when no release-group date exists.
     let original_date_value = payload
@@ -1822,11 +1822,11 @@ pub(super) fn build_ffmetadata_map(
 }
 
 /// Picard prefix attributes moved in front of a performer noun
-/// (scripts/picard-parity/vendored/picard/mbjson.py `_PREFIX_ATTRS`).
+/// (scripts/picard-parity/vendor/picard/mbjson.py `_PREFIX_ATTRS`).
 const PERFORMER_PREFIX_ATTRIBUTES: [&str; 4] = ["guest", "additional", "minor", "solo"];
 
 /// Picard's `_parse_attributes` for `vocal`/`instrument`/`performer` relations
-/// (scripts/picard-parity/vendored/picard/mbjson.py:188-210).
+/// (scripts/picard-parity/vendor/picard/mbjson.py:188-210).
 ///
 /// Prefix attributes lead the name, remaining attributes are nouns joined as
 /// `a, b and c`, and a blank noun falls back to `vocals`/`instruments` for the
@@ -1871,7 +1871,7 @@ fn push_non_empty(pairs: &mut Vec<(String, String)>, key: TagKey, value: &str) {
 }
 
 /// Picard tag key/value pairs for one artist relation
-/// (scripts/picard-parity/vendored/picard/mbjson.py:224-271).
+/// (scripts/picard-parity/vendor/picard/mbjson.py:224-271).
 ///
 /// Performer-family relations render the dynamic `performer:<attributes>` key.
 /// Composer, lyricist, and writer relations also emit their sort-name
@@ -2035,7 +2035,7 @@ fn insert_relation_tags(
 
 /// Inserts work-detail tags from recording->work relations.
 ///
-/// Maps Picard `mbjson.work_to_metadata` (scripts/picard-parity/vendored/picard/mbjson.py:872-889):
+/// Maps Picard `mbjson.work_to_metadata` (scripts/picard-parity/vendor/picard/mbjson.py:872-889):
 /// - `musicbrainz_workid` from work id
 /// - `work` from work title
 /// - `language` from work languages/language
@@ -2063,7 +2063,7 @@ fn insert_work_tags(
         };
         // Picard `_relations_to_metadata_target_type_work` handles the work
         // only inside `if relation['type'] == 'performance'`
-        // (scripts/picard-parity/vendored/picard/mbjson.py:274-280).
+        // (scripts/picard-parity/vendor/picard/mbjson.py:274-280).
         if relation.relation_type != "performance" {
             continue;
         }
@@ -2109,7 +2109,7 @@ fn insert_work_tags(
         }
 
         // Picard descends into a work's relations only for a performance
-        // relation (scripts/picard-parity/vendored/picard/mbjson.py:274-280).
+        // relation (scripts/picard-parity/vendor/picard/mbjson.py:274-280).
         let instrumental = relation
             .attributes
             .as_deref()
@@ -3158,7 +3158,7 @@ mod tests {
             Some("44444444-4444-4444-4444-444444444444")
         );
 
-        // Plan R24/Task 12 names `combinedlength`. Picard 3.0.4 vendored
+        // Plan R24/Task 12 names `combinedlength`. Picard 3.0.4 vendor
         // mbjson.py defines per-track `m.length`/`~length` (mbjson.py:824,869)
         // but no `combinedlength` key. This code emits the sum of track lengths
         // on the matched medium (milliseconds), using the same `track.length`
@@ -4077,7 +4077,7 @@ mod tests {
 
     /// `recording-level-rels` is a recording-level include: Picard adds it only
     /// inside its `track_ars` block, never for release relations alone
-    /// (scripts/picard-parity/vendored/picard/album.py:969-975).
+    /// (scripts/picard-parity/vendor/picard/album.py:969-975).
     #[test]
     fn release_includes_requests_recording_level_rels_only_for_track_ars() {
         let base = MusicBrainzFetchShape {
@@ -4309,7 +4309,7 @@ mod tests {
         };
     }
 
-    /// Guards the touched tag keys and both `inc` sets against vendored Picard.
+    /// Guards the touched tag keys and both `inc` sets against vendor Picard.
     ///
     /// The Python driver executes Picard's own source for the same fixture and
     /// configuration; this test builds mediapm's mapping from the same input
@@ -4327,7 +4327,7 @@ mod tests {
 
         use mediapm_test_support::run_picard_parity_gate;
 
-        let contract = run_picard_parity_gate().expect("vendored Picard parity driver");
+        let contract = run_picard_parity_gate().expect("vendor Picard parity driver");
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/picard-parity/fixtures");
         let config: serde_json::Value = serde_json::from_str(

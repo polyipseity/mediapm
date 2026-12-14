@@ -2579,7 +2579,7 @@ mod tests {
         );
     }
 
-    /// Guards cover-art selection against vendored Picard's CAA provider.
+    /// Guards cover-art selection against vendor Picard's CAA provider.
     ///
     /// Both sides read the same image descriptors and fixture config: approved
     /// filtering, type allow/deny matching, size fallback, priority order and
@@ -2591,7 +2591,7 @@ mod tests {
 
         use mediapm_test_support::{PicardCoverArt, run_picard_parity_gate};
 
-        let contract = run_picard_parity_gate().expect("vendored Picard parity driver");
+        let contract = run_picard_parity_gate().expect("vendor Picard parity driver");
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/picard-parity/fixtures");
         let config: serde_json::Value = serde_json::from_str(
