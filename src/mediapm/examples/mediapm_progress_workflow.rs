@@ -335,6 +335,11 @@ mod tests {
 
     /// A warned worker row wore the done style's green fill even though its
     /// marker was yellow or red. These two rows pin the palette on screen B.
+    ///
+    /// Neither row runs a tool, so the screen-wide tool columns stay reserved
+    /// but empty and the bar keeps the aligned 26-block width instead of
+    /// growing into them. That shorter fill is intended; only the colour is
+    /// under test here.
     #[test]
     fn states_warning_and_failure_rows_have_their_palette() {
         let was_enabled = console::colors_enabled();
@@ -347,14 +352,14 @@ mod tests {
             rows[1],
             concat!(
                 "·                               \x1b[33m[W]\x1b[m [idle] ",
-                "\x1b[33m████████████████████████████████████████\x1b[m 2s              \x1b[m"
+                "\x1b[33m██████████████████████████\x1b[m 2s                            \x1b[m"
             )
         );
         assert_eq!(
             rows[2],
             concat!(
                 "·                               \x1b[31m[F]\x1b[m [idle] ",
-                "\x1b[33m████████████████████████████████████████\x1b[m 2s              \x1b[m"
+                "\x1b[33m██████████████████████████\x1b[m 2s                            \x1b[m"
             )
         );
     }
