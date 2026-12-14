@@ -225,6 +225,26 @@ fn elastic_tool_name_shrinks_before_anything_is_dropped() {
     );
 }
 
+/// An explicit yield rank overrides display order: the ranked segment gives
+/// its columns back before an unranked one drawn after it.
+#[test]
+fn a_ranked_segment_yields_before_an_unranked_segment_drawn_after_it() {
+    let ranked = vec![
+        Segment::keep("wf"),
+        Segment::elastic_head("abcdefghij").yield_priority(1),
+        Segment::elastic("status"),
+    ];
+    // The row is 20 columns. At 16 the ranked tool gives back four columns
+    // and the status text is untouched.
+    assert_eq!(fit_segments(&ranked, 16), "wf abcdef status");
+
+    // The same row without the rank yields from the tail: the status text
+    // loses four columns instead.
+    let unranked =
+        vec![Segment::keep("wf"), Segment::elastic_head("abcdefghij"), Segment::elastic("status")];
+    assert_eq!(fit_segments(&unranked, 16), "wf abcdefghij us");
+}
+
 #[test]
 fn narrow_width_keeps_the_leading_head_whole() {
     let segments = step_segments();

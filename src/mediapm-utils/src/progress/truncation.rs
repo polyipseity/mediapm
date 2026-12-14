@@ -93,9 +93,9 @@ pub trait BarLabelTruncation: Send + Sync {
     /// The layout gives the prefix the columns left after this reservation and
     /// then gives the suffix the remainder. The default reserves the whole
     /// suffix, which keeps the suffix's priority over the prefix: a suffix
-    /// that cannot yield must not be starved to widen a label. A label whose
-    /// suffix ends in an elastic field overrides this to return the width
-    /// without it, so that field absorbs the squeeze instead of the prefix.
+    /// that cannot yield must not be starved to widen a label. A label with an
+    /// elastic suffix field overrides this to return the width without it, so
+    /// that field absorbs the squeeze instead of the prefix.
     fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
         crate::progress::inner::visible_width(&self.truncate_suffix(max_width, suffix))
     }
@@ -185,8 +185,10 @@ pub enum Join {
 
 /// One ordered piece of a bar label.
 ///
-/// Segments are supplied most important first. [`fit_segments`] walks the
-/// list from the tail, so the last segment is the first to yield.
+/// Segments are supplied in display order. [`fit_segments`] reclaims width
+/// from the elastic pieces by [`Self::yield_priority`] first and from the tail
+/// of the display order among equal ranks, so the last segment is the first to
+/// yield unless a label says otherwise.
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -195,6 +197,14 @@ pub struct Segment {
     pub text: String,
     /// How this piece yields width.
     pub shrink: Shrink,
+    /// Rank in the yield order, higher yielding first.
+    ///
+    /// Zero by default, which keeps the tail-first display order. A label
+    /// raises a segment's rank when the field must give up its columns before
+    /// a field drawn after it: the tool identity is drawn before the status
+    /// text but is the less important of the two, so it carries a higher rank
+    /// than the status text and shrinks first.
+    pub yield_priority: u8,
     /// Brackets to wrap the content in, applied only when the whole group
     /// rendered. [`None`] renders the bare content.
     pub brackets: Option<Brackets>,
@@ -215,6 +225,7 @@ impl Segment {
         Self {
             text: text.into(),
             shrink: Shrink::Keep,
+            yield_priority: 0,
             brackets: None,
             bracket_members: 1,
             join: Join::Space,
@@ -227,6 +238,7 @@ impl Segment {
         Self {
             text: text.into(),
             shrink: Shrink::Front,
+            yield_priority: 0,
             brackets: None,
             bracket_members: 1,
             join: Join::Space,
@@ -240,10 +252,22 @@ impl Segment {
         Self {
             text: text.into(),
             shrink: Shrink::Head,
+            yield_priority: 0,
             brackets: None,
             bracket_members: 1,
             join: Join::Space,
         }
+    }
+
+    /// Set this piece's rank in the yield order.
+    ///
+    /// Higher ranks give up their columns first. Zero, the constructors'
+    /// default, leaves the tail-first display order in charge; a label raises
+    /// a segment's rank when it has to yield before a segment drawn after it.
+    #[must_use]
+    pub fn yield_priority(mut self, priority: u8) -> Self {
+        self.yield_priority = priority;
+        self
     }
 
     /// Wrap this piece's content in `brackets`, which are rendered only when
@@ -439,9 +463,11 @@ fn visible_len(text: &str) -> usize {
 
 /// Fit `segments` to `max_width` visible columns.
 ///
-/// `segments` is ordered most important first and is walked from the tail.
+/// `segments` is ordered as the row displays them. Width is reclaimed from
+/// the elastic segments by [`Segment::yield_priority`], highest first, and
+/// among equal ranks from the tail of the display order.
 ///
-/// * **Phase A (shrink)**: every elastic segment, from the tail forward, is
+/// * **Phase A (shrink)**: the elastic segment with the highest yield rank is
 ///   shortened by the overage before the next one yields anything. The
 ///   overage is measured in rendered columns and answered in rendered
 ///   columns, so a segment's own brackets count against it; a segment that
@@ -452,11 +478,11 @@ fn visible_len(text: &str) -> usize {
 ///   back, and a segment still holding them would deny the segments ahead of
 ///   it the overage they need to yield at all.
 /// * **Phase B (drop)**: once no segment can shrink further, whole segments
-///   drop from the tail until the remainder fits or one segment is left. The
-///   leading segment is never popped here, so a leading head group yields
-///   progressively rather than all at once: a step bar headed by
-///   `[wf] [F] 1/4` still renders `[wf] [F]` at width 11, and only `[wf]` at
-///   width 7.
+///   drop from the tail of the display order until the remainder fits or one
+///   segment is left. The leading segment is never popped here, so a leading
+///   head group yields progressively rather than all at once: a step bar
+///   headed by `[wf] [F] 1/4` still renders `[wf] [F]` at width 11, and only
+///   `[wf]` at width 7.
 ///
 /// Both phases only ever remove columns, so the rendered length is monotone
 /// in `max_width`: a narrower slot never yields a longer row. That is what
@@ -556,23 +582,28 @@ pub fn fit_segments(segments: &[Segment], max_width: usize) -> String {
     let mut kept: Vec<Fitted> =
         segments.iter().cloned().map(|segment| Fitted { segment, clipped: false }).collect();
 
-    // Phase A: elastic segments yield width, tail first, each from the end its
-    // own mode names. `current` is the segment's rendered width, brackets
-    // included, so the target it is given is a budget for the clipped text
-    // the renderer will actually produce.
-    let mut idx = kept.len();
-    while idx > 0 {
-        idx -= 1;
+    // Phase A: elastic segments yield width, the highest yield rank first and,
+    // among equal ranks, the latest in display order first. `yielded` marks
+    // the pieces already asked, so a segment that gave everything it had is
+    // not picked again while it sits at zero width. `current` is the
+    // segment's rendered width, brackets included, so the target it is given
+    // is a budget for the clipped text the renderer will actually produce.
+    let mut yielded = vec![false; kept.len()];
+    loop {
         let pieces = render_pieces(&kept);
         let row = join_pieces(&kept, &pieces);
         if visible_len(&row) <= max_width {
             break;
         }
         let over = visible_len(&row) - max_width;
+        let Some(idx) = (0..kept.len())
+            .filter(|&idx| !yielded[idx] && kept[idx].segment.shrink != Shrink::Keep)
+            .max_by_key(|&idx| (kept[idx].segment.yield_priority, idx))
+        else {
+            break;
+        };
+        yielded[idx] = true;
         let current = visible_len(&pieces[idx]);
-        if kept[idx].segment.shrink == Shrink::Keep {
-            continue;
-        }
         let target = current.saturating_sub(over);
         if target >= current {
             continue;
@@ -580,6 +611,7 @@ pub fn fit_segments(segments: &[Segment], max_width: usize) -> String {
         let Some(clipped) = Fitted::clip(&kept[idx].segment.text, kept[idx].segment.shrink, target)
         else {
             kept.remove(idx);
+            yielded.remove(idx);
             continue;
         };
         // Every elastic segment gives back exactly the overage: the clip
