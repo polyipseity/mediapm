@@ -10,7 +10,7 @@ use std::io;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Single prefix for every mediapm-owned temp root (`mediapm-{role}-{unique}`).
 ///
@@ -153,18 +153,19 @@ pub fn is_managed_path(path: &Path) -> bool {
 ///
 /// `io::Error::new(kind, message)` would keep the kind but drop
 /// `raw_os_error()` and the source chain. Wrapping the original error keeps
-/// both reachable through `io::Error::source()` while the display still names
-/// the attempt count and budget.
+/// both reachable through `io::Error::source()` while the display names the
+/// attempts actually made and the time actually spent.
 #[derive(Debug)]
 struct RemovalFailed {
     attempts: usize,
-    budget_ms: u64,
+    elapsed_ms: u64,
     source: io::Error,
 }
 
 impl std::fmt::Display for RemovalFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (after {} attempts over {}ms)", self.source, self.attempts, self.budget_ms)
+        let attempts = if self.attempts == 1 { "attempt" } else { "attempts" };
+        write!(f, "{} (after {} {attempts} over {}ms)", self.source, self.attempts, self.elapsed_ms)
     }
 }
 
@@ -200,8 +201,8 @@ const REMOVE_DIR_ALL_BUDGET_MS: u64 =
 /// # Errors
 ///
 /// Returns the last [`io::Error`] when removal fails after all attempts. The
-/// error message names the attempt count and the budget so a survivor can be
-/// diagnosed from the log alone.
+/// error message names the attempts made and the time spent so a survivor can
+/// be diagnosed from the log alone.
 pub fn remove_dir_all_with_retry(path: &Path) -> io::Result<()> {
     remove_dir_all_with_retry_using(path, |path| fs::remove_dir_all(path))
 }
@@ -223,8 +224,11 @@ fn remove_dir_all_with_retry_using(
     }
 
     let mut last_error: Option<io::Error> = None;
+    let start = Instant::now();
+    let mut attempts = 0usize;
 
     for attempt in 0..ATTEMPTS {
+        attempts = attempt + 1;
         match remove(path) {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -244,8 +248,13 @@ fn remove_dir_all_with_retry_using(
 
     match last_error {
         Some(error) => {
-            let budget_ms = (ATTEMPTS - 1) as u64 * BACKOFF_MS;
-            Err(io::Error::other(RemovalFailed { attempts: ATTEMPTS, budget_ms, source: error }))
+            // The measured time can only exceed the configured budget by the
+            // removal work itself, but saturate rather than wrap if it does.
+            let elapsed_ms = match u64::try_from(start.elapsed().as_millis()) {
+                Ok(ms) => ms,
+                Err(_) => u64::MAX,
+            };
+            Err(io::Error::other(RemovalFailed { attempts, elapsed_ms, source: error }))
         }
         None => Ok(()),
     }
@@ -519,18 +528,14 @@ mod tests {
     #[test]
     fn removal_failure_preserves_injected_error_through_source_chain() {
         let injected = io::Error::new(io::ErrorKind::PermissionDenied, "injected removal error");
-        let wrapped = io::Error::other(RemovalFailed {
-            attempts: REMOVE_DIR_ALL_ATTEMPTS,
-            budget_ms: REMOVE_DIR_ALL_BUDGET_MS,
-            source: injected,
-        });
+        let wrapped =
+            io::Error::other(RemovalFailed { attempts: 3, elapsed_ms: 200, source: injected });
 
-        let expected =
-            format!("after {REMOVE_DIR_ALL_ATTEMPTS} attempts over {REMOVE_DIR_ALL_BUDGET_MS}ms");
+        let expected = "after 3 attempts over 200ms";
         let message = wrapped.to_string();
         assert!(
             message.contains(&expected),
-            "message must name the attempt count and budget: {message}"
+            "message must name the attempts and the time: {message}"
         );
         assert!(
             message.contains("injected removal error"),
@@ -546,14 +551,45 @@ mod tests {
         assert_eq!(inner.to_string(), "injected removal error");
     }
 
+    /// The failure message reports the attempts actually made and the time
+    /// actually spent, not the configured maximum.
+    ///
+    /// Two retryable failures force two backoffs, then a non-retryable one
+    /// stops the loop, so the wrapper must say three attempts and at least the
+    /// two 100 ms sleeps it waited.
+    #[test]
+    fn removal_failure_reports_the_attempts_made_and_the_time_spent() {
+        let root = output_dir().expect("output dir");
+        let mut calls = 0usize;
+        let error = remove_dir_all_with_retry_using(root.path(), |_| {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "final failure")),
+            }
+        })
+        .expect_err("the injected removal never succeeds");
+
+        let message = error.to_string();
+        let prefix = "after 3 attempts over ";
+        let start = message.find(prefix).expect("message names the attempts") + prefix.len();
+        let end = message[start..].find("ms)").expect("message names the elapsed time") + start;
+        let elapsed_ms: u64 = message[start..end].parse().expect("elapsed time is a number");
+        assert!(elapsed_ms >= 200, "two backoffs must be measured, got {elapsed_ms}ms");
+        assert!(
+            elapsed_ms < 2_900,
+            "measured time stays under the configured budget: {elapsed_ms}ms"
+        );
+    }
+
     /// A removal that fails keeps the underlying OS error.
     ///
-    /// The formatted message names the attempt count and budget, but callers
-    /// and diagnostics still need the original error, its kind, and its
-    /// `raw_os_error()` through the source chain. A regular file where a
-    /// directory belongs is the portable failure: every platform refuses that
-    /// removal with its own OS error, so the chain is pinned on Windows CI too,
-    /// where a locked Unix parent cannot be staged.
+    /// The formatted message names the attempts actually made and the time
+    /// spent, but callers and diagnostics still need the original error, its
+    /// kind, and its `raw_os_error()` through the source chain. A regular file
+    /// where a directory belongs is the portable failure: every platform
+    /// refuses that removal with its own OS error, so the chain is pinned on
+    /// Windows CI too, where a locked Unix parent cannot be staged.
     #[test]
     fn removal_failure_keeps_the_underlying_os_error() {
         let root = output_dir().expect("output dir");
@@ -564,11 +600,11 @@ mod tests {
             .expect_err("a regular file cannot be removed as a directory");
 
         let message = error.to_string();
-        let expected =
-            format!("after {REMOVE_DIR_ALL_ATTEMPTS} attempts over {REMOVE_DIR_ALL_BUDGET_MS}ms");
+        // A regular file is refused on the first attempt, so the message must
+        // report one attempt rather than the configured maximum.
         assert!(
-            message.contains(&expected),
-            "message must name the attempt count and budget: {message}"
+            message.contains("after 1 attempt over "),
+            "message must name the attempt actually made: {message}"
         );
         let source = std::error::Error::source(&error)
             .expect("the removal failure must preserve the underlying error as its source");
