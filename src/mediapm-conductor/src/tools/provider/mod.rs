@@ -6490,15 +6490,23 @@ mod tests {
         for line in text.lines() {
             assert!(!absolute_path.is_match(line), "absolute path leaked into {line:?}");
         }
-        // Any date-like or epoch-like run: a timestamp is the classic way a
-        // "deterministic" file stops being deterministic.
-        for pattern in [r"\b\d{4}[-/]\d{2}[-/]\d{2}\b", r"\b\d{2}:\d{2}(:\d{2})?\b", r"\b\d{10}\b"]
-        {
-            let date_like = regex::Regex::new(pattern).unwrap();
-            assert!(
-                !date_like.is_match(&text),
-                "date-like text ({pattern}) leaked into the README: {text}"
-            );
+        // Any date-like or epoch-like run in a row's provenance cell: a
+        // timestamp is the classic way a "deterministic" file stops being
+        // deterministic. Only the provenance cell is checked: a recorded
+        // canonical version may itself embed a build date (ffmpeg's autobuild
+        // version does) and is still deterministic, which
+        // `payload_readme_prints_the_recorded_version_when_given` pins.
+        for line in text.lines().filter(|line| line.starts_with("| ")) {
+            let provenance = line.trim_end_matches('|').rsplit(" | ").next().unwrap_or(line);
+            for pattern in
+                [r"\b\d{4}[-/]\d{2}[-/]\d{2}\b", r"\b\d{2}:\d{2}(:\d{2})?\b", r"\b\d{10}\b"]
+            {
+                let date_like = regex::Regex::new(pattern).unwrap();
+                assert!(
+                    !date_like.is_match(provenance),
+                    "date-like text ({pattern}) leaked into the README provenance: {line}"
+                );
+            }
         }
     }
 
