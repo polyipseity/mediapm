@@ -164,19 +164,24 @@ function Remove-JunkDirectory {
         # src/mediapm-utils/src/temp.rs), which make Remove-Item fail to
         # unlink children. The paths are about to be deleted, so this is safe.
         Clear-ReadOnlyAttributes -Path $Path
-        # Retry loop mirrors remove_dir_all_with_retry in
-        # src/mediapm-utils/src/temp.rs (6 attempts, 40 ms backoff): a removal
-        # can transiently fail with ERROR_SHARING_VIOLATION while a lingering
-        # process still holds a handle. A path whose removal keeps failing is
-        # reported and the sweep moves on — one stuck tree must not hide the
-        # verdict for the others.
+        # Retry loop mirrors the temp-removal policy in
+        # src/mediapm-utils/src/temp.rs (30 attempts, 100 ms backoff, a
+        # 2 900 ms budget, no jitter; shared by remove_dir_all_with_retry and
+        # ManagedTempDir drop): a removal can transiently fail with
+        # ERROR_SHARING_VIOLATION while a lingering process still holds a
+        # handle. A path whose removal keeps failing is reported and the sweep
+        # moves on — one stuck tree must not hide the verdict for the others.
         $attempt = 0
-        while ($attempt -lt 6) {
+        while ($attempt -lt 30) {
             try {
                 Remove-TreeIteratively -Path $Path
                 break
             } catch {
-                Start-Sleep -Milliseconds 40
+                # Sleep only while another attempt remains, so the worst case
+                # is 29 backoffs (2 900 ms), not 30 (3 000 ms).
+                if ($attempt -lt 29) {
+                    Start-Sleep -Milliseconds 100
+                }
             }
             $attempt++
         }
