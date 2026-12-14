@@ -54,13 +54,14 @@ fn media_fixture_states_what_the_demo_asserts() {
 
 /// The committed sample AV fixture carries the markers its recipe produces.
 ///
-/// `src/mediapm/tests/fixtures/media/README.md` pins ffmpeg 8.1.1 and the exact
-/// command that produced these bytes, and a re-run of that command reproduces
-/// them byte for byte. The markers below are what that recipe writes and a
-/// different recipe does not: the MP4 brand, the compatible-brand list the
-/// muxer emits, both sample entry formats, the libavformat muxer string, and
-/// the documented `comment` tag. Asserting them keeps the pin honest without
-/// spawning ffmpeg, which CI does not guarantee at this version.
+/// `cargo run -p fixture-generator -- all` (documented on
+/// `mediapm_test_support::media_fixture`) produced these bytes, and a re-run of
+/// that command reproduces them byte for byte. The markers below are what that
+/// recipe writes and a different recipe does not: the MP4 brand, the
+/// compatible-brand list the muxer emits, both sample entry formats, the
+/// libavformat muxer string, and the documented `comment` tag. Asserting them
+/// keeps the pin honest without spawning ffmpeg, which CI does not guarantee at
+/// this version.
 #[test]
 fn the_sample_av_fixture_carries_its_recipe_markers() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/sample-av.mp4");
@@ -88,7 +89,7 @@ fn the_sample_av_fixture_carries_its_recipe_markers() {
         assert!(
             text.contains(marker),
             "the fixture must carry '{marker}'; a regeneration on another ffmpeg build \
-             changes it, which is what makes the README's pin checkable"
+             changes it, which is what makes the ffmpeg pin checkable"
         );
     }
     assert!(

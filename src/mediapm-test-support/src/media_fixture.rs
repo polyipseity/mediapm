@@ -13,9 +13,10 @@
 //! crate. The fixture itself stays under `mediapm`'s own tree, so
 //! [`media_fixture_path`] resolves it against the **caller's** manifest dir.
 //!
-//! `src/mediapm/tests/fixtures/media/README.md` records the command that
-//! regenerated the fixture, the codec settings it used, and the ceiling it must
-//! stay under.
+//! Regenerate the committed fixtures from the repository root with
+//! `cargo run -p fixture-generator -- all`; the generator's arguments carry each
+//! fixture's codec settings, and [`MEDIA_FIXTURE_MAX_BYTES`] is the size ceiling
+//! the demo fixture must stay under.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ pub const MEDIA_FIXTURE_DURATION_SECONDS: f64 = 10.0;
 /// past that, so the probed value is longer than the requested one and is pinned
 /// here rather than derived from it. `ffprobe -v error -print_format json
 /// -show_format` reported this for the committed `demo.mkv`, the value the
-/// fixture README's regeneration command produces, and the stub's `--mode probe`
+/// fixture regeneration command produces, and the stub's `--mode probe`
 /// document repeats it so a caller reading the container's duration offline gets
 /// the committed file's answer.
 pub const MEDIA_FIXTURE_PROBE_DURATION: &str = "10.007000";
