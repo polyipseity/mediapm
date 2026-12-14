@@ -11,39 +11,20 @@
 //! worker row overrides what it draws with its own [`WorkerBarLabel`]. The
 //! renderer sizes the prefix slot from what a bar will draw rather than from
 //! the seed it was constructed with (`recompute_layout`), so the seed is four
-//! characters and the row reads `default s3 (ffmpeg) [active]`.
-//! Nothing here has to pick a longer seed to make room, which is the change
-//! from when the seed was the ceiling and an active row read `[active]` and
-//! nothing else.
+//! characters and an active worker row reads `default s3 [active]`, with the
+//! tool name at the end of the suffix.
 //!
-//! Where the labels give way, measured on 2026-10-04 by rendering this screen
-//! at every width from 8 to 130 and reading the shape each row's prefix takes.
-//!
-//! The two labels on this screen give their columns up from opposite ends. A
-//! worker row shortens its tool name from the front and keeps the tail; on the
-//! baseline screen the bare `ffmpeg` is whole from 29, its parentheses come back
-//! at 40, and the row gives up that decoration before it cuts the name at all.
-//! The `yt-dlp` row beside it reads `dlp` at 35 and `t-dlp` at 37. Below that
-//! the name is gone and the row reads `default s3 [active]` at 31 and 32, and at
-//! 30 the activity tag goes as well. The longest of the managed tool names,
-//! `media-tagger`, reaches its whole `(media-tagger)` at 46 on the `dense`
-//! screen, which is where the worker rows run a whole pool at once. A step row
-//! shortens its version from the end and keeps the head, one column at a time:
-//! the version reads `v` at 32, `v7` at 33, `v7.` at 34 and `v7.1` whole at 35,
-//! by which time the tool name beside it has been whole since 29. The
-//! parentheses round those two come back a column later, at 36, because the pair
-//! belongs to both fields and neither end of it draws until both are whole.
+//! The two labels give their columns up from opposite ends. A worker row keeps
+//! the workflow's tail and the step's head, and drops the `[activity]` tag
+//! first. Its suffix draws the tally and timing whole, then the head-keeping
+//! tool identity, then the status text: the tool yields before the status, which
+//! names a failure or a retry and survives longest. A step row carries the
+//! version after the names in its prefix and shortens it from the end, one
+//! column at a time, after the names have reached their floor.
 //!
 //! The `states` scenario pushes both labels past the point where they fit. The
-//! worker's twenty-eight column tool name is never whole, and reads `flac` at 35
-//! and `to-flac` at 38. The step bar's forty-one column version starts shrinking
-//! at 31 and stops at `autobuild-2025-10` on width 47, because the prefix slot
-//! caps at forty columns whatever the terminal is, and the pair round the tool
-//! name never comes back either, since a group with a shortened member draws no
-//! brackets. The yield order shows on the other step row: its tool name is the
-//! thirty-two column `user-declared-lossless-transcode`, and the version beside it
-//! never renders at any width at all, because a trailing segment is dropped whole
-//! before the segment ahead of it is shortened.
+//! worker's twenty-eight column tool name is never whole, and the step bar's
+//! forty-one column version has to share the prefix with two long names.
 //!
 //! Below the fill crossing the rows give up their timing to keep their label,
 //! and a row whose label does not fit either keeps the timing instead, so the

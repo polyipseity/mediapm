@@ -308,11 +308,11 @@ fn a_clipped_bracket_id_leaves_no_stray_bracket() {
 
 /// A bracket group spanning two segments renders whole or not at all.
 ///
-/// The step row wraps its tool name and the version beside it in one pair of
-/// parentheses, so the opening bracket belongs to the name and the closing one
-/// to the version. A member that shortens takes the pair down with it: a row
-/// showing `(ffmpeg` or `ffmpeg v7.` has a bracket whose partner is missing,
-/// and the partner is exactly what makes a bracket readable.
+/// This test builds such a group directly: the opening bracket belongs to the
+/// first segment and the closing one to the second. A member that shortens
+/// takes the pair down with it: a row showing `(ffmpeg` or `ffmpeg v7.` has a
+/// bracket whose partner is missing, and the partner is exactly what makes a
+/// bracket readable.
 #[test]
 fn a_bracket_group_over_two_segments_is_all_or_nothing() {
     let segs = vec![

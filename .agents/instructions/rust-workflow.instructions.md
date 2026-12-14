@@ -44,7 +44,7 @@ No doctests (`test-doc-all`); example `main()` not executed (embedded tests cove
 
 Outgrown module: `foo.rs` -> `foo/mod.rs`, submodules in `foo/<submodule>.rs`, unit tests inline `#[cfg(test)]`, themed `foo_<theme>.rs` only past ~300 lines. Prefer `mod tests;`; never both `foo.rs` and `foo/mod.rs`; `//!` docs on `foo/mod.rs`. Examples use `<crate_name>_<example_name>.rs`, invoked by full target name (e.g. `cargo run --package mediapm --example mediapm_demo_online`).
 
-- Brand casing: `MusicBrainz*`/`AcoustId*` in code and prose; wire values stay lowercase and pinned (`musicbrainz`, `acoustid`; `state-and-versioning.instructions.md`); `Mbid`, `Isrc`, `Http`, `Id3`, `Ffmpeg`, `YtDlp` keep their spelling.
+- Brand casing: code identifiers follow the brand's words (`MusicBrainz*`, `AcoustId*`), while prose spells the brands as their owners do (`MusicBrainz`, `AcoustID`). Wire values stay pinned; `state-and-versioning.instructions.md` owns their spellings. `Mbid`, `Isrc`, `Http`, `Id3`, `Ffmpeg`, `YtDlp` keep their spelling.
 
 ## Docstrings and lint suppression
 

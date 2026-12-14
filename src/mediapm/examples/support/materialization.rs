@@ -30,7 +30,7 @@
 //!
 //! Every row carries the auto-derived timing the renderer passes in. The
 //! client-truncation path replaces a bar's suffix with what
-//! [`MaterializationBarLabel::truncate_suffix`] returns rather than
+//! [`MaterializationBarLabel`] `truncate_suffix` returns rather than
 //! supplementing it, so that method has to read `elapsed`, `rate`, and `eta`
 //! out of the merged `SuffixComponents` or the timing never reaches the
 //! terminal. The conductor's labels pass the same suffix through

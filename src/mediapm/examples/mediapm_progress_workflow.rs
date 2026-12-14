@@ -9,11 +9,12 @@
 //! per-step bar above the overall bar carries a version and a progress tally.
 //!
 //! A worker row carries the workflow, the step and the tool it is running:
-//! `default s3 (ffmpeg) [active]` is 28 columns. A step row carries a version as
-//! well, and parts of a label give their columns up from opposite ends: a worker
-//! row shortens its tool name from the front and keeps the tail, while a step row
-//! shortens its version from the end and keeps the head. The slot is what the
-//! terminal has left after the spinner, the separators and the suffix, so at
+//! `default s3 [active]` once the tool has yielded, with the tool name at the
+//! end of the suffix whenever the row has room for it. A step
+//! row carries a version in its prefix as well, and parts of a label give their
+//! columns up from opposite ends: the workflow keeps its tail while the step and
+//! the tool identity keep their heads. The slot is what the terminal has left
+//! after the spinner, the separators and the suffix, so at
 //! narrower widths those are what give way, then the bar itself, and a row whose
 //! label no longer fits keeps its timing rather than going blank. Where the labels
 //! give way is a measured fact about these seed labels and it moves when they
@@ -197,9 +198,10 @@ mod tests {
 
     /// No width wraps a row, in any of the three scenarios.
     ///
-    /// The prefix is the field that gives way, and the two labels on this screen
-    /// give it up in opposite directions: a worker row shortens its tool name from
-    /// the front, and a step row shortens its version from the end. The `states`
+    /// The prefix is what gives way first: workflow and step names are cut from
+    /// opposite ends, the workflow keeping its tail and the step its head, and
+    /// a step row's version keeps its head too. The tool in the suffix yields
+    /// next, before the status text. The `states`
     /// scenario is where that has the most work, because its names and versions
     /// are wider than any committed transcript.
     ///

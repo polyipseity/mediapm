@@ -283,8 +283,8 @@ impl Segment {
     /// whole.
     ///
     /// A group exists for a label whose decoration spans two fields, such as
-    /// the `(ffmpeg v7.1)` a step row draws around its tool name and the
-    /// version beside it. The opening bracket lands on the first member and
+    /// a name and the value beside it wrapped in one pair of parentheses. The
+    /// opening bracket lands on the first member and
     /// the closing one on the last, so a group whose members did not all come
     /// through whole has to lose the pair rather than one end of it: `(ffmpeg
     /// v7.` on its own reads as a bracket nothing closed.
@@ -479,10 +479,12 @@ fn visible_len(text: &str) -> usize {
 ///   it the overage they need to yield at all.
 /// * **Phase B (drop)**: once no segment can shrink further, whole segments
 ///   drop from the tail of the display order until the remainder fits or one
-///   segment is left. The leading segment is never popped here, so a leading
-///   head group yields progressively rather than all at once: a step bar
-///   headed by `[wf] [F] 1/4` still renders `[wf] [F]` at width 11, and only
-///   `[wf]` at width 7.
+///   segment is left. It is rank-blind: [`Segment::yield_priority`] orders
+///   Phase A only, so a high-priority segment near the head is not dropped
+///   before a low-priority one at the tail. The leading segment is never popped
+///   here, so a leading head group yields progressively rather than all at
+///   once: a step bar headed by `[wf] [F] 1/4` still renders `[wf] [F]` at
+///   width 11, and only `[wf]` at width 7.
 ///
 /// Both phases only ever remove columns, so the rendered length is monotone
 /// in `max_width`: a narrower slot never yields a longer row. That is what

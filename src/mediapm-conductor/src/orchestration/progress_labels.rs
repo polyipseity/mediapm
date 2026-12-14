@@ -97,7 +97,7 @@ pub struct StepBarLabel {
     pub step_id: String,
     /// Conductor tool name, rendered bare at the end of the suffix, after
     /// the timing fields and before the status text. It keeps its head and is
-    /// capped at [`TOOL_MAX_WIDTH`], and it yields before the status text:
+    /// capped at `TOOL_MAX_WIDTH`, and it yields before the status text:
     /// the tool is the least important field, while the status text names a
     /// failure or a retry. It never occupies prefix columns.
     pub tool: String,
@@ -150,7 +150,7 @@ impl StepBarLabel {
         fit_segments(&self.version_segments(), usize::MAX).chars().count()
     }
 
-    /// Build the suffix segments, most important first.
+    /// Build the suffix segments in display order.
     ///
     /// The tally leads, because it is the only count the bar has and the
     /// renderer supplies one of its own alongside the timing fields, so the
@@ -290,7 +290,7 @@ pub struct WorkerBarLabel {
     /// and before the status text. It yields first, ahead of the status text:
     /// it is the least important field, while the status text names a failure
     /// or a retry. It keeps its head (the head names the tool while the tail
-    /// is digest), is capped at [`TOOL_MAX_WIDTH`], and never occupies prefix
+    /// is digest), is capped at `TOOL_MAX_WIDTH`, and never occupies prefix
     /// columns, so it cannot crowd out a workflow or step name.
     pub tool: String,
     /// Worker state marker, rendered bracketed as `[active]` or `[idle]`. It
@@ -313,7 +313,7 @@ pub struct WorkerBarLabel {
 
 #[cfg(feature = "progress")]
 impl WorkerBarLabel {
-    /// Build the suffix segments, most important first.
+    /// Build the suffix segments in display order.
     ///
     /// The tally leads when this label carries one: [`Self::completed`] and
     /// [`Self::total`] are the label's own fields, filled by whoever assigned

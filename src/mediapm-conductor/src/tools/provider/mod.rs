@@ -439,10 +439,10 @@ pub struct ProcessedSource {
     /// path inside the payload, e.g. `bin/tool`).
     pub exec_path: String,
     /// Archive entries skipped because they were neither a plain file nor a
-    /// directory (links, fifos, sockets, devices) while `strip_components`
-    /// was nonzero. Zero for binary sources and for archives with no such
-    /// entry; [`process_tool_sources`] turns the per-tool sum into one
-    /// warning.
+    /// directory (links, fifos, sockets, devices). TAR archives skip them at
+    /// every `strip_components` value; ZIP archives skip them when it is
+    /// nonzero. Zero for binary sources and for archives with no such entry;
+    /// [`process_tool_sources`] turns the per-tool sum into one warning.
     pub skipped_archive_entries: usize,
 }
 
@@ -2719,7 +2719,7 @@ mod tests {
     // ── Bridges from the old extraction signatures ──────────────────
     //
     // The progress tests below only observe callbacks; extraction now writes
-    // into the payload sink, so the target directory argument is ignored.
+    // into the payload sink, so these bridges take no target directory.
 
     fn extract_zip(
         bytes: &[u8],
@@ -4705,8 +4705,8 @@ mod tests {
         (entry.compressed_size(), entry.size())
     }
 
-    /// Extracts `zip_bytes` into a throwaway artifact dir and returns every
-    /// position the extraction callback reported, in order.
+    /// Extracts `zip_bytes` and returns every position the extraction callback
+    /// reported, in order.
     fn extract_zip_positions(zip_bytes: &[u8]) -> Vec<u64> {
         let positions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::clone(&positions);
