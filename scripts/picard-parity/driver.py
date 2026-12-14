@@ -199,7 +199,7 @@ def refresh() -> None:
     )
 
 
-# --- Vendored source extraction ------------------------------------------------------
+# --- Vendor source extraction ------------------------------------------------------
 
 _SOURCES: dict[str, str] = {}
 

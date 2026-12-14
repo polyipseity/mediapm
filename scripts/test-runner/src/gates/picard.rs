@@ -1,4 +1,4 @@
-//! Vendored Picard parity gate.
+//! Picard parity gate over the vendor tree.
 //!
 //! `test-runner test` runs this after the suite. The driver verifies its own
 //! vendor sources, but the runner repeats that check in Rust so a changed
