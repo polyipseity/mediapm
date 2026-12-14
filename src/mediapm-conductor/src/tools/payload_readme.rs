@@ -4,26 +4,28 @@
 //! root, outside every OS slot. Two producers write it: the downloaded-tool
 //! pipeline and the mediapm self-binary release set. Both render it through
 //! [`render_payload_readme`], so the table shape and the hashing rule have one
-//! source of truth; [`PayloadReadmeProducer`] selects the one provenance
-//! sentence that differs, because a URL candidate and a release layout sibling
-//! are not the same kind of source.
+//! source of truth; [`PayloadReadmeProducer`] selects the provenance sentence
+//! that differs, because a recorded version, a URL candidate, and a release
+//! layout sibling are not the same kind of source.
 
 /// One asset row of the payload README.
 ///
 /// `sha256` is the lowercase hex SHA-256 of the stored payload entry (the
 /// content map addresses entries by BLAKE3, so the README records the digest a
 /// user can compare against a published release checksum).
-/// `declared_source` names where the entry came from: the sanitized declared
-/// URL of a downloaded asset, or the release layout name of a self-binary
-/// asset. Neither is a timestamp or an absolute path.
+/// `provenance` names where the entry came from: the sanitized declared URL of
+/// a downloaded asset, the canonical version the sync records for it, or the
+/// release layout name of a self-binary asset. None is a timestamp or an
+/// absolute path.
 #[derive(Debug, Clone, Copy)]
 pub struct PayloadReadmeRow<'a> {
     /// Content-map key of the entry, e.g. `linux/` or `windows/mediapm.exe`.
     pub path: &'a str,
     /// Lowercase hex SHA-256 of the stored payload entry.
     pub sha256: &'a str,
-    /// Declared source of the entry: a sanitized URL or a release layout name.
-    pub declared_source: &'a str,
+    /// Where the entry came from: a sanitized URL, a canonical version, or a
+    /// release layout name.
+    pub provenance: &'a str,
 }
 
 /// Escapes one Markdown table cell: `|` cannot start a column, a backslash is
@@ -44,13 +46,19 @@ fn escape_markdown_table_cell(value: &str) -> String {
 
 /// Which payload writer renders the README, selecting the provenance wording.
 ///
-/// The table shape, hashing rule, and tail are shared, but the source column
-/// means different things: a downloaded asset names a URL candidate, while a
-/// self-binary asset names a release layout sibling.
+/// The table shape, hashing rule, and tail are shared, but the provenance
+/// column means different things: a downloaded asset names a URL candidate or,
+/// when the tool's version is already recorded, that version; a self-binary
+/// asset names a release layout sibling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayloadReadmeProducer {
+pub enum PayloadReadmeProducer<'a> {
     /// A tool fetched from upstream sources by the download pipeline.
-    Downloaded,
+    ///
+    /// `recorded_version` is the canonical version the sync records for the
+    /// tool; when given it labels the column `version` and replaces each
+    /// row's first declared candidate, which is not necessarily the candidate
+    /// that served the bytes.
+    Downloaded { recorded_version: Option<&'a str> },
     /// mediapm's own binary, staged from the local release layout.
     SelfBinary,
 }
@@ -66,7 +74,7 @@ pub enum PayloadReadmeProducer {
 pub fn render_payload_readme(
     tool_id: &str,
     rows: &[PayloadReadmeRow<'_>],
-    producer: PayloadReadmeProducer,
+    producer: PayloadReadmeProducer<'_>,
 ) -> String {
     let table = rows
         .iter()
@@ -75,29 +83,35 @@ pub fn render_payload_readme(
                 "| {} | {} | {} |",
                 escape_markdown_table_cell(row.path),
                 row.sha256,
-                escape_markdown_table_cell(row.declared_source)
+                escape_markdown_table_cell(row.provenance)
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let source_column = match producer {
-        PayloadReadmeProducer::Downloaded => {
-            "column names each source's first declared candidate, not necessarily the\n\
-             candidate that served it."
-        }
-        PayloadReadmeProducer::SelfBinary => {
-            "column names the release layout each asset was staged from."
-        }
+    let (column, provenance) = match producer {
+        PayloadReadmeProducer::Downloaded { recorded_version: Some(_) } => (
+            "version",
+            "version\ncolumn names the canonical version the sync records for this tool,\n\
+             which is also what `state.json` carries. Each hash is the",
+        ),
+        PayloadReadmeProducer::Downloaded { recorded_version: None } => (
+            "source",
+            "source\ncolumn names each source's first declared candidate, not necessarily the\n\
+             candidate that served it. Each hash is the",
+        ),
+        PayloadReadmeProducer::SelfBinary => (
+            "source",
+            "source\ncolumn names the release layout each asset was staged from. Each hash is the",
+        ),
     };
     format!(
         "# mediapm tool payload: {tool_id}\n\n\
          ## Assets\n\n\
-         | path | sha256 | source |\n| --- | --- | --- |\n\
+         | path | sha256 | {column} |\n| --- | --- | --- |\n\
          {table}\n\n\
          ## Provenance\n\n\
          Provisioned by `mediapm tool sync` from the sources above; a warm sync may\n\
-         serve these bytes from the content cache instead of fetching them. The source\n\
-         {source_column} Each hash is the\n\
+         serve these bytes from the content cache instead of fetching them. The {provenance}\n\
          SHA-256 of the stored payload entry: a `{{os}}/` row is the packed archive mediapm\n\
          materializes, not a file on disk, so this table is not directly consumable by\n\
          `sha256sum -c`. The content map itself addresses entries by BLAKE3.\n\n\
@@ -115,9 +129,13 @@ mod tests {
         let rows = [PayloadReadmeRow {
             path: "linux/a|b\nc",
             sha256: "00",
-            declared_source: "https://example.com/a|b",
+            provenance: "https://example.com/a|b",
         }];
-        let readme = render_payload_readme("t", &rows, PayloadReadmeProducer::Downloaded);
+        let readme = render_payload_readme(
+            "t",
+            &rows,
+            PayloadReadmeProducer::Downloaded { recorded_version: None },
+        );
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"
@@ -129,7 +147,7 @@ mod tests {
         let rows = [PayloadReadmeRow {
             path: "linux/mediapm",
             sha256: "ab",
-            declared_source: "mediapm-linux-x86_64",
+            provenance: "mediapm-linux-x86_64",
         }];
         let readme = render_payload_readme("mediapm", &rows, PayloadReadmeProducer::SelfBinary);
         assert!(readme.starts_with("# mediapm tool payload: mediapm\n\n## Assets\n\n"));

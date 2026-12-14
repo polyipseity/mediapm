@@ -1080,14 +1080,47 @@ fn url_serves_checksum(url: &str) -> bool {
 /// Returns [`ConductorError`](crate::error::ConductorError) when extraction,
 /// packing, or CAS import fails.
 #[cfg(feature = "tool-presets")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the resolve/fetch/process pipeline reads as one linear flow; splitting it hides the ordering"
-)]
 pub async fn process_tool_sources(
     downloaded: &DownloadedSources,
     cas: &impl mediapm_cas::CasApi,
     progress_cb: Option<ProviderProgressCallback>,
+) -> Result<ProvisionResult, crate::error::ConductorError> {
+    process_tool_sources_with_recorded_version(downloaded, cas, progress_cb, None).await
+}
+
+/// [`process_tool_sources`] with the tool's canonical version recorded in the
+/// payload README.
+///
+/// `recorded_version` is the version the sync writes to `state.json` for this
+/// tool, after any fetch-observed correction. When given, the README's
+/// provenance column prints it instead of each source's first declared
+/// candidate: the declared candidate is not necessarily the one that served
+/// the bytes, while the recorded version is what the state names.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`](crate::error::ConductorError) when extraction,
+/// packing, or CAS import fails.
+#[cfg(feature = "tool-presets")]
+pub async fn process_tool_sources_with_recorded_version(
+    downloaded: &DownloadedSources,
+    cas: &impl mediapm_cas::CasApi,
+    progress_cb: Option<ProviderProgressCallback>,
+    recorded_version: Option<&str>,
+) -> Result<ProvisionResult, crate::error::ConductorError> {
+    process_tool_sources_inner(downloaded, cas, progress_cb, recorded_version).await
+}
+
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the resolve/fetch/process pipeline reads as one linear flow; splitting it hides the ordering"
+)]
+async fn process_tool_sources_inner(
+    downloaded: &DownloadedSources,
+    cas: &impl mediapm_cas::CasApi,
+    progress_cb: Option<ProviderProgressCallback>,
+    recorded_version: Option<&str>,
 ) -> Result<ProvisionResult, crate::error::ConductorError> {
     let mut content_map: BTreeMap<String, String> = BTreeMap::new();
     let mut os_exec_paths: BTreeMap<String, String> = BTreeMap::new();
@@ -1170,11 +1203,13 @@ pub async fn process_tool_sources(
 
         skipped_archive_entries += processed.skipped_archive_entries;
 
-        // The declared candidate is the stable provenance: `actual_url` is
+        // The declared candidate is the fallback provenance: `actual_url` is
         // the post-redirect target on a network fetch but the requested URL
         // on a cache hit, so recording it would make cold and warm syncs
         // disagree about the README bytes (and therefore about the payload
-        // identity). The first candidate is the source's primary declaration.
+        // identity). A caller that already knows the tool's canonical version
+        // records that instead (see `process_tool_sources_with_recorded_version`);
+        // otherwise the first candidate is the source's primary declaration.
         let SourceProducer::Fetch { urls } = &source.producer;
         let Some(declared_url) = urls.first() else {
             return Err(crate::error::ConductorError::Workflow(format!(
@@ -1239,8 +1274,8 @@ pub async fn process_tool_sources(
     if !assets.is_empty() {
         let readme = render_payload_readme(
             &downloaded.tool_id,
-            &ordered_readme_rows(&assets),
-            PayloadReadmeProducer::Downloaded,
+            &ordered_readme_rows(&assets, recorded_version),
+            PayloadReadmeProducer::Downloaded { recorded_version },
         );
         let hash = cas
             .put(bytes::Bytes::from(readme.into_bytes()))
@@ -1287,15 +1322,24 @@ struct PayloadAsset {
     /// Lowercase hex SHA-256 of the stored blob.
     sha256: String,
     /// Declared source URL, already stripped of anything unsafe to persist.
+    ///
+    /// The README's fallback provenance: when the caller records the tool's
+    /// canonical version, that version labels the row instead.
     source: DeclaredSourceUrl,
 }
 
 /// Orders the payload assets for the README: platform matrix order, then OS
 /// label, then content-map path.
 ///
+/// `recorded_version` labels every row when the tool's canonical version is
+/// already known; otherwise a row keeps its source's declared URL.
+///
 /// The README is a pure function of its rows, so the order sources were
 /// processed in must not reach it.
-fn ordered_readme_rows(assets: &BTreeMap<String, PayloadAsset>) -> Vec<PayloadReadmeRow<'_>> {
+fn ordered_readme_rows<'a>(
+    assets: &'a BTreeMap<String, PayloadAsset>,
+    recorded_version: Option<&'a str>,
+) -> Vec<PayloadReadmeRow<'a>> {
     let mut ordered: Vec<(&str, &PayloadAsset)> =
         assets.iter().map(|(path, asset)| (path.as_str(), asset)).collect();
     ordered.sort_by(|left, right| {
@@ -1312,7 +1356,7 @@ fn ordered_readme_rows(assets: &BTreeMap<String, PayloadAsset>) -> Vec<PayloadRe
         .map(|(path, asset)| PayloadReadmeRow {
             path,
             sha256: asset.sha256.as_str(),
-            declared_source: asset.source.as_str(),
+            provenance: recorded_version.unwrap_or(asset.source.as_str()),
         })
         .collect()
 }
@@ -1493,8 +1537,9 @@ fn is_archive_source(entry: &DownloadedSource) -> bool {
 /// key, can differ between a cold and a warm sync: [`served_source_url`]
 /// prefers `actual_url`, which is the post-redirect URL after a network fetch
 /// but the requested candidate URL on a cache hit. This is pre-existing
-/// behavior; the payload README's source column records the first declared
-/// candidate instead so the README bytes stay cold/warm stable.
+/// behavior; the payload README records the tool's canonical version when the
+/// caller records one, else the first declared candidate, so the README bytes
+/// stay cold/warm stable.
 fn resolve_format_and_filename(
     entry: &DownloadedSource,
     tool_id: &str,
@@ -6472,6 +6517,44 @@ mod tests {
         assert!(result.os_exec_paths.is_empty());
     }
 
+    /// When the caller already recorded the tool's canonical version, the
+    /// README prints that version in every row instead of a declared candidate
+    /// that may not have served the bytes. The sync records the same value in
+    /// `state.json`, so the two cannot disagree.
+    #[tokio::test]
+    async fn payload_readme_prints_the_recorded_version_when_given() {
+        let cas = InMemoryCas::default();
+        let version = "autobuild-2026-12-13-12-49+1797088830_N-129895-g2e35c08f41";
+
+        let result = process_tool_sources_with_recorded_version(
+            &readme_fixture(),
+            &cas,
+            None,
+            Some(version),
+        )
+        .await
+        .expect("the fixture processes");
+
+        let readme = readme_text(&result, &cas).await;
+        assert!(
+            readme.contains("| path | sha256 | version |"),
+            "the column is a version: {readme}"
+        );
+        let rows: Vec<&str> = readme
+            .lines()
+            .filter(|line| line.starts_with("| "))
+            .filter(|line| !line.starts_with("| path ") && !line.starts_with("| ---"))
+            .collect();
+        assert_eq!(rows.len(), 3, "one row per asset: {readme}");
+        for row in rows {
+            assert!(row.ends_with(&format!("| {version} |")), "row names the version: {row}");
+        }
+        assert!(
+            !readme.contains("https://example.com"),
+            "the declared candidate is replaced, not repeated: {readme}"
+        );
+    }
+
     /// Cold and warm syncs must agree on the README: a network fetch records
     /// the post-redirect URL as `actual_url`, a cache hit records the URL it
     /// was looked up under, so using `actual_url` would change the README (and
@@ -6563,8 +6646,8 @@ mod tests {
         )]);
         let readme = render_payload_readme(
             "t",
-            &ordered_readme_rows(&assets),
-            PayloadReadmeProducer::Downloaded,
+            &ordered_readme_rows(&assets, None),
+            PayloadReadmeProducer::Downloaded { recorded_version: None },
         );
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
