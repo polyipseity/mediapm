@@ -16,31 +16,35 @@
 //! split what remains down the middle (a name needing less than its half
 //! handing the unused columns to the other); and the activity tag is drawn
 //! only from columns left after those, so it yields first. The worker row
-//! keeps its workflow id's tail and its step id's head, and carries the tool
-//! identity in the suffix instead of the prefix. The step bar (example-only)
-//! still carries its tool group in the prefix and cuts both names from the
-//! front.
+//! keeps its workflow id's tail and its step id's head. Both labels carry the
+//! tool identity in the suffix, after the timing and before the status text;
+//! the step bar keeps its version in the prefix, beside the names.
+//!
+//! The suffix allocation decouples display order from survival rank too. The
+//! tool identity is displayed before the free-form status text but yields
+//! first: the status text names a failure or a retry, so it survives longest,
+//! while the tool is the least important field of the row.
 //!
 //! A client label also replaces the built-in prefix components outright, so a
 //! label that wants a status marker has to carry one. Both labels draw it
 //! through the shared renderer: failure red, pending retry yellow.
 
 use mediapm_utils::progress::{
-    BarLabelTruncation, Brackets, Segment, Shrink, SuffixComponents, fit_segments,
-    render_colored_tally, render_status_marker,
+    BarLabelTruncation, Segment, SuffixComponents, fit_segments, render_colored_tally,
+    render_status_marker,
 };
 
-/// Columns a name is held at before the tool gives any of its own back.
+/// Columns a name is held at before the version gives any of its own back.
 ///
 /// A name shorter than this says nothing about which workflow or step the
-/// row names, and the step bar's tool group donates columns until each
-/// present name reaches the floor or the tool has nothing left. A name whose
-/// own natural width is below the floor is floored at that natural width:
-/// there is nothing more of the name to hold.
+/// row names, and the step bar's version donates columns until each present
+/// name reaches the floor or the version has nothing left. A name whose own
+/// natural width is below the floor is floored at that natural width: there
+/// is nothing more of the name to hold.
 #[cfg(feature = "progress")]
 const NAME_FLOOR: usize = 4;
 
-/// Columns the worker row's tool identity may occupy in the suffix.
+/// Columns a row's tool identity may occupy in the suffix.
 ///
 /// The identity is a deployment key (`mediapm.tools.<id>@blake3:<digest>`),
 /// so its head names the tool and its tail is digest. Forty columns hold the
@@ -49,22 +53,30 @@ const NAME_FLOOR: usize = 4;
 #[cfg(feature = "progress")]
 const TOOL_MAX_WIDTH: usize = 40;
 
+/// Yield rank of the tool identity in the suffix.
+///
+/// The tool is displayed before the status text but is the least important
+/// field, so it carries a rank above the default and gives up its columns
+/// first. The status text keeps rank zero: it names a failure or a retry and
+/// must survive longest.
+#[cfg(feature = "progress")]
+const TOOL_YIELD_PRIORITY: u8 = 1;
+
 /// Allocation policy for the overall workflow bar's label, and for a bar
 /// that tracks a step's outputs.
 ///
-/// Fields are displayed `marker workflow step (tool) version`, but survival
-/// rank is decoupled from that order: the status marker is reserved first
-/// and always drawn whole; the tool, with the version inside its bracket
-/// group, is sized next at its natural rendered width; workflow and step
-/// split what remains down the middle (front-cut, keep tail, with a name
-/// needing less than its half handing the unused columns to the other), and
-/// the tool gives columns back only when a name would otherwise fall below
-/// `NAME_FLOOR`. The version yields head-columns first inside the group,
-/// and a shortened version takes the pair's brackets down with it. The
-/// suffix leads with the tally, then `elapsed`, `rate`, `eta`, and an
-/// elastic `custom`.
+/// The prefix displays `marker workflow step version`, but survival rank is
+/// decoupled from that order: the status marker is reserved first and always
+/// drawn whole; the version is sized next at its natural rendered width;
+/// workflow and step split what remains down the middle (the workflow
+/// keeping its tail and the step its head, with a name needing less than its
+/// half handing the unused columns to the other); and the version gives
+/// columns back only when a name would otherwise fall below `NAME_FLOOR`.
+/// The suffix displays the tally, then `elapsed`, `rate`, `eta`, the bare
+/// tool identity, and an elastic `custom`; the tool yields before `custom`
+/// even though it is drawn first.
 ///
-/// The allocation lives in `allocate_prefix`, shared with
+/// The prefix allocation lives in `allocate_prefix`, shared with
 /// [`WorkerBarLabel`].
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone)]
@@ -80,24 +92,19 @@ pub struct StepBarLabel {
     /// survives.
     pub workflow_id: String,
     /// Step identifier within the workflow, e.g. `"s3"`. Splits width
-    /// evenly with the workflow name; this example-only label cuts it from
-    /// the front like the workflow name.
+    /// evenly with the workflow name; cut from the head so its first
+    /// characters survive (`s12-transform` reads `s12` before `form`).
     pub step_id: String,
-    /// Conductor tool name, rendered parenthesized beside the version as
-    /// `(ffmpeg v7.1)`, or on its own as `(ffmpeg)` when there is no version.
-    /// Sized at its natural rendered width before the names are split,
-    /// because the tool outranks both; it shrinks from the front — giving
-    /// columns to the names — only when a name would otherwise fall below
-    /// `NAME_FLOOR`, and its parentheses are the group's decoration rather
-    /// than part of the text, so a shortened name renders bare.
+    /// Conductor tool name, rendered bare at the end of the suffix, after
+    /// the timing fields and before the status text. It keeps its head and is
+    /// capped at [`TOOL_MAX_WIDTH`], and it yields before the status text:
+    /// the tool is the least important field, while the status text names a
+    /// failure or a retry. It never occupies prefix columns.
     pub tool: String,
-    /// Tool version, rendered verbatim as `v7.1`, with no brackets of its
-    /// own: it is the second member of the tool name's bracket group, so the
-    /// parentheses around the two come from the name and not from here. The
-    /// only head-keeping field: the columns it gives back come off the end,
-    /// so a narrowed row reads `v7.` instead of a tail that names nothing.
-    /// It trails the tool name, so it yields before the name is touched,
-    /// and a version that had to shorten takes the pair down with it.
+    /// Tool version, rendered bare in the prefix after the names, head-keeping:
+    /// a version numbers itself from the left, so a narrowed row reads `v7.`
+    /// instead of a tail that names nothing. It is sized before the names are
+    /// split but gives columns back until each name reaches `NAME_FLOOR`.
     ///
     /// Filled only by the workflow example, which is the sole caller of this
     /// label since the coordinator stopped installing it: the overall row is
@@ -119,37 +126,28 @@ pub struct StepBarLabel {
 
 #[cfg(feature = "progress")]
 impl StepBarLabel {
-    /// Build the tool bracket group: the tool name alone when there is no
-    /// version, the name and the version as one two-member group when there
-    /// is, so [`fit_segments`] keeps the parentheses whole-or-not around
-    /// whichever members survive.
+    /// Build the version segment kept in the prefix.
     ///
-    /// The name is [`Shrink::Front`](mediapm_utils::progress::Shrink::Front)
-    /// (its tail is the informative end) and the version is head-keeping,
-    /// because a version numbers itself from the left: `v7.1` at two columns
-    /// reads `v7`, where a clip that kept the tail could yield nothing at
-    /// all, since the value holds no boundary to cut after.
-    fn tool_segments(&self) -> Vec<Segment> {
-        if self.tool.is_empty() {
-            return Vec::new();
-        }
+    /// The version is bare: with the tool moved to the suffix there is no
+    /// bracket group around it any more. It is head-keeping because a version
+    /// numbers itself from the left: `v7.1` at two columns reads `v7`, where
+    /// a clip that kept the tail could yield nothing at all, since the value
+    /// holds no boundary to cut after.
+    fn version_segments(&self) -> Vec<Segment> {
         if self.version.is_empty() {
-            vec![Segment::elastic(self.tool.clone()).brackets(Brackets::Round)]
+            Vec::new()
         } else {
-            vec![
-                Segment::elastic(self.tool.clone()).spanning_brackets(Brackets::Round, 2),
-                Segment::elastic_head(self.version.clone()),
-            ]
+            vec![Segment::elastic_head(self.version.clone())]
         }
     }
 
-    /// Rendered width of [`Self::tool_segments`] when nothing has been cut.
+    /// Rendered width of [`Self::version_segments`] when nothing has been cut.
     ///
-    /// Measured by fitting the group at an unbounded width rather than by
-    /// re-deriving the bracket and separator arithmetic, so the number the
-    /// allocation budgets with is the number the fitter will draw.
-    fn tool_natural_width(&self) -> usize {
-        fit_segments(&self.tool_segments(), usize::MAX).chars().count()
+    /// Measured by fitting the segment at an unbounded width rather than by
+    /// counting characters, so the number the allocation budgets with is the
+    /// number the fitter will draw.
+    fn version_natural_width(&self) -> usize {
+        fit_segments(&self.version_segments(), usize::MAX).chars().count()
     }
 
     /// Build the suffix segments, most important first.
@@ -172,7 +170,35 @@ impl StepBarLabel {
     /// from every step bar. They are `Keep`, so width pressure drops them
     /// whole rather than shortening them, and `eta` is rendered only when
     /// `rate` is present.
+    ///
+    /// The tool follows the timing and precedes `custom`, and yields before
+    /// it: see [`tool_suffix_segment`].
     fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
+        let mut segs = self.fixed_suffix_segments(suffix, color_code);
+        segs.extend(tool_suffix_segment(&self.tool));
+        segs.extend(custom_suffix_segment(suffix));
+        segs
+    }
+
+    /// The suffix segments the layout must reserve: everything but the tool.
+    ///
+    /// The tool is elastic, so it is the one field that may yield to prefix
+    /// columns. Everything else stays here, `custom` included, so the
+    /// priority change cannot starve a tally or a status list.
+    fn reserved_suffix_segments(
+        &self,
+        suffix: &SuffixComponents,
+        color_code: &str,
+    ) -> Vec<Segment> {
+        let mut segs = self.fixed_suffix_segments(suffix, color_code);
+        segs.extend(custom_suffix_segment(suffix));
+        segs
+    }
+
+    /// The count and timing columns, which never shorten: the tally (this
+    /// label's own, or the renderer's derived pair) and the auto-derived
+    /// `elapsed`, `rate`, and `eta`.
+    fn fixed_suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if !self.completed.is_empty() && !self.total.is_empty() {
             segs.push(Segment::keep(render_colored_tally(
@@ -196,9 +222,6 @@ impl StepBarLabel {
         if let Some(ref eta) = suffix.eta {
             segs.push(Segment::keep(eta.clone()));
         }
-        if !suffix.custom.is_empty() {
-            segs.push(Segment::elastic(suffix.custom.clone()));
-        }
         segs
     }
 }
@@ -210,9 +233,9 @@ impl BarLabelTruncation for StepBarLabel {
         allocate_prefix(
             &marker,
             &self.workflow_id,
-            &name_segment(&self.step_id, Shrink::Front),
-            &self.tool_segments(),
-            self.tool_natural_width(),
+            &name_segment(&self.step_id, NameShrink::Head),
+            &self.version_segments(),
+            self.version_natural_width(),
             "",
             max_width,
         )
@@ -230,6 +253,10 @@ impl BarLabelTruncation for StepBarLabel {
     ) -> String {
         fit_segments(&self.suffix_segments(suffix, color_code), max_width)
     }
+
+    fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
+        visible_chars(&fit_segments(&self.reserved_suffix_segments(suffix, ""), max_width))
+    }
 }
 
 /// Allocation policy for a worker-slot (activity) bar.
@@ -241,7 +268,8 @@ impl BarLabelTruncation for StepBarLabel {
 /// first. A worker carries no workflow phase; its tally comes from its own
 /// [`Self::completed`]/[`Self::total`] fields and renders at the head of the
 /// suffix the same way [`StepBarLabel`]'s does, the auto-derived `elapsed`,
-/// `rate`, and `eta` behind it, and the tool identity last.
+/// `rate`, and `eta` behind it, then the tool identity, and the status text
+/// last. The tool is drawn before the status text but yields before it.
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone)]
 pub struct WorkerBarLabel {
@@ -258,12 +286,12 @@ pub struct WorkerBarLabel {
     /// from the end so its head survives: a step id names itself from its
     /// first characters (`s12-transform` reads `s12` before `form`).
     pub step_id: String,
-    /// Tool identity, rendered bare at the end of the suffix after the tally
-    /// and timing. It is the suffix's last field, so it absorbs width
-    /// pressure first, and it keeps its head: the head names the tool while
-    /// the tail is digest. It never occupies prefix columns, so it cannot
-    /// crowd out a workflow or step name, and it is omitted entirely once
-    /// the suffix has no column left for it.
+    /// Tool identity, rendered bare in the suffix after the tally and timing
+    /// and before the status text. It yields first, ahead of the status text:
+    /// it is the least important field, while the status text names a failure
+    /// or a retry. It keeps its head (the head names the tool while the tail
+    /// is digest), is capped at [`TOOL_MAX_WIDTH`], and never occupies prefix
+    /// columns, so it cannot crowd out a workflow or step name.
     pub tool: String,
     /// Worker state marker, rendered bracketed as `[active]` or `[idle]`. It
     /// trails the identifiers and is drawn only from columns left after the
@@ -300,39 +328,40 @@ impl WorkerBarLabel {
     /// passes in, so a suffix that stopped reading them would strip timing
     /// from every worker bar. They are `Segment::keep`, so width pressure
     /// drops them whole rather than shortening them, and `eta` is rendered
-    /// only when `rate` is present. `custom` (the status list) stays elastic
-    /// ahead of the tool.
+    /// only when `rate` is present.
     ///
-    /// The tool identity is last, after every count and timing column, bare
-    /// (no brackets), keeping its head, and capped at [`TOOL_MAX_WIDTH`].
-    /// Being the last segment it is also the first to yield, so it absorbs
-    /// the suffix's width pressure before any `Keep` column is dropped, and
-    /// it shrinks one column at a time instead of disappearing in one step.
-    /// The tally uses the code the renderer passes, so it shares the row's
-    /// bar colour.
+    /// After them come the two elastic fields in display order: the tool
+    /// identity, then `custom` (the status list). The tool yields first even
+    /// though it is drawn first, because it carries a higher
+    /// [`Segment::yield_priority`]; `custom` names a failure or a retry and
+    /// survives longest. The tool keeps its head, is capped at
+    /// [`TOOL_MAX_WIDTH`], and shrinks one column at a time. The tally uses
+    /// the code the renderer passes, so it shares the row's bar colour.
     fn suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
-        let mut segs = self.reserved_suffix_segments(suffix, color_code);
-        if !self.tool.is_empty() {
-            // The cap goes through the fitter rather than a slice so the
-            // head-keeping rule stays in one place: a capped identity is
-            // still a head-keeping elastic segment, and a later squeeze
-            // continues from the same end.
-            let capped = fit_segments(&[Segment::elastic_head(self.tool.clone())], TOOL_MAX_WIDTH);
-            segs.push(Segment::elastic_head(capped));
-        }
+        let mut segs = self.fixed_suffix_segments(suffix, color_code);
+        segs.extend(tool_suffix_segment(&self.tool));
+        segs.extend(custom_suffix_segment(suffix));
         segs
     }
 
     /// The suffix segments the layout must reserve: everything but the tool.
     ///
-    /// The tool is elastic and last, so it is the one field that may yield to
-    /// prefix columns. Every other segment stays here, `custom` included, so
-    /// the priority change cannot starve a tally or a status list.
+    /// The tool is elastic, so it is the one field that may yield to prefix
+    /// columns. Every other segment stays here, `custom` included, so the
+    /// priority change cannot starve a tally or a status list.
     fn reserved_suffix_segments(
         &self,
         suffix: &SuffixComponents,
         color_code: &str,
     ) -> Vec<Segment> {
+        let mut segs = self.fixed_suffix_segments(suffix, color_code);
+        segs.extend(custom_suffix_segment(suffix));
+        segs
+    }
+
+    /// The count and timing columns, which never shorten: the tally this label
+    /// carries and the auto-derived `elapsed`, `rate`, and `eta`.
+    fn fixed_suffix_segments(&self, suffix: &SuffixComponents, color_code: &str) -> Vec<Segment> {
         let mut segs = Vec::new();
         if !self.completed.is_empty() && !self.total.is_empty() {
             segs.push(Segment::keep(render_colored_tally(
@@ -350,9 +379,6 @@ impl WorkerBarLabel {
         if let Some(ref eta) = suffix.eta {
             segs.push(Segment::keep(eta.clone()));
         }
-        if !suffix.custom.is_empty() {
-            segs.push(Segment::elastic(suffix.custom.clone()));
-        }
         segs
     }
 }
@@ -364,7 +390,7 @@ impl BarLabelTruncation for WorkerBarLabel {
         allocate_prefix(
             &marker,
             &self.workflow_id,
-            &name_segment(&self.step_id, Shrink::Head),
+            &name_segment(&self.step_id, NameShrink::Head),
             &[],
             0,
             &self.activity,
@@ -428,18 +454,57 @@ fn name_deficit(allotment: usize, natural: usize) -> usize {
     NAME_FLOOR.min(natural).saturating_sub(allotment)
 }
 
+/// The directional shrink modes a name may use.
+///
+/// A name is never `Keep`: it always has an end worth keeping, and a fixed
+/// name would be dropped whole rather than shortened. Narrowing the parameter
+/// here means [`name_segment`] cannot express the mode no caller uses.
+#[cfg(feature = "progress")]
+#[derive(Clone, Copy)]
+enum NameShrink {
+    /// Keep the tail.
+    Front,
+    /// Keep the head.
+    Head,
+}
+
 /// One name as a segment that yields in `shrink`'s direction.
 ///
-/// The two name fields keep opposite ends on the worker row (workflow tail,
-/// step head), so the direction is a parameter of the shared allocation
-/// rather than a fixed property of a name.
+/// The two name fields keep opposite ends (workflow tail, step head), so the
+/// direction is a parameter of the shared allocation rather than a fixed
+/// property of a name.
 #[cfg(feature = "progress")]
-fn name_segment(text: &str, shrink: Shrink) -> Segment {
+fn name_segment(text: &str, shrink: NameShrink) -> Segment {
     match shrink {
-        Shrink::Front => Segment::elastic(text),
-        Shrink::Head => Segment::elastic_head(text),
-        Shrink::Keep => Segment::keep(text),
+        NameShrink::Front => Segment::elastic(text),
+        NameShrink::Head => Segment::elastic_head(text),
     }
+}
+
+/// The bare tool identity as a suffix segment, or `None` when absent.
+///
+/// The identity keeps its head (the head names the tool, the tail is digest)
+/// and is capped at [`TOOL_MAX_WIDTH`]. The cap goes through the fitter rather
+/// than a slice so the head-keeping rule stays in one place: a capped identity
+/// is still a head-keeping elastic segment, and a later squeeze continues from
+/// the same end. It carries [`TOOL_YIELD_PRIORITY`], so it gives up columns
+/// before the status text even though it is drawn first.
+#[cfg(feature = "progress")]
+fn tool_suffix_segment(tool: &str) -> Option<Segment> {
+    if tool.is_empty() {
+        return None;
+    }
+    let capped = fit_segments(&[Segment::elastic_head(tool)], TOOL_MAX_WIDTH);
+    Some(Segment::elastic_head(capped).yield_priority(TOOL_YIELD_PRIORITY))
+}
+
+/// The free-form status text as a suffix segment, or `None` when absent.
+///
+/// It is elastic (cut from the front) and carries the default yield rank, so
+/// it survives longer than every ranked field.
+#[cfg(feature = "progress")]
+fn custom_suffix_segment(suffix: &SuffixComponents) -> Option<Segment> {
+    (!suffix.custom.is_empty()).then(|| Segment::elastic(suffix.custom.clone()))
 }
 
 /// Split `budget` columns between the workflow and step names.
@@ -485,16 +550,15 @@ fn split_names(
 ///
 /// Survival rank is decoupled from display order. The status marker is
 /// reserved first and always drawn whole — a row too narrow to carry it
-/// carries nothing; the tool (already [`fit_segments`]-prepared as `tool`
-/// segments, its natural width in `tool_natural`) is sized next, because the
-/// tool outranks both names; workflow and step split what remains down the
-/// middle, each cut through [`fit_segments`] (the workflow keeps its tail and
-/// the step keeps the end its own segment names), a name needing less
+/// carries nothing; the reserved group (already [`fit_segments`]-prepared as
+/// `reserved` segments, its natural width in `reserved_natural`) is sized
+/// next, because it outranks both names; workflow and step split what remains
+/// down the middle, each cut through [`fit_segments`] (the workflow keeps its
+/// tail and the step keeps the end its own segment names), a name needing less
 /// than its half handing the unused columns to the other; and `activity` is
 /// drawn only from columns left after those, whole or not at all, so it
-/// yields first. The tool shrinks — front-cut, its brackets dropped with the
-/// clip — only while a name is below [`NAME_FLOOR`], then at its plain fit so
-/// the row never exceeds `width`.
+/// yields first. The reserved group shrinks only while a name is below
+/// [`NAME_FLOOR`], then at its plain fit so the row never exceeds `width`.
 ///
 /// The status marker arrives rendered by the shared palette. [`visible_chars`]
 /// measures both the marker and the drawn row, so escapes spend no columns
@@ -509,8 +573,8 @@ fn allocate_prefix(
     marker: &str,
     workflow: &str,
     step: &Segment,
-    tool: &[Segment],
-    tool_natural: usize,
+    reserved: &[Segment],
+    reserved_natural: usize,
     activity: &str,
     width: usize,
 ) -> String {
@@ -518,31 +582,31 @@ fn allocate_prefix(
     let activity_w = bracketed_width(activity);
     let has_workflow = !workflow.is_empty();
     let has_step = !step.text.is_empty();
-    let has_tool = !tool.is_empty();
+    let has_reserved = !reserved.is_empty();
     let named = usize::from(marker_w > 0)
         + usize::from(has_workflow)
         + usize::from(has_step)
-        + usize::from(has_tool);
+        + usize::from(has_reserved);
     let separators = named.saturating_sub(1);
     if marker_w > width {
         return String::new();
     }
     let workflow_len = workflow.chars().count();
     let step_len = step.text.chars().count();
-    let tool_cap = width.saturating_sub(marker_w + separators);
-    let mut tool_w = tool_natural.min(tool_cap);
+    let reserved_cap = width.saturating_sub(marker_w + separators);
+    let mut reserved_w = reserved_natural.min(reserved_cap);
     let (workflow_w, step_w) = loop {
-        let names_budget = width.saturating_sub(marker_w + separators + tool_w);
+        let names_budget = width.saturating_sub(marker_w + separators + reserved_w);
         let allotment = split_names(names_budget, workflow_len, step_len, has_workflow, has_step);
         let deficit = name_deficit(allotment.0, workflow_len) + name_deficit(allotment.1, step_len);
-        if deficit == 0 || tool_w == 0 {
+        if deficit == 0 || reserved_w == 0 {
             break allotment;
         }
-        tool_w = tool_w.saturating_sub(deficit);
+        reserved_w = reserved_w.saturating_sub(deficit);
     };
-    // A name the tool could not lift to its floor says nothing at one or
-    // two columns, and a row carrying it reads as empty while the suffix
-    // that carries the timing loses its columns — the shape the
+    // A name the reserved group could not lift to its floor says nothing at
+    // one or two columns, and a row carrying it reads as empty while the
+    // suffix that carries the timing loses its columns — the shape the
     // `assert_narrow_rows_carry_a_label_or_a_count` sweep rejects. Drop the
     // name instead of drawing a fragment; a name short enough to fit whole
     // below the floor keeps its natural width.
@@ -553,14 +617,15 @@ fn allocate_prefix(
         parts.push(marker.to_string());
     }
     if floor_workflow > 0 {
-        parts.push(fit_segments(&[Segment::elastic(workflow)], floor_workflow));
+        parts.push(fit_segments(&[name_segment(workflow, NameShrink::Front)], floor_workflow));
     }
     if floor_step > 0 {
         parts.push(fit_segments(std::slice::from_ref(step), floor_step));
     }
-    let tool_text = if tool_w == 0 { String::new() } else { fit_segments(tool, tool_w) };
-    if !tool_text.is_empty() {
-        parts.push(tool_text);
+    let reserved_text =
+        if reserved_w == 0 { String::new() } else { fit_segments(reserved, reserved_w) };
+    if !reserved_text.is_empty() {
+        parts.push(reserved_text);
     }
     let mut row = parts.join(" ");
     let used = visible_chars(&row);
@@ -586,13 +651,13 @@ fn allocate_prefix(
 #[cfg(all(test, feature = "progress"))]
 mod allocation_policy_tests {
     use super::{StepBarLabel, WorkerBarLabel};
-    use mediapm_utils::progress::BarLabelTruncation;
+    use mediapm_utils::progress::{BarLabelTruncation, SuffixComponents};
 
     /// A step label whose workflow and step both overflow their half of the
     /// row splits the remainder down the middle — the user-facing guarantee
-    /// that a long workflow name can no longer evict the step. Each name is
-    /// cut from the front so its tail survives, and the tool comes through
-    /// whole because it outranks both names.
+    /// that a long workflow name can no longer evict the step. The workflow is
+    /// cut from the front so its tail survives, the step from the end so its
+    /// head survives, and the tool takes no prefix columns at all.
     #[test]
     fn step_label_splits_both_names_evenly_when_both_overflow() {
         let label = StepBarLabel {
@@ -605,7 +670,7 @@ mod allocation_policy_tests {
             total: String::new(),
         };
         let out = label.truncate_prefix(20);
-        assert_eq!(out, "alpha sform (ffmpeg)");
+        assert_eq!(out, "flow-alpha s12-trans");
         assert_eq!(out.chars().count(), 20, "the split must fill the row exactly: {out:?}");
     }
 
@@ -623,7 +688,7 @@ mod allocation_policy_tests {
             completed: String::new(),
             total: String::new(),
         };
-        assert_eq!(label.truncate_prefix(20), "flow-alpha s1 (echo)");
+        assert_eq!(label.truncate_prefix(20), "ia.workflow-alpha s1");
     }
 
     /// A long workflow id is cut from the front so its tail survives: the
@@ -641,45 +706,66 @@ mod allocation_policy_tests {
             total: String::new(),
         };
         let out = label.truncate_prefix(14);
-        assert_eq!(out, "flow s2 (echo)");
+        assert_eq!(out, "is-workflow s2");
         assert!(!out.contains("mediapm"), "the cut must remove the head, not the tail: {out:?}");
     }
 
-    /// The tool is sized at its natural width before the names are split, so
-    /// it comes through whole (brackets included) at a width where both
-    /// names must shrink.
+    /// The version is sized at its natural width before the names are split,
+    /// so it comes through whole at a width where both names must shrink.
     #[test]
-    fn step_label_keeps_the_tool_whole_while_the_names_shrink() {
+    fn step_label_keeps_the_version_whole_while_the_names_shrink() {
         let label = StepBarLabel {
             status_marker: String::new(),
             workflow_id: "mediapm.media.workflow-alpha".into(),
             step_id: "s12-transform".into(),
             tool: "echo".into(),
-            version: String::new(),
+            version: "1.2.3".into(),
             completed: String::new(),
             total: String::new(),
         };
-        assert_eq!(label.truncate_prefix(16), "lpha form (echo)");
+        assert_eq!(label.truncate_prefix(16), "alpha s12- 1.2.3");
     }
 
-    /// The 4-column name floor shrinks the tool: at this width the names
-    /// could hold only two columns each while the tool sat at its natural
-    /// width, so the tool gives columns back until each name says something,
-    /// and the shortened name drops its brackets with its clip.
+    /// The 4-column name floor shrinks the version: at this width the names
+    /// could hold only a few columns each while the version sat at its
+    /// natural width, so the version gives columns back until each name says
+    /// something.
     #[test]
-    fn step_label_shrinks_the_tool_to_hold_the_name_floor() {
+    fn step_label_shrinks_the_version_to_hold_the_name_floor() {
         let label = StepBarLabel {
             status_marker: String::new(),
             workflow_id: "mediapm.media.workflow-alpha".into(),
             step_id: "s12-transform".into(),
-            tool: "a-very-long-tool".into(),
-            version: String::new(),
+            tool: "echo".into(),
+            version: "9.9.9.9.9".into(),
             completed: String::new(),
             total: String::new(),
         };
-        let out = label.truncate_prefix(16);
-        assert_eq!(out, "lpha form g-tool");
-        assert!(!out.contains('('), "a shortened tool renders bare: {out:?}");
+        assert_eq!(label.truncate_prefix(16), "lpha s12- 9.9.9.");
+    }
+
+    /// The step bar's suffix mirrors the worker's: tally, timing, the bare
+    /// tool, then the status text, with the tool yielding before it.
+    #[test]
+    fn step_label_suffix_orders_the_bare_tool_before_the_status_text() {
+        let label = StepBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: "abcdefghij".into(),
+            version: "7.1".into(),
+            completed: "1".into(),
+            total: "4".into(),
+        };
+        let suffix = SuffixComponents {
+            elapsed: "2m 05s".into(),
+            custom: "retry 1".into(),
+            ..Default::default()
+        };
+        assert_eq!(label.truncate_suffix(80, &suffix), "1/4 2m 05s abcdefghij retry 1");
+        // At 21 the tool has given back eight columns and the status text is
+        // whole; a tail-first fit would have dropped the status text instead.
+        assert_eq!(label.truncate_suffix(21, &suffix), "1/4 2m 05s ab retry 1");
     }
 
     /// A step row's terminal marker wears the same palette as a worker row's.
@@ -802,15 +888,16 @@ mod allocation_policy_tests {
         assert_eq!(label.truncate_prefix(60), "default s5 [active]");
     }
 
-    /// A tool the document declared no version for renders its name alone
-    /// inside the parentheses.
+    /// An empty version contributes no prefix segment: the tool that used to
+    /// share its bracket group now lives in the suffix, so there is nothing
+    /// left for the version to decorate.
     ///
     /// `builtin_id` names a registration and a document key names a payload,
     /// and neither is a claim a user wrote, so an empty version is a decision
     /// rather than a field nothing reads: the pair of tests below pins both
     /// halves side by side, which an assertion of one alone could not do.
     #[test]
-    fn step_label_renders_a_builtin_tool_without_a_version() {
+    fn step_label_omits_an_empty_version_from_the_prefix() {
         let label = StepBarLabel {
             status_marker: String::new(),
             workflow_id: "default".into(),
@@ -820,13 +907,13 @@ mod allocation_policy_tests {
             completed: String::new(),
             total: String::new(),
         };
-        assert_eq!(label.truncate_prefix(usize::MAX), "default s1 (echo@v1)");
+        assert_eq!(label.truncate_prefix(usize::MAX), "default s1");
     }
 
-    /// A version the document declared renders inside the tool's parentheses,
-    /// so the builtin's empty one above is a choice and not a dead field.
+    /// A version the document declared renders bare in the prefix, so the
+    /// empty one above is a choice and not a dead field.
     #[test]
-    fn step_label_renders_a_declared_version_inside_the_parentheses() {
+    fn step_label_renders_a_declared_version_in_the_prefix() {
         let label = StepBarLabel {
             status_marker: String::new(),
             workflow_id: "default".into(),
@@ -836,7 +923,7 @@ mod allocation_policy_tests {
             completed: String::new(),
             total: String::new(),
         };
-        assert_eq!(label.truncate_prefix(usize::MAX), "default s1 (managed@v1 v9.9.9)");
+        assert_eq!(label.truncate_prefix(usize::MAX), "default s1 v9.9.9");
     }
 }
 
@@ -928,8 +1015,9 @@ mod worker_tally_tests {
         assert_eq!(label.truncate_suffix(80, &suffix), "2m 05s echo");
     }
 
-    /// The suffix reads tally, elapsed, rate, eta, custom, then the tool last
-    /// and bare: no brackets around the identity, and nothing after it.
+    /// The suffix reads tally, elapsed, rate, eta, the bare tool, then the
+    /// status text: no brackets around the identity, and the status text
+    /// after it.
     #[test]
     fn worker_suffix_orders_counts_and_timing_before_the_bare_tool() {
         let label = WorkerBarLabel {
@@ -949,9 +1037,48 @@ mod worker_tally_tests {
             ..Default::default()
         };
         let out = label.truncate_suffix(80, &suffix);
-        assert_eq!(out, "3/5 2m 05s 2/s 5s cached 1 ffmpeg");
+        assert_eq!(out, "3/5 2m 05s 2/s 5s ffmpeg cached 1");
         assert!(!out.contains('('), "the tool identity is drawn bare: {out:?}");
-        assert!(out.ends_with("ffmpeg"), "the tool is the last suffix field: {out:?}");
+        assert!(out.ends_with("cached 1"), "the status text is the last suffix field: {out:?}");
+    }
+
+    /// The tool yields before the status text, one column at a time.
+    ///
+    /// The tool is drawn first but ranked to yield first, so a narrow suffix
+    /// keeps the failed/retry text whole and clips the identity instead. The
+    /// sweep runs one width at a time: the tool loses exactly one column per
+    /// column of budget, keeps its head, and is never dropped while the status
+    /// text still has a column to give.
+    #[test]
+    fn worker_tool_yields_before_the_status_text_one_column_at_a_time() {
+        let label = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: "abcdefghij".into(),
+            activity: String::new(),
+            completed: String::new(),
+            total: String::new(),
+        };
+        let suffix = SuffixComponents {
+            elapsed: "2m 05s".into(),
+            custom: "retry 1".into(),
+            ..Default::default()
+        };
+        // `2m 05s` is 6 columns and `retry 1` is 7; with the tool's separator
+        // the row is 25 wide, and the tool holds 10. From 25 down to 16 it
+        // gives back one column per column of budget, and the status text
+        // stays whole; at 15 and 14 it is gone and the status text still fits.
+        for budget in 14usize..=25 {
+            let tool_columns = (budget.saturating_sub(15)).min(10);
+            let out = label.truncate_suffix(budget, &suffix);
+            let expected = if tool_columns == 0 {
+                "2m 05s retry 1".to_string()
+            } else {
+                format!("2m 05s {} retry 1", &"abcdefghij"[..tool_columns])
+            };
+            assert_eq!(out, expected, "tool must occupy {tool_columns} columns at budget {budget}");
+        }
     }
 
     /// The tool identity is capped at 40 columns even on a suffix with room

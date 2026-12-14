@@ -22,8 +22,10 @@ use super::common::{
 /// A worker row's label, laid out the way
 /// `mediapm_conductor::orchestration::progress_labels::WorkerBarLabel` lays it
 /// out: the workflow identifier (tail kept) and step identifier (head kept)
-/// come first, the activity marker trails them, and the tool identity is the
-/// suffix's last field, drawn bare with its head kept.
+/// come first, the activity marker trails them, and the suffix carries the
+/// timing, then the tool identity drawn bare with its head kept, then the
+/// status text. The tool is drawn before the status text but ranked to yield
+/// first.
 ///
 /// Duplicated here because `mediapm-utils` cannot depend on the conductor.
 /// What these tests are about is the budget the renderer hands the label, and
@@ -40,8 +42,8 @@ struct WorkerRowLabel {
 }
 
 impl WorkerRowLabel {
-    /// The suffix fields that cannot yield: everything but the tool.
-    fn reserved_suffix(suffix: &SuffixComponents) -> Vec<Segment> {
+    /// The count and timing fields, which never shorten.
+    fn timing_suffix(suffix: &SuffixComponents) -> Vec<Segment> {
         let mut segments = Vec::new();
         if !suffix.elapsed.is_empty() {
             segments.push(Segment::keep(suffix.elapsed.clone()));
@@ -52,6 +54,18 @@ impl WorkerRowLabel {
         if let Some(ref eta) = suffix.eta {
             segments.push(Segment::keep(eta.clone()));
         }
+        segments
+    }
+
+    /// The status text, elastic and unranked so it survives longest.
+    fn custom_suffix(suffix: &SuffixComponents) -> Option<Segment> {
+        (!suffix.custom.is_empty()).then(|| Segment::elastic(suffix.custom.clone()))
+    }
+
+    /// The suffix fields that cannot yield: the timing and the status text.
+    fn reserved_suffix(suffix: &SuffixComponents) -> Vec<Segment> {
+        let mut segments = Self::timing_suffix(suffix);
+        segments.extend(Self::custom_suffix(suffix));
         segments
     }
 }
@@ -72,13 +86,15 @@ impl BarLabelTruncation for WorkerRowLabel {
     }
 
     fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
-        let mut segments = Self::reserved_suffix(suffix);
+        let mut segments = Self::timing_suffix(suffix);
         if !self.tool.is_empty() {
-            // The conductor caps the identity at 40 columns; the cap goes
-            // through the fitter so the head-keeping rule stays one rule.
+            // The conductor caps the identity at 40 columns and ranks it to
+            // yield before the status text; the cap goes through the fitter
+            // so the head-keeping rule stays one rule.
             let capped = fit_segments(&[Segment::elastic_head(self.tool.clone())], 40);
-            segments.push(Segment::elastic_head(capped));
+            segments.push(Segment::elastic_head(capped).yield_priority(1));
         }
+        segments.extend(Self::custom_suffix(suffix));
         fit_segments(&segments, max_width)
     }
 
@@ -760,6 +776,56 @@ fn prefix_slot_is_not_pinned_to_the_seed_label() {
     let contents = term.contents();
     assert!(contents.contains("yt-dlp"), "worker row lost its tool name: {contents:?}");
     assert!(!contents.contains("(yt-dlp)"), "the tool identity is drawn bare: {contents:?}");
+}
+
+/// The worker row at every width the old plan's ladder table listed.
+///
+/// That table was derived with five overhead columns, but a frame spends
+/// `FRAME_OVERHEAD_COLUMNS = 4`, so its prefix and bar columns were wrong even
+/// for the code of its day. These frames are pinned from the renderer instead.
+/// The row carries a 92-column identity and a status text, so at each width it
+/// shows which field gives way: the tool gives columns back one at a time,
+/// keeping its head, and the status text survives it.
+#[test]
+fn worker_row_ladder_at_the_tabulated_widths() {
+    for (width, expected) in [
+        (
+            160u16,
+            "⠋     default s3 [active] ████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
+        ),
+        (
+            120u16,
+            "⠋     default s3 [active] ████████████████████░░░░░░░░░░░░░░░░░░░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
+        ),
+        (
+            85u16,
+            "⠋     default s3 [active] ███░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
+        ),
+        (80u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1"),
+        (70u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3bc8a retry 1"),
+        (66u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3 retry 1"),
+        (60u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blak retry 1"),
+    ] {
+        let (terminal, term) = mk_with_capacity(2, width, 1);
+        let screen = terminal.screen().build();
+        let worker = screen.add_bar(2, "idle");
+        worker.set_animating(true);
+        worker.set_suppress_rate_eta(true);
+        worker.set_truncation(Arc::new(WorkerRowLabel {
+            workflow_id: "default".to_string(),
+            step_id: "s3".to_string(),
+            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be91142e00e681cfecedc5333c0b2200458bd511119ed83c79e4d5a".to_string(),
+            activity: "active".to_string(),
+        }));
+        worker.set_suffix_components(SuffixComponents {
+            elapsed: "10s".into(),
+            custom: "retry 1".into(),
+            ..Default::default()
+        });
+        worker.set_position(1);
+        screen.tick();
+        assert_eq!(term.contents(), expected, "width {width}");
+    }
 }
 
 /// A frame whose fill would be at its floor draws no bar, and the columns the

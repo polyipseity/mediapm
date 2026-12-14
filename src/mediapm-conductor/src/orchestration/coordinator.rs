@@ -2251,4 +2251,40 @@ mod tests {
             "the tool must not be reserved: reserved {reserved} of drawn {drawn:?}"
         );
     }
+
+    /// The tool yields before the status text even though it renders first.
+    ///
+    /// The tool is the least important suffix field, so a narrow row keeps the
+    /// failed/retry text whole and clips the identity instead. The wrapper is
+    /// the label production rows actually install, so the priority is pinned
+    /// through it rather than only through the golden replica in
+    /// `mediapm-utils`.
+    #[cfg(feature = "progress")]
+    #[test]
+    fn worker_elapsed_label_yields_the_tool_before_the_status_text() {
+        use mediapm_utils::progress::recording::RecordingTrackedHandle;
+
+        let bar: Arc<dyn ProgressBarApi> = Arc::new(RecordingTrackedHandle::new(0));
+        let label = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: "abcdefghij".into(),
+            activity: String::new(),
+            completed: "3".into(),
+            total: "5".into(),
+        };
+        let wrapper = WorkerElapsedLabel::new(&bar, label, Duration::from_secs(125), false);
+        let suffix = SuffixComponents { custom: "retry 1".into(), ..Default::default() };
+
+        // `3/5 2m5s` is 8 columns; the 10-column tool and the 7-column status
+        // text contend for the rest. At 21 the tool has given back six columns
+        // and the status text is whole: yielding tail-first would have cut the
+        // status text to one column and kept the whole tool.
+        assert_eq!(wrapper.truncate_suffix(21, &suffix), "3/5 2m5s abcd retry 1");
+        // At 13 the tool is gone and the status text is what shortens.
+        assert_eq!(wrapper.truncate_suffix(13, &suffix), "3/5 2m5s ry 1");
+        // The layout reserves the status text and not the tool at either width.
+        assert_eq!(wrapper.suffix_reserved_width(21, &suffix), 16);
+    }
 }

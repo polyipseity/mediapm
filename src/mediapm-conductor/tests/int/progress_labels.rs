@@ -109,16 +109,9 @@ fn worker_label_idle_renders_its_activity_marker() {
 }
 
 #[test]
-fn step_label_keeps_the_version_while_the_tool_name_is_whole() {
-    // The version trails the tool name, so it is the first segment to yield
-    // and the tool name the last to be touched. At 18 the version has given
-    // back three of its five columns and reads `1.2`, while the tool name
-    // still renders in full. That is the order tool-sync already uses, where
-    // its own `[res]` tag goes before its tool name is clipped.
-    //
-    // The name's parentheses wrap the name and the version together, so the
-    // version shortening takes the pair down with it: the row shows the whole
-    // name rather than half a pair around it.
+fn step_label_keeps_the_version_in_the_prefix_and_the_tool_in_the_suffix() {
+    // One field each: the version stays beside the names, and the identity
+    // moves to the suffix after the timing. Neither brackets the other.
     let label = StepBarLabel {
         status_marker: String::new(),
         workflow_id: "wf".into(),
@@ -128,58 +121,34 @@ fn step_label_keeps_the_version_while_the_tool_name_is_whole() {
         completed: "1".into(),
         total: "4".into(),
     };
-    let wide = label.truncate_prefix(80);
-    assert_eq!(wide, "wf s1 (echo@v1 1.2.3)");
-
-    // The width-80 case fits whole, so on its own it would still pass if
-    // truncation were removed.
-    let tight = label.truncate_prefix(18);
-    assert_eq!(tight, "wf s1 echo@v1 1.2");
-    assert!(tight.contains("echo@v1"), "tool name should be untouched at 18: {tight:?}");
-    assert!(!tight.contains('('), "half a bracket group outlived its version: {tight:?}");
+    assert_eq!(label.truncate_prefix(80), "wf s1 1.2.3");
+    let suffix = SuffixComponents { elapsed: "23s".into(), ..Default::default() };
+    assert_eq!(label.truncate_suffix(80, &suffix), "1/4 23s echo@v1");
 }
 
 #[test]
-fn step_label_brackets_the_version_inside_the_tool_name_pair() {
-    // One pair of round brackets around the tool name and the version, so a
-    // reader sees `(ffmpeg v7.1)` as one thing rather than a name and a
-    // figure that happen to sit side by side.
+fn step_label_sizes_the_version_before_the_names() {
+    // The version is reserved ahead of the names, so at 40 it comes through
+    // whole and the long workflow is what gets cut.
     let label = StepBarLabel {
         status_marker: String::new(),
-        workflow_id: "default".into(),
+        workflow_id: "mediapm.media.workflow-alpha".into(),
         step_id: "s3".into(),
         tool: "ffmpeg".into(),
         version: "v7.1".into(),
         completed: String::new(),
         total: String::new(),
     };
-    let wide = label.truncate_prefix(40);
-    assert_eq!(wide, "default s3 (ffmpeg v7.1)");
-    assert_eq!(wide.matches('(').count(), 1, "the group needs one opening bracket: {wide:?}");
-    assert_eq!(wide.matches(')').count(), 1, "the group needs one closing bracket: {wide:?}");
+    assert_eq!(label.truncate_prefix(40), "mediapm.media.workflow-alpha s3 v7.1");
 
-    // At 22 the names split the remainder and the tool+version pair comes
-    // through whole: the workflow is cut from the front (its tail survives)
-    // and the bracketed pair needs no columns given back.
-    let narrow = label.truncate_prefix(22);
-    assert_eq!(narrow, "fault s3 (ffmpeg v7.1)");
-
-    // Tighter still, the workflow is held at its 4-column floor: the tool
-    // group gives columns back, the version shortens from its head, and the
-    // shortened version takes the pair's brackets down with it — half a
-    // group reads as a bracket nothing opened or nothing closed, which is
-    // the fault the fitter-level sweep in `mediapm-utils` watches at every
-    // width.
-    let tighter = label.truncate_prefix(18);
-    assert_eq!(tighter, "ault s3 ffmpeg v7");
-    assert!(!tighter.contains('('), "opening bracket outlived the version: {tighter:?}");
-    assert!(!tighter.contains(')'), "closing bracket outlived the version: {tighter:?}");
+    // At 9 the names are held at their floor, so the version is the field that
+    // gives columns back, and it keeps its head: `v`.
+    assert_eq!(label.truncate_prefix(9), "lpha s3 v");
 }
 
 #[test]
-fn step_label_brackets_a_tool_name_that_has_no_version() {
-    // With no version to wrap, the tool name is the whole group, which is the
-    // one-member case every other bracketed segment in the tree draws.
+fn step_label_omits_the_tool_from_the_prefix() {
+    // The tool has no prefix rendering any more, with or without a version.
     let label = StepBarLabel {
         status_marker: String::new(),
         workflow_id: "default".into(),
@@ -189,14 +158,15 @@ fn step_label_brackets_a_tool_name_that_has_no_version() {
         completed: String::new(),
         total: String::new(),
     };
-    assert_eq!(label.truncate_prefix(40), "default s3 (media-tagger)");
+    assert_eq!(label.truncate_prefix(40), "default s3");
+    assert_eq!(label.truncate_suffix(40, &SuffixComponents::default()), "media-tagger");
 }
 
 /// Visible width of the leading `[F] wf s1` head a step bar shares with a
 /// worker bar: the narrowest width at which both names survive whole under
-/// the even split (one column wider than the tail-drop ladder needed,
-/// because the names now share width with the tool instead of holding their
-/// columns ahead of it).
+/// the even split. The step bar also carries a version, but it gives its
+/// columns back to hold the names at their floor, so the head survives at the
+/// same width.
 const STEP_HEAD_WIDTH: usize = 10;
 /// Visible width of the leading `[F] wf s1` head on a worker bar. See
 /// [`STEP_HEAD_WIDTH`]; the two labels share the allocation.
@@ -223,13 +193,9 @@ fn step_label_head_survives_across_narrow_widths() {
 }
 
 #[test]
-fn step_label_drops_the_version_before_touching_the_tool_name() {
-    // The version runs out before the tool name does. It is the tail segment,
-    // so once it has nothing left to give it is dropped rather than rendered
-    // as a fragment, and the row falls back to the identifiers and the tool
-    // name. Only past that width is the tool name itself shortened. The pair
-    // goes with the version, since a bracket group that lost a member draws
-    // no brackets at all.
+fn step_label_keeps_the_names_before_the_version() {
+    // The version is the reserved field: it gives columns back once a name
+    // would fall below its floor, and it is gone whole before either name is.
     let label = StepBarLabel {
         status_marker: String::new(),
         workflow_id: "wf".into(),
@@ -239,10 +205,9 @@ fn step_label_drops_the_version_before_touching_the_tool_name() {
         completed: "1".into(),
         total: "4".into(),
     };
-    assert_eq!(label.truncate_prefix(15), "wf s1 echo@v1");
-    assert_eq!(label.truncate_prefix(13), "wf s1 echo@v1");
-    // One column narrower than the bare name, the name clips from its front.
-    assert_eq!(label.truncate_prefix(12), "wf s1 cho@v1");
+    assert_eq!(label.truncate_prefix(15), "wf s1 1.2.3");
+    assert_eq!(label.truncate_prefix(10), "wf s1 1.2.");
+    assert_eq!(label.truncate_prefix(6), "wf s1");
 }
 
 #[test]
@@ -313,37 +278,25 @@ fn step_label_renders_the_tally_once_and_only_in_the_suffix() {
     assert!(!prefix.contains("1/3"), "tally must not render in the prefix: {prefix:?}");
     let out = label.truncate_suffix(80, &suffix);
     assert_eq!(out.matches("1/3").count(), 1, "tally rendered more than once: {out:?}");
-    assert!(out.ends_with("1/3 23s"), "tally should lead the suffix: {out:?}");
+    assert!(out.starts_with("1/3 23s"), "tally should lead the suffix: {out:?}");
+    assert!(out.ends_with("echo@v1"), "the tool should trail the timing: {out:?}");
 }
 
 #[test]
-fn step_label_clips_a_long_tool_name_after_the_version_is_gone() {
-    // The version is already gone at both widths below, so what changes
-    // between them is the tool name and nothing else. A name long enough to
-    // need the room is clipped from its front rather than dropped whole,
-    // which keeps the tail that says which tool it was.
-    //
-    // The name's parentheses wrap the name and the version together, so the
-    // dropped version takes them too. What is left is the name on its own,
-    // which is the same shape a name has when it clips.
+fn step_label_clips_a_long_version_from_the_end() {
+    // A version numbers itself from the left, so the clip keeps its head: the
+    // names are whole at both widths and only the version shortens.
     let label = StepBarLabel {
         status_marker: String::new(),
         workflow_id: "wf".into(),
         step_id: "s1".into(),
-        tool: "a-very-long-tool-name@v1".into(),
-        version: "9.9.9".into(),
+        tool: "echo@v1".into(),
+        version: "9.9.9.9.9".into(),
         completed: "1".into(),
         total: "4".into(),
     };
-    assert_eq!(label.truncate_prefix(32), "wf s1 a-very-long-tool-name@v1");
-
-    // One column narrower than the bare name, so the name clips from its
-    // front. A name is never shown cut with a bracket left over: the
-    // clipper is handed the name, not `(name)`.
-    let tight = label.truncate_prefix(29);
-    assert_eq!(tight, "wf s1 -very-long-tool-name@v1");
-    assert!(!tight.contains(')'), "a closing parenthesis outlived its name: {tight:?}");
-    assert!(!tight.contains("9.9.9"), "version should be gone at 29: {tight:?}");
+    assert_eq!(label.truncate_prefix(12), "wf s1 9.9.9.");
+    assert_eq!(label.truncate_prefix(9), "wf s1 9.9");
 }
 
 #[test]
@@ -397,21 +350,21 @@ fn worker_suffix_keeps_auto_derived_timing_fields() {
 }
 
 #[test]
-fn step_label_clips_a_very_long_tool_name_from_the_front() {
-    // With every other field empty the tool name is the only segment, so the
-    // clip has nothing to fall back on and the result is the bare tail of the
-    // name at exactly the budget.
+fn step_label_clips_a_long_version_keeping_its_head() {
+    // With every other field empty the version is the only segment, so the
+    // clip has nothing to fall back on and the result is the head of the
+    // value at exactly the budget.
     let label = StepBarLabel {
         status_marker: String::new(),
         workflow_id: String::new(),
         step_id: String::new(),
-        tool: "extremely-long-tool-name-that-exceeds-the-maximum-width-limit".into(),
-        version: String::new(),
+        tool: String::new(),
+        version: "extremely-long-version-that-exceeds-the-maximum-width-limit".into(),
         completed: String::new(),
         total: String::new(),
     };
     let tight = label.truncate_prefix(20);
-    assert_eq!(tight, "-maximum-width-limit");
+    assert_eq!(tight, "extremely-long-versi");
     assert_eq!(tight.chars().count(), 20);
 }
 
@@ -458,11 +411,11 @@ fn step_suffix_keeps_the_leading_tally_and_timing_fields() {
 /// so it stands even when both names are gone.
 ///
 /// The widths below each straddle one of those boundaries. At 16 everything
-/// fits; below it the names share what the tool leaves and each is cut from
-/// the front, so both survive as tails before either disappears; and once
-/// the names are gone the marker still draws — a `[F]` a row could not
-/// carry would read as a succeeded one, which is the one thing a row must
-/// not do.
+/// fits; below it the names split what remains and the workflow keeps its
+/// tail while the step keeps its head, so both survive before either
+/// disappears; and once the names are gone the marker still draws — a `[F]`
+/// a row could not carry would read as a succeeded one, which is the one
+/// thing a row must not do.
 #[test]
 fn step_label_splits_the_names_evenly_and_keeps_the_marker() {
     let label = StepBarLabel {
@@ -474,24 +427,18 @@ fn step_label_splits_the_names_evenly_and_keeps_the_marker() {
         completed: String::new(),
         total: String::new(),
     };
-    // At 16 the whole row fits, brackets included.
-    assert_eq!(label.truncate_prefix(16), "\x1b[31m[F]\x1b[0m wf s1 (echo)");
-    // One or two narrower the tool drops its brackets, then clips, while
-    // both names stay whole at their floor.
-    assert_eq!(label.truncate_prefix(15), "\x1b[31m[F]\x1b[0m wf s1 echo");
-    assert_eq!(label.truncate_prefix(14), "\x1b[31m[F]\x1b[0m wf s1 echo");
-    // Ten is the narrowest width at which both names survive whole.
+    // At 16 the whole row fits, marker included.
+    assert_eq!(label.truncate_prefix(16), "\x1b[31m[F]\x1b[0m wf s1");
+    // The marker is reserved first, so it stands at every width down to its own.
     assert_eq!(label.truncate_prefix(10), "\x1b[31m[F]\x1b[0m wf s1");
-    // Below that each name shrinks toward its natural width; a name the
-    // tool could not lift to its floor is dropped rather than drawn as a
-    // one-column fragment that says nothing.
-    assert_eq!(label.truncate_prefix(9), "\x1b[31m[F]\x1b[0m wf");
-    // At 8 neither name can reach even its own natural floor: both drop
-    // and the marker carries the row.
-    assert_eq!(label.truncate_prefix(8), "\x1b[31m[F]\x1b[0m");
+    assert_eq!(label.truncate_prefix(9), "\x1b[31m[F]\x1b[0m wf s1");
+    // Below that each name shrinks toward its natural width; a name that
+    // cannot reach its floor is dropped rather than drawn as a one-column
+    // fragment that says nothing.
+    assert_eq!(label.truncate_prefix(8), "\x1b[31m[F]\x1b[0m wf");
+    assert_eq!(label.truncate_prefix(7), "\x1b[31m[F]\x1b[0m");
     // The names gone, the marker stands alone until it cannot fit at all.
     assert_eq!(label.truncate_prefix(6), "\x1b[31m[F]\x1b[0m");
-    assert_eq!(label.truncate_prefix(5), "\x1b[31m[F]\x1b[0m");
     assert_eq!(label.truncate_prefix(3), "\x1b[31m[F]\x1b[0m");
     assert_eq!(label.truncate_prefix(2), "");
 }
