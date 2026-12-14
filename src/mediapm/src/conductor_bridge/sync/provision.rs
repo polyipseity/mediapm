@@ -2,7 +2,7 @@
 //!
 //! Delegates to the mediapm [`provider`](crate::tools::provider) module for
 //! phase 1 (resolve), then to the conductor's [`fetch_tool_sources`]
-//! for phase 2 (fetch) and [`process_tool_sources`]
+//! for phase 2 (fetch) and [`process_tool_sources_with_recorded_version`]
 //! for phase 3 (extract → CAS import → content map). This module adapts
 //! the mediapm progress-bar API to the provider's callback-based progress
 //! reporting and converts error and result types.
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use mediapm_cas::CasApi;
 use mediapm_conductor::tools::provider::{
     MAX_LOOKAHEAD, ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
-    process_tool_sources,
+    process_tool_sources_with_recorded_version,
 };
 use mediapm_utils::progress::{
     PrefixComponents, ProviderProgressCallback, StatusCount, SuffixComponents,
@@ -400,7 +400,27 @@ pub(super) async fn fetch_and_import_tool_payload(
         process_bar_cb.set_position(snap.bytes.0);
         process_bar_cb.set_total(snap.bytes.1);
     }));
-    let result = match process_tool_sources(&downloaded, cas, pp_progress).await {
+    // Fetch feedback: a multi-candidate chain can serve a different member
+    // than the resolve phase predicted (HTTP failure or `.sha256` mismatch
+    // fails a member over), so the canonical version is re-derived from the
+    // URLs that actually served before the payload is recorded. It is computed
+    // here, ahead of processing, because the payload README prints it: the
+    // README and `state.json` must name the same version, and the recorded one
+    // is the post-fetch value.
+    let canonical_version = crate::tools::provider::canonical_version_after_fetch(
+        tool_id,
+        &canonical_version,
+        &downloaded.entries,
+    );
+    let readme_version = (!canonical_version.is_empty()).then_some(canonical_version.as_str());
+    let result = match process_tool_sources_with_recorded_version(
+        &downloaded,
+        cas,
+        pp_progress,
+        readme_version,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => {
             finish_error_bars(&error_bars);
@@ -411,16 +431,6 @@ pub(super) async fn fetch_and_import_tool_payload(
         }
     };
     process_bar.finish_success();
-
-    // Fetch feedback: a multi-candidate chain can serve a different member
-    // than the resolve phase predicted (HTTP failure or `.sha256` mismatch
-    // fails a member over), so the canonical version is re-derived from the
-    // URLs that actually served before the payload is recorded.
-    let canonical_version = crate::tools::provider::canonical_version_after_fetch(
-        tool_id,
-        &canonical_version,
-        &downloaded.entries,
-    );
 
     // Both phases report non-fatal problems through the same channel: the
     // fetch's covered candidates, the process phase's skipped archive entries,
@@ -802,6 +812,36 @@ mod tests {
         cache.shutdown().await;
     }
 
+    /// Reads the payload README back out of the CAS through its content-map
+    /// entry.
+    async fn payload_readme(payload: &FetchedToolPayload, cas: &impl CasApi) -> String {
+        let hash = payload
+            .content_map
+            .get(mediapm_conductor::tools::PAYLOAD_README_FILE_NAME)
+            .expect("the payload README is recorded in the content map")
+            .parse::<mediapm_cas::Hash>()
+            .expect("the README content-map entry is a CAS hash");
+        String::from_utf8(cas.get(hash).await.expect("the README is stored in the CAS").to_vec())
+            .expect("the README is UTF-8")
+    }
+
+    /// Asserts the payload README prints `version` in every asset row.
+    async fn assert_readme_records_version(
+        payload: &FetchedToolPayload,
+        cas: &impl CasApi,
+        version: &str,
+    ) {
+        let readme = payload_readme(payload, cas).await;
+        assert!(
+            readme.contains("| path | sha256 | version |"),
+            "the README column names the recorded version: {readme}"
+        );
+        assert!(
+            readme.contains(&format!("| {version} |")),
+            "every README row carries the recorded canonical version: {readme}"
+        );
+    }
+
     /// Builds a minimal zip archive containing one file, for a Fetch source
     /// whose URL extension marks it as an archive.
     ///
@@ -961,6 +1001,9 @@ mod tests {
             payload.canonical_version, "autobuild-TEST+resolvetime-obs",
             "the resolve-time leg must have been rewritten away"
         );
+
+        // The README names the version the state records, not a declared candidate.
+        assert_readme_records_version(&payload, &cas, &payload.canonical_version).await;
         cache.shutdown().await;
     }
 

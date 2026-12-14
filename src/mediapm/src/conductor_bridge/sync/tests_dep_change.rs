@@ -251,14 +251,24 @@ async fn dep_change_reprovisions_the_requester_and_reinlines() -> Result<(), Med
     }
 
     // The requester's own payload is the same fixture bytes in both passes, so
-    // only the inlined dep keys may differ.
-    for (key, hash) in requester_map_before.iter().filter(|(key, _)| !key.starts_with("deps/")) {
+    // only the inlined dep keys may differ. The payload README is the one own
+    // key that moves: it records the composite canonical version, which carries
+    // the dep's version.
+    for (key, hash) in requester_map_before
+        .iter()
+        .filter(|(key, _)| !key.starts_with("deps/") && key.as_str() != PAYLOAD_README_FILE_NAME)
+    {
         assert_eq!(
             requester_map_after.get(key),
             Some(hash),
             "the requester's own key {key} must keep its content address",
         );
     }
+    assert_ne!(
+        requester_map_before.get(PAYLOAD_README_FILE_NAME),
+        requester_map_after.get(PAYLOAD_README_FILE_NAME),
+        "the payload README records the composite canonical version, so a dep change moves it",
+    );
     assert_eq!(
         requester_after.content_map_hash,
         content_map_hash(&requester_map_after),

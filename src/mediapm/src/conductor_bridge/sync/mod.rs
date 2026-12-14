@@ -594,8 +594,9 @@ async fn provision_self_binary_payload_with_host(
 /// `content_map`.
 ///
 /// `rows` are `(content-map key, SHA-256, release layout name)` in payload
-/// order. An empty content map gets no README: it would turn an empty payload
-/// into a non-empty one.
+/// order, each release layout name becoming the row's provenance. An empty
+/// content map gets no README: it would turn an empty payload into a non-empty
+/// one.
 async fn record_self_binary_readme(
     workspace_cas: &FileSystemCas,
     rows: &[(String, String, String)],
@@ -606,7 +607,7 @@ async fn record_self_binary_readme(
     }
     let rows: Vec<PayloadReadmeRow<'_>> = rows
         .iter()
-        .map(|(path, sha256, declared_source)| PayloadReadmeRow { path, sha256, declared_source })
+        .map(|(path, sha256, provenance)| PayloadReadmeRow { path, sha256, provenance })
         .collect();
     let readme = render_payload_readme(
         SELF_BINARY_PAYLOAD_TOOL_ID,
