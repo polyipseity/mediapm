@@ -375,11 +375,6 @@ impl ProgressRenderer {
         let suffix_ceiling = max_suffix_width(cols);
         let mut max_prefix = 0usize;
         let mut max_suffix = 0usize;
-        // Widest suffix reservation: the columns a suffix cannot yield must
-        // keep before the prefix may grow. Equal to `max_suffix` for a label
-        // that reserves its whole suffix (see `suffix_reserved_width`), and
-        // narrower for a label with an elastic trailing field.
-        let mut max_reserved = 0usize;
         // The composed suffix with the frame's timing stripped, and the
         // client's truncation, for every bound slot in slot order. Filled on
         // the first pass so the fill-threshold second pass can measure it
@@ -448,40 +443,33 @@ impl ProgressRenderer {
                 let suffix_width =
                     measure_suffix_width(suffix_ceiling, &suffix_with_timing, truncation.as_ref());
                 max_suffix = max_suffix.max(suffix_width);
-                let reserved = match truncation {
-                    Some(ref t) => t
-                        .suffix_reserved_width(suffix_ceiling, &suffix_with_timing)
-                        .min(suffix_ceiling),
-                    None => suffix_width,
-                };
-                max_reserved = max_reserved.max(reserved);
             }
         }
         // What is left of the line once the spinner, the separators and a
         // floor under the fill are paid for. Both label fields come out of it.
-        // The suffix's reserved width is settled first because it is what the
-        // prefix may not take: a suffix past the end of the line spills onto
-        // the row below, where it reads as a second bar. The prefix then takes
-        // what is left after that reservation, so an elastic suffix field
-        // yields to the prefix instead of starving it.
+        // This pass only answers whether the fill survives; it applies no
+        // suffix reservation. A reservation that binds pins the fill at its
+        // floor: the prefix takes `label_columns - reserved`, and since
+        // `reserved <= max_suffix` the suffix takes exactly `reserved`, so the
+        // labels fill `label_columns` and `draw_fill` is false by arithmetic.
+        // The no-fill pass below recomputes both slots with the reservation
+        // applied, so applying it here would change no outcome.
         //
         // Settling a width is pure arithmetic over the measured maxima, so
-        // the fill-threshold second pass below reuses it rather than repeating
-        // the suffix and prefix caps by hand. That second pass is the
-        // load-bearing one: whenever the reservation above binds, the fill is
-        // at its floor, and the no-fill branch recomputes both slots.
-        // The prefix cap carries the terminal term on purpose: without it the
-        // slot is the widest seed label on screen, and a bar seeded with a short
-        // placeholder never grows past it however much room the line has.
-        let settle = |label_columns: usize, max_suffix: usize, max_reserved: usize| {
-            let reserved = max_reserved.min(label_columns);
+        // both passes share it rather than repeating the suffix and prefix
+        // caps by hand. The prefix cap carries the terminal term on purpose:
+        // without it the slot is the widest seed label on screen, and a bar
+        // seeded with a short placeholder never grows past it however much
+        // room the line has.
+        let settle = |label_columns: usize, max_suffix: usize, reserved: usize| {
+            let reserved = reserved.min(label_columns);
             let prefix_w = max_prefix.min(prefix_ceiling).min(label_columns - reserved);
             let suffix_w = max_suffix.min(label_columns - prefix_w);
             (prefix_w, suffix_w)
         };
         let reserved_columns =
             usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS + MIN_BAR_FILL);
-        let (prefix_w, suffix_w) = settle(reserved_columns, max_suffix, max_reserved);
+        let (prefix_w, suffix_w) = settle(reserved_columns, max_suffix, 0);
         // A fill at the floor is four cells of `░░░░` or `████`, which says
         // nothing the count beside it does not. Once the labels take the rest
         // of the line the fill is pinned there at every narrower width, so this
