@@ -44,6 +44,8 @@ No doctests (`test-doc-all`); example `main()` not executed (embedded tests cove
 
 Outgrown module: `foo.rs` -> `foo/mod.rs`, submodules in `foo/<submodule>.rs`, unit tests inline `#[cfg(test)]`, themed `foo_<theme>.rs` only past ~300 lines. Prefer `mod tests;`; never both `foo.rs` and `foo/mod.rs`; `//!` docs on `foo/mod.rs`. Examples use `<crate_name>_<example_name>.rs`, invoked by full target name (e.g. `cargo run --package mediapm --example mediapm_demo_online`).
 
+- Brand casing: `MusicBrainz*`/`AcoustId*` in code and prose; wire values stay lowercase and pinned (`musicbrainz`, `acoustid`; `state-and-versioning.instructions.md`); `Mbid`, `Isrc`, `Http`, `Id3`, `Ffmpeg`, `YtDlp` keep their spelling.
+
 ## Docstrings and lint suppression
 
 Module `//!`/item `///` docs on touched code, private included: purpose, invariants, side effects, errors, performance when relevant; never restate names. A missing doc on a touched helper/constant/type is a regression. No bare `#[allow(...)]`/`#![allow(...)]`: fix the lint; when unavoidable, a narrow `#[expect(<lint>, reason = "<why now>")]` is debt, and watch `unfulfilled_lint_expectations`.

@@ -1436,7 +1436,7 @@ pub(super) fn build_ffmetadata_map(
     insert_selected_tag(
         &mut tags,
         write_tags,
-        TagKey::MusicbrainzRecordingId,
+        TagKey::MusicBrainzRecordingId,
         payload.recording.id.clone(),
     );
 
@@ -1487,7 +1487,7 @@ pub(super) fn build_ffmetadata_map(
 
     if let Some(release) = payload.release.as_ref() {
         insert_selected_tag(&mut tags, write_tags, TagKey::Album, release.title.clone());
-        insert_selected_tag(&mut tags, write_tags, TagKey::MusicbrainzAlbumId, release.id.clone());
+        insert_selected_tag(&mut tags, write_tags, TagKey::MusicBrainzAlbumId, release.id.clone());
 
         if let Some(date) = release.date.as_ref() {
             insert_selected_tag(&mut tags, write_tags, TagKey::Date, date.0.clone());
@@ -1572,7 +1572,7 @@ pub(super) fn build_ffmetadata_map(
             insert_selected_tag(
                 &mut tags,
                 write_tags,
-                TagKey::MusicbrainzReleaseGroupId,
+                TagKey::MusicBrainzReleaseGroupId,
                 release_group.id.clone(),
             );
             insert_selected_tag(
@@ -1648,7 +1648,7 @@ pub(super) fn build_ffmetadata_map(
             insert_selected_tag(
                 &mut tags,
                 write_tags,
-                TagKey::MusicbrainzTrackId,
+                TagKey::MusicBrainzTrackId,
                 track_info.track_id.clone(),
             );
             // Picard 3.0.4 names the release-track MBID `musicbrainz_trackid`
@@ -1658,7 +1658,7 @@ pub(super) fn build_ffmetadata_map(
             insert_selected_tag(
                 &mut tags,
                 write_tags,
-                TagKey::MusicbrainzReleaseTrackId,
+                TagKey::MusicBrainzReleaseTrackId,
                 track_info.track_id,
             );
             insert_selected_tag(
@@ -1733,7 +1733,7 @@ pub(super) fn build_ffmetadata_map(
         insert_selected_tag(
             &mut tags,
             write_tags,
-            TagKey::MusicbrainzCollectionId,
+            TagKey::MusicBrainzCollectionId,
             join_unique(payload.release_user_data.user_collections.iter().map(String::as_str)),
         );
     }
@@ -1960,7 +1960,7 @@ fn artist_relation_tags(
     match tag_key {
         TagKey::Composer => {
             push_non_empty(&mut pairs, TagKey::ComposerSort, &artist.sort_name);
-            push_non_empty(&mut pairs, TagKey::MusicbrainzComposerId, &artist.id);
+            push_non_empty(&mut pairs, TagKey::MusicBrainzComposerId, &artist.id);
         }
         TagKey::Lyricist => push_non_empty(&mut pairs, TagKey::LyricistSort, &artist.sort_name),
         TagKey::Writer => push_non_empty(&mut pairs, TagKey::WriterSort, &artist.sort_name),
@@ -2068,8 +2068,8 @@ fn insert_work_tags(
             continue;
         }
 
-        if write_tags.writes(TagKey::MusicbrainzWorkId) {
-            push_unique_tag(entries, TagKey::MusicbrainzWorkId.as_str(), &work.id);
+        if write_tags.writes(TagKey::MusicBrainzWorkId) {
+            push_unique_tag(entries, TagKey::MusicBrainzWorkId.as_str(), &work.id);
         }
         if write_tags.writes(TagKey::Work) {
             push_unique_tag(entries, TagKey::Work.as_str(), &work.title);
@@ -2147,9 +2147,9 @@ pub(super) fn insert_extended_picard_tags(
         (TagKey::ArtistCredit, "artist"),
         (TagKey::AlbumArtistCredit, "albumartist"),
         (TagKey::ReleaseGroup, "musicbrainz_release_release_group_title"),
-        (TagKey::MusicbrainzReleaseGroupId, "musicbrainz_release_release_group_id"),
-        (TagKey::MusicbrainzArtistId, "musicbrainz_recording_artist_credit_0_artist_id"),
-        (TagKey::MusicbrainzAlbumArtistId, "musicbrainz_release_artist_credit_0_artist_id"),
+        (TagKey::MusicBrainzReleaseGroupId, "musicbrainz_release_release_group_id"),
+        (TagKey::MusicBrainzArtistId, "musicbrainz_recording_artist_credit_0_artist_id"),
+        (TagKey::MusicBrainzAlbumArtistId, "musicbrainz_release_artist_credit_0_artist_id"),
         (TagKey::RecordingTitle, "musicbrainz_recording_title"),
         (TagKey::RecordingComment, "musicbrainz_recording_disambiguation"),
         (TagKey::ReleaseAnnotation, "musicbrainz_release_annotation"),

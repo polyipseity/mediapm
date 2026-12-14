@@ -17,7 +17,7 @@ use anyhow::{Context, bail};
 pub enum TagKey {
     // Core (always-emitted candidates, filtered by WriteTags)
     Title,
-    MusicbrainzRecordingId,
+    MusicBrainzRecordingId,
     Artist,
     /// Picard `artists` (multi-value): individual track artist names from recording artist credits.
     /// (`mbjson.py artist_credit_to_metadata: m['artists'].append(artist['name'])`)
@@ -32,22 +32,22 @@ pub enum TagKey {
     /// `albumsort` mapping exists in vendored Picard 3.0.4 mbjson.py and no
     /// MusicBrainz payload field is mapped to it by this codebase.
     AlbumSort,
-    MusicbrainzAlbumId,
+    MusicBrainzAlbumId,
     /// MusicBrainz original-release (album) MBID. Plan R24/Task 12 names this key.
-    MusicbrainzOriginalAlbumId,
+    MusicBrainzOriginalAlbumId,
     Date,
     Barcode,
     ReleaseCountry,
     Label,
     CatalogNumber,
-    MusicbrainzReleaseGroupId,
+    MusicBrainzReleaseGroupId,
     ReleaseGroup,
     AlbumArtist,
-    MusicbrainzTrackId,
-    /// MusicBrainz release-track MBID (same track.id value as `MusicbrainzTrackId`);
+    MusicBrainzTrackId,
+    /// MusicBrainz release-track MBID (same track.id value as `MusicBrainzTrackId`);
     /// named by plan R24/Task 10. Picard 3.0.4 emits this value as `musicbrainz_trackid`
     /// (scripts/picard-parity/vendored/picard/mbjson.py:814).
-    MusicbrainzReleaseTrackId,
+    MusicBrainzReleaseTrackId,
     TrackNumber,
     DiscNumber,
     /// Picard `discsubtitle`: medium title for the disc containing the track.
@@ -64,7 +64,7 @@ pub enum TagKey {
     CombinedLength,
     /// `~rating`
     Rating,
-    MusicbrainzCollectionId,
+    MusicBrainzCollectionId,
     /// `~usertags`
     UserTags,
     Genre,
@@ -77,10 +77,10 @@ pub enum TagKey {
     ReleaseType,
     SecondaryReleaseType,
     PrimaryReleaseType,
-    MusicbrainzArtistId,
-    MusicbrainzAlbumArtistId,
+    MusicBrainzArtistId,
+    MusicBrainzAlbumArtistId,
     /// MusicBrainz original-artist MBID. Plan R24/Task 12 names this key.
-    MusicbrainzOriginalArtistId,
+    MusicBrainzOriginalArtistId,
     RecordingTitle,
     RecordingComment,
     ReleaseComment,
@@ -94,7 +94,7 @@ pub enum TagKey {
     Asin,
     // Work (recording->work relationship; requires work-rels)
     /// Picard `musicbrainz_workid` (mbjson.py work_to_metadata:873).
-    MusicbrainzWorkId,
+    MusicBrainzWorkId,
     /// Picard `work` title (mbjson.py work_to_metadata:885-886).
     Work,
     /// Picard `language` (work lyrics language; mbjson.py work_to_metadata:878-885).
@@ -122,7 +122,7 @@ pub enum TagKey {
     /// Picard `composersort` companion of a composer relation (`mbjson.py:264-266`).
     ComposerSort,
     /// Picard `musicbrainz_composerid` companion of a composer relation (`mbjson.py:264-266`).
-    MusicbrainzComposerId,
+    MusicBrainzComposerId,
     /// Picard `~lyricistsort` companion of a lyricist relation (`mbjson.py:267-268`).
     LyricistSort,
     /// Picard `~writersort` companion of a writer relation (`mbjson.py:269-270`).
@@ -133,7 +133,7 @@ impl TagKey {
     /// All tag keys in declaration order.
     pub const ALL: &'static [TagKey] = &[
         TagKey::Title,
-        TagKey::MusicbrainzRecordingId,
+        TagKey::MusicBrainzRecordingId,
         TagKey::Artist,
         TagKey::Artists,
         TagKey::OriginalDate,
@@ -141,18 +141,18 @@ impl TagKey {
         TagKey::Isrc,
         TagKey::Album,
         TagKey::AlbumSort,
-        TagKey::MusicbrainzAlbumId,
-        TagKey::MusicbrainzOriginalAlbumId,
+        TagKey::MusicBrainzAlbumId,
+        TagKey::MusicBrainzOriginalAlbumId,
         TagKey::Date,
         TagKey::Barcode,
         TagKey::ReleaseCountry,
         TagKey::Label,
         TagKey::CatalogNumber,
-        TagKey::MusicbrainzReleaseGroupId,
+        TagKey::MusicBrainzReleaseGroupId,
         TagKey::ReleaseGroup,
         TagKey::AlbumArtist,
-        TagKey::MusicbrainzTrackId,
-        TagKey::MusicbrainzReleaseTrackId,
+        TagKey::MusicBrainzTrackId,
+        TagKey::MusicBrainzReleaseTrackId,
         TagKey::TrackNumber,
         TagKey::DiscNumber,
         TagKey::DiscSubtitle,
@@ -162,7 +162,7 @@ impl TagKey {
         TagKey::TotalDiscs,
         TagKey::CombinedLength,
         TagKey::Rating,
-        TagKey::MusicbrainzCollectionId,
+        TagKey::MusicBrainzCollectionId,
         TagKey::UserTags,
         TagKey::Genre,
         TagKey::AlbumArtistSort,
@@ -173,9 +173,9 @@ impl TagKey {
         TagKey::ReleaseType,
         TagKey::SecondaryReleaseType,
         TagKey::PrimaryReleaseType,
-        TagKey::MusicbrainzArtistId,
-        TagKey::MusicbrainzAlbumArtistId,
-        TagKey::MusicbrainzOriginalArtistId,
+        TagKey::MusicBrainzArtistId,
+        TagKey::MusicBrainzAlbumArtistId,
+        TagKey::MusicBrainzOriginalArtistId,
         TagKey::RecordingTitle,
         TagKey::RecordingComment,
         TagKey::ReleaseComment,
@@ -187,7 +187,7 @@ impl TagKey {
         TagKey::ReleaseDate,
         TagKey::Media,
         TagKey::Asin,
-        TagKey::MusicbrainzWorkId,
+        TagKey::MusicBrainzWorkId,
         TagKey::Work,
         TagKey::Language,
         TagKey::Iswc,
@@ -205,7 +205,7 @@ impl TagKey {
         TagKey::Director,
         TagKey::Performer,
         TagKey::ComposerSort,
-        TagKey::MusicbrainzComposerId,
+        TagKey::MusicBrainzComposerId,
         TagKey::LyricistSort,
         TagKey::WriterSort,
     ];
@@ -215,7 +215,7 @@ impl TagKey {
     pub fn from_token(token: &str) -> Option<TagKey> {
         match token {
             "title" => Some(TagKey::Title),
-            "musicbrainz_recordingid" => Some(TagKey::MusicbrainzRecordingId),
+            "musicbrainz_recordingid" => Some(TagKey::MusicBrainzRecordingId),
             "artist" => Some(TagKey::Artist),
             "artists" => Some(TagKey::Artists),
             "originaldate" => Some(TagKey::OriginalDate),
@@ -223,18 +223,18 @@ impl TagKey {
             "isrc" => Some(TagKey::Isrc),
             "album" => Some(TagKey::Album),
             "albumsort" => Some(TagKey::AlbumSort),
-            "musicbrainz_albumid" => Some(TagKey::MusicbrainzAlbumId),
-            "musicbrainz_originalalbumid" => Some(TagKey::MusicbrainzOriginalAlbumId),
+            "musicbrainz_albumid" => Some(TagKey::MusicBrainzAlbumId),
+            "musicbrainz_originalalbumid" => Some(TagKey::MusicBrainzOriginalAlbumId),
             "date" => Some(TagKey::Date),
             "barcode" => Some(TagKey::Barcode),
             "releasecountry" => Some(TagKey::ReleaseCountry),
             "label" => Some(TagKey::Label),
             "catalognumber" => Some(TagKey::CatalogNumber),
-            "musicbrainz_releasegroupid" => Some(TagKey::MusicbrainzReleaseGroupId),
+            "musicbrainz_releasegroupid" => Some(TagKey::MusicBrainzReleaseGroupId),
             "releasegroup" => Some(TagKey::ReleaseGroup),
             "albumartist" => Some(TagKey::AlbumArtist),
-            "musicbrainz_trackid" => Some(TagKey::MusicbrainzTrackId),
-            "musicbrainz_releasetrackid" => Some(TagKey::MusicbrainzReleaseTrackId),
+            "musicbrainz_trackid" => Some(TagKey::MusicBrainzTrackId),
+            "musicbrainz_releasetrackid" => Some(TagKey::MusicBrainzReleaseTrackId),
             "tracknumber" => Some(TagKey::TrackNumber),
             "discnumber" => Some(TagKey::DiscNumber),
             "discsubtitle" => Some(TagKey::DiscSubtitle),
@@ -244,7 +244,7 @@ impl TagKey {
             "totaldiscs" => Some(TagKey::TotalDiscs),
             "combinedlength" => Some(TagKey::CombinedLength),
             "~rating" => Some(TagKey::Rating),
-            "musicbrainz_collectionid" => Some(TagKey::MusicbrainzCollectionId),
+            "musicbrainz_collectionid" => Some(TagKey::MusicBrainzCollectionId),
             "~usertags" => Some(TagKey::UserTags),
             "genre" => Some(TagKey::Genre),
             "albumartistsort" => Some(TagKey::AlbumArtistSort),
@@ -255,9 +255,9 @@ impl TagKey {
             "releasetype" => Some(TagKey::ReleaseType),
             "secondaryreleasetype" => Some(TagKey::SecondaryReleaseType),
             "primaryreleasetype" => Some(TagKey::PrimaryReleaseType),
-            "musicbrainz_artistid" => Some(TagKey::MusicbrainzArtistId),
-            "musicbrainz_albumartistid" => Some(TagKey::MusicbrainzAlbumArtistId),
-            "musicbrainz_originalartistid" => Some(TagKey::MusicbrainzOriginalArtistId),
+            "musicbrainz_artistid" => Some(TagKey::MusicBrainzArtistId),
+            "musicbrainz_albumartistid" => Some(TagKey::MusicBrainzAlbumArtistId),
+            "musicbrainz_originalartistid" => Some(TagKey::MusicBrainzOriginalArtistId),
             "recordingtitle" => Some(TagKey::RecordingTitle),
             "recordingcomment" => Some(TagKey::RecordingComment),
             "releasecomment" => Some(TagKey::ReleaseComment),
@@ -269,7 +269,7 @@ impl TagKey {
             "releasedate" => Some(TagKey::ReleaseDate),
             "media" => Some(TagKey::Media),
             "asin" => Some(TagKey::Asin),
-            "musicbrainz_workid" => Some(TagKey::MusicbrainzWorkId),
+            "musicbrainz_workid" => Some(TagKey::MusicBrainzWorkId),
             "work" => Some(TagKey::Work),
             "language" => Some(TagKey::Language),
             "~iswc" => Some(TagKey::Iswc),
@@ -286,7 +286,7 @@ impl TagKey {
             "djmixer" => Some(TagKey::DjMixer),
             "director" => Some(TagKey::Director),
             "composersort" => Some(TagKey::ComposerSort),
-            "musicbrainz_composerid" => Some(TagKey::MusicbrainzComposerId),
+            "musicbrainz_composerid" => Some(TagKey::MusicBrainzComposerId),
             "~lyricistsort" => Some(TagKey::LyricistSort),
             "~writersort" => Some(TagKey::WriterSort),
             token if token == "performer" || token.starts_with("performer:") => {
@@ -311,7 +311,7 @@ impl TagKey {
     pub fn as_str(self) -> &'static str {
         match self {
             TagKey::Title => "title",
-            TagKey::MusicbrainzRecordingId => "musicbrainz_recordingid",
+            TagKey::MusicBrainzRecordingId => "musicbrainz_recordingid",
             TagKey::Artist => "artist",
             TagKey::Artists => "artists",
             TagKey::OriginalDate => "originaldate",
@@ -319,18 +319,18 @@ impl TagKey {
             TagKey::Isrc => "isrc",
             TagKey::Album => "album",
             TagKey::AlbumSort => "albumsort",
-            TagKey::MusicbrainzAlbumId => "musicbrainz_albumid",
-            TagKey::MusicbrainzOriginalAlbumId => "musicbrainz_originalalbumid",
+            TagKey::MusicBrainzAlbumId => "musicbrainz_albumid",
+            TagKey::MusicBrainzOriginalAlbumId => "musicbrainz_originalalbumid",
             TagKey::Date => "date",
             TagKey::Barcode => "barcode",
             TagKey::ReleaseCountry => "releasecountry",
             TagKey::Label => "label",
             TagKey::CatalogNumber => "catalognumber",
-            TagKey::MusicbrainzReleaseGroupId => "musicbrainz_releasegroupid",
+            TagKey::MusicBrainzReleaseGroupId => "musicbrainz_releasegroupid",
             TagKey::ReleaseGroup => "releasegroup",
             TagKey::AlbumArtist => "albumartist",
-            TagKey::MusicbrainzTrackId => "musicbrainz_trackid",
-            TagKey::MusicbrainzReleaseTrackId => "musicbrainz_releasetrackid",
+            TagKey::MusicBrainzTrackId => "musicbrainz_trackid",
+            TagKey::MusicBrainzReleaseTrackId => "musicbrainz_releasetrackid",
             TagKey::TrackNumber => "tracknumber",
             TagKey::DiscNumber => "discnumber",
             TagKey::DiscSubtitle => "discsubtitle",
@@ -340,7 +340,7 @@ impl TagKey {
             TagKey::TotalDiscs => "totaldiscs",
             TagKey::CombinedLength => "combinedlength",
             TagKey::Rating => "~rating",
-            TagKey::MusicbrainzCollectionId => "musicbrainz_collectionid",
+            TagKey::MusicBrainzCollectionId => "musicbrainz_collectionid",
             TagKey::UserTags => "~usertags",
             TagKey::Genre => "genre",
             TagKey::AlbumArtistSort => "albumartistsort",
@@ -351,9 +351,9 @@ impl TagKey {
             TagKey::ReleaseType => "releasetype",
             TagKey::SecondaryReleaseType => "secondaryreleasetype",
             TagKey::PrimaryReleaseType => "primaryreleasetype",
-            TagKey::MusicbrainzArtistId => "musicbrainz_artistid",
-            TagKey::MusicbrainzAlbumArtistId => "musicbrainz_albumartistid",
-            TagKey::MusicbrainzOriginalArtistId => "musicbrainz_originalartistid",
+            TagKey::MusicBrainzArtistId => "musicbrainz_artistid",
+            TagKey::MusicBrainzAlbumArtistId => "musicbrainz_albumartistid",
+            TagKey::MusicBrainzOriginalArtistId => "musicbrainz_originalartistid",
             TagKey::RecordingTitle => "recordingtitle",
             TagKey::RecordingComment => "recordingcomment",
             TagKey::ReleaseComment => "releasecomment",
@@ -365,7 +365,7 @@ impl TagKey {
             TagKey::ReleaseDate => "releasedate",
             TagKey::Media => "media",
             TagKey::Asin => "asin",
-            TagKey::MusicbrainzWorkId => "musicbrainz_workid",
+            TagKey::MusicBrainzWorkId => "musicbrainz_workid",
             TagKey::Work => "work",
             TagKey::Language => "language",
             TagKey::Iswc => "~iswc",
@@ -383,7 +383,7 @@ impl TagKey {
             TagKey::Director => "director",
             TagKey::Performer => "performer",
             TagKey::ComposerSort => "composersort",
-            TagKey::MusicbrainzComposerId => "musicbrainz_composerid",
+            TagKey::MusicBrainzComposerId => "musicbrainz_composerid",
             TagKey::LyricistSort => "~lyricistsort",
             TagKey::WriterSort => "~writersort",
         }
@@ -405,9 +405,9 @@ impl TagKey {
             | TagKey::ReleaseType
             | TagKey::SecondaryReleaseType
             | TagKey::PrimaryReleaseType
-            | TagKey::MusicbrainzArtistId
-            | TagKey::MusicbrainzAlbumArtistId
-            | TagKey::MusicbrainzOriginalArtistId
+            | TagKey::MusicBrainzArtistId
+            | TagKey::MusicBrainzAlbumArtistId
+            | TagKey::MusicBrainzOriginalArtistId
             | TagKey::RecordingTitle
             | TagKey::RecordingComment
             | TagKey::ReleaseComment
@@ -423,7 +423,7 @@ impl TagKey {
             // Work-detail tags are fetched via work-rels/work-level-rels.
             // Relation tags are driven by track_ars/release_ars fetch shape, not this flag.
             TagKey::Title
-            | TagKey::MusicbrainzRecordingId
+            | TagKey::MusicBrainzRecordingId
             | TagKey::Artist
             | TagKey::Artists
             | TagKey::OriginalDate
@@ -431,18 +431,18 @@ impl TagKey {
             | TagKey::Isrc
             | TagKey::Album
             | TagKey::AlbumSort
-            | TagKey::MusicbrainzAlbumId
-            | TagKey::MusicbrainzOriginalAlbumId
+            | TagKey::MusicBrainzAlbumId
+            | TagKey::MusicBrainzOriginalAlbumId
             | TagKey::Date
             | TagKey::Barcode
             | TagKey::ReleaseCountry
             | TagKey::Label
             | TagKey::CatalogNumber
-            | TagKey::MusicbrainzReleaseGroupId
+            | TagKey::MusicBrainzReleaseGroupId
             | TagKey::ReleaseGroup
             | TagKey::AlbumArtist
-            | TagKey::MusicbrainzTrackId
-            | TagKey::MusicbrainzReleaseTrackId
+            | TagKey::MusicBrainzTrackId
+            | TagKey::MusicBrainzReleaseTrackId
             | TagKey::TrackNumber
             | TagKey::DiscNumber
             | TagKey::DiscSubtitle
@@ -452,10 +452,10 @@ impl TagKey {
             | TagKey::TotalDiscs
             | TagKey::CombinedLength
             | TagKey::Rating
-            | TagKey::MusicbrainzCollectionId
+            | TagKey::MusicBrainzCollectionId
             | TagKey::UserTags
             | TagKey::Genre
-            | TagKey::MusicbrainzWorkId
+            | TagKey::MusicBrainzWorkId
             | TagKey::Work
             | TagKey::Language
             | TagKey::Iswc
@@ -473,7 +473,7 @@ impl TagKey {
             | TagKey::Director
             | TagKey::Performer
             | TagKey::ComposerSort
-            | TagKey::MusicbrainzComposerId
+            | TagKey::MusicBrainzComposerId
             | TagKey::LyricistSort
             | TagKey::WriterSort => false,
         }
@@ -488,13 +488,13 @@ impl TagKey {
     #[must_use]
     pub fn needs_work_fetch_data(self) -> bool {
         match self {
-            TagKey::MusicbrainzWorkId
+            TagKey::MusicBrainzWorkId
             | TagKey::Work
             | TagKey::Language
             | TagKey::Iswc
             | TagKey::WorkComment => true,
             TagKey::Title
-            | TagKey::MusicbrainzRecordingId
+            | TagKey::MusicBrainzRecordingId
             | TagKey::Artist
             | TagKey::Artists
             | TagKey::OriginalDate
@@ -502,18 +502,18 @@ impl TagKey {
             | TagKey::Isrc
             | TagKey::Album
             | TagKey::AlbumSort
-            | TagKey::MusicbrainzAlbumId
-            | TagKey::MusicbrainzOriginalAlbumId
+            | TagKey::MusicBrainzAlbumId
+            | TagKey::MusicBrainzOriginalAlbumId
             | TagKey::Date
             | TagKey::Barcode
             | TagKey::ReleaseCountry
             | TagKey::Label
             | TagKey::CatalogNumber
-            | TagKey::MusicbrainzReleaseGroupId
+            | TagKey::MusicBrainzReleaseGroupId
             | TagKey::ReleaseGroup
             | TagKey::AlbumArtist
-            | TagKey::MusicbrainzTrackId
-            | TagKey::MusicbrainzReleaseTrackId
+            | TagKey::MusicBrainzTrackId
+            | TagKey::MusicBrainzReleaseTrackId
             | TagKey::TrackNumber
             | TagKey::DiscNumber
             | TagKey::DiscSubtitle
@@ -523,7 +523,7 @@ impl TagKey {
             | TagKey::TotalDiscs
             | TagKey::CombinedLength
             | TagKey::Rating
-            | TagKey::MusicbrainzCollectionId
+            | TagKey::MusicBrainzCollectionId
             | TagKey::UserTags
             | TagKey::Genre
             | TagKey::AlbumArtistSort
@@ -534,9 +534,9 @@ impl TagKey {
             | TagKey::ReleaseType
             | TagKey::SecondaryReleaseType
             | TagKey::PrimaryReleaseType
-            | TagKey::MusicbrainzArtistId
-            | TagKey::MusicbrainzAlbumArtistId
-            | TagKey::MusicbrainzOriginalArtistId
+            | TagKey::MusicBrainzArtistId
+            | TagKey::MusicBrainzAlbumArtistId
+            | TagKey::MusicBrainzOriginalArtistId
             | TagKey::RecordingTitle
             | TagKey::RecordingComment
             | TagKey::ReleaseComment
@@ -561,7 +561,7 @@ impl TagKey {
             | TagKey::Director
             | TagKey::Performer
             | TagKey::ComposerSort
-            | TagKey::MusicbrainzComposerId
+            | TagKey::MusicBrainzComposerId
             | TagKey::LyricistSort
             | TagKey::WriterSort => false,
         }
@@ -664,7 +664,7 @@ impl WriteTags {
         let selected = Self::writes_with(self.include_all, &self.include, &self.exclude, key);
         match key {
             TagKey::Title
-            | TagKey::MusicbrainzRecordingId
+            | TagKey::MusicBrainzRecordingId
             | TagKey::Artist
             | TagKey::Artists
             | TagKey::OriginalDate
@@ -672,18 +672,18 @@ impl WriteTags {
             | TagKey::Isrc
             | TagKey::Album
             | TagKey::AlbumSort
-            | TagKey::MusicbrainzAlbumId
-            | TagKey::MusicbrainzOriginalAlbumId
+            | TagKey::MusicBrainzAlbumId
+            | TagKey::MusicBrainzOriginalAlbumId
             | TagKey::Date
             | TagKey::Barcode
             | TagKey::ReleaseCountry
             | TagKey::Label
             | TagKey::CatalogNumber
-            | TagKey::MusicbrainzReleaseGroupId
+            | TagKey::MusicBrainzReleaseGroupId
             | TagKey::ReleaseGroup
             | TagKey::AlbumArtist
-            | TagKey::MusicbrainzTrackId
-            | TagKey::MusicbrainzReleaseTrackId
+            | TagKey::MusicBrainzTrackId
+            | TagKey::MusicBrainzReleaseTrackId
             | TagKey::TrackNumber
             | TagKey::DiscNumber
             | TagKey::DiscSubtitle
@@ -693,7 +693,7 @@ impl WriteTags {
             | TagKey::TotalDiscs
             | TagKey::CombinedLength
             | TagKey::Rating
-            | TagKey::MusicbrainzCollectionId
+            | TagKey::MusicBrainzCollectionId
             | TagKey::UserTags
             | TagKey::Genre
             | TagKey::AlbumArtistSort
@@ -704,9 +704,9 @@ impl WriteTags {
             | TagKey::ReleaseType
             | TagKey::SecondaryReleaseType
             | TagKey::PrimaryReleaseType
-            | TagKey::MusicbrainzArtistId
-            | TagKey::MusicbrainzAlbumArtistId
-            | TagKey::MusicbrainzOriginalArtistId
+            | TagKey::MusicBrainzArtistId
+            | TagKey::MusicBrainzAlbumArtistId
+            | TagKey::MusicBrainzOriginalArtistId
             | TagKey::RecordingTitle
             | TagKey::RecordingComment
             | TagKey::ReleaseComment
@@ -718,7 +718,7 @@ impl WriteTags {
             | TagKey::ReleaseDate
             | TagKey::Media
             | TagKey::Asin
-            | TagKey::MusicbrainzWorkId
+            | TagKey::MusicBrainzWorkId
             | TagKey::Work
             | TagKey::Language
             | TagKey::Iswc
@@ -736,7 +736,7 @@ impl WriteTags {
             | TagKey::Director
             | TagKey::Performer
             | TagKey::ComposerSort
-            | TagKey::MusicbrainzComposerId
+            | TagKey::MusicBrainzComposerId
             | TagKey::LyricistSort
             | TagKey::WriterSort => selected,
         }
@@ -826,10 +826,10 @@ mod tests {
         // `musicbrainz_releasetrackid`. Picard 3.0.4 mbjson.py:824,869 defines
         // per-track `~length` (m.length); plan names `combinedlength`.
         for (token, expected) in [
-            ("musicbrainz_releasetrackid", TagKey::MusicbrainzReleaseTrackId),
+            ("musicbrainz_releasetrackid", TagKey::MusicBrainzReleaseTrackId),
             ("albumsort", TagKey::AlbumSort),
-            ("musicbrainz_originalalbumid", TagKey::MusicbrainzOriginalAlbumId),
-            ("musicbrainz_originalartistid", TagKey::MusicbrainzOriginalArtistId),
+            ("musicbrainz_originalalbumid", TagKey::MusicBrainzOriginalAlbumId),
+            ("musicbrainz_originalartistid", TagKey::MusicBrainzOriginalArtistId),
             ("combinedlength", TagKey::CombinedLength),
         ] {
             assert_eq!(TagKey::from_token(token), Some(expected), "token {token}");
