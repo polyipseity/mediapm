@@ -1880,7 +1880,13 @@ mod tests {
     #[tokio::test]
     async fn prune_cross_index_payload_gc_keeps_shared_references() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
-        let cache = Cache::open(
+        // A hand-driven clock and no background loop. The payload assertion
+        // compares the entry's age, and a real clock can tick to the next
+        // second between the store and the lookup; the loop would also prune
+        // both zero-TTL domains on its own schedule. The base second is past
+        // the 24h cooldown so the first gated prune is not swallowed.
+        let clock = TestClock::new(1_000_000);
+        let cache = Cache::with_test_clock(
             root.path(),
             &[
                 CacheDomainConfig {
@@ -1894,9 +1900,9 @@ mod tests {
                     entry_ttl_seconds: 0,
                 },
             ],
+            &clock,
         )
-        .await
-        .expect("open cache");
+        .await;
 
         let payload = b"shared-payload".to_vec();
         cache.store_bytes("content", "key-a", &payload).await;
@@ -2355,16 +2361,22 @@ mod tests {
     #[tokio::test]
     async fn prune_cooldown_respects_interval() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
-        let cache = Cache::open(
+        // A hand-driven clock and no background loop. The final lookup
+        // compares the entry's age, and a real clock can tick to the next
+        // second between the store and the lookup; the loop would also prune
+        // the zero-TTL entries on its own schedule. The base second is past
+        // the 24h cooldown so the first gated prune is not swallowed.
+        let clock = TestClock::new(1_000_000);
+        let cache = Cache::with_test_clock(
             root.path(),
             &[CacheDomainConfig {
                 domain: "test".to_string(),
                 index_file_name: "tools.json".to_string(),
                 entry_ttl_seconds: 0,
             }],
+            &clock,
         )
-        .await
-        .expect("open cache");
+        .await;
 
         // First prune — removes the immediately-expired entry.
         cache.store_bytes("test", "expiring-key", b"ephemeral").await;
