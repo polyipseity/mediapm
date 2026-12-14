@@ -250,10 +250,7 @@ fn remove_dir_all_with_retry_using(
         Some(error) => {
             // The measured time can only exceed the configured budget by the
             // removal work itself, but saturate rather than wrap if it does.
-            let elapsed_ms = match u64::try_from(start.elapsed().as_millis()) {
-                Ok(ms) => ms,
-                Err(_) => u64::MAX,
-            };
+            let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             Err(io::Error::other(RemovalFailed { attempts, elapsed_ms, source: error }))
         }
         None => Ok(()),
@@ -534,7 +531,7 @@ mod tests {
         let expected = "after 3 attempts over 200ms";
         let message = wrapped.to_string();
         assert!(
-            message.contains(&expected),
+            message.contains(expected),
             "message must name the attempts and the time: {message}"
         );
         assert!(
