@@ -226,11 +226,21 @@ fn reset_output_root(
     Ok((root.clone(), None))
 }
 
+/// Checks the whole source chain: [`example_isolation::remove_dir_all_with_retry`]
+/// wraps the OS error in `io::Error::other`, so the sharing violation sits on
+/// an inner `io::Error`, not on the one callers see first.
 fn is_share_violation_remove_error(error: &(dyn Error + 'static)) -> bool {
-    error.downcast_ref::<std::io::Error>().is_some_and(|io_error| {
-        io_error.kind() == std::io::ErrorKind::PermissionDenied
-            || io_error.raw_os_error() == Some(32)
-    })
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(io_error) = error.downcast_ref::<std::io::Error>()
+            && (io_error.kind() == std::io::ErrorKind::PermissionDenied
+                || io_error.raw_os_error() == Some(32))
+        {
+            return true;
+        }
+        current = error.source();
+    }
+    false
 }
 
 fn write_json_file<T>(path: &Path, value: &T) -> ExampleResult<()>
@@ -1659,6 +1669,40 @@ mod tests {
         example_isolation::remove_dir_all_with_retry(&tree_root)
             .expect("retrying remove should succeed");
         assert!(!tree_root.exists());
+    }
+
+    /// The retry helper wraps the OS error, so a sharing violation is only
+    /// visible on the source chain; the predicate must walk it instead of
+    /// reading the outermost error.
+    #[test]
+    fn share_violation_is_detected_through_the_retry_wrapper() {
+        #[derive(Debug)]
+        struct Wrapper(std::io::Error);
+        impl std::fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "retry failed: {}", self.0)
+            }
+        }
+        impl std::error::Error for Wrapper {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        // `io::Error::other` delegates `source` to the wrapped error's own
+        // source, exactly like `RemovalFailed` does, so the OS error is one
+        // level below the outermost error.
+        let wrapped = std::io::Error::other(Wrapper(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        )));
+        assert!(super::is_share_violation_remove_error(&wrapped));
+        assert!(super::is_share_violation_remove_error(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!super::is_share_violation_remove_error(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        assert!(!super::is_share_violation_remove_error(&std::io::Error::other("unrelated")));
     }
 
     /// Ensures ratio rendering stays neutral for empty/objectless stores.
