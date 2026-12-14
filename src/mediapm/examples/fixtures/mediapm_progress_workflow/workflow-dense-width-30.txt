@@ -5,8 +5,8 @@
 ·                [idle]
 ·                [idle]
 ·            [W] [idle]
-⠙     ault s8 ia-tagger
-⠙     fault s9 (import)
-⠙      ault s10 archive
-⠙     ault s11 (ffmpeg)
+⠙            default s8 media
+⠙            default s9 impor
+⠙           default s10 archi
+⠙           default s11 ffmpe
 ·              running   7/26

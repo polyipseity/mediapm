@@ -5,8 +5,8 @@
 ·      [idle]
 ·      [idle]
 ·         [W]
-⠙          s8
-⠙          s9
-⠙             38s
-⠙             28s
+⠙     ault s8 media
+⠙     ault s9 impor
+⠙         s10 archi
+⠙         s11 ffmpe
 ·              7/26

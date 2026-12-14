@@ -5,8 +5,8 @@
 ·                          [idle]
 ·                          [idle]
 ·                      [W] [idle]
-⠙       default s8 (media-tagger)
-⠙             default s9 (import)
-⠙           default s10 (archive)
-⠙            default s11 (ffmpeg)
+⠙             default s8 [active] media
+⠙             default s9 [active] impor
+⠙            default s10 [active] archi
+⠙            default s11 [active] ffmpe
 ·               running workflows  7/26

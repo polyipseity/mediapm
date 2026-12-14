@@ -1,4 +1,4 @@
-⠇     ault s7 (transcode-lossless-to-flac)
+⠇                      default s7 [active] transcode-lossle
 ·                               [W] [idle]
 ·                               [F] [idle]
 ·                                   [idle]

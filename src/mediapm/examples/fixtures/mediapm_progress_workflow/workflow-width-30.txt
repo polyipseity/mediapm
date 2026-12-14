@@ -1,5 +1,5 @@
-⠏     fault s3 (ffmpeg)
-⠏     fault s4 (yt-dlp)
+⠏            default s3 ffmpe
+⠏            default s4 yt-dl
 ·            [W] [idle]
 ·            [F] [idle]
 ·                [idle]

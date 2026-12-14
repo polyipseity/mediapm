@@ -1,5 +1,5 @@
-⠏             default s3 (ffmpeg)
-⠏             default s4 (yt-dlp)
+⠏             default s3 [active] ffmpe
+⠏             default s4 [active] yt-dl
 ·                      [W] [idle]
 ·                      [F] [idle]
 ·                          [idle]

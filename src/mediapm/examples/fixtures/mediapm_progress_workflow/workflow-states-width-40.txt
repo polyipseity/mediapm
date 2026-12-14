@@ -1,4 +1,4 @@
-⠇     ault s7 ode-lossless-to-flac
+⠇              default s7 [active] tran
 ·                       [W] [idle]
 ·                       [F] [idle]
 ·                           [idle]
