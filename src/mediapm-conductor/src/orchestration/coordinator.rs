@@ -401,18 +401,21 @@ where
 ///
 /// Each worker owns one reusable bar (never recreated). The bar's fill is
 /// driven by `set_total(assigned)` + `advance(1)` at the call sites; the
-/// prefix below only carries the status marker and the tool/step label.
+/// prefix below carries the status marker, the workflow and step names, and
+/// the activity tag, while the tool identity is a bare segment at the end of
+/// the suffix.
 ///
-/// | worker state | `TrackStatus` | marker | `tool_name` |
+/// | worker state | `TrackStatus` | marker | workflow/step label |
 /// | --- | --- | --- | --- |
 /// | idle (no step assigned / between steps) | `Active` | empty | empty |
-/// | active (executing) | `Active` | empty | `"{wf}/{step} ({tool})"` |
+/// | active (executing) | `Active` | empty | `"{wf}/{step}"` |
 /// | pending-retry | `Warning` | `"W"` | empty |
 /// | failed (final) | `Failed` | `"F"` | empty |
 /// | finalize (all available steps consumed) | `Success` | empty | empty |
 ///
-/// `tool_name` is empty in every state but `Active`, so a slot with no step
-/// on it renders as `[idle]` rather than naming a tool it is not running.
+/// The workflow/step label is empty in every state but `Active`, so a slot
+/// with no step on it renders as `[idle]` rather than naming a tool it is not
+/// running.
 ///
 /// Invariant: a worker is NEVER done (Success) while available steps remain.
 /// Failed and pending-retry states already surface their own `TrackStatus`
@@ -428,7 +431,9 @@ where
 /// nothing has been assigned to yet (`total == 0`) leaves both fields empty
 /// and renders timing only; truncation never special-cases by bar kind.
 /// Cached hits, terminal failures and queued retries ride in the bar's
-/// `custom` suffix as a status list; the label renders that field last.
+/// `custom` suffix as a status list, which is not the last field: the suffix
+/// order is tally, elapsed, rate, eta, status list, then the bare tool
+/// identity, so the tool is last and yields first.
 #[cfg(feature = "progress")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkerSlotState {
