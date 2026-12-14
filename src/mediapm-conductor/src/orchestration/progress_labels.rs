@@ -963,21 +963,21 @@ mod worker_tally_tests {
             status_marker: String::new(),
             workflow_id: String::new(),
             step_id: String::new(),
-            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be91142e00e681cfecedc5333c0b2200458bd511119ed83c79e4d5a".into(),
+            tool: "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".into(),
             activity: String::new(),
             completed: String::new(),
             total: String::new(),
         };
         assert_eq!(
             label.truncate_suffix(200, &SuffixComponents::default()),
-            "mediapm.tools.yt-dlp@blake3:9a3bc8a61be9"
+            "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxx"
         );
     }
 
     /// The tool ladder: one row of the plan's progressive-shrink table per
-    /// suffix budget, with the demo's real 92-column identity. The fixed
-    /// suffix is 18 columns (`1000/2000 12m 05s` plus the separator), so a
-    /// budget of `18 + n` allots the tool `n` columns.
+    /// suffix budget, with the demo's 92-column identity and its digest a
+    /// non-hex placeholder. The fixed suffix is 18 columns (`1000/2000 12m 05s`
+    /// plus the separator), so a budget of `18 + n` allots the tool `n` columns.
     ///
     /// Every row asserts the exact rendering, so a tool that disappears
     /// instead of shortening, or that loses its head instead of its tail,
@@ -988,15 +988,15 @@ mod worker_tally_tests {
             status_marker: String::new(),
             workflow_id: String::new(),
             step_id: String::new(),
-            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be91142e00e681cfecedc5333c0b2200458bd511119ed83c79e4d5a".into(),
+            tool: "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".into(),
             activity: String::new(),
             completed: "1000".into(),
             total: "2000".into(),
         };
         let suffix = SuffixComponents { elapsed: "12m 05s".into(), ..Default::default() };
         for (tool_columns, expected_tool) in [
-            (40, "mediapm.tools.yt-dlp@blake3:9a3bc8a61be9"),
-            (34, "mediapm.tools.yt-dlp@blake3:9a3bc8"),
+            (40, "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxx"),
+            (34, "mediapm.tools.yt-dlp@blake3:xxxxxx"),
             (19, "mediapm.tools.yt-dl"),
             (14, "mediapm.tools."),
             (4, "medi"),
@@ -1010,7 +1010,7 @@ mod worker_tally_tests {
         }
         // The identity is never dropped while a column remains for it, and
         // it is dropped whole at zero: no separator is left behind.
-        let full_tool = "mediapm.tools.yt-dlp@blake3:9a3bc8a61be91142e00e681cfecedc5333c0b2200458bd511119ed83c79e4d5a";
+        let full_tool = "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
         for budget in 19..=57 {
             let out = label.truncate_suffix(budget, &suffix);
             let tool = out
