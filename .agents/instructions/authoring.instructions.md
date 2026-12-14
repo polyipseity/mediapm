@@ -15,6 +15,7 @@ Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenC
 - `.instructions.md`/`.prompt.md`: YAML frontmatter between `---` with `description`, `name`, `applyTo`; preserve `argument-hint`, `${input:...}`.
 - Mirrored `.agents/prompts/*.prompt.md`/`.opencode/commands/*.prompt.md` byte-identical; `.opencode/` untracked, never hook-checked; edit both together unless intentionally diverging with documented why. Shell examples platform-accurate (PowerShell-native quoting, Bash/zsh heredocs).
 - No `.github/copilot-instructions.md`; no `docs/`; durable facts in instructions, `AGENTS.md`, coverage-matrix rows. Migrate retired plan-doc rules into active instructions in the same change; merge temporary repo-memory notes then delete them.
+- `AGENTS.md` exists only at the repository root, directly under `src/<crate>/`, or directly under `src/mediapm-conductor-builtins/<builtin>/`; `README.md` only at the repository root and in `scripts/picard-parity/`. Adding either anywhere else needs explicit owner approval, and an agent never adds one on its own. A payload README (the one inside a provisioned tool payload) is not a repository file.
 
 ## TOML
 

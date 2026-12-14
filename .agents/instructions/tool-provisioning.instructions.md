@@ -1,7 +1,7 @@
 ---
 description: "Use for tool sync, provisioning, dispatch, cache/HTTP, tagger credentials."
 name: "Tool provisioning"
-applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conductor_bridge/documents.rs, src/mediapm/src/tools/provider/**/*.rs, src/mediapm/src/tools/preset/**/*.rs, src/mediapm/src/tools/workflows/**/*.rs, src/mediapm/src/config/mod.rs, src/mediapm/src/env_registry.rs, src/mediapm/src/auth/**/*.rs, src/mediapm/src/builtins/media_tagger/gate.rs, src/mediapm-conductor/src/http/**/*.rs, src/mediapm-conductor-builtins/import/src/lib.rs"
+applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conductor_bridge/documents.rs, src/mediapm/src/tools/provider/**/*.rs, src/mediapm/src/tools/preset/**/*.rs, src/mediapm/src/tools/workflows/**/*.rs, src/mediapm/src/config/mod.rs, src/mediapm/src/env_registry.rs, src/mediapm/src/auth/**/*.rs, src/mediapm/src/builtins/media_tagger/gate.rs, src/mediapm-conductor/src/tools/provider/**/*.rs, src/mediapm-conductor/src/tools/preset/**/*.rs, src/mediapm-conductor/src/http/**/*.rs, src/mediapm-conductor-builtins/import/src/lib.rs"
 ---
 
 # Tool provisioning
@@ -32,13 +32,17 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 ## 3-phase provisioning
 
 - `PreResolveOutcome::Resolved`/`Skip`; `provision_entry` (`sync/mod.rs`) wraps `fetch_and_import_tool_payload` (`sync/provision.rs`) with pre-resolve, errors, progress; entries parallel via `buffer_unordered`.
-- Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (extract/repack/CAS import, os-conditional selector, per-source bars).
+- Phases: resolve bar (lookup count, cached/skipped suffix) -> ranged-GET prefetch (best effort, silent, fills size) -> fetch (conductor provider, concurrent, deterministic order, monotone counter) -> process (unpack-and-pack/CAS import, os-conditional selector, per-source bars).
 - Bars from conductor callbacks, on demand, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve.
 - Payload: content map, os exec paths, human/canonical version, provenance; provision cache keyed by conductor id.
 
 ## Provider dispatch
 
 - `resolve_tool_fetch(tool_id, metadata_cache)` returns `(ResolvedToolFetch, ResolvedToolMetadata)`; `MetadataCacheTracker` auto-counts lookups; `resolve_latest_github_tag` cache-first, never touches TTL.
+- Source descriptors live in each crate's `tools/provider/`, presets in the matching `tools/preset/`. Mediapm providers carry per-OS source URLs for the five fetched tools with presets (`ffmpeg`, `yt-dlp`, `deno`, `rsgain`, `sd`); `import.rs` and `media_tagger.rs` answer under their own tool ids with empty source lists (a conductor builtin and a self-binary payload). Every `Fetch` provider sets `size_hint_bytes` to an approximate upper bound, giving a stable initial total when HEAD probing fails; builtin providers declare no sources and no size hint (guard `builtin_providers_have_no_sources`).
+- OS-conditional selectors: `build_os_conditional_selector` prepends `{os}/` to a flat binary name; `build_raw_os_conditional_selector` passes an already-qualified path as-is. Companion dep keys `deps/{tool_id}/{os}/{filename}` (dual-arch adds `{arch}`) already carry the OS, so they use the raw selector or the OS is double-prefixed.
+- `process_tool_sources` content-map keys: one source is flat (`{os}/` archives, `{os}/{filename}` binaries), two (ffmpeg macOS arches) are arch-segmented (`{os}/{arch}/`), and same-OS same-arch duplicates are rejected. `os_exec_paths` stays os-keyed, a dual-arch slot recording the host-arch path as `{arch}/`. Every key is OS-slot prefixed except the payload root `README.md`, the hashed asset table the generated dotenv skips. Per-source `ArchiveLayout` sets `strip_components` (archives only) and `ExecutableName` (upstream or tool id).
+- Counting/progress: `workflow-runtime.instructions.md`. SI prefixes are 1000-based (`format_count`/`format_rate`).
 - Resolve versions/layouts (no pins except stable permalinks/repo URLs/arch-label maps); degrade on unreadable index/assets if shorter chain exists; fetch derivations match resolve (macOS leg probe/URL). Format from bytes (`xz`/`zip`/`gzip`), URL fallback only; unrecognized declared archive stays on extraction path, fails loudly.
 - Canonical version: GitHub releases resolved commit hash; ffmpeg `"{autobuild_tag}+{macos_leg_version}"` rewritten from served URL (`canonical_version_after_fetch`); media-tagger build-time git hash. Provenance `Option<String>` (`None` null, never `""`), informational only.
 - `None` WHY (inline `// WHY:` in dispatch arm + module doc): ffmpeg `resolved_version`/`resolved_vcs_hash` because mixed FFmpeg-Builds + martin-riedl + jellyfin sources have no single meaningful version/hash; media-tagger/media-tag-edit `resolved_tag` is `None` (no upstream release to tag).
@@ -47,6 +51,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 ## Preset dispatch and workflows
 
 - `apply_preset(tool_name, content_map, os_exec_paths, slot_limits)` dispatches case-insensitively to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy only in `ToolSpec.runtime`; `ToolDefinition` derives runtime from it, so presets cannot hide policy from generated doc. Unknown tool panics; call only after provisioning. Workflows in `tools/workflows/`.
+- Mediapm presets build `(ToolSpec, ToolRuntime)` per tool; fetched-tool presets delegate to `workflows::*::build_*_spec()`, and `media_tagger.rs` delegates to `workflows::media_tagger::build_media_tagger_spec()` and declares the gated cross-step dependency. Conductor presets expose `apply()` per file for `sd`, `echo`, `archive`, `export`, `fs`, `import`.
 - Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Content-map keys payload-relative. Capture shape resolver-owned: kind from variant, subtitle selection scopes token for file/folder captures, zip binding only where declared, invalid combos `MPM-E011`.
 - Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep impure flags, concurrency/retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
 
