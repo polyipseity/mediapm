@@ -1,6 +1,6 @@
 # `provider/` — Tool provider source descriptors
 
-Three phases: **resolve** (per-tool descriptors, one per OS slot) -> **fetch** (download bytes, candidates in order) -> **process** (extract, CAS import, content maps, sandbox payload). See `crate::tools::preset::AGENTS.md`, `crate::tools::provider::mod.rs`.
+Three phases: **resolve** (per-tool descriptors, one per OS slot) -> **fetch** (download bytes, candidates in order) -> **process** (unpack-and-pack, CAS import, content maps, sandbox payload). See `crate::tools::preset::AGENTS.md`, `crate::tools::provider::mod.rs`.
 
 ## Invariants
 

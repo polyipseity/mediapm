@@ -10,7 +10,8 @@
 //!
 //! 1. **Resolve** — gather metadata, resolve versions, determine sources.
 //! 2. **Fetch** — download or generate bytes for each source.
-//! 3. **Process** — extract archives, repack, import to CAS, build content map.
+//! 3. **Process** — unpack and pack archives in one pass, import to CAS,
+//!    build content map.
 //!
 //! The entire module is gated behind the `tool-presets` feature since all types
 //! reference progress types from `mediapm-utils` that are behind that gate.
@@ -989,14 +990,14 @@ fn url_serves_checksum(url: &str) -> bool {
 // Phase 3 — Process
 // ██████████████████████████████████████████████████████████████████████████████
 
-/// Processes downloaded sources: extract archives, import to CAS, build
+/// Processes downloaded sources: pack archives, import to CAS, build
 /// content map and per-OS executable paths.
 ///
-/// For archive formats (ZIP, tar.gz, tar.xz) the extracted directory is
-/// repacked into a single uncompressed ZIP and imported to CAS, producing
-/// a single trailing-slash content-map key (`{os}/`, or `{os}/{arch}/` for
-/// an OS label shared by two sources — a dual-arch slot). For
-/// binary format the data is directly CAS-imported as a
+/// For archive formats (ZIP, tar.gz, tar.xz) each source is unpacked and
+/// packed in one pass into a single uncompressed ZIP, then imported to CAS,
+/// producing a single trailing-slash content-map key (`{os}/`, or
+/// `{os}/{arch}/` for an OS label shared by two sources — a dual-arch slot).
+/// For binary format the data is directly CAS-imported as a
 /// file-level entry (`{os}/{filename}`, arch-segmented the same way).
 ///
 /// Archive format is inferred from the URL extension.
@@ -1018,16 +1019,16 @@ fn url_serves_checksum(url: &str) -> bool {
 /// source's budget items are added to the total when the source begins
 /// processing. This is expected: the total is the sum of all processed bytes
 /// across all sources, and it increases as more sources are accounted for.
-/// The per-source estimate refines further after extraction (from compressed
-/// estimate to actual directory size), which is also expected behavior
-/// documented in `estimate_uncompressed_size`.
+/// The per-source estimate refines further after packing (from the
+/// pre-extraction estimate to the actual payload content size), which is also
+/// expected behavior documented in `estimate_uncompressed_size`.
 ///
 /// ## Progress bar smoothness
 ///
 /// Progress callbacks are threaded through `process_single_source` and
-/// the extraction helpers so that per-chunk callbacks fire during archive
-/// extraction (and during repacking to CAS). This gives the progress bar
-/// smooth ~20Hz updates instead of freezing for seconds at a time during
+/// the packing helpers so that per-chunk callbacks fire while archive
+/// members are unpacked and written to the payload. This gives the progress
+/// bar smooth ~20Hz updates instead of freezing for seconds at a time during
 /// the decompression of large archives (yt-dlp, ffmpeg, deno, rsgain).
 ///
 /// The `fire_progress` helper function is the single push point for all
@@ -1050,19 +1051,19 @@ fn url_serves_checksum(url: &str) -> bool {
 ///   source is fully processed (CAS import is an instant in-memory
 ///   operation).
 ///
-/// - **Repacking (compress item)**: the `pack_directory_to_uncompressed_zip_bytes`
-///   function fires sub-entry callbacks every `SUB_ENTRY_CHUNK` bytes
-///   written, keeping the bar smooth during the repack phase.
+/// - **Repacking (compress item)**: each member is written once into the
+///   payload, and the sink fires sub-entry callbacks every `SUB_ENTRY_CHUNK`
+///   bytes written, keeping the bar smooth during the pack phase.
 ///
 /// The per-source item callback in the main loop below advances the item
 /// counter — the prefix shows `{tool} [process] 1/3`, `2/3`, `3/3` — while
-/// the per-chunk extraction/repack callbacks above smoothly fill the bytes
+/// the per-chunk unpack/pack callbacks above smoothly fill the bytes
 /// bar.
 ///
 /// Progress reporting uses [`DownloadedSource::expected_size`] for the
 /// aggregated byte total (falling back to `bytes.len()` when unset).  The
-/// total accounts for both compressed input bytes during extraction and
-/// decompressed bytes during repacking, keeping the progress bar smooth
+/// total accounts for both compressed input bytes read during unpacking and
+/// payload bytes written during packing, keeping the progress bar smooth
 /// through the full process pipeline.
 ///
 /// [`MAX_LOOKAHEAD`] (16) bounds the number of concurrent prefetch probes
@@ -1070,10 +1071,8 @@ fn url_serves_checksum(url: &str) -> bool {
 /// minimum byte interval between sub-entry progress callbacks during
 /// extraction/compression, preventing excessive callback overhead.
 ///
-/// Extraction directories are per source (`{temp_root}/{os_label}/{source_index}`)
-/// rather than per OS label, so two sources that happened to share an OS label
-/// could never repack each other's files. Duplicate `content_map` keys are
-/// rejected before they can overwrite one another.
+/// Duplicate `content_map` keys are rejected before they can overwrite one
+/// another.
 ///
 /// # Errors
 ///
@@ -1089,14 +1088,6 @@ pub async fn process_tool_sources(
     cas: &impl mediapm_cas::CasApi,
     progress_cb: Option<ProviderProgressCallback>,
 ) -> Result<ProvisionResult, crate::error::ConductorError> {
-    let temp_root = mediapm_utils::temp::output_dir().map_err(|source| {
-        crate::error::ConductorError::io(
-            "creating temp directory for tool extraction",
-            std::path::PathBuf::new(),
-            source,
-        )
-    })?;
-
     let mut content_map: BTreeMap<String, String> = BTreeMap::new();
     let mut os_exec_paths: BTreeMap<String, String> = BTreeMap::new();
     // Provenance for the payload README, gathered while each source is
@@ -1142,7 +1133,7 @@ pub async fn process_tool_sources(
     }
 
     let mut next_item_idx: usize = 0;
-    for (source_idx, source) in downloaded.entries.iter().enumerate() {
+    for source in &downloaded.entries {
         let os_label = &source.os;
         let slot_size = os_entry_counts.get(os_label.as_str()).copied().unwrap_or(1);
         let distinct_arches = os_arches.get(os_label.as_str()).map_or(0, BTreeSet::len);
@@ -1154,12 +1145,6 @@ pub async fn process_tool_sources(
         } else {
             os_label.clone()
         };
-        // Extraction is scoped per source, not per OS label: if two sources
-        // ever shared an OS label, a shared directory would let the second
-        // extraction repack the first source's files. The duplicate-key guard
-        // above rejects that case outright; this keeps the two concerns
-        // independent.
-        let os_dir = temp_root.path().join(os_label).join(source_idx.to_string());
         let is_archive = is_archive_source(source);
         let item_count = if is_archive { 2usize } else { 1usize };
 
@@ -1168,10 +1153,8 @@ pub async fn process_tool_sources(
         let processed = process_single_source(
             &source.bytes,
             archive_format,
-            os_label,
             &key_prefix,
             &downloaded.tool_id,
-            &os_dir,
             &filename,
             source.layout,
             cas,
@@ -1601,7 +1584,7 @@ fn parse_xz_index(bytes: &[u8]) -> Option<u64> {
     Some(total_uncompressed)
 }
 
-/// Estimates the uncompressed size of archive bytes before extraction.
+/// Estimates the uncompressed size of archive bytes before packing.
 ///
 /// For ZIP archives: reads central directory metadata and sums per-entry
 /// uncompressed sizes for an accurate estimate.
@@ -1671,11 +1654,11 @@ fn estimate_uncompressed_size(bytes: &[u8], format: Option<&str>) -> u64 {
     }
 }
 
-/// Processes one downloaded source: extract archives or import binaries to CAS.
+/// Processes one downloaded source: pack archives or import binaries to CAS.
 ///
-/// For archive formats (ZIP, tar.gz, tar.xz): extract → find executable →
-/// repack to uncompressed ZIP → CAS import → single trailing-slash content
-/// key (`{os}/`).
+/// For archive formats (ZIP, tar.gz, tar.xz): unpack and pack in one pass →
+/// derive the executable from member names → CAS import → single
+/// trailing-slash content key (`{os}/`).
 /// Reports one fetch-phase progress update during a parallel download.
 ///
 /// `items.0` is the count of sources **completed so far**, read from a shared
@@ -1729,11 +1712,11 @@ fn fire_progress(
     cb(ProviderProgressSnapshot { phase, items, bytes });
 }
 
-/// Processes one downloaded source: extract archives or import binaries to CAS.
+/// Processes one downloaded source: pack archives or import binaries to CAS.
 ///
-/// For archive formats (ZIP, tar.gz, tar.xz): extract → find executable →
-/// repack to uncompressed ZIP → CAS import → single trailing-slash content
-/// key (`{key_prefix}/`).
+/// For archive formats (ZIP, tar.gz, tar.xz): unpack and pack in one pass →
+/// derive the executable from member names → CAS import → single
+/// trailing-slash content key (`{key_prefix}/`).
 ///
 /// For binary format: CAS-import bytes directly using the given `filename`,
 /// which is the basename of the URL the payload came from.
@@ -1741,8 +1724,7 @@ fn fire_progress(
 ///
 /// `key_prefix` is the content-key prefix the caller computed for this
 /// source: the OS label for a single-source OS slot, `{os}/{arch}` for a
-/// dual-arch slot (see [`process_tool_sources`]). `os_label` is still used
-/// for the extraction directory and error context.
+/// dual-arch slot (see [`process_tool_sources`]).
 ///
 /// # Budget item layout
 ///
@@ -1765,10 +1747,8 @@ fn fire_progress(
 async fn process_single_source(
     bytes: &[u8],
     archive_format: Option<&str>,
-    os_label: &str,
     key_prefix: &str,
     tool_id: &str,
-    os_dir: &std::path::Path,
     filename: &str,
     layout: ArchiveLayout,
     cas: &impl mediapm_cas::CasApi,
@@ -1797,47 +1777,23 @@ async fn process_single_source(
     if archive_format.is_some() {
         // ── Archive format ────────────────────────────────────────────
         debug_assert_eq!(item_count, 2, "archive sources must use 2 budget items");
-        std::fs::create_dir_all(os_dir).map_err(|source| {
-            ConductorError::io(
-                format!("creating temp directory for {os_label} tool extraction"),
-                os_dir,
-                source,
-            )
-        })?;
         let total_compressed = bytes.len() as u64;
-
-        // Item 0: decompress — total = compressed size (input), pos updated via local_cb
-        budget.set_total(item_idx, total_compressed);
-        let skipped_archive_entries =
-            extract_archive(bytes, archive_format, os_dir, layout, tool_id, local_cb)?;
-        // Item 1: compress — total already set by process_tool_sources via
-        // estimate_uncompressed_size; refined to actual dir size after extraction.
         let compress_idx = item_idx + 1;
-        // Ensure final pos = total (callbacks may already have set it)
-        budget.set_pos(item_idx, total_compressed);
 
-        let exec_path = match find_os_executable(os_dir, tool_id) {
-            Some(found) => found,
-            // A skipped entry may have been the executable itself. The bare
-            // tool-id fallback below would then record a path that does not
-            // exist, so the loss has to be loud when skipping caused it.
-            None if skipped_archive_entries > 0 => {
-                return Err(ConductorError::Workflow(format!(
-                    "tool {tool_id}: executable '{tool_id}' not found after skipping \
-                     {skipped_archive_entries} link or special archive entries"
-                )));
-            }
-            None => tool_id.to_string(),
-        };
-        let exec_path = canonical_exec_path(os_dir, exec_path, tool_id, layout.executable)?;
+        // Item 0: decompress — total = compressed size (input), pos updated
+        // via local_cb.
+        budget.set_total(item_idx, total_compressed);
 
-        // Item 1: compress — refine total to actual directory content size,
-        // then repack to uncompressed ZIP and import to CAS.
-        let dir_total = total_dir_size(os_dir);
-        budget.set_total(compress_idx, dir_total);
         let compress_wrapper = {
             let progress_cb = progress_cb.cloned();
             move |pos: u64| {
+                // The content total is only known once the payload is written,
+                // so grow the pre-extraction estimate when it falls short
+                // before recording the position.
+                let (_, total) = budget.snap(compress_idx);
+                if pos > total {
+                    budget.set_total(compress_idx, pos);
+                }
                 budget.set_pos(compress_idx, pos);
                 if let Some(ref cb) = progress_cb {
                     // Compress: decompress item (item_idx) of this source is done
@@ -1848,17 +1804,42 @@ async fn process_single_source(
         };
         let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
 
-        let zip_bytes = pack_directory_to_uncompressed_zip_bytes(os_dir, 0, compress_cb)?;
-        // Ensure final pos = total (callbacks may already have set it)
-        budget.set_pos(compress_idx, dir_total);
-        let sha256 = sha256_hex(&zip_bytes);
-        let hash = cas.put(Bytes::from(zip_bytes)).await.map_err(ConductorError::Cas)?;
+        let packed = pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb)?;
+        // Ensure final pos = total (callbacks may already have set it).
+        budget.set_pos(item_idx, total_compressed);
+        // Item 1: compress — refine total to the bytes actually written.
+        budget.set_total(compress_idx, packed.content_bytes);
+        budget.set_pos(compress_idx, packed.content_bytes);
+
+        let exec_path = match packed.exec_candidate {
+            Some(found) => found,
+            // A skipped entry may have been the executable itself. The bare
+            // tool-id fallback below would then record a path that does not
+            // exist, so the loss has to be loud when skipping caused it.
+            None if packed.skipped_entries > 0 => {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: executable '{tool_id}' not found after skipping \
+                     {} link or special archive entries",
+                    packed.skipped_entries
+                )));
+            }
+            None => tool_id.to_string(),
+        };
+        let exec_path = canonical_exec_path(exec_path, tool_id, layout.executable);
+
+        let sha256 = sha256_hex(&packed.zip_bytes);
+        let hash = cas.put(Bytes::from(packed.zip_bytes)).await.map_err(ConductorError::Cas)?;
         let key = format!("{key_prefix}/");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
         let mut asset_sha256 = BTreeMap::new();
         asset_sha256.insert(key, sha256);
-        Ok(ProcessedSource { content_map: cm, asset_sha256, exec_path, skipped_archive_entries })
+        Ok(ProcessedSource {
+            content_map: cm,
+            asset_sha256,
+            exec_path,
+            skipped_archive_entries: packed.skipped_entries,
+        })
     } else {
         // ── Binary format ────────────────────────────────────────────
         debug_assert_eq!(item_count, 1, "binary sources must use 1 budget item");
@@ -1969,10 +1950,22 @@ impl StripPlanner {
     ) -> Result<Option<std::path::PathBuf>, crate::error::ConductorError> {
         use crate::error::ConductorError;
 
-        if self.strip == 0 {
-            return Ok(Some(path.to_path_buf()));
-        }
         let components = normal_components(path)?;
+        let normalized: std::path::PathBuf = components.iter().collect();
+        if self.strip == 0 {
+            // No root guard at strip 0: a flat archive may hold many top-level
+            // entries. File collisions are still tracked, because two members
+            // that normalize to one path would otherwise become duplicate
+            // payload entries.
+            if !is_directory && !self.files.insert(normalized.clone()) {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {}: two archive members collapse onto '{}' after stripping 0 component(s)",
+                    self.tool_id,
+                    normalized.display()
+                )));
+            }
+            return Ok(Some(normalized));
+        }
         if components.is_empty() {
             return Err(ConductorError::Workflow(format!(
                 "tool {}: archive member '{}' has no path components",
@@ -2027,27 +2020,29 @@ impl StripPlanner {
     }
 }
 
-/// Generic tar-entry iteration with per-entry progress reporting.
+/// Streams tar entries into the payload sink with per-entry progress.
 ///
-/// Iterates over entries in a tar archive and fires the progress callback
-/// after every entry using `consumed` (compressed bytes consumed so far from
-/// [`CountingReader`]) as the progress metric. Sub-entry progress callbacks
-/// are handled by the [`CountingReader`] itself (fires at
-/// [`SUB_ENTRY_CHUNK`] boundaries during decompression).
+/// Fires the progress callback after every kept entry using `consumed`
+/// (compressed bytes consumed so far from [`CountingReader`]) as the progress
+/// metric; [`CountingReader`] itself fires sub-entry callbacks at
+/// [`SUB_ENTRY_CHUNK`] boundaries.
 ///
-/// With `strip_components == 0` each entry is unpacked with
-/// [`tar::Entry::unpack_in`], which keeps the crate's containment checks.
-/// With a nonzero strip the destination is rewritten, so `unpack_in` cannot
-/// be used: entries that are not plain files or directories are counted and
-/// skipped instead, since [`tar::Entry::unpack`] does not validate a link
-/// target and an earlier symlink could redirect a later write outside the
-/// extraction directory. The returned count is the number of skipped
-/// entries; the caller reports it as a non-critical warning.
-fn extract_tar_entries_with_progress<R: Read>(
+/// Every member is planned through [`StripPlanner`], whatever the strip value,
+/// so a `..` or absolute member is rejected before it can become a payload
+/// entry, paths are normalized, and two members that normalize to one path are
+/// rejected. Only plain files are written: a directory is implied by its
+/// children, and a link or special entry is counted and skipped instead, since
+/// [`tar::Entry`] does not validate a link target. That skip applies at every
+/// strip value, including 0 (where the old extraction-to-disk path used to
+/// materialize links): resolving an in-archive link target needs random access
+/// the one-pass stream does not have, and following a link is the unsafe
+/// choice. The returned count is the number of skipped entries; the caller
+/// reports it as a non-critical warning.
+fn pack_tar_entries<R: Read>(
     mut archive: tar::Archive<R>,
+    sink: &mut PayloadSink<'_>,
     consumed: &Cell<u64>,
     total_compressed: u64,
-    target_dir: &std::path::Path,
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
@@ -2056,52 +2051,45 @@ fn extract_tar_entries_with_progress<R: Read>(
 
     let mut planner = StripPlanner::new(strip_components, tool_id);
     let mut skipped_entries = 0usize;
+    let mut buffer = vec![0u8; read_chunk_len()];
 
-    for result in
-        archive.entries().map_err(|e| ConductorError::io("read tar entries", target_dir, e))?
+    for result in archive
+        .entries()
+        .map_err(|e| ConductorError::io("read tar entries", std::path::PathBuf::new(), e))?
     {
-        let mut entry = result.map_err(|e| ConductorError::io("read tar entry", target_dir, e))?;
-        if strip_components == 0 {
-            entry
-                .unpack_in(target_dir)
-                .map_err(|e| ConductorError::io("extract tar entry", target_dir, e))?;
-        } else {
-            let entry_type = entry.header().entry_type();
-            if entry_type.is_pax_global_extensions()
-                || entry_type.is_pax_local_extensions()
-                || entry_type.is_gnu_longname()
-                || entry_type.is_gnu_longlink()
-            {
-                continue;
-            }
-            if !entry_type.is_file() && !entry_type.is_dir() {
-                skipped_entries += 1;
-                continue;
-            }
-            let member_path = entry
-                .path()
-                .map_err(|e| ConductorError::io("read tar entry path", target_dir, e))?
-                .into_owned();
-            let Some(stripped) = planner.plan(&member_path, entry_type.is_dir())? else {
-                continue;
-            };
-            let destination = target_dir.join(&stripped);
-            if entry_type.is_dir() {
-                // Same as the ZIP path: a directory member only creates the
-                // directory, it does not go through `unpack`.
-                std::fs::create_dir_all(&destination)
-                    .map_err(|e| ConductorError::io("create tar directory", &destination, e))?;
-            } else {
-                if let Some(parent) = destination.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| ConductorError::io("create tar directory", parent, e))?;
+        let mut entry = result
+            .map_err(|e| ConductorError::io("read tar entry", std::path::PathBuf::new(), e))?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_pax_global_extensions()
+            || entry_type.is_pax_local_extensions()
+            || entry_type.is_gnu_longname()
+            || entry_type.is_gnu_longlink()
+        {
+            continue;
+        }
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            skipped_entries += 1;
+            continue;
+        }
+        let member_path = entry
+            .path()
+            .map_err(|e| ConductorError::io("read tar entry path", std::path::PathBuf::new(), e))?
+            .into_owned();
+        let Some(stripped) = planner.plan(&member_path, entry_type.is_dir())? else {
+            continue;
+        };
+        if entry_type.is_file() {
+            sink.start_file(&stripped)?;
+            loop {
+                let len = entry
+                    .read(&mut buffer)
+                    .map_err(|e| ConductorError::io("read tar entry", &stripped, e))?;
+                if len == 0 {
+                    break;
                 }
-                entry
-                    .unpack(&destination)
-                    .map_err(|e| ConductorError::io("extract tar entry", &destination, e))?;
+                sink.write_chunk(&buffer[..len])?;
             }
         }
-
         let current = consumed.get().min(total_compressed);
         if let Some(cb) = local_cb.as_ref() {
             cb(current);
@@ -2158,54 +2146,152 @@ fn plan_stripped_paths(
     members.iter().map(|(path, is_directory)| planner.plan(path, *is_directory)).collect()
 }
 
-/// Extracts archive bytes to the given directory based on archive format.
+/// Read buffer for streaming a member body into the payload.
+fn read_chunk_len() -> usize {
+    usize::try_from(SUB_ENTRY_CHUNK).expect("SUB_ENTRY_CHUNK fits usize")
+}
+
+/// The single-pass payload written from an archive's member stream.
+#[derive(Debug)]
+struct PackedArchive {
+    /// Uncompressed ZIP payload: one stored entry per regular file member.
+    zip_bytes: Vec<u8>,
+    /// Sum of file-member bytes written, the compress budget's final total.
+    content_bytes: u64,
+    /// Executable path picked from member names, if one matched the tool id.
+    exec_candidate: Option<String>,
+    /// Link or special entries skipped while packing.
+    skipped_entries: usize,
+}
+
+/// Writes archive members into the uncompressed ZIP payload as they stream.
+///
+/// This replaces a repack of an extracted directory tree: one pass reads each
+/// member and writes it once, and the executable path comes from member names
+/// instead of a filesystem walk.
+///
+/// Entry order follows the archive's member order, not a sorted tree walk, so
+/// the payload's bytes and hash are not stable across archive formats; its
+/// contents (file set and per-file bytes) are the contract.
+struct PayloadSink<'a> {
+    writer: zip::ZipWriter<std::io::Cursor<Vec<u8>>>,
+    options: zip::write::SimpleFileOptions,
+    compress_cb: Option<&'a dyn Fn(u64)>,
+    content_bytes: u64,
+    tool_id: &'a str,
+    exec_direct: Option<String>,
+    exec_exe: Option<String>,
+}
+
+impl<'a> PayloadSink<'a> {
+    fn new(tool_id: &'a str, compress_cb: Option<&'a dyn Fn(u64)>) -> Self {
+        Self {
+            writer: zip::ZipWriter::new(std::io::Cursor::new(Vec::new())),
+            options: zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+            compress_cb,
+            content_bytes: 0,
+            tool_id,
+            exec_direct: None,
+            exec_exe: None,
+        }
+    }
+
+    /// Starts one file member at its payload-relative path and records it as
+    /// an executable candidate when its name matches the tool id.
+    fn start_file(&mut self, path: &std::path::Path) -> Result<(), crate::error::ConductorError> {
+        use crate::error::ConductorError;
+
+        let wire = wire_path(path);
+        self.writer.start_file(wire.clone(), self.options).map_err(|e| {
+            ConductorError::Workflow(format!("failed to start zip entry '{wire}': {e}"))
+        })?;
+        let name = path.file_name().and_then(std::ffi::OsStr::to_str);
+        let exe_name = format!("{}.exe", self.tool_id);
+        if name == Some(self.tool_id) {
+            self.exec_direct.get_or_insert(wire);
+        } else if name == Some(exe_name.as_str()) {
+            self.exec_exe.get_or_insert(wire);
+        }
+        Ok(())
+    }
+
+    /// Appends one chunk to the current entry and reports content progress.
+    fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), crate::error::ConductorError> {
+        use crate::error::ConductorError;
+        use std::io::Write;
+
+        self.writer
+            .write_all(chunk)
+            .map_err(|e| ConductorError::Workflow(format!("failed to write zip entry: {e}")))?;
+        self.content_bytes += chunk.len() as u64;
+        if let Some(cb) = self.compress_cb {
+            cb(self.content_bytes);
+        }
+        Ok(())
+    }
+
+    /// Finalizes the payload, returning its bytes, content total, and the
+    /// preferred executable candidate (`{tool_id}` before `{tool_id}.exe`).
+    fn finish(self) -> Result<(Vec<u8>, u64, Option<String>), crate::error::ConductorError> {
+        use crate::error::ConductorError;
+
+        let cursor = self.writer.finish().map_err(|e| {
+            ConductorError::Workflow(format!("failed to finalize zip archive: {e}"))
+        })?;
+        Ok((cursor.into_inner(), self.content_bytes, self.exec_direct.or(self.exec_exe)))
+    }
+}
+
+/// Packs archive bytes into an uncompressed ZIP payload in one pass.
 ///
 /// `format` must be `Some(ARCHIVE_ZIP)`, `Some(ARCHIVE_TAR_GZ)`, or
-/// `Some(ARCHIVE_TAR_XZ)`. Binary payloads are not extracted through this
+/// `Some(ARCHIVE_TAR_XZ)`. Binary payloads are not packed through this
 /// function — they bypass to direct CAS import.
 ///
-/// When `progress_cb` is `Some`, fires per-entry progress callbacks so the
-/// progress bar updates smoothly during extraction.
-///
-/// Returns the number of archive entries skipped because they were neither
-/// a plain file nor a directory (links, fifos, sockets, devices). Such an
-/// entry is never materialized, so no link can redirect a later write; the
-/// caller reports the count as a non-critical warning. Zero when
-/// `strip_components == 0`, whose tar path keeps `unpack_in`'s own handling.
+/// When `local_cb` is `Some`, fires per-entry decompress progress callbacks;
+/// when `compress_cb` is `Some`, fires per-chunk callbacks as member bytes are
+/// written to the payload.
 #[cfg(feature = "tool-presets")]
-fn extract_archive(
+fn pack_archive(
     bytes: &[u8],
     format: Option<&str>,
-    target_dir: &std::path::Path,
     layout: ArchiveLayout,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-) -> Result<usize, crate::error::ConductorError> {
+    compress_cb: Option<&dyn Fn(u64)>,
+) -> Result<PackedArchive, crate::error::ConductorError> {
     use crate::error::ConductorError;
-    match format {
+
+    let mut sink = PayloadSink::new(tool_id, compress_cb);
+    let skipped_entries = match format {
         Some(ARCHIVE_ZIP) => {
-            extract_zip(bytes, target_dir, layout.strip_components, tool_id, local_cb)
+            pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
         }
         Some(ARCHIVE_TAR_GZ) => {
-            extract_tar_gz(bytes, target_dir, layout.strip_components, tool_id, local_cb)
+            pack_tar_gz(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
         }
         Some(ARCHIVE_TAR_XZ) => {
-            extract_tar_xz(bytes, target_dir, layout.strip_components, tool_id, local_cb)
+            pack_tar_xz(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
         }
         Some(other) => {
-            Err(ConductorError::Workflow(format!("unsupported archive format: {other}")))
+            return Err(ConductorError::Workflow(format!("unsupported archive format: {other}")));
         }
-        None => Err(ConductorError::Workflow(
-            "extract_archive called with None format (binary payload)".to_string(),
-        )),
-    }
+        None => {
+            return Err(ConductorError::Workflow(
+                "pack_archive called with None format (binary payload)".to_string(),
+            ));
+        }
+    };
+    let (zip_bytes, content_bytes, exec_candidate) = sink.finish()?;
+    Ok(PackedArchive { zip_bytes, content_bytes, exec_candidate, skipped_entries })
 }
 
 /// Whether a ZIP member is neither a plain file nor a directory.
 ///
 /// `unix_mode` carries the file-type bits only when the archive records a
 /// Unix mode; a mode with no type bits (or no mode at all) is a plain file,
-/// which is what a DOS-written entry means. Only [`extract_zip`] under a
+/// which is what a DOS-written entry means. Only [`pack_zip_entries`] under a
 /// nonzero strip consults this: a link's target is never resolved, so a
 /// stripped payload cannot contain one.
 #[cfg(feature = "tool-presets")]
@@ -2219,7 +2305,7 @@ fn zip_member_is_special(unix_mode: Option<u32>) -> bool {
     }
 }
 
-/// One ZIP member kept for extraction: its archive index (for a second
+/// One ZIP member kept for packing: its archive index (for a second
 /// `by_index` read), its enclosed path, and whether it is a directory.
 #[cfg(feature = "tool-presets")]
 struct ZipMember {
@@ -2229,23 +2315,22 @@ struct ZipMember {
 }
 
 #[cfg(feature = "tool-presets")]
-fn extract_zip(
+fn pack_zip_entries(
     bytes: &[u8],
-    target_dir: &std::path::Path,
+    sink: &mut PayloadSink<'_>,
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
 ) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
-    use std::io::Write;
+
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| ConductorError::Workflow(format!("ZIP open error: {e}")))?;
 
-    // Validate every member before writing any of them. A bad name in a later
-    // entry must reject the whole fetch, not leave earlier entries on disk.
-    // A link or special entry is dropped here, before planning, so it cannot
-    // count toward the single-root guard or a path collision: it will not be
-    // written.
+    // Validate every member before writing any of them: a bad name in a later
+    // entry rejects the whole fetch instead of leaving earlier entries in the
+    // payload. A link or special entry is dropped here, before planning, so it
+    // cannot count toward the single-root guard or a path collision.
     let mut members = Vec::with_capacity(archive.len());
     let mut skipped_entries = 0usize;
     for i in 0..archive.len() {
@@ -2271,53 +2356,43 @@ fn extract_zip(
         members.iter().map(|member| (member.path.clone(), member.is_directory)).collect();
     let enclosed_paths = plan_stripped_paths(&plan_input, strip_components, tool_id)?;
 
-    // Track per-entry compressed sizes (input size) as position weight.
-    // The sum of compressed_size() is slightly less than source.bytes.len()
-    // (ZIP local-file-header overhead), so position stays strictly within
-    // the compressed-size budget.
+    // Track per-entry compressed sizes (input size) as position weight. The
+    // sum of compressed_size() is slightly less than source.bytes.len() (ZIP
+    // local-file-header overhead), so position stays within the compressed
+    // budget.
     let mut bytes_done: u64 = 0;
+    let mut buffer = vec![0u8; read_chunk_len()];
 
     for (member, planned) in members.iter().zip(&enclosed_paths) {
         let Some(out_path) = planned else { continue };
-        let is_directory = member.is_directory;
+        if member.is_directory {
+            continue;
+        }
         let mut file = archive
             .by_index(member.index)
             .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
-        let out_path = target_dir.join(out_path);
-        if is_directory {
-            std::fs::create_dir_all(&out_path)
-                .map_err(|e| ConductorError::io("create directory", &out_path, e))?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| ConductorError::io("create directory", parent, e))?;
+        sink.start_file(out_path)?;
+        let entry_compressed = file.compressed_size();
+        let entry_decompressed = file.size();
+        let mut written: u64 = 0;
+        loop {
+            let len = file
+                .read(&mut buffer)
+                .map_err(|e| ConductorError::io("read zip entry", out_path, e))?;
+            if len == 0 {
+                break;
             }
-            let mut out = std::fs::File::create(&out_path)
-                .map_err(|e| ConductorError::io("create file", &out_path, e))?;
-            let entry_compressed = file.compressed_size();
-            let entry_decompressed = file.size();
-            let mut buf = vec![0u8; 65536];
-            let mut written: u64 = 0;
-            loop {
-                let len = file
-                    .read(&mut buf)
-                    .map_err(|e| ConductorError::io("read zip entry", &out_path, e))?;
-                if len == 0 {
-                    break;
-                }
-                out.write_all(&buf[..len])
-                    .map_err(|e| ConductorError::io("write zip entry", &out_path, e))?;
-                written += len as u64;
-                // Estimate compressed progress proportional to decompressed bytes written
-                let est_compressed = (written * entry_compressed)
-                    .checked_div(entry_decompressed)
-                    .unwrap_or(entry_compressed);
-                if let Some(cb) = local_cb.as_ref() {
-                    cb(bytes_done + est_compressed);
-                }
+            sink.write_chunk(&buffer[..len])?;
+            written += len as u64;
+            // Estimate compressed progress proportional to decompressed bytes written.
+            let est_compressed = (written * entry_compressed)
+                .checked_div(entry_decompressed)
+                .unwrap_or(entry_compressed);
+            if let Some(cb) = local_cb.as_ref() {
+                cb(bytes_done + est_compressed);
             }
-            bytes_done += entry_compressed;
         }
+        bytes_done += entry_compressed;
         if let Some(cb) = local_cb.as_ref() {
             cb(bytes_done);
         }
@@ -2326,9 +2401,9 @@ fn extract_zip(
 }
 
 #[cfg(feature = "tool-presets")]
-fn extract_tar_gz(
+fn pack_tar_gz(
     bytes: &[u8],
-    target_dir: &std::path::Path,
+    sink: &mut PayloadSink<'_>,
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
@@ -2343,11 +2418,11 @@ fn extract_tar_gz(
     };
     let decoder = flate2::read::GzDecoder::new(reader);
     let archive = tar::Archive::new(decoder);
-    extract_tar_entries_with_progress(
+    pack_tar_entries(
         archive,
+        sink,
         &consumed,
         total_compressed,
-        target_dir,
         strip_components,
         tool_id,
         local_cb,
@@ -2355,9 +2430,9 @@ fn extract_tar_gz(
 }
 
 #[cfg(feature = "tool-presets")]
-fn extract_tar_xz(
+fn pack_tar_xz(
     bytes: &[u8],
-    target_dir: &std::path::Path,
+    sink: &mut PayloadSink<'_>,
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
@@ -2372,133 +2447,15 @@ fn extract_tar_xz(
     };
     let decoder = xz2::read::XzDecoder::new(reader);
     let archive = tar::Archive::new(decoder);
-    extract_tar_entries_with_progress(
+    pack_tar_entries(
         archive,
+        sink,
         &consumed,
         total_compressed,
-        target_dir,
         strip_components,
         tool_id,
         local_cb,
     )
-}
-
-// ---------------------------------------------------------------------------
-// Pack helpers
-// ---------------------------------------------------------------------------
-
-/// Packs one directory tree into uncompressed ZIP bytes.
-#[cfg(feature = "tool-presets")]
-fn pack_directory_to_uncompressed_zip_bytes(
-    dir: &std::path::Path,
-    offset: u64,
-    local_cb: Option<&dyn Fn(u64)>,
-) -> Result<Vec<u8>, crate::error::ConductorError> {
-    use crate::error::ConductorError;
-    use zip::write::SimpleFileOptions;
-
-    let mut buf = Vec::new();
-    {
-        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-
-        let mut decompressed_accumulator = offset;
-        pack_directory_entries(
-            &mut writer,
-            dir,
-            dir,
-            &options,
-            local_cb,
-            &mut decompressed_accumulator,
-        )?;
-
-        writer.finish().map_err(|e| {
-            ConductorError::Workflow(format!("failed to finalize zip archive: {e}"))
-        })?;
-    }
-    Ok(buf)
-}
-
-/// Recursively adds directory entries to the zip writer.
-#[cfg(feature = "tool-presets")]
-fn pack_directory_entries(
-    writer: &mut zip::ZipWriter<std::io::Cursor<&mut Vec<u8>>>,
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    options: &zip::write::SimpleFileOptions,
-    local_cb: Option<&dyn Fn(u64)>,
-    decompressed_accumulator: &mut u64,
-) -> Result<(), crate::error::ConductorError> {
-    use crate::error::ConductorError;
-    use std::io::Read;
-    use std::io::Write;
-
-    // Directory order is filesystem-dependent; sorting by path makes the
-    // packed archive (and therefore its hash) a pure function of the tree.
-    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
-        .map_err(|source| {
-            ConductorError::io(format!("reading directory '{}'", dir.display()), dir, source)
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| {
-            ConductorError::io(
-                format!("reading directory entry in '{}'", dir.display()),
-                dir,
-                source,
-            )
-        })?;
-    entries.sort_by_key(std::fs::DirEntry::path);
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            pack_directory_entries(
-                writer,
-                root,
-                &path,
-                options,
-                local_cb,
-                decompressed_accumulator,
-            )?;
-        } else {
-            let relative =
-                path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            let mut file = std::fs::File::open(&path).map_err(|source| {
-                ConductorError::io(
-                    format!("opening file '{}' for zip", path.display()),
-                    &path,
-                    source,
-                )
-            })?;
-            writer.start_file(relative.clone(), *options).map_err(|e| {
-                ConductorError::Workflow(format!("failed to start zip entry '{relative}': {e}"))
-            })?;
-            // Read and write in SUB_ENTRY_CHUNK chunks to fire sub-entry
-            // progress callbacks for large files.
-            let mut sub_buf =
-                vec![0u8; usize::try_from(SUB_ENTRY_CHUNK).expect("SUB_ENTRY_CHUNK fits usize")];
-            loop {
-                let n = file.read(&mut sub_buf).map_err(|source| {
-                    ConductorError::io(
-                        format!("reading file '{}' for zip", path.display()),
-                        &path,
-                        source,
-                    )
-                })?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&sub_buf[..n]).map_err(|e| {
-                    ConductorError::Workflow(format!("failed to write zip entry '{relative}': {e}"))
-                })?;
-                if let Some(cb) = local_cb.as_ref() {
-                    *decompressed_accumulator += n as u64;
-                    cb(*decompressed_accumulator);
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2507,6 +2464,7 @@ fn pack_directory_entries(
 
 /// Searches for an executable named `{tool_id}` or `{tool_id}.exe` inside
 /// `os_dir` and returns its path relative to `os_dir`.
+#[cfg(test)]
 #[cfg(feature = "tool-presets")]
 fn find_os_executable(os_dir: &std::path::Path, tool_id: &str) -> Option<String> {
     let candidates = [tool_id.to_string(), format!("{tool_id}.exe")];
@@ -2527,7 +2485,7 @@ fn find_os_executable(os_dir: &std::path::Path, tool_id: &str) -> Option<String>
 /// which are consumed on every platform (and split on `/`). `Path` renders `\`
 /// on Windows, so joining components keeps the wire form stable there.
 ///
-/// The input must be relative; callers pass paths derived from `os_dir`.
+/// The input must be relative; callers pass payload-relative paths.
 #[cfg(feature = "tool-presets")]
 fn wire_path(path: &std::path::Path) -> String {
     path.components()
@@ -2554,66 +2512,38 @@ fn canonical_binary_name(tool_id: &str, filename: &str, executable: ExecutableNa
     }
 }
 
-/// Renames an archive's primary executable to the tool id when the layout
-/// asks for a canonical name, returning its path relative to `os_dir`.
+/// Applies the layout's executable-name policy to a packed executable path.
 ///
-/// A `.exe` suffix is preserved. `Upstream` returns `exec_path` unchanged.
-///
-/// For archives this is a no-op today: [`find_os_executable`] only finds a
-/// file already named `{tool_id}` or `{tool_id}.exe`, so the canonical name is
-/// the one it started with. The policy still lives here so a finder that can
-/// locate a differently named executable gets the rename for free.
+/// `Canonical` names the executable after the tool id (a `.exe` suffix is
+/// preserved); `Upstream` keeps the archive name. The payload is written in
+/// one pass, so there is no tree to rename in: this returns the wire path the
+/// payload entry has. The member-name match only accepts `{tool_id}` or
+/// `{tool_id}.exe`, so the policy is a no-op today; it stays here for a finder
+/// that can match a differently named executable.
 #[cfg(feature = "tool-presets")]
-fn canonical_exec_path(
-    os_dir: &std::path::Path,
-    exec_path: String,
-    tool_id: &str,
-    executable: ExecutableName,
-) -> Result<String, crate::error::ConductorError> {
-    use crate::error::ConductorError;
-
+fn canonical_exec_path(exec_path: String, tool_id: &str, executable: ExecutableName) -> String {
     if executable == ExecutableName::Upstream {
-        return Ok(exec_path);
+        return exec_path;
     }
-    let source = os_dir.join(&exec_path);
-    let is_exe = source.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    let is_exe = std::path::Path::new(&exec_path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
     let desired = if is_exe { format!("{tool_id}.exe") } else { tool_id.to_string() };
-    if source.file_name().and_then(std::ffi::OsStr::to_str) == Some(desired.as_str()) {
-        return Ok(exec_path);
-    }
-    let destination = match std::path::Path::new(&exec_path).parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(&desired),
-        _ => std::path::PathBuf::from(&desired),
+    let canonical = match std::path::Path::new(&exec_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => wire_path(&parent.join(&desired)),
+        _ => desired,
     };
-    std::fs::rename(&source, os_dir.join(&destination)).map_err(|error| {
-        ConductorError::io(
-            format!("renaming tool {tool_id} executable '{exec_path}' to '{desired}'"),
-            &source,
-            error,
-        )
-    })?;
-    Ok(wire_path(&destination))
-}
-
-/// Computes the total size of all regular files under `dir`, recursively.
-#[cfg(feature = "tool-presets")]
-fn total_dir_size(dir: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                total += total_dir_size(&path);
-            } else if let Ok(meta) = path.metadata() {
-                total += meta.len();
-            }
-        }
-    }
-    total
+    debug_assert_eq!(
+        canonical, exec_path,
+        "canonical_exec_path must be a no-op while the member matcher only accepts \
+         {{tool_id}} or {{tool_id}}.exe; a wider matcher must update this policy"
+    );
+    canonical
 }
 
 /// Recursively searches for a file with the given name, returning its path
 /// relative to `root`.
+#[cfg(test)]
 #[cfg(feature = "tool-presets")]
 fn find_file_relative(
     root: &std::path::Path,
@@ -2646,6 +2576,61 @@ mod tests {
     use mediapm_cas::{CasApi, Hash, InMemoryCas};
 
     use super::*;
+
+    // ── Bridges from the old extraction signatures ──────────────────
+    //
+    // The progress tests below only observe callbacks; extraction now writes
+    // into the payload sink, so the target directory argument is ignored.
+
+    fn extract_zip(
+        bytes: &[u8],
+        _dir: &std::path::Path,
+        strip: u8,
+        tool_id: &str,
+        cb: Option<&dyn Fn(u64)>,
+    ) -> Result<usize, crate::error::ConductorError> {
+        let layout =
+            ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
+        pack_archive(bytes, Some(ARCHIVE_ZIP), layout, tool_id, cb, None)
+            .map(|packed| packed.skipped_entries)
+    }
+
+    fn extract_tar_gz(
+        bytes: &[u8],
+        _dir: &std::path::Path,
+        strip: u8,
+        tool_id: &str,
+        cb: Option<&dyn Fn(u64)>,
+    ) -> Result<usize, crate::error::ConductorError> {
+        let layout =
+            ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
+        pack_archive(bytes, Some(ARCHIVE_TAR_GZ), layout, tool_id, cb, None)
+            .map(|packed| packed.skipped_entries)
+    }
+
+    fn extract_tar_xz(
+        bytes: &[u8],
+        _dir: &std::path::Path,
+        strip: u8,
+        tool_id: &str,
+        cb: Option<&dyn Fn(u64)>,
+    ) -> Result<usize, crate::error::ConductorError> {
+        let layout =
+            ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
+        pack_archive(bytes, Some(ARCHIVE_TAR_XZ), layout, tool_id, cb, None)
+            .map(|packed| packed.skipped_entries)
+    }
+
+    fn extract_archive(
+        bytes: &[u8],
+        format: Option<&str>,
+        _dir: &std::path::Path,
+        layout: ArchiveLayout,
+        tool_id: &str,
+        cb: Option<&dyn Fn(u64)>,
+    ) -> Result<usize, crate::error::ConductorError> {
+        pack_archive(bytes, format, layout, tool_id, cb, None).map(|packed| packed.skipped_entries)
+    }
 
     // ── Synthetic archive helpers ─────────────────────────────────────
 
@@ -2877,7 +2862,6 @@ mod tests {
     async fn process_zip_archive_linux_label() {
         let zip = synthetic_zip(&[("sd", EXEC_BYTES)]);
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
@@ -2885,9 +2869,7 @@ mod tests {
             &zip,
             Some(ARCHIVE_ZIP),
             "linux",
-            "linux",
             "sd",
-            os_dir.path(),
             "",
             ArchiveLayout::none(),
             &cas,
@@ -2909,7 +2891,6 @@ mod tests {
     async fn process_tar_gz_archive_macos_label() {
         let tgz = synthetic_tar_gz(&[("sd", EXEC_BYTES)]);
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
@@ -2917,9 +2898,7 @@ mod tests {
             &tgz,
             Some(ARCHIVE_TAR_GZ),
             "macos",
-            "macos",
             "sd",
-            os_dir.path(),
             "",
             ArchiveLayout::none(),
             &cas,
@@ -2941,7 +2920,6 @@ mod tests {
     async fn process_tar_xz_archive_windows_label() {
         let txz = synthetic_tar_xz(&[("sd.exe", EXEC_BYTES)]);
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
@@ -2949,9 +2927,7 @@ mod tests {
             &txz,
             Some(ARCHIVE_TAR_XZ),
             "windows",
-            "windows",
             "sd",
-            os_dir.path(),
             "",
             ArchiveLayout::none(),
             &cas,
@@ -2972,7 +2948,6 @@ mod tests {
     #[tokio::test]
     async fn process_binary_format_produces_file_entry() {
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let payload = b"#!/bin/sh\necho payload\n";
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
@@ -2980,9 +2955,7 @@ mod tests {
             payload,
             None,
             "linux",
-            "linux",
             "echo",
-            os_dir.path(),
             "echo",
             ArchiveLayout::none(),
             &cas,
@@ -3006,7 +2979,6 @@ mod tests {
     #[tokio::test]
     async fn process_binary_with_url_derived_filename_cas_roundtrip() {
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let binary_content = b"mock-binary-content-for-cas-test";
         let tool_id = "my-tool";
         let filename = "my-tool-v1.2.3"; // URL-derived, differs from tool_id
@@ -3016,9 +2988,7 @@ mod tests {
             binary_content,
             None, // no archive format → binary path
             "linux",
-            "linux",
             tool_id,
-            os_dir.path(),
             filename,
             ArchiveLayout::none(),
             &cas,
@@ -3383,7 +3353,6 @@ mod tests {
     #[tokio::test]
     async fn process_single_source_binary_budget_advances_correct_item() {
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let content = b"binary-content-for-cost-test";
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
@@ -3391,9 +3360,7 @@ mod tests {
             content,
             None,
             "linux",
-            "linux",
             "tool",
-            os_dir.path(),
             "tool",
             ArchiveLayout::none(),
             &cas,
@@ -3419,7 +3386,6 @@ mod tests {
         let content = b"some-content-that-will-be-in-the-archive";
         let zip = synthetic_zip(&[("file.bin", content)]);
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
@@ -3427,9 +3393,7 @@ mod tests {
             &zip,
             Some(ARCHIVE_ZIP),
             "linux",
-            "linux",
             "tool",
-            os_dir.path(),
             "",
             ArchiveLayout::none(),
             &cas,
@@ -3473,7 +3437,6 @@ mod tests {
         ];
         let tgz = synthetic_tar_gz(&entries);
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(tgz.len() as u64);
         budget.add_item(0); // compress estimate — will be refined
@@ -3489,9 +3452,7 @@ mod tests {
             &tgz,
             Some(ARCHIVE_TAR_GZ),
             "linux",
-            "linux",
             "tool",
-            os_dir.path(),
             "",
             ArchiveLayout::none(),
             &cas,
@@ -3702,53 +3663,39 @@ mod tests {
 
     /// A member that escapes the destination rejects the whole fetch.
     ///
-    /// The safe member is placed first so a loop that writes as it goes would
-    /// leave material behind. The temp root receives both the destination and
-    /// the escaped file, so a regression cannot touch a shared location.
+    /// Every member is validated before any payload entry is written, so the
+    /// `Err` itself proves the safe member placed first was never written: no
+    /// payload is returned on failure. The error must name the rejected member.
     #[test]
     fn provider_zip_rejects_escaping_member() {
-        let root = mediapm_utils::temp::output_dir().expect("artifact root");
-        let target = root.path().join("target");
-        std::fs::create_dir(&target).expect("create extraction target");
         let bytes = synthetic_zip(&[("inside.txt", b"safe"), ("../outside.txt", b"escape")]);
 
         let error =
-            extract_zip(&bytes, &target, 0, "test", None).expect_err("escape must be rejected");
+            pack_archive(&bytes, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
+                .expect_err("escape must be rejected");
 
         assert!(
             error.to_string().contains("../outside.txt"),
             "the error must name the rejected member: {error}"
         );
-        assert!(
-            !target.join("inside.txt").exists(),
-            "a rejected fetch must not extract the safe member before the unsafe one"
-        );
-        assert!(!root.path().join("outside.txt").exists(), "the escape must not be written");
     }
 
     /// A member name that cannot form a safe relative path rejects the fetch.
     ///
     /// zip 9.5.1 accepts a NUL byte in `name()` but `enclosed_name()` returns
     /// `None` for it (`zip-9.5.1/src/types.rs:381`), so a fallback to the raw
-    /// name would hand an undecodable path to the filesystem.
+    /// name would hand an undecodable path to the payload writer.
     #[test]
     fn provider_zip_rejects_undecodable_member_name() {
-        let root = mediapm_utils::temp::output_dir().expect("artifact root");
-        let target = root.path().join("target");
-        std::fs::create_dir(&target).expect("create extraction target");
         let bytes = synthetic_zip_with_raw_name(b"bad\0name.txt");
 
         let error =
-            extract_zip(&bytes, &target, 0, "test", None).expect_err("NUL name must be rejected");
+            pack_archive(&bytes, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
+                .expect_err("NUL name must be rejected");
 
         assert!(
             error.to_string().contains("unsafe ZIP entry name"),
             "the error must name the name rejection, not a filesystem fallback: {error}"
-        );
-        assert_eq!(
-            std::fs::read_dir(&target).expect("target still exists").count(),
-            0,
-            "a rejected fetch must leave no extracted file"
         );
     }
 
@@ -3786,17 +3733,16 @@ mod tests {
         );
     }
 
-    // ── pack_directory_to_uncompressed_zip_bytes ──────────────────────
+    // ── one-pass unpack-and-pack ──────────────────────────────────────
 
     #[test]
-    fn pack_directory_creates_zip_with_all_files() {
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        std::fs::write(dir.path().join("a.txt"), b"aaa").unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
-        std::fs::write(dir.path().join("sub").join("b.txt"), b"bbb").unwrap();
-
-        let zip_bytes = pack_directory_to_uncompressed_zip_bytes(dir.path(), 0, None).unwrap();
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes)).unwrap();
+    fn pack_archive_writes_every_file_entry() {
+        let zip = synthetic_zip(&[("a.txt", &b"aaa"[..]), ("sub/b.txt", &b"bbb"[..])]);
+        let packed =
+            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
+                .unwrap();
+        assert_eq!(packed.content_bytes, 6);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&packed.zip_bytes)).unwrap();
         assert_eq!(archive.len(), 2);
 
         let mut names: Vec<String> = (0..archive.len())
@@ -3811,6 +3757,112 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["a.txt", "sub/b.txt"]);
+    }
+
+    /// Every regular-file member of an archive, sorted by path.
+    fn archive_file_entries(bytes: &[u8], format: &str) -> Vec<(String, Vec<u8>)> {
+        use std::io::Read as _;
+
+        fn collect_tar_files<R: Read>(
+            mut archive: tar::Archive<R>,
+            entries: &mut Vec<(String, Vec<u8>)>,
+        ) {
+            use std::io::Read as _;
+            for entry in archive.entries().unwrap() {
+                let mut entry = entry.unwrap();
+                if !entry.header().entry_type().is_file() {
+                    continue;
+                }
+                let name = entry.path().unwrap().to_string_lossy().into_owned();
+                let mut content = Vec::new();
+                entry.read_to_end(&mut content).unwrap();
+                entries.push((name, content));
+            }
+        }
+
+        let mut entries = Vec::new();
+        match format {
+            ARCHIVE_ZIP => {
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+                for i in 0..archive.len() {
+                    let mut entry = archive.by_index(i).unwrap();
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    let name = entry.name().unwrap().to_string();
+                    let mut content = Vec::new();
+                    entry.read_to_end(&mut content).unwrap();
+                    entries.push((name, content));
+                }
+            }
+            ARCHIVE_TAR_GZ => {
+                let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+                collect_tar_files(tar::Archive::new(decoder), &mut entries);
+            }
+            ARCHIVE_TAR_XZ => {
+                let decoder = xz2::read::XzDecoder::new(std::io::Cursor::new(bytes));
+                collect_tar_files(tar::Archive::new(decoder), &mut entries);
+            }
+            other => panic!("unsupported test format {other}"),
+        }
+        entries.sort();
+        entries
+    }
+
+    /// Packs `bytes` and checks the payload holds exactly the archive's file
+    /// set and per-file bytes, with the content total equal to their sum.
+    fn assert_contents_equivalence(bytes: &[u8], format: &str) {
+        use std::io::Read as _;
+
+        let packed = pack_archive(bytes, Some(format), ArchiveLayout::none(), "tool", None, None)
+            .expect("archive packs");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&packed.zip_bytes)).unwrap();
+        let mut payload = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut content = Vec::new();
+            entry.read_to_end(&mut content).unwrap();
+            payload.push((name, content));
+        }
+        payload.sort();
+
+        let expected = archive_file_entries(bytes, format);
+        assert_eq!(payload, expected, "{format} payload must hold the same files and bytes");
+        let expected_total: u64 = expected.iter().map(|(_, body)| body.len() as u64).sum();
+        assert_eq!(packed.content_bytes, expected_total, "{format} content total");
+    }
+
+    #[test]
+    fn contents_equivalence_zip() {
+        let zip = synthetic_zip(&[("root/bin/tool", EXEC_BYTES), ("root/README.txt", b"readme")]);
+        assert_contents_equivalence(&zip, ARCHIVE_ZIP);
+    }
+
+    #[test]
+    fn contents_equivalence_tar_gz() {
+        let tgz =
+            synthetic_tar_gz(&[("root/bin/tool", EXEC_BYTES), ("root/README.txt", b"readme")]);
+        assert_contents_equivalence(&tgz, ARCHIVE_TAR_GZ);
+    }
+
+    #[test]
+    fn contents_equivalence_tar_xz() {
+        let txz =
+            synthetic_tar_xz(&[("root/bin/tool", EXEC_BYTES), ("root/README.txt", b"readme")]);
+        assert_contents_equivalence(&txz, ARCHIVE_TAR_XZ);
+    }
+
+    #[test]
+    fn corrupt_archive_reports_the_format_error() {
+        let txz = synthetic_tar_xz(&[("x", &[0u8; 4])]);
+        let error =
+            pack_archive(&txz, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
+                .expect_err("tar bytes are not a ZIP");
+        assert!(
+            error.to_string().contains("ZIP open error"),
+            "today's format error is kept: {error}"
+        );
     }
 
     // ── Progress callback granularity ─────────────────────────────────
@@ -4552,22 +4604,19 @@ mod tests {
 
     #[test]
     fn compress_budget_total_matches_output_size() {
-        // Pack a directory with known files. The callback fires at content
-        // byte position (sum of uncompressed file payloads), not at the
-        // final ZIP output size (central directory + EOCD overhead is
-        // appended after all entries). Verify that the final position equals
-        // the total uncompressed content size.
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        // The compress callback fires at content byte position (sum of file
+        // payloads), not at the final ZIP output size (central directory and
+        // EOCD overhead are appended after all entries). The final position
+        // equals the total content size.
         let content_sizes: [(&str, usize); 3] =
             [("large.bin", 100_000), ("small.bin", 500), ("nested/data.bin", 2000)];
-        for (path, size) in &content_sizes {
-            let full_path = dir.path().join(path);
-            if let Some(parent) = full_path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(full_path, vec![0x11u8; *size]).unwrap();
-        }
-        let expected_uncompressed_total: u64 = content_sizes.iter().map(|(_, s)| *s as u64).sum();
+        let expected_uncompressed_total: u64 =
+            content_sizes.iter().map(|(_, size)| *size as u64).sum();
+        let bodies: Vec<(&str, Vec<u8>)> =
+            content_sizes.iter().map(|(name, size)| (*name, vec![0x11u8; *size])).collect();
+        let entries: Vec<(&str, &[u8])> =
+            bodies.iter().map(|(name, body)| (*name, body.as_slice())).collect();
+        let tgz = synthetic_tar_gz(&entries);
 
         let positions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let positions_clone = Arc::clone(&positions);
@@ -4575,8 +4624,16 @@ mod tests {
             positions_clone.lock().unwrap().push(pos);
         };
 
-        let _zip_bytes =
-            pack_directory_to_uncompressed_zip_bytes(dir.path(), 0, Some(&cb)).unwrap();
+        let packed = pack_archive(
+            &tgz,
+            Some(ARCHIVE_TAR_GZ),
+            ArchiveLayout::none(),
+            "test",
+            None,
+            Some(&cb),
+        )
+        .unwrap();
+        assert_eq!(packed.content_bytes, expected_uncompressed_total);
 
         let recorded = positions.lock().unwrap();
         assert!(!recorded.is_empty(), "should have recorded at least one position");
@@ -4589,11 +4646,11 @@ mod tests {
 
     #[test]
     fn compress_monotonic_non_decreasing() {
-        // Verify position never decreases during packing.
-        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
-        std::fs::write(dir.path().join("a.bin"), [0xAAu8; 10_000]).unwrap();
-        std::fs::write(dir.path().join("b.bin"), vec![0xBBu8; 20_000]).unwrap();
-        std::fs::write(dir.path().join("c.bin"), vec![0xCCu8; 30_000]).unwrap();
+        // Position never decreases while members are written to the payload.
+        let a = vec![0xAAu8; 10_000];
+        let b = vec![0xBBu8; 20_000];
+        let c = vec![0xCCu8; 30_000];
+        let zip = synthetic_zip(&[("a.bin", &a), ("b.bin", &b), ("c.bin", &c)]);
 
         let positions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let positions_clone = Arc::clone(&positions);
@@ -4601,8 +4658,10 @@ mod tests {
             positions_clone.lock().unwrap().push(pos);
         };
 
-        let _zip_bytes =
-            pack_directory_to_uncompressed_zip_bytes(dir.path(), 0, Some(&cb)).unwrap();
+        let packed =
+            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, Some(&cb))
+                .unwrap();
+        assert_eq!(packed.content_bytes, 60_000);
 
         let recorded = positions.lock().unwrap();
         assert!(!recorded.is_empty(), "should have recorded at least one position");
@@ -5508,10 +5567,8 @@ mod tests {
         tool_id: &str,
         filename: &str,
         layout: ArchiveLayout,
-    ) -> (Result<ProcessedSource, crate::error::ConductorError>, mediapm_utils::temp::ManagedTempDir)
-    {
+    ) -> (Result<ProcessedSource, crate::error::ConductorError>, InMemoryCas) {
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let item_count = if format.is_some() { 2usize } else { 1usize };
         let mut budget = MultiItemBudget::new();
         for _ in 0..item_count {
@@ -5521,9 +5578,7 @@ mod tests {
             bytes,
             format,
             "linux",
-            "linux",
             tool_id,
-            os_dir.path(),
             filename,
             layout,
             &cas,
@@ -5535,7 +5590,41 @@ mod tests {
             item_count as u64,
         )
         .await;
-        (result, os_dir)
+        (result, cas)
+    }
+
+    /// Unpacks a processed source's payload into sorted `(path, bytes)` entries.
+    async fn payload_entries(
+        result: &ProcessedSource,
+        cas: &InMemoryCas,
+    ) -> Vec<(String, Vec<u8>)> {
+        use std::io::Read as _;
+
+        let hash = result
+            .content_map
+            .values()
+            .next()
+            .expect("one payload entry")
+            .parse::<Hash>()
+            .expect("content-map hash");
+        let bytes = cas.get(hash).await.expect("payload is stored in the CAS");
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("payload is a ZIP");
+        let mut entries = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).expect("payload entry");
+            let name = entry.name().expect("payload entry name").to_string();
+            let mut content = Vec::new();
+            entry.read_to_end(&mut content).expect("read payload entry");
+            entries.push((name, content));
+        }
+        entries.sort();
+        entries
+    }
+
+    /// Sorted file names inside a processed source's payload.
+    async fn payload_names(result: &ProcessedSource, cas: &InMemoryCas) -> Vec<String> {
+        payload_entries(result, cas).await.into_iter().map(|(name, _)| name).collect()
     }
 
     #[tokio::test]
@@ -5545,18 +5634,21 @@ mod tests {
             ("ffmpeg-8.0/README.txt", b"readme"),
         ]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, os_dir) =
+        let (result, cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
         let result = result.expect("one rooted archive strips cleanly");
         assert_eq!(result.exec_path, "bin/ffmpeg");
-        assert!(!os_dir.path().join("ffmpeg-8.0").exists(), "the wrapper directory is gone");
-        assert!(os_dir.path().join("bin/ffmpeg").exists(), "the payload keeps its inner layout");
+        assert_eq!(
+            payload_names(&result, &cas).await,
+            vec!["README.txt", "bin/ffmpeg"],
+            "the wrapper directory is gone and the inner layout is kept"
+        );
     }
 
     #[tokio::test]
     async fn archive_strip_zero_keeps_the_root_directory() {
         let zip = synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES)]);
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", ArchiveLayout::none()).await;
         assert_eq!(result.expect("archive processes").exec_path, "ffmpeg-8.0/bin/ffmpeg");
     }
@@ -5565,7 +5657,7 @@ mod tests {
     async fn archive_strip_rejects_two_top_level_entries() {
         let zip = synthetic_zip(&[("a/bin/ffmpeg", EXEC_BYTES), ("b/lib/libx.so", b"lib")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
         let error = result.expect_err("two roots cannot be stripped").to_string();
         assert!(error.contains("ffmpeg"), "names the tool: {error}");
@@ -5576,7 +5668,7 @@ mod tests {
     async fn archive_strip_rejects_a_member_shorter_than_the_strip() {
         let zip = synthetic_zip(&[("ffmpeg-8.0/bin/ffmpeg", EXEC_BYTES), ("LICENSE", b"license")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
         let error = result.expect_err("a root member has nothing to strip").to_string();
         assert!(error.contains("ffmpeg"), "names the tool: {error}");
@@ -5587,7 +5679,7 @@ mod tests {
     async fn archive_strip_rejects_members_that_collide() {
         let zip = synthetic_zip(&[("root/bin/ffmpeg", EXEC_BYTES), ("root//bin/ffmpeg", b"dup")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&zip, Some(ARCHIVE_ZIP), "ffmpeg", "", layout).await;
         let error = result.expect_err("two members cannot collapse onto one path").to_string();
         assert!(error.contains("ffmpeg"), "names the tool: {error}");
@@ -5598,10 +5690,10 @@ mod tests {
     async fn archive_strip_one_applies_to_tar_archives_too() {
         let tgz = synthetic_tar_gz(&[("sd-1.0/bin/sd", EXEC_BYTES), ("sd-1.0/README", b"readme")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, os_dir) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
-        assert_eq!(result.expect("tar strips cleanly").exec_path, "bin/sd");
-        assert!(!os_dir.path().join("sd-1.0").exists());
+        let (result, cas) = process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
+        let result = result.expect("tar strips cleanly");
+        assert_eq!(result.exec_path, "bin/sd");
+        assert_eq!(payload_names(&result, &cas).await, vec!["README", "bin/sd"]);
     }
 
     /// A stripped tar archive keeps only plain files and directories: a link
@@ -5630,14 +5722,93 @@ mod tests {
             },
         ]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, os_dir) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
+        let (result, cas) = process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let result = result.expect("links and special entries are skipped, not fatal");
         assert_eq!(result.exec_path, "bin/sd");
         assert_eq!(result.skipped_archive_entries, 2, "the link and the fifo are both counted");
-        assert!(os_dir.path().join("bin/sd").exists(), "the plain file is extracted");
-        assert!(!os_dir.path().join("lib/libx.so").exists(), "no link is created");
-        assert!(!os_dir.path().join("pipe").exists(), "no fifo is created");
+        assert_eq!(
+            payload_names(&result, &cas).await,
+            vec!["bin/sd"],
+            "the plain file is packed and no link or fifo is"
+        );
+    }
+
+    /// At strip 0 a tar link is still skipped and counted. Resolving it needs
+    /// random access the one-pass stream does not have, and following it is
+    /// the unsafe choice, so the skip applies at every strip value.
+    #[tokio::test]
+    async fn archive_strip_zero_skips_tar_links_and_warns() {
+        let tgz = synthetic_tar_gz_members(&[
+            SyntheticTarMember {
+                name: "bin/sd",
+                entry_type: tar::EntryType::Regular,
+                body: EXEC_BYTES,
+                link_target: None,
+            },
+            SyntheticTarMember {
+                name: "lib/libx.so",
+                entry_type: tar::EntryType::Symlink,
+                body: b"",
+                link_target: Some("libx.so.1"),
+            },
+            SyntheticTarMember {
+                name: "lib/liby.so",
+                entry_type: tar::EntryType::Link,
+                body: b"",
+                link_target: Some("libx.so"),
+            },
+        ]);
+        let downloaded = DownloadedSources {
+            tool_id: "sd".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                producer: SourceProducer::Fetch {
+                    urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
+                },
+                bytes: tgz,
+                expected_size: None,
+                actual_url: None,
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let cas = InMemoryCas::default();
+        let result =
+            process_tool_sources(&downloaded, &cas, None).await.expect("archive processes");
+
+        assert_eq!(
+            result.warnings,
+            vec!["tool sd: skipped 2 link or special archive entries".to_string()],
+            "the symlink and the hardlink are counted and reported"
+        );
+    }
+
+    /// At strip 0 a skipped link that was the executable is loud, not a silent
+    /// fallback to a path that does not exist in the payload.
+    #[tokio::test]
+    async fn archive_strip_zero_fails_loudly_when_the_executable_is_a_skipped_link() {
+        let tgz = synthetic_tar_gz_members(&[
+            SyntheticTarMember {
+                name: "sd",
+                entry_type: tar::EntryType::Symlink,
+                body: b"",
+                link_target: Some("real-sd"),
+            },
+            SyntheticTarMember {
+                name: "README",
+                entry_type: tar::EntryType::Regular,
+                body: b"readme",
+                link_target: None,
+            },
+        ]);
+        let (result, _cas) =
+            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", ArchiveLayout::none()).await;
+        let error = result.expect_err("a skipped executable link must not resolve silently");
+        let error = error.to_string();
+        assert!(error.contains("sd"), "names the tool: {error}");
+        assert!(error.contains("skipping"), "names the cause: {error}");
     }
 
     /// The ZIP arm applies the same rule: a Unix symlink entry is counted and
@@ -5650,12 +5821,11 @@ mod tests {
             "libx.so.1",
         );
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, os_dir) = process_with_layout(&zip, Some(ARCHIVE_ZIP), "sd", "", layout).await;
+        let (result, cas) = process_with_layout(&zip, Some(ARCHIVE_ZIP), "sd", "", layout).await;
         let result = result.expect("a zip symlink is skipped, not fatal");
         assert_eq!(result.exec_path, "bin/sd");
         assert_eq!(result.skipped_archive_entries, 1);
-        assert!(os_dir.path().join("bin/sd").exists());
-        assert!(!os_dir.path().join("lib/libx.so").exists(), "no link is created");
+        assert_eq!(payload_names(&result, &cas).await, vec!["bin/sd"], "no link is packed");
     }
 
     /// Skipping is not silent when it costs the executable: the fallback to
@@ -5677,7 +5847,7 @@ mod tests {
             },
         ]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let error = result.expect_err("a skipped executable link must not resolve silently");
         let error = error.to_string();
@@ -5776,7 +5946,6 @@ mod tests {
     #[tokio::test]
     async fn binary_canonical_name_renames_the_download_to_the_tool_id() {
         let cas = InMemoryCas::default();
-        let os_dir = mediapm_utils::temp::output_dir().expect("artifact dir");
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         let layout = ArchiveLayout { strip_components: 0, executable: ExecutableName::Canonical };
@@ -5784,9 +5953,7 @@ mod tests {
             b"yt-dlp-binary",
             None,
             "macos",
-            "macos",
             "yt-dlp",
-            os_dir.path(),
             "yt-dlp_macos",
             layout,
             &cas,
@@ -5809,7 +5976,7 @@ mod tests {
 
     #[tokio::test]
     async fn binary_upstream_name_keeps_the_url_basename() {
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(b"bin", None, "yt-dlp", "yt-dlp_macos", ArchiveLayout::none())
                 .await;
         let result = result.expect("binary processes");
@@ -5821,7 +5988,7 @@ mod tests {
     async fn archive_strip_rejects_a_tar_member_shorter_than_the_strip() {
         let tgz = synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("LICENSE", b"license")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let error = result.expect_err("a root member has nothing to strip").to_string();
         assert!(error.contains("sd"), "names the tool: {error}");
@@ -5832,7 +5999,7 @@ mod tests {
     async fn archive_strip_rejects_tar_members_that_collide() {
         let tgz = synthetic_tar_gz(&[("root/bin/sd", EXEC_BYTES), ("root//bin/sd", b"dup")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let error = result.expect_err("two members cannot collapse onto one path").to_string();
         assert!(error.contains("sd"), "names the tool: {error}");
@@ -5843,7 +6010,7 @@ mod tests {
     async fn archive_strip_rejects_tar_with_two_top_level_entries() {
         let tgz = synthetic_tar_gz(&[("a/bin/sd", EXEC_BYTES), ("b/lib/libx", b"lib")]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, _os_dir) =
+        let (result, _cas) =
             process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let error = result.expect_err("two roots cannot be stripped").to_string();
         assert!(error.contains("sd"), "names the tool: {error}");
@@ -5863,6 +6030,30 @@ mod tests {
             planned,
             vec![Some(std::path::PathBuf::from("bin")), Some(std::path::PathBuf::from("bin"))]
         );
+    }
+
+    /// Stripping zero components still normalizes `.` away, so the payload
+    /// path is the canonical one.
+    #[test]
+    fn strip_zero_normalizes_member_paths() {
+        let members = vec![(std::path::PathBuf::from("./bin/./tool"), false)];
+        let planned = plan_stripped_paths(&members, 0, "sd").expect("one member plans");
+        assert_eq!(planned, vec![Some(std::path::PathBuf::from("bin/tool"))]);
+    }
+
+    /// Two members that normalize to one path are a collision even with no
+    /// stripping, so they cannot become duplicate payload entries.
+    #[test]
+    fn strip_zero_rejects_two_members_normalizing_to_one_path() {
+        let members = vec![
+            (std::path::PathBuf::from("bin/tool"), false),
+            (std::path::PathBuf::from("./bin/./tool"), false),
+        ];
+        let error = plan_stripped_paths(&members, 0, "sd")
+            .expect_err("normalized duplicates must be rejected")
+            .to_string();
+        assert!(error.contains("sd"), "names the tool: {error}");
+        assert!(error.contains("collapse"), "names the guard: {error}");
     }
 
     /// The conductor's pinned sd provider preserves the published layout; the
@@ -5904,12 +6095,14 @@ mod tests {
     async fn archive_strip_extracts_a_tar_directory_entry_and_its_children() {
         let tgz = synthetic_tar_gz_with_directory("sd-1.0/bin/", &[("sd-1.0/bin/sd", EXEC_BYTES)]);
         let layout = ArchiveLayout { strip_components: 1, executable: ExecutableName::Upstream };
-        let (result, os_dir) =
-            process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
+        let (result, cas) = process_with_layout(&tgz, Some(ARCHIVE_TAR_GZ), "sd", "", layout).await;
         let result = result.expect("directory and child extract");
         assert_eq!(result.exec_path, "bin/sd");
-        assert!(os_dir.path().join("bin").is_dir(), "the directory member is created");
-        assert!(os_dir.path().join("bin/sd").is_file(), "the child is extracted");
+        assert_eq!(
+            payload_names(&result, &cas).await,
+            vec!["bin/sd"],
+            "the directory member is implied by its child"
+        );
     }
 
     // ── payload README ───────────────────────────────────────────────
