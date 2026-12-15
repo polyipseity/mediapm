@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -2667,14 +2667,376 @@ fn zip_member_is_special(unix_mode: Option<u32>) -> bool {
 }
 
 /// One ZIP member kept for packing: its archive index (for a second
-/// `by_index` read), its enclosed path, and whether it is a directory.
+/// `by_index` read), its enclosed path, whether it is a directory, and the
+/// central-directory sizes the parallel decode admits and reports.
 #[cfg(feature = "tool-presets")]
 struct ZipMember {
     index: usize,
     path: std::path::PathBuf,
     is_directory: bool,
+    compressed_size: u64,
+    uncompressed_size: u64,
 }
 
+/// Upper bound on decoded ZIP member bytes buffered ahead of the ordered
+/// writer.
+///
+/// This is a hard cap, not an estimate. A member whose declared size fits is
+/// reserved against it before it is read, so the look-ahead is bounded by
+/// bytes rather than by a count of members. A member that does not fit is
+/// streamed by the ordered writer instead of buffered, so an archive declaring
+/// a huge member cannot make a decoder allocate past the cap. Every archive in
+/// the process also shares one gate of this size, so the bound holds across
+/// concurrent sources as well as within one.
+#[cfg(feature = "tool-presets")]
+const ZIP_LOOKAHEAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// One ZIP file member to decode, in archive member order.
+#[cfg(feature = "tool-presets")]
+struct ZipWorkItem {
+    /// Archive index for `by_index`.
+    index: usize,
+    /// Payload-relative destination.
+    out_path: std::path::PathBuf,
+    /// Compressed size, the progress weight.
+    compressed_size: u64,
+    /// Declared uncompressed size: the admission weight and the read cap.
+    uncompressed_size: u64,
+}
+
+/// A held byte reservation that returns its bytes when dropped.
+///
+/// The writer owns it once a member is decoded, so a stopped run, a dropped
+/// pending member, and a panic all return the bytes instead of leaking them.
+#[cfg(feature = "tool-presets")]
+struct ZipReservation<'a> {
+    budget: &'a ZipByteBudget,
+    bytes: u64,
+}
+
+#[cfg(feature = "tool-presets")]
+impl Drop for ZipReservation<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
+    }
+}
+
+/// One decoded member delivered to the ordered writer.
+#[cfg(feature = "tool-presets")]
+struct DecodedZipMember<'a> {
+    out_path: std::path::PathBuf,
+    bytes: Vec<u8>,
+    compressed_size: u64,
+    /// Held until the writer writes or drops the member.
+    _reservation: ZipReservation<'a>,
+}
+
+/// What a decode worker sends the ordered writer.
+#[cfg(feature = "tool-presets")]
+enum ZipDecodeMessage<'a> {
+    /// A member decoded whole, ready to be written at its position.
+    Member { position: usize, member: DecodedZipMember<'a> },
+    /// A member too large to buffer; the writer streams it at its position.
+    Sequential { position: usize, index: usize, out_path: std::path::PathBuf, compressed_size: u64 },
+    /// A member failed; the writer keeps the lowest position.
+    Failed { position: usize, error: crate::error::ConductorError },
+    /// A worker could not open its archive view; not tied to one member.
+    Fatal { error: crate::error::ConductorError },
+}
+
+/// Byte-bounded, position-ordered admission for the parallel ZIP decoders.
+///
+/// Reservations are granted in member order: a later member never holds budget
+/// that an earlier one is waiting for, which is what keeps the ordered writer
+/// from deadlocking against out-of-order buffers.
+#[cfg(feature = "tool-presets")]
+struct ZipByteBudget {
+    capacity: u64,
+    state: Mutex<ZipBudgetState>,
+    changed: std::sync::Condvar,
+}
+
+/// The mutable half of [`ZipByteBudget`].
+#[cfg(feature = "tool-presets")]
+struct ZipBudgetState {
+    available: u64,
+    /// Next member position allowed to reserve.
+    turn: usize,
+    /// Set when the run stopped; every waiter wakes and gives up.
+    stopped: bool,
+}
+
+#[cfg(feature = "tool-presets")]
+impl ZipByteBudget {
+    fn new(capacity: u64) -> Self {
+        Self {
+            capacity,
+            state: Mutex::new(ZipBudgetState { available: capacity, turn: 0, stopped: false }),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Whether a member of `size` bytes fits in this archive's look-ahead.
+    ///
+    /// A member that does not fit is streamed by the writer, never buffered.
+    fn admits(&self, size: u64) -> bool {
+        size <= self.capacity
+    }
+
+    /// Reserves `want` bytes (capped to the budget) for `position`.
+    ///
+    /// Waits until `position` is the next member in order and the bytes fit,
+    /// re-checking cancellation while it waits. Returns `None` when the run
+    /// stopped first. The process-wide gate is taken after the turn is seen and
+    /// without holding this archive's lock: a later position of the same
+    /// archive cannot overtake this one, while a release never waits for the
+    /// lock a global waiter might hold.
+    fn acquire(
+        &self,
+        position: usize,
+        want: u64,
+        stop_after: &AtomicUsize,
+        pool: &TaskPool,
+    ) -> Option<ZipReservation<'_>> {
+        let want = want.clamp(1, self.capacity);
+        {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if state.stopped
+                    || position >= stop_after.load(Ordering::Acquire)
+                    || pool.is_cancelled()
+                {
+                    return None;
+                }
+                if position == state.turn && state.available >= want {
+                    break;
+                }
+                state = self.changed.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        let stopped = || {
+            self.is_stopped()
+                || position >= stop_after.load(Ordering::Acquire)
+                || pool.is_cancelled()
+        };
+        zip_global_budget().acquire(want, stopped)?;
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stopped || position >= stop_after.load(Ordering::Acquire) || pool.is_cancelled() {
+            drop(state);
+            zip_global_budget().release(want);
+            return None;
+        }
+        // No other thread can advance `turn` past `position`, and releases only
+        // add to `available`, so the reservation still fits.
+        state.available -= want;
+        state.turn += 1;
+        self.changed.notify_all();
+        Some(ZipReservation { budget: self, bytes: want })
+    }
+
+    /// Advances past `position` without reserving, for a member the writer
+    /// streams instead of buffering.
+    fn pass(&self, position: usize, stop_after: &AtomicUsize, pool: &TaskPool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if state.stopped
+                || position >= stop_after.load(Ordering::Acquire)
+                || pool.is_cancelled()
+            {
+                return false;
+            }
+            if position == state.turn {
+                state.turn += 1;
+                self.changed.notify_all();
+                return true;
+            }
+            state = self.changed.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Returns reserved bytes to the budget.
+    ///
+    /// The process-wide bytes go first: a thread may be waiting on them while
+    /// holding this archive's lock, so this path must not need that lock first.
+    fn release(&self, bytes: u64) {
+        zip_global_budget().release(bytes);
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.available += bytes;
+        self.changed.notify_all();
+    }
+
+    /// Whether the run has stopped.
+    fn is_stopped(&self) -> bool {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stopped
+    }
+
+    /// Wakes every waiter so they observe the stop.
+    fn stop(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.stopped = true;
+            self.changed.notify_all();
+        }
+        // A decoder may be waiting on the process-wide gate for bytes that
+        // queued members hold; only the stop can release it. The archive lock
+        // is already released, so this cannot deadlock against a waiter that
+        // holds the global lock while it reads the stop flag.
+        zip_global_budget().wake_all();
+    }
+}
+
+/// Process-wide byte admission shared by every parallel ZIP pack.
+///
+/// The per-archive budget bounds one archive; this gate bounds them together,
+/// so concurrent sources cannot each reserve the full look-ahead.
+#[cfg(feature = "tool-presets")]
+struct ZipGlobalBudget {
+    capacity: u64,
+    available: Mutex<u64>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(feature = "tool-presets")]
+static ZIP_GLOBAL_BUDGET: std::sync::OnceLock<ZipGlobalBudget> = std::sync::OnceLock::new();
+
+#[cfg(feature = "tool-presets")]
+fn zip_global_budget() -> &'static ZipGlobalBudget {
+    ZIP_GLOBAL_BUDGET.get_or_init(|| ZipGlobalBudget {
+        capacity: ZIP_LOOKAHEAD_BYTES,
+        available: Mutex::new(ZIP_LOOKAHEAD_BYTES),
+        changed: std::sync::Condvar::new(),
+    })
+}
+
+#[cfg(feature = "tool-presets")]
+impl ZipGlobalBudget {
+    /// Waits until `want` bytes are free, then takes them.
+    ///
+    /// `stopped` is re-checked before every wait and after every wake, so a
+    /// decoder blocked here gives up once its run stops instead of waiting for
+    /// bytes that queued members may hold until the receiver drops.
+    fn acquire(&self, want: u64, stopped: impl Fn() -> bool) -> Option<()> {
+        let want = want.min(self.capacity);
+        let mut available =
+            self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if stopped() {
+                return None;
+            }
+            if *available >= want {
+                *available -= want;
+                return Some(());
+            }
+            available =
+                self.changed.wait(available).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Wakes every waiter so it re-checks its stop condition.
+    ///
+    /// Takes the lock so a waiter that checked its condition and has not waited
+    /// yet cannot miss the notification.
+    fn wake_all(&self) {
+        let _available = self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.changed.notify_all();
+    }
+
+    /// Returns bytes to the process-wide gate.
+    fn release(&self, bytes: u64) {
+        let mut available =
+            self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *available = (*available + bytes).min(self.capacity);
+        self.changed.notify_all();
+    }
+}
+
+/// Process-wide cap on ZIP decoders actually decoding at once.
+///
+/// Decoder threads still exist per archive, but only a host-sized number
+/// decompress at a time, so concurrent sources cannot multiply the working
+/// set. A thread waits for a slot only after its byte reservation is granted
+/// and holds the slot only while decoding, so slot holders always progress.
+#[cfg(feature = "tool-presets")]
+struct ZipWorkerSlots {
+    /// Kept for tests to state the expected overlap; production only counts.
+    #[cfg(test)]
+    capacity: usize,
+    available: Mutex<usize>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(feature = "tool-presets")]
+static ZIP_WORKER_SLOTS: std::sync::OnceLock<ZipWorkerSlots> = std::sync::OnceLock::new();
+
+#[cfg(feature = "tool-presets")]
+fn zip_worker_slots() -> &'static ZipWorkerSlots {
+    ZIP_WORKER_SLOTS.get_or_init(|| {
+        let capacity = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        ZipWorkerSlots {
+            #[cfg(test)]
+            capacity,
+            available: Mutex::new(capacity),
+            changed: std::sync::Condvar::new(),
+        }
+    })
+}
+
+/// One held decoder slot, returned on drop.
+#[cfg(feature = "tool-presets")]
+struct ZipWorkerSlot;
+
+#[cfg(feature = "tool-presets")]
+impl ZipWorkerSlots {
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    fn acquire(&self) -> ZipWorkerSlot {
+        let mut available =
+            self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *available == 0 {
+            available =
+                self.changed.wait(available).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *available -= 1;
+        ZipWorkerSlot
+    }
+
+    fn release(&self) {
+        let mut available =
+            self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *available += 1;
+        self.changed.notify_one();
+    }
+}
+
+#[cfg(feature = "tool-presets")]
+impl Drop for ZipWorkerSlot {
+    fn drop(&mut self) {
+        zip_worker_slots().release();
+    }
+}
+
+/// Test hook fired when a worker starts decoding one member.
+///
+/// Production passes `None`; the parallel-witness test installs a barrier so
+/// two decodes must overlap before either can finish, and the failure tests
+/// inject a decode outcome per member position.
+#[cfg(feature = "tool-presets")]
+type ZipDecodeHook<'a> = Option<&'a (dyn Fn(usize) + Sync)>;
+
+/// Packs a ZIP archive by decoding its file members in parallel.
+///
+/// Validation and path planning stay sequential and happen first, so a bad
+/// member rejects the whole archive before any payload byte is written. The
+/// decoders then run on scoped threads bounded by the pool's CPU parallelism:
+/// they borrow the source bytes directly (a `spawn_cpu` closure would need an
+/// owned copy and could starve the shared CPU pool from inside one of its own
+/// tasks), while the pool supplies the cancellation token every decoder checks
+/// per member and per chunk. One ordered writer on the calling thread consumes
+/// the decoded members in archive order, which is what keeps the payload
+/// deterministic and the first-executable selection stable.
 #[cfg(feature = "tool-presets")]
 fn pack_zip_entries(
     bytes: &[u8],
@@ -2684,93 +3046,638 @@ fn pack_zip_entries(
     local_cb: Option<&dyn Fn(u64)>,
     pool: &TaskPool,
 ) -> Result<usize, crate::error::ConductorError> {
-    use crate::error::ConductorError;
+    let workers = pool.cpu_parallelism().max(1);
+    pack_zip_entries_with_workers(
+        bytes,
+        sink,
+        strip_components,
+        tool_id,
+        local_cb,
+        pool,
+        workers,
+        None,
+    )
+}
 
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| ConductorError::Workflow(format!("ZIP open error: {e}")))?;
+/// [`pack_zip_entries`] with an explicit decoder count and test hook.
+///
+/// The seam exists so a test can bound the run deterministically; production
+/// always passes the pool's CPU parallelism and no hook.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ZIP pipeline passes source bytes, sink, layout, progress, pool, worker bound, and a test hook explicitly; grouping them would hide the production/test seam"
+)]
+fn pack_zip_entries_with_workers(
+    bytes: &[u8],
+    sink: &mut PayloadSink<'_>,
+    strip_components: u8,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
+    workers: usize,
+    decode_hook: ZipDecodeHook<'_>,
+) -> Result<usize, crate::error::ConductorError> {
+    pack_zip_entries_with_limits(
+        bytes,
+        sink,
+        strip_components,
+        tool_id,
+        local_cb,
+        pool,
+        workers,
+        ZIP_LOOKAHEAD_BYTES,
+        decode_hook,
+    )
+}
+
+/// [`pack_zip_entries_with_workers`] with an explicit per-archive byte budget.
+///
+/// The budget is a parameter so a test can drive the oversized-member path with
+/// a small archive instead of allocating a real member past 256 MiB.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ZIP pipeline passes source bytes, sink, layout, progress, pool, worker bound, byte budget, and a test hook explicitly; grouping them would hide the production/test seam"
+)]
+fn pack_zip_entries_with_limits(
+    bytes: &[u8],
+    sink: &mut PayloadSink<'_>,
+    strip_components: u8,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
+    workers: usize,
+    budget_bytes: u64,
+    decode_hook: ZipDecodeHook<'_>,
+) -> Result<usize, crate::error::ConductorError> {
+    use crate::error::ConductorError;
 
     // Validate every member before writing any of them: a bad name in a later
     // entry rejects the whole fetch instead of leaving earlier entries in the
     // payload. A link or special entry is dropped here, before planning, so it
-    // cannot count toward the single-root guard or a path collision.
-    let mut members = Vec::with_capacity(archive.len());
-    let mut skipped_entries = 0usize;
-    for i in 0..archive.len() {
-        if pool.is_cancelled() {
-            return Err(ConductorError::Workflow(format!(
-                "tool {tool_id}: archive processing was cancelled at member {i}"
-            )));
+    // cannot count toward the single-root guard or a path collision. The
+    // planning archive is dropped before the workers open their own views.
+    let (members, skipped_entries) = {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .map_err(|e| ConductorError::Workflow(format!("ZIP open error: {e}")))?;
+        let mut members = Vec::with_capacity(archive.len());
+        let mut skipped_entries = 0usize;
+        for i in 0..archive.len() {
+            if pool.is_cancelled() {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: archive processing was cancelled at member {i}"
+                )));
+            }
+            let file = archive
+                .by_index(i)
+                .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
+            let name = file
+                .name()
+                .map_err(|e| ConductorError::Workflow(format!("ZIP entry name error: {e}")))?
+                .to_string();
+            let enclosed = file.enclosed_name().ok_or_else(|| {
+                ConductorError::Workflow(format!(
+                    "unsafe ZIP entry name '{name}' at index {i}, escaping destination"
+                ))
+            })?;
+            if strip_components > 0 && zip_member_is_special(file.unix_mode()) {
+                skipped_entries += 1;
+                continue;
+            }
+            members.push(ZipMember {
+                index: i,
+                path: enclosed,
+                is_directory: name.ends_with('/'),
+                compressed_size: file.compressed_size(),
+                uncompressed_size: file.size(),
+            });
         }
-        let file = archive
-            .by_index(i)
-            .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
-        let name = file
-            .name()
-            .map_err(|e| ConductorError::Workflow(format!("ZIP entry name error: {e}")))?
-            .to_string();
-        let enclosed = file.enclosed_name().ok_or_else(|| {
-            ConductorError::Workflow(format!(
-                "unsafe ZIP entry name '{name}' at index {i}, escaping destination"
-            ))
-        })?;
-        if strip_components > 0 && zip_member_is_special(file.unix_mode()) {
-            skipped_entries += 1;
-            continue;
-        }
-        members.push(ZipMember { index: i, path: enclosed, is_directory: name.ends_with('/') });
-    }
+        (members, skipped_entries)
+    };
     let plan_input: Vec<(std::path::PathBuf, bool)> =
         members.iter().map(|member| (member.path.clone(), member.is_directory)).collect();
     let enclosed_paths = plan_stripped_paths(&plan_input, strip_components, tool_id)?;
 
-    // Track per-entry compressed sizes (input size) as position weight. The
-    // sum of compressed_size() is slightly less than source.bytes.len() (ZIP
-    // local-file-header overhead), so position stays within the compressed
-    // budget.
-    let mut bytes_done: u64 = 0;
-    let mut buffer = vec![0u8; read_chunk_len()];
+    let items: Vec<ZipWorkItem> = members
+        .iter()
+        .zip(enclosed_paths)
+        .filter_map(|(member, planned)| {
+            let out_path = planned?;
+            if member.is_directory {
+                return None;
+            }
+            Some(ZipWorkItem {
+                index: member.index,
+                out_path,
+                compressed_size: member.compressed_size,
+                uncompressed_size: member.uncompressed_size,
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(skipped_entries);
+    }
 
-    for (member, planned) in members.iter().zip(&enclosed_paths) {
-        if pool.is_cancelled() {
-            return Err(ConductorError::Workflow(format!(
-                "tool {tool_id}: archive processing was cancelled before member {}",
-                member.index
-            )));
+    let workers = workers.clamp(1, items.len());
+    let budget = ZipByteBudget::new(budget_bytes);
+    // Lowest position still allowed to run: a member error stops every later
+    // member, while earlier claimed members finish so a lower error is seen.
+    let stop_after = AtomicUsize::new(usize::MAX);
+    let next_claim = AtomicUsize::new(0);
+    let (sender, receiver) = std::sync::mpsc::channel::<ZipDecodeMessage>();
+
+    let _written = std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let budget = &budget;
+            let stop_after = &stop_after;
+            let next_claim = &next_claim;
+            let items = &items;
+            scope.spawn(move || {
+                decode_zip_workers(
+                    bytes,
+                    items,
+                    next_claim,
+                    stop_after,
+                    budget,
+                    pool,
+                    tool_id,
+                    decode_hook,
+                    &sender,
+                );
+            });
         }
-        let Some(out_path) = planned else { continue };
-        if member.is_directory {
+        drop(sender);
+        write_zip_members(bytes, &receiver, sink, &budget, &stop_after, pool, tool_id, local_cb)
+    })?;
+
+    Ok(skipped_entries)
+}
+
+/// Runs one decoder worker until the members are claimed or the run stops.
+///
+/// Each worker owns an independent [`zip::ZipArchive`] view over the shared
+/// source slice, so `by_index` seeks never contend.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a worker threads the shared decode state through one call; a context struct would obscure which values it advances"
+)]
+fn decode_zip_workers<'a>(
+    bytes: &[u8],
+    items: &[ZipWorkItem],
+    next_claim: &AtomicUsize,
+    stop_after: &AtomicUsize,
+    budget: &'a ZipByteBudget,
+    pool: &TaskPool,
+    tool_id: &str,
+    decode_hook: ZipDecodeHook<'_>,
+    sender: &std::sync::mpsc::Sender<ZipDecodeMessage<'a>>,
+) {
+    use crate::error::ConductorError;
+
+    let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        Ok(archive) => archive,
+        Err(error) => {
+            let _ = sender.send(ZipDecodeMessage::Fatal {
+                error: ConductorError::Workflow(format!("ZIP open error: {error}")),
+            });
+            return;
+        }
+    };
+    // One read buffer per worker, reused across every member it decodes.
+    let mut buffer = vec![0u8; read_chunk_len()];
+    loop {
+        let position = next_claim.fetch_add(1, Ordering::AcqRel);
+        if position >= items.len() || position >= stop_after.load(Ordering::Acquire) {
+            return;
+        }
+        let item = &items[position];
+        if !budget.admits(item.uncompressed_size) {
+            // Larger than the look-ahead: the writer streams it in order, so a
+            // huge declared size never becomes a huge buffer here.
+            if !budget.pass(position, stop_after, pool) {
+                budget.stop();
+                return;
+            }
+            let sequential = ZipDecodeMessage::Sequential {
+                position,
+                index: item.index,
+                out_path: item.out_path.clone(),
+                compressed_size: item.compressed_size,
+            };
+            if sender.send(sequential).is_err() {
+                return;
+            }
             continue;
         }
-        let mut file = archive
-            .by_index(member.index)
-            .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
-        sink.start_file(out_path)?;
-        let entry_compressed = file.compressed_size();
-        let entry_decompressed = file.size();
-        let mut written: u64 = 0;
-        loop {
-            let len = file
-                .read(&mut buffer)
-                .map_err(|e| ConductorError::io("read zip entry", out_path, e))?;
-            if len == 0 {
-                break;
+        let Some(reservation) = budget.acquire(position, item.uncompressed_size, stop_after, pool)
+        else {
+            budget.stop();
+            return;
+        };
+        let slot = zip_worker_slots().acquire();
+        // A panicking decoder or progress hook must not hang the scope: the
+        // catch turns it into a member failure and stops the run.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(hook) = decode_hook {
+                hook(position);
             }
-            sink.write_chunk(&buffer[..len])?;
-            written += len as u64;
-            // Estimate compressed progress proportional to decompressed bytes written.
-            let est_compressed = (written * entry_compressed)
-                .checked_div(entry_decompressed)
-                .unwrap_or(entry_compressed);
-            if let Some(cb) = local_cb.as_ref() {
-                cb(bytes_done + est_compressed);
+            decode_zip_member(&mut archive, item, &mut buffer, tool_id, pool, stop_after, position)
+        }));
+        drop(slot);
+        match outcome {
+            Ok(ZipMemberOutcome::Decoded(decoded)) => {
+                let member = DecodedZipMember {
+                    out_path: item.out_path.clone(),
+                    bytes: decoded,
+                    compressed_size: item.compressed_size,
+                    _reservation: reservation,
+                };
+                if sender.send(ZipDecodeMessage::Member { position, member }).is_err() {
+                    return;
+                }
             }
-        }
-        bytes_done += entry_compressed;
-        if let Some(cb) = local_cb.as_ref() {
-            cb(bytes_done);
+            Ok(ZipMemberOutcome::Failed(error)) => {
+                drop(reservation);
+                let _ = sender.send(ZipDecodeMessage::Failed { position, error });
+            }
+            Ok(ZipMemberOutcome::Stopped) => {
+                drop(reservation);
+                budget.stop();
+                return;
+            }
+            Err(_) => {
+                // The reservation guard returns its bytes while unwinding.
+                drop(reservation);
+                budget.stop();
+                stop_after.fetch_min(position, Ordering::AcqRel);
+                let _ = sender.send(ZipDecodeMessage::Failed {
+                    position,
+                    error: ConductorError::Workflow(format!(
+                        "tool {tool_id}: ZIP decoder panicked at member {position}"
+                    )),
+                });
+                return;
+            }
         }
     }
-    Ok(skipped_entries)
+}
+
+/// The outcome of decoding one ZIP member.
+#[cfg(feature = "tool-presets")]
+enum ZipMemberOutcome {
+    /// The member decoded whole.
+    Decoded(Vec<u8>),
+    /// The member failed; the error names the member.
+    Failed(crate::error::ConductorError),
+    /// Cancellation or a stop was observed; nothing is reported.
+    Stopped,
+}
+
+/// Reads one member into memory, capped by its declared size.
+///
+/// The cap is the reservation: a member is only buffered when it fits the
+/// look-ahead, and one that expands beyond its central-directory size is an
+/// error, not an unbounded `Vec`. `try_reserve` grows the buffer by the bytes
+/// actually read instead of the doubling slack a plain `extend` allocates.
+#[cfg(feature = "tool-presets")]
+fn decode_zip_member(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    item: &ZipWorkItem,
+    buffer: &mut [u8],
+    tool_id: &str,
+    pool: &TaskPool,
+    stop_after: &AtomicUsize,
+    position: usize,
+) -> ZipMemberOutcome {
+    use crate::error::ConductorError;
+
+    let mut file = match archive.by_index(item.index) {
+        Ok(file) => file,
+        Err(error) => {
+            return ZipMemberOutcome::Failed(ConductorError::Workflow(format!(
+                "ZIP entry error: {error}"
+            )));
+        }
+    };
+    let mut decoded = Vec::new();
+    loop {
+        if pool.is_cancelled() || position >= stop_after.load(Ordering::Acquire) {
+            return ZipMemberOutcome::Stopped;
+        }
+        let len = match file.read(buffer) {
+            Ok(len) => len,
+            Err(error) => {
+                return ZipMemberOutcome::Failed(ConductorError::io(
+                    "read zip entry",
+                    &item.out_path,
+                    error,
+                ));
+            }
+        };
+        if len == 0 {
+            return ZipMemberOutcome::Decoded(decoded);
+        }
+        let grown = decoded.len() as u64 + len as u64;
+        if grown > item.uncompressed_size {
+            return ZipMemberOutcome::Failed(ConductorError::Workflow(format!(
+                "tool {tool_id}: ZIP member {} '{}' expands past its declared size ({} bytes)",
+                item.index,
+                item.out_path.display(),
+                item.uncompressed_size
+            )));
+        }
+        if decoded.try_reserve(len).is_err() {
+            return ZipMemberOutcome::Failed(ConductorError::Workflow(format!(
+                "tool {tool_id}: ZIP member {} cannot be buffered ({grown} bytes)",
+                item.index
+            )));
+        }
+        decoded.extend_from_slice(&buffer[..len]);
+    }
+}
+
+/// Interval between cancellation checks while the ordered writer waits for a
+/// decoder.
+const ZIP_WRITE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// A member the writer has received but not written yet.
+#[cfg(feature = "tool-presets")]
+enum PendingZipMember<'a> {
+    /// Decoded whole; its reservation is held until it is written or dropped.
+    Buffered(DecodedZipMember<'a>),
+    /// Too large to buffer; the writer streams it from the source at its turn.
+    Sequential { index: usize, out_path: std::path::PathBuf, compressed_size: u64 },
+}
+
+/// Stops the run when the writer leaves early, including by panic.
+///
+/// Without it a panicking progress callback would leave decoders waiting in
+/// [`ZipByteBudget::acquire`] forever, because nothing else sets the stop flag.
+#[cfg(feature = "tool-presets")]
+struct ZipWriteStopGuard<'a, 'b> {
+    budget: &'a ZipByteBudget,
+    stop_after: &'a AtomicUsize,
+    receiver: &'b std::sync::mpsc::Receiver<ZipDecodeMessage<'a>>,
+    completed: bool,
+}
+
+#[cfg(feature = "tool-presets")]
+impl Drop for ZipWriteStopGuard<'_, '_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        self.budget.stop();
+        self.stop_after.fetch_min(0, Ordering::AcqRel);
+        // Queued members still hold reservations, and the receiver is not
+        // dropped until the scope joins the decoders. Draining here returns
+        // their bytes so a decoder blocked on the global gate can wake.
+        while self.receiver.try_recv().is_ok() {}
+    }
+}
+
+/// Consumes decoded members in archive order and writes them to the sink.
+///
+/// Progress is reported here, in member order, so out-of-order completion can
+/// never make the position go backwards. A member larger than the look-ahead
+/// is streamed here instead of buffered. The returned count is how many member
+/// bodies were written before a stop (zero on success or on any error, since a
+/// stopped run discards the payload).
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ordered writer needs the source for streamed members plus the shared stop, budget, pool, and progress state"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one receive loop handles every message kind and drains in-order writes; splitting it would duplicate the stop and drain state"
+)]
+fn write_zip_members<'a>(
+    bytes: &[u8],
+    receiver: &std::sync::mpsc::Receiver<ZipDecodeMessage<'a>>,
+    sink: &mut PayloadSink<'_>,
+    budget: &'a ZipByteBudget,
+    stop_after: &'a AtomicUsize,
+    pool: &TaskPool,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+) -> Result<usize, crate::error::ConductorError> {
+    use crate::error::ConductorError;
+
+    let mut guard = ZipWriteStopGuard { budget, stop_after, receiver, completed: false };
+    let mut pending: BTreeMap<usize, PendingZipMember<'_>> = BTreeMap::new();
+    let mut sequential_archive: Option<zip::ZipArchive<std::io::Cursor<&[u8]>>> = None;
+    let mut next_write = 0usize;
+    let mut written_members = 0usize;
+    let mut bytes_done = 0u64;
+    let mut lowest_error: Option<(usize, ConductorError)> = None;
+    let mut fatal: Option<ConductorError> = None;
+    let mut stopped = false;
+
+    loop {
+        if !stopped && pool.is_cancelled() {
+            stopped = true;
+            budget.stop();
+            stop_after.fetch_min(next_write, Ordering::AcqRel);
+        }
+        let message = match receiver.recv_timeout(ZIP_WRITE_POLL) {
+            Ok(message) => message,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        match message {
+            ZipDecodeMessage::Member { position, member } => {
+                if stopped || position >= stop_after.load(Ordering::Acquire) {
+                    // Dropping the member returns its reservation.
+                    continue;
+                }
+                pending.insert(position, PendingZipMember::Buffered(member));
+            }
+            ZipDecodeMessage::Sequential { position, index, out_path, compressed_size } => {
+                if stopped || position >= stop_after.load(Ordering::Acquire) {
+                    continue;
+                }
+                pending.insert(
+                    position,
+                    PendingZipMember::Sequential { index, out_path, compressed_size },
+                );
+            }
+            ZipDecodeMessage::Failed { position, error } => {
+                if lowest_error.as_ref().is_none_or(|(lowest, _)| position < *lowest) {
+                    lowest_error = Some((position, error));
+                }
+                stop_after.fetch_min(position, Ordering::AcqRel);
+                stopped = true;
+                budget.stop();
+            }
+            ZipDecodeMessage::Fatal { error } => {
+                if fatal.is_none() {
+                    fatal = Some(error);
+                }
+                stopped = true;
+                budget.stop();
+                stop_after.fetch_min(0, Ordering::AcqRel);
+            }
+        }
+        while !stopped {
+            let Some(member) = pending.remove(&next_write) else { break };
+            let outcome = match member {
+                PendingZipMember::Buffered(member) => {
+                    write_decoded_member(sink, &member, &mut bytes_done, local_cb)
+                }
+                PendingZipMember::Sequential { index, out_path, compressed_size } => {
+                    write_sequential_member(
+                        bytes,
+                        &mut sequential_archive,
+                        index,
+                        &out_path,
+                        compressed_size,
+                        sink,
+                        &mut bytes_done,
+                        local_cb,
+                        pool,
+                        stop_after,
+                        next_write,
+                        tool_id,
+                    )
+                }
+            };
+            if let Err(error) = outcome {
+                lowest_error = Some((next_write, error));
+                stopped = true;
+                budget.stop();
+                stop_after.fetch_min(next_write, Ordering::AcqRel);
+            } else {
+                written_members += 1;
+            }
+            next_write += 1;
+        }
+    }
+    // Every remaining member (and its reservation) is dropped here.
+    drop(pending);
+
+    guard.completed = true;
+    if let Some((_, error)) = lowest_error {
+        return Err(error);
+    }
+    if let Some(error) = fatal {
+        return Err(error);
+    }
+    if pool.is_cancelled() {
+        return Err(ConductorError::Workflow(format!(
+            "tool {tool_id}: archive processing was cancelled"
+        )));
+    }
+    Ok(written_members)
+}
+
+/// Streams one member the writer owns straight into the payload.
+///
+/// Used for a member larger than the look-ahead, which cannot be buffered
+/// whole: it is read one chunk at a time, so memory stays at one chunk no
+/// matter what the central directory declares.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the sequential fallback threads the writer's state through one call; a context struct would obscure which values it advances"
+)]
+fn write_sequential_member<'a>(
+    bytes: &'a [u8],
+    archive_slot: &mut Option<zip::ZipArchive<std::io::Cursor<&'a [u8]>>>,
+    index: usize,
+    out_path: &std::path::Path,
+    compressed_size: u64,
+    sink: &mut PayloadSink<'_>,
+    bytes_done: &mut u64,
+    local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
+    stop_after: &AtomicUsize,
+    position: usize,
+    tool_id: &str,
+) -> Result<(), crate::error::ConductorError> {
+    use crate::error::ConductorError;
+
+    let archive = match archive_slot {
+        Some(archive) => archive,
+        None => archive_slot.insert(
+            zip::ZipArchive::new(std::io::Cursor::new(bytes))
+                .map_err(|e| ConductorError::Workflow(format!("ZIP open error: {e}")))?,
+        ),
+    };
+    let mut file = archive
+        .by_index(index)
+        .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
+    let declared = file.size();
+    sink.start_file(out_path)?;
+    let mut buffer = vec![0u8; read_chunk_len()];
+    let mut read = 0u64;
+    let mut written = 0u64;
+    loop {
+        if pool.is_cancelled() || position >= stop_after.load(Ordering::Acquire) {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: archive processing was cancelled"
+            )));
+        }
+        let len = file
+            .read(&mut buffer)
+            .map_err(|e| ConductorError::io("read zip entry", out_path, e))?;
+        if len == 0 {
+            break;
+        }
+        read += len as u64;
+        if read > declared {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: ZIP member {index} '{}' expands past its declared size ({declared} bytes)",
+                out_path.display()
+            )));
+        }
+        sink.write_chunk(&buffer[..len])?;
+        written += len as u64;
+        let estimate = written
+            .saturating_mul(compressed_size)
+            .checked_div(declared)
+            .unwrap_or(compressed_size);
+        if let Some(cb) = local_cb {
+            cb(*bytes_done + estimate);
+        }
+    }
+    *bytes_done += compressed_size;
+    if let Some(cb) = local_cb {
+        cb(*bytes_done);
+    }
+    Ok(())
+}
+
+/// Writes one decoded member to the payload, reporting its proportional
+/// compressed position and then its exact compressed total.
+#[cfg(feature = "tool-presets")]
+fn write_decoded_member(
+    sink: &mut PayloadSink<'_>,
+    member: &DecodedZipMember<'_>,
+    bytes_done: &mut u64,
+    local_cb: Option<&dyn Fn(u64)>,
+) -> Result<(), crate::error::ConductorError> {
+    sink.start_file(&member.out_path)?;
+    let decompressed = member.bytes.len() as u64;
+    let compressed = member.compressed_size;
+    let mut written = 0u64;
+    for chunk in member.bytes.chunks(read_chunk_len()) {
+        sink.write_chunk(chunk)?;
+        written += chunk.len() as u64;
+        let estimate =
+            written.saturating_mul(compressed).checked_div(decompressed).unwrap_or(compressed);
+        if let Some(cb) = local_cb {
+            cb(*bytes_done + estimate);
+        }
+    }
+    *bytes_done += compressed;
+    if let Some(cb) = local_cb {
+        cb(*bytes_done);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tool-presets")]
@@ -3037,6 +3944,37 @@ mod tests {
         }
         assert_eq!(patched, 2, "the name sits in the local and central headers");
         bytes
+    }
+
+    /// Rewrites the uncompressed size both headers declare for `name`.
+    ///
+    /// A central directory can lie about a member's size; patching it is the
+    /// only way to build that archive without a hand-rolled ZIP writer.
+    fn patch_zip_declared_size(zip: &mut [u8], name: &str, declared: u32) {
+        let mut patched = 0;
+        let mut offset = 0;
+        while offset + 4 <= zip.len() {
+            let signature = &zip[offset..offset + 4];
+            let (name_at, size_at, name_len_at) = if signature == b"PK\x03\x04" {
+                (30, 22, 26)
+            } else if signature == b"PK\x01\x02" {
+                (46, 24, 28)
+            } else {
+                offset += 1;
+                continue;
+            };
+            let name_len = usize::from(u16::from_le_bytes([
+                zip[offset + name_len_at],
+                zip[offset + name_len_at + 1],
+            ]));
+            if zip.get(offset + name_at..offset + name_at + name_len) == Some(name.as_bytes()) {
+                zip[offset + size_at..offset + size_at + 4]
+                    .copy_from_slice(&declared.to_le_bytes());
+                patched += 1;
+            }
+            offset += 4;
+        }
+        assert_eq!(patched, 2, "the size sits in the local and central headers");
     }
 
     fn synthetic_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -4296,6 +5234,569 @@ mod tests {
     fn contents_equivalence_zip() {
         let zip = synthetic_zip(&[("root/bin/tool", EXEC_BYTES), ("root/README.txt", b"readme")]);
         assert_contents_equivalence(&zip, ARCHIVE_ZIP);
+    }
+
+    // ── Parallel ZIP member decode ───────────────────────────────────
+
+    /// Payload entries in order, the executable candidate, and the content
+    /// total, as returned by [`packed_zip_entries`].
+    type PackedZipEntries = (Vec<(String, Vec<u8>)>, Option<String>, u64);
+
+    /// Packs `zip` with `workers` decoders and returns the payload entries in
+    /// order, the executable candidate, and the content total.
+    fn packed_zip_entries(
+        zip: &[u8],
+        workers: usize,
+        cb: Option<&dyn Fn(u64)>,
+    ) -> PackedZipEntries {
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let payload_path = temp_root.path().join("payload.zip");
+        let file = std::fs::File::create(&payload_path).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        pack_zip_entries_with_workers(
+            zip,
+            &mut sink,
+            0,
+            "tool",
+            cb,
+            &TaskPool::new(),
+            workers,
+            None,
+        )
+        .expect("zip packs");
+        let (content_bytes, exec) = sink.finish().expect("payload finalizes");
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(&payload_path).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            entries.push((name, body));
+        }
+        (entries, exec, content_bytes)
+    }
+
+    /// The parallel path writes the same tree the sequential path does: same
+    /// member order, same bytes, same executable, same total. The fixture mixes
+    /// nested directories, an executable pair, an empty file, and a member
+    /// large enough to span several progress chunks. The recorded progress is
+    /// asserted to be non-decreasing only: this test does not force
+    /// out-of-order completion.
+    #[test]
+    fn zip_parallel_pack_matches_sequential_contents() {
+        let nested = vec![7u8; 150_000];
+        let zip = synthetic_zip(&[
+            ("root/bin/tool.exe", b"windows-payload"),
+            ("root/bin/tool", EXEC_BYTES),
+            ("root/nested/deep/data.bin", nested.as_slice()),
+            ("root/README.txt", b"readme"),
+            ("root/empty.txt", b""),
+        ]);
+
+        let positions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&positions);
+        let cb = move |pos: u64| recorder.lock().unwrap().push(pos);
+
+        let (parallel, parallel_exec, parallel_bytes) = packed_zip_entries(&zip, 4, Some(&cb));
+        let (sequential, sequential_exec, sequential_bytes) = packed_zip_entries(&zip, 1, None);
+
+        assert_eq!(parallel, sequential, "member order and bytes are deterministic");
+        assert_eq!(parallel_exec, sequential_exec, "executable selection is deterministic");
+        assert_eq!(parallel_bytes, sequential_bytes, "content total is deterministic");
+        assert_eq!(
+            parallel_exec.as_deref(),
+            Some("root/bin/tool"),
+            "the direct executable wins over the .exe variant whatever the member order"
+        );
+        assert_eq!(
+            parallel_bytes,
+            u64::try_from(EXEC_BYTES.len() + b"windows-payload".len() + b"readme".len() + 150_000)
+                .unwrap(),
+            "empty members add nothing"
+        );
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+        let mut compressed_total = 0u64;
+        for i in 0..archive.len() {
+            compressed_total += archive.by_index(i).unwrap().compressed_size();
+        }
+        let observed = positions.lock().unwrap();
+        assert!(!observed.is_empty(), "the writer reported progress");
+        assert!(
+            observed.windows(2).all(|pair| pair[0] <= pair[1]),
+            "out-of-order member completion must not move the position backwards: {observed:?}"
+        );
+        assert_eq!(*observed.last().unwrap(), compressed_total, "the final position is the total");
+    }
+
+    /// Records how many ZIP decoders ran at once and holds the first two until
+    /// each other arrives, so overlap is observed rather than assumed.
+    struct DecodeWitness {
+        /// `(active, peak)` decoders.
+        state: Mutex<(usize, usize)>,
+        /// Wakes the waiting decoders when one arrives.
+        changed: std::sync::Condvar,
+    }
+
+    impl DecodeWitness {
+        fn new() -> Self {
+            Self { state: Mutex::new((0, 0)), changed: std::sync::Condvar::new() }
+        }
+
+        /// Counts one decoder in, waits (bounded) for `expected` decoders,
+        /// counts out.
+        fn observe(&self, expected: usize) {
+            let mut state = self.state.lock().unwrap();
+            state.0 += 1;
+            state.1 = state.1.max(state.0);
+            self.changed.notify_all();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while state.0 < expected {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                state = self.changed.wait_timeout(state, remaining).unwrap().0;
+            }
+            state.0 -= 1;
+        }
+
+        fn peak(&self) -> usize {
+            self.state.lock().unwrap().1
+        }
+    }
+
+    /// Two decoders are in flight at the same time when the process-wide slot
+    /// cap allows it; the witness waits for the second before the first may
+    /// finish, so a sequential implementation times out and reports a peak of
+    /// one. On a one-core host the cap is one and no overlap is possible.
+    #[test]
+    fn zip_members_decode_concurrently() {
+        let payload = pseudo_random_buffer(200_000);
+        let zip = synthetic_zip(&[
+            ("a.bin", payload.as_slice()),
+            ("b.bin", payload.as_slice()),
+            ("c.bin", payload.as_slice()),
+            ("d.bin", payload.as_slice()),
+        ]);
+        let witness = DecodeWitness::new();
+        let expected = zip_worker_slots().capacity().min(2);
+        let hook = |_: usize| witness.observe(expected);
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        pack_zip_entries_with_workers(
+            &zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &TaskPool::new(),
+            2,
+            Some(&hook),
+        )
+        .expect("zip packs");
+        sink.finish().expect("payload finalizes");
+        assert_eq!(witness.peak(), expected, "decoders overlap up to the process-wide slot cap");
+    }
+
+    /// Cancelling inside a decoder stops the run, and nothing decoded after the
+    /// stop reaches the payload: the only file left is the payload itself.
+    #[test]
+    fn zip_cancellation_writes_no_members_after_return() {
+        let payload = pseudo_random_buffer(200_000);
+        let zip = synthetic_zip(&[
+            ("a.bin", payload.as_slice()),
+            ("b.bin", payload.as_slice()),
+            ("c.bin", payload.as_slice()),
+        ]);
+        let pool = TaskPool::new();
+        let hook = |_: usize| pool.cancel();
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let payload_path = temp_root.path().join("payload.zip");
+        let file = std::fs::File::create(&payload_path).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error =
+            pack_zip_entries_with_workers(&zip, &mut sink, 0, "tool", None, &pool, 2, Some(&hook))
+                .expect_err("a cancelled run fails");
+        assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
+        let (content_bytes, _exec) = sink.finish().expect("the empty payload finalizes");
+        assert_eq!(content_bytes, 0, "no member completed after cancellation");
+        let entries: Vec<_> = std::fs::read_dir(temp_root.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1, "decoders leave no temp files behind");
+    }
+
+    /// Packs `zip` with `workers` decoders and `budget_bytes` of look-ahead,
+    /// recording which member positions a decoder started on.
+    fn packed_zip_entries_with_budget(
+        zip: &[u8],
+        workers: usize,
+        budget_bytes: u64,
+        hook: Option<&(dyn Fn(usize) + Sync)>,
+    ) -> PackedZipEntries {
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let payload_path = temp_root.path().join("payload.zip");
+        let file = std::fs::File::create(&payload_path).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        pack_zip_entries_with_limits(
+            zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &TaskPool::new(),
+            workers,
+            budget_bytes,
+            hook,
+        )
+        .expect("zip packs");
+        let (content_bytes, exec) = sink.finish().expect("payload finalizes");
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(&payload_path).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            entries.push((name, body));
+        }
+        (entries, exec, content_bytes)
+    }
+
+    /// Packs `zip` expecting rejection and returns the error.
+    fn pack_zip_error(
+        zip: &[u8],
+        workers: usize,
+        budget_bytes: u64,
+    ) -> crate::error::ConductorError {
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        pack_zip_entries_with_limits(
+            zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &TaskPool::new(),
+            workers,
+            budget_bytes,
+            None,
+        )
+        .expect_err("the archive is rejected")
+    }
+
+    /// A member larger than the look-ahead is never buffered by a decoder: the
+    /// ordered writer streams it, so a small budget still packs a big member
+    /// with the right contents.
+    #[test]
+    fn zip_member_beyond_the_budget_streams_instead_of_buffering() {
+        let big = vec![3u8; 1_000_000];
+        let zip = synthetic_zip(&[
+            ("small.bin", b"small"),
+            ("big.bin", big.as_slice()),
+            ("tail.bin", b"tail"),
+        ]);
+        let decoded: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&decoded);
+        let hook = move |position: usize| recorder.lock().unwrap().push(position);
+
+        let (entries, _, content) = packed_zip_entries_with_budget(&zip, 2, 1024, Some(&hook));
+        let (expected, _, expected_content) = packed_zip_entries(&zip, 1, None);
+
+        assert_eq!(entries, expected, "streamed and buffered members hold the same bytes");
+        assert_eq!(content, expected_content, "content total matches the sequential pack");
+        let decoded = decoded.lock().unwrap();
+        assert!(decoded.contains(&0), "a member that fits the budget is decoded by a worker");
+        assert!(
+            !decoded.contains(&1),
+            "the member past the budget is streamed by the writer, never buffered: {decoded:?}"
+        );
+    }
+
+    /// A buffered member whose body is larger than the central directory
+    /// declares is an error, not an unbounded buffer. The ZIP reader enforces
+    /// the declared size, so this asserts its diagnostic; the cap in this
+    /// module is proved directly by `buffered_member_stops_at_its_declared_cap`.
+    #[test]
+    fn zip_buffered_member_past_declared_size_is_an_error() {
+        let body = vec![7u8; 100_000];
+        let mut zip = synthetic_zip(&[("tool", EXEC_BYTES), ("bomb.bin", body.as_slice())]);
+        patch_zip_declared_size(&mut zip, "bomb.bin", 16);
+        let error = pack_zip_error(&zip, 2, ZIP_LOOKAHEAD_BYTES);
+        assert!(
+            error.to_string().contains("declared uncompressed size"),
+            "the error names the cap: {error}"
+        );
+        assert!(error.to_string().contains("bomb.bin"), "the error names the member: {error}");
+    }
+
+    /// The streamed path surfaces the same declared-size rejection instead of
+    /// buffering, so an oversized member cannot secretly read past what the
+    /// archive declares.
+    #[test]
+    fn zip_streamed_member_past_declared_size_is_an_error() {
+        // Declared 2000 > the 1024 budget, so the writer streams it, while the
+        // real body is 100 000 bytes.
+        let body = vec![7u8; 100_000];
+        let mut zip = synthetic_zip(&[("tool", EXEC_BYTES), ("bomb.bin", body.as_slice())]);
+        patch_zip_declared_size(&mut zip, "bomb.bin", 2000);
+        let error = pack_zip_error(&zip, 2, 1024);
+        assert!(
+            error.to_string().contains("declared uncompressed size"),
+            "the error names the cap: {error}"
+        );
+        assert!(error.to_string().contains("bomb.bin"), "the error names the member: {error}");
+    }
+
+    /// Two failing members report the lowest archive index even when the
+    /// higher one is ready first: position 0 sleeps before decoding, so on a
+    /// multi-core host `c.bin` fails first and `a.bin` must still win. With one
+    /// decoder slot the sleep serializes them, and the assertion holds either
+    /// way.
+    #[test]
+    fn zip_reports_the_lowest_failed_member() {
+        let data = vec![5u8; 50_000];
+        let mut zip = synthetic_zip(&[
+            ("a.bin", data.as_slice()),
+            ("ok.bin", b"ok"),
+            ("c.bin", data.as_slice()),
+        ]);
+        patch_zip_declared_size(&mut zip, "a.bin", 8);
+        patch_zip_declared_size(&mut zip, "c.bin", 8);
+        let hook = |position: usize| {
+            if position == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        };
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error = pack_zip_entries_with_limits(
+            &zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &TaskPool::new(),
+            3,
+            ZIP_LOOKAHEAD_BYTES,
+            Some(&hook),
+        )
+        .expect_err("both failing members reject the archive");
+        assert!(error.to_string().contains("a.bin"), "the lowest failing member wins: {error}");
+    }
+
+    /// The declared-size cap itself stops a member, and the error names the
+    /// member's path. The work item lies about the size, which the ZIP reader
+    /// would otherwise enforce before this cap is reached.
+    #[test]
+    fn buffered_member_stops_at_its_declared_cap() {
+        let body = vec![7u8; 100_000];
+        let zip = synthetic_zip(&[("bomb.bin", body.as_slice())]);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip.as_slice())).unwrap();
+        let item = ZipWorkItem {
+            index: 0,
+            out_path: std::path::PathBuf::from("bomb.bin"),
+            compressed_size: body.len() as u64,
+            uncompressed_size: 16,
+        };
+        let mut buffer = vec![0u8; read_chunk_len()];
+        let outcome = decode_zip_member(
+            &mut archive,
+            &item,
+            &mut buffer,
+            "tool",
+            &TaskPool::new(),
+            &AtomicUsize::new(usize::MAX),
+            0,
+        );
+        match outcome {
+            ZipMemberOutcome::Failed(error) => {
+                let message = error.to_string();
+                assert!(message.contains("bomb.bin"), "names the member: {message}");
+                assert!(message.contains("expands past its declared size"), "{message}");
+            }
+            ZipMemberOutcome::Decoded(_) | ZipMemberOutcome::Stopped => {
+                panic!("the member must stop at its declared cap");
+            }
+        }
+    }
+
+    /// A decoder waiting on the process-wide gate gives up when the archive
+    /// stops, so a stopped writer cannot leave the scope blocked on bytes that
+    /// queued members hold.
+    #[test]
+    fn global_byte_gate_gives_up_when_stopped() {
+        let gate = ZipGlobalBudget {
+            capacity: 10,
+            available: Mutex::new(0),
+            changed: std::sync::Condvar::new(),
+        };
+        let stopped = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| gate.acquire(1, || stopped.load(Ordering::Acquire)));
+            // The gate is full and nothing releases it: only the stop can free
+            // the waiter. Without the stop check this join never returns.
+            stopped.store(true, Ordering::Release);
+            gate.wake_all();
+            assert_eq!(waiter.join().unwrap(), None);
+        });
+    }
+
+    /// Cancelling from the writer's progress callback, after bytes were already
+    /// written, stops the run instead of only cancelling before it starts.
+    #[test]
+    fn zip_mid_run_cancellation_stops_after_writing() {
+        let payload = pseudo_random_buffer(100_000);
+        let zip = synthetic_zip(&[
+            ("a.bin", payload.as_slice()),
+            ("b.bin", payload.as_slice()),
+            ("c.bin", payload.as_slice()),
+        ]);
+        let pool = TaskPool::new();
+        let cancelled = AtomicBool::new(false);
+        let cb = |position: u64| {
+            if position > 0 && !cancelled.swap(true, Ordering::AcqRel) {
+                pool.cancel();
+            }
+        };
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error =
+            pack_zip_entries_with_workers(&zip, &mut sink, 0, "tool", Some(&cb), &pool, 2, None)
+                .expect_err("the cancelled run fails");
+        assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
+        assert!(cancelled.load(Ordering::Acquire), "progress was reported before the stop");
+    }
+
+    /// A panicking decoder is reported as a member failure instead of leaving
+    /// the scope waiting forever on a leaked reservation.
+    #[test]
+    fn zip_panicking_decoder_does_not_hang() {
+        let zip = synthetic_zip(&[("a.bin", b"a"), ("b.bin", b"b")]);
+        let hook = |position: usize| {
+            assert!(position != 0, "injected decoder panic");
+        };
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error = pack_zip_entries_with_workers(
+            &zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &TaskPool::new(),
+            2,
+            Some(&hook),
+        )
+        .expect_err("the panicking member fails");
+        assert!(
+            error.to_string().contains("panicked at member 0"),
+            "the panic is reported as a member failure: {error}"
+        );
+    }
+
+    /// A panicking progress callback unwinds out of the writer without leaving
+    /// decoders blocked on the budget.
+    #[test]
+    fn zip_panicking_progress_callback_does_not_hang() {
+        let first = vec![1u8; 100_000];
+        let second = vec![2u8; 100_000];
+        let zip = synthetic_zip(&[("a.bin", first.as_slice()), ("b.bin", second.as_slice())]);
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let cb = |_: u64| panic!("injected progress panic");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pack_zip_entries_with_workers(
+                &zip,
+                &mut sink,
+                0,
+                "tool",
+                Some(&cb),
+                &TaskPool::new(),
+                2,
+                None,
+            )
+        }));
+        assert!(result.is_err(), "the panic propagates rather than hanging");
+    }
+
+    /// A CAS that counts writes, so a cancelled source can be shown to store
+    /// nothing rather than merely returning an error.
+    #[derive(Default)]
+    struct CountingCas {
+        inner: InMemoryCas,
+        puts: AtomicUsize,
+    }
+
+    impl CountingCas {
+        fn puts(&self) -> usize {
+            self.puts.load(Ordering::Acquire)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for CountingCas {
+        async fn put(&self, data: bytes::Bytes) -> Result<Hash, mediapm_cas::CasError> {
+            self.puts.fetch_add(1, Ordering::AcqRel);
+            self.inner.put(data).await
+        }
+
+        async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            self.inner.stat(hash).await
+        }
+
+        async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+            self.inner.delete(hash).await
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: Hash,
+            writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.inner.get_to_writer(hash, writer).await
+        }
+    }
+
+    /// A cancelled source returns before its payload reaches CAS.
+    #[tokio::test]
+    async fn cancelled_source_writes_no_cas_objects() {
+        let data = vec![9u8; 100_000];
+        let zip = synthetic_zip(&[("tool", EXEC_BYTES), ("data.bin", data.as_slice())]);
+        let pool = TaskPool::new();
+        pool.cancel();
+        let cas = CountingCas::default();
+        let mut budget = MultiItemBudget::new();
+        budget.add_item(zip.len() as u64);
+        budget.add_item(0);
+        let error = process_single_source(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            "linux",
+            "tool",
+            "",
+            ArchiveLayout::none(),
+            &cas,
+            &budget,
+            0,
+            2,
+            &pool,
+            None,
+            &Mutex::new(0),
+            2,
+        )
+        .await
+        .expect_err("a cancelled source fails");
+        assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
+        assert_eq!(cas.puts(), 0, "no CAS object was written after cancellation");
     }
 
     #[test]
