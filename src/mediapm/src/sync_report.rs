@@ -11,6 +11,7 @@
 //! reports directly assertable in tests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mediapm_utils::progress::ProgressTerminal;
 
@@ -83,6 +84,79 @@ pub enum SyncPhaseReport {
     Materialization(MaterializationSyncSummary),
 }
 
+/// Per-phase budgets for one library sync.
+///
+/// Each field bounds one phase of
+/// [`MediaPmService::sync_library_with_progress_overrides`](crate::MediaPmService::sync_library_with_progress_overrides).
+/// `None` leaves that phase unbounded, which is the historical behaviour. A
+/// phase that outlives its budget fails the sync with
+/// [`MediaPmError::PhaseTimeout`](crate::MediaPmError::PhaseTimeout) instead of
+/// reporting partial work as success.
+///
+/// The workflow budget spans every managed workflow the phase runs: it is one
+/// deadline for the phase, not one per workflow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncPhaseTimeouts {
+    /// Budget for tool provisioning and removal.
+    pub tools: Option<Duration>,
+    /// Budget for managed-workflow execution.
+    pub workflow: Option<Duration>,
+    /// Budget for hierarchy materialization.
+    pub materialize: Option<Duration>,
+}
+
+/// One phase's deadline: the instant it expires and the budget it came from.
+///
+/// The budget travels beside the instant because the timeout error reports it
+/// in whole seconds, and a bare instant cannot say which budget produced it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PhaseDeadline {
+    /// Instant the phase must stop at.
+    pub(crate) at: std::time::Instant,
+    /// Whole seconds of the budget, for the timeout error.
+    pub(crate) budget_secs: u64,
+}
+
+impl PhaseDeadline {
+    /// Starts the clock for `budget`.
+    ///
+    /// Returns `None` when no instant can represent the budget (a caller
+    /// `Duration` near [`Duration::MAX`]): the caller turns that into a clear
+    /// error rather than panicking on the addition or silently clamping.
+    /// `budget_secs` rounds up, so a sub-second budget reads as `1s` instead of
+    /// the `0s` a truncation would print.
+    pub(crate) fn new(budget: Duration) -> Option<Self> {
+        let at = std::time::Instant::now().checked_add(budget)?;
+        let budget_secs = budget.as_secs() + u64::from(budget.subsec_nanos() > 0);
+        Some(Self { at, budget_secs })
+    }
+
+    /// Whether the deadline has passed.
+    pub(crate) fn expired(self) -> bool {
+        std::time::Instant::now() >= self.at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sub-second budgets round up to one second in the reported budget.
+    #[test]
+    fn a_sub_second_budget_reports_one_second() {
+        let Some(deadline) = PhaseDeadline::new(Duration::from_millis(500)) else {
+            panic!("500ms always fits an instant");
+        };
+        assert_eq!(deadline.budget_secs, 1);
+    }
+
+    /// A budget no instant can represent is refused, not clamped.
+    #[test]
+    fn an_unrepresentable_budget_is_refused() {
+        assert!(PhaseDeadline::new(Duration::MAX).is_none());
+    }
+}
+
 /// Options for [`MediaPmService::sync_library`](crate::MediaPmService::sync_library).
 ///
 /// Uses `Default` to reproduce the behavior of the legacy
@@ -107,6 +181,8 @@ pub struct SyncLibraryOptions {
     pub repin_tools: bool,
     /// Steps to run. Empty means every step; see [`SyncStep::is_selected`].
     pub steps: Vec<SyncStep>,
+    /// Per-phase budgets; an unset field leaves that phase unbounded.
+    pub phase_timeouts: SyncPhaseTimeouts,
     /// Receives one report per completed phase, in execution order.
     pub observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
 }

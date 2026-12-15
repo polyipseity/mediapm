@@ -50,6 +50,7 @@ use crate::output::{ProgressBarApi, ProgressScreenApi, ProgressTerminal};
 use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
 pub(crate) use crate::service_standalone::*;
 use crate::source_metadata::{fetch_local_source_metadata, resolve_conductor_cas_root};
+use crate::sync_report::PhaseDeadline;
 use crate::tools::downloader::ToolDownloadCache;
 use crate::tools::preset::is_known_tool_id;
 use crate::tools::workflows::{MANAGED_WORKFLOW_PREFIX, ReuseEvidence, reconcile_media_workflows};
@@ -266,6 +267,18 @@ pub struct MediaPmService<Cas: CasApi + CasMaintenanceApi + ConstraintApi + Send
 /// (unset path override).
 fn pathbuf_to_opt(p: PathBuf) -> Option<PathBuf> {
     if p.as_os_str().is_empty() { None } else { Some(p) }
+}
+
+/// Turns a caller-supplied phase budget into a deadline.
+///
+/// A budget no instant can represent is a caller error, reported rather than
+/// clamped to a shorter deadline or panicked on.
+fn phase_deadline(budget: std::time::Duration) -> Result<PhaseDeadline, MediaPmError> {
+    PhaseDeadline::new(budget).ok_or_else(|| {
+        MediaPmError::Workflow(format!(
+            "sync phase budget {budget:?} is too large to represent as a deadline"
+        ))
+    })
 }
 
 #[expect(
@@ -1631,6 +1644,7 @@ impl MediaPmService<FileSystemCas> {
                 observer: None,
                 repin_tools: false,
                 steps: Vec::new(),
+                phase_timeouts: crate::SyncPhaseTimeouts::default(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1658,6 +1672,7 @@ impl MediaPmService<FileSystemCas> {
                 observer,
                 repin_tools: false,
                 steps: Vec::new(),
+                phase_timeouts: crate::SyncPhaseTimeouts::default(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1716,7 +1731,13 @@ impl MediaPmService<FileSystemCas> {
             observer,
             repin_tools,
             steps,
+            phase_timeouts,
         } = options;
+        let crate::SyncPhaseTimeouts {
+            tools: tools_timeout,
+            workflow: workflow_timeout,
+            materialize: materialize_timeout,
+        } = phase_timeouts;
         // An empty selection is the no-`--only` default: every step.
         let run_tools = SyncStep::Tools.is_selected(&steps);
         let run_workflow = SyncStep::Workflow.is_selected(&steps);
@@ -1755,15 +1776,23 @@ impl MediaPmService<FileSystemCas> {
         // the terminal rather than through a separate flag.
         let mut payload_guards = Vec::new();
         let tools_report = if run_tools {
-            let (report, guards) = self
-                .sync_tools_from_document(
-                    &effective_paths,
-                    &merged,
-                    recheck_override,
-                    &terminal,
-                    repin_tools,
-                )
-                .await?;
+            let tools_deadline = tools_timeout.map(phase_deadline).transpose()?;
+            let tools_phase = self.sync_tools_from_document(
+                &effective_paths,
+                &merged,
+                recheck_override,
+                &terminal,
+                repin_tools,
+            );
+            let (report, guards) = match tools_deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline.at.into(), tools_phase)
+                    .await
+                    .map_err(|_| MediaPmError::PhaseTimeout {
+                        phase: SyncStep::Tools,
+                        budget_secs: deadline.budget_secs,
+                    })?,
+                None => tools_phase.await,
+            }?;
             payload_guards = guards;
             Some(report)
         } else {
@@ -1814,6 +1843,10 @@ impl MediaPmService<FileSystemCas> {
             .map_err(|e| MediaPmError::Workflow(format!("failed to load conductor state: {e}")))?;
 
         if run_workflow {
+            // One deadline for the whole phase, not one per workflow: the
+            // budget the caller set bounds the phase, and every managed
+            // workflow runs inside it.
+            let workflow_deadline = workflow_timeout.map(phase_deadline).transpose()?;
             let generated_doc = load_conductor_generated_document(&effective_paths)?;
             let workflow_names: Vec<String> = generated_doc
                 .workflows
@@ -1839,13 +1872,30 @@ impl MediaPmService<FileSystemCas> {
             let mut workflow_warnings = Vec::new();
             let mut workflow_errors = Vec::new();
             for workflow_name in workflow_names {
-                let run_options =
-                    conductor_run_workflow_options(workflow_pg.clone(), workflow_overall.clone());
+                let run_options = conductor_run_workflow_options(
+                    workflow_pg.clone(),
+                    workflow_overall.clone(),
+                    workflow_deadline.map(|deadline| deadline.at),
+                );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;
                 // it is not a blanket re-execution of every step. Per-step
                 // invalidation remains instance-level (R41).
-                let summary = self.conductor.run_workflow(&workflow_name, run_options).await?;
+                let summary = match self.conductor.run_workflow(&workflow_name, run_options).await {
+                    Ok(summary) => summary,
+                    Err(error) => {
+                        return Err(match (error, workflow_deadline) {
+                            (
+                                mediapm_conductor::ConductorError::RunDeadlineExceeded,
+                                Some(deadline),
+                            ) => MediaPmError::PhaseTimeout {
+                                phase: SyncStep::Workflow,
+                                budget_secs: deadline.budget_secs,
+                            },
+                            (error, _) => error.into(),
+                        });
+                    }
+                };
                 // Counted from the run summary directly: a step's instance key is
                 // content-derived, so a forced re-execution of unchanged material
                 // re-lands on its existing key — counting "new keys in state"
@@ -1985,7 +2035,8 @@ impl MediaPmService<FileSystemCas> {
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
                 &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
             );
-            let materialize_report = materializer::sync_hierarchy(
+            let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
+            let materialize_report = materializer::sync_hierarchy_until(
                 &effective_paths,
                 &document,
                 &mut state,
@@ -1998,6 +2049,7 @@ impl MediaPmService<FileSystemCas> {
                 materialize_overall.clone(),
                 Some(Arc::clone(&self.metadata_cache)),
                 materialize_env_pairs,
+                materialize_deadline,
             )
             .await?;
             if let Some(ref group) = materialize_pg {

@@ -830,6 +830,7 @@ fn sync_library_options(args: &SyncArgs) -> mediapm::SyncLibraryOptions {
         observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
         repin_tools: args.repin_tools,
         steps: sync_steps(&args.only),
+        phase_timeouts: mediapm::SyncPhaseTimeouts::default(),
     }
 }
 

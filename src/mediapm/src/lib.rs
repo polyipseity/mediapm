@@ -112,7 +112,8 @@ pub use paths::MediaPmPaths;
 pub use service::MediaPmService;
 pub use service_standalone::{registered_builtin_ids, resolve_effective_paths_for_root};
 pub use sync_report::{
-    SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncProgressOverrides, SyncStep,
+    SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncPhaseTimeouts,
+    SyncProgressOverrides, SyncStep,
 };
 pub use tools::provider::CacheBypass;
 
@@ -715,12 +716,16 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
-/// The options carry only the progress wiring the run reports through.
+/// The options carry the progress wiring the run reports through, plus the
+/// phase deadline when the caller set one: the conductor enforces it, so a run
+/// that outlives its budget drains and answers instead of executing on.
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
+    deadline: Option<std::time::Instant>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
+        deadline,
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),

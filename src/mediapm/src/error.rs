@@ -20,6 +20,7 @@
 //! | MPM-E009 | Managed namespace conflict | The user conductor document declares a tool key or workflow name inside a namespace reserved for mediapm-managed entries | Remove or rename the conflicting entry; mediapm owns the managed namespace |
 //! | MPM-E010 | Unsaved materialized variant | A variant the hierarchy materializes is declared with `save = false`, so the library would hold a file whose bytes nothing keeps | Keep it (`save = "full"`, `true` or `"auto"`), or drop the hierarchy entry that selects it |
 //! | MPM-E011 | Invalid variant capture | A variant declaration cannot be captured as one coherent shape (for example, a file capture with multiple languages, a file capture with `zip_member`, or `langs` on a non-subtitles variant) | Use `capture_kind: folder` for multi-file captures, or drop the conflicting field |
+//! | MPM-E012 | Sync phase timeout | A sync phase outlived the budget its caller set | Raise that phase's budget in `SyncPhaseTimeouts`, or fix what makes the phase slow |
 
 //!
 //! A `ToolRequirement` that fails to deserialize answers `MPM-E004` at both
@@ -30,6 +31,8 @@ use std::path::PathBuf;
 
 use mediapm_conductor::ConductorError;
 use thiserror::Error;
+
+use crate::sync_report::SyncStep;
 
 /// Error category for mediapm orchestration and runtime coordination.
 #[derive(Debug, Error)]
@@ -82,6 +85,14 @@ pub enum MediaPmError {
         /// Actionable fix suggestion.
         suggestion: String,
     },
+    /// A sync phase outlived the budget its caller set.
+    #[error("sync phase '{}' exceeded its {}s budget", .phase.as_str(), .budget_secs)]
+    PhaseTimeout {
+        /// Phase that ran out of budget.
+        phase: SyncStep,
+        /// The budget it was given, in whole seconds.
+        budget_secs: u64,
+    },
 }
 
 impl MediaPmError {
@@ -95,7 +106,21 @@ impl MediaPmError {
             Self::Serialization(_) => "MPM-E004",
             Self::Io { .. } => "MPM-E007",
             Self::ConductorDocument { .. } => "MPM-E008",
+            Self::PhaseTimeout { .. } => "MPM-E012",
             Self::Conductor(_) | Self::ConductorShutdown(_) => "CND-",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The timeout names its phase and budget, and carries its own code.
+    #[test]
+    fn a_phase_timeout_names_the_phase_and_the_budget() {
+        let error = MediaPmError::PhaseTimeout { phase: SyncStep::Workflow, budget_secs: 30 };
+        assert_eq!(error.to_string(), "sync phase 'workflow' exceeded its 30s budget");
+        assert_eq!(error.code(), "MPM-E012");
     }
 }

@@ -36,17 +36,18 @@ async fn drain_waits_for_a_blocked_sibling_after_an_error() {
         &mut desired_managed_paths,
     ));
 
-    let first_poll: Poll<Option<MediaPmError>> = futures_util::poll!(drain.as_mut());
+    let first_poll: Poll<(Option<MediaPmError>, bool)> = futures_util::poll!(drain.as_mut());
     assert!(
         matches!(first_poll, Poll::Pending),
         "the drain must wait for the blocked sibling before reporting an error; got {first_poll:?}"
     );
 
     release_sibling.send(()).expect("the sibling is still waiting");
-    let error = tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+    let (error, deadline_skipped) = tokio::time::timeout(std::time::Duration::from_secs(5), drain)
         .await
-        .expect("the drain finishes after the sibling is released")
-        .expect("the completed drain returns the first error");
+        .expect("the drain finishes after the sibling is released");
+    let error = error.expect("the completed drain returns the first error");
+    assert!(!deadline_skipped, "a run with no deadline cannot stand down for one");
     assert_eq!(
         error.to_string(),
         "workflow error: boom",

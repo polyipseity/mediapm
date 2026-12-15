@@ -37,6 +37,7 @@ use crate::metadata_cache::MetadataCache;
 use crate::output::progress::{ProgressBarApi, ProgressBarHandle, ProgressScreenApi};
 use crate::path_component::{SanitizePolicy, render_relative_path};
 use crate::paths::MediaPmPaths;
+use crate::sync_report::PhaseDeadline;
 use crate::tools::workflows::{
     resolve_ffmpeg_slot_limits, resolve_media_variant_output_binding_with_limits,
 };
@@ -197,8 +198,8 @@ struct SyncSharedState {
     /// A fallback is not an error and not silence: the run succeeded with a
     /// method further down the order than the document preferred, and the
     /// report is where that reaches the user. Workers push here because an
-    /// entry worker has no report of its own; [`sync_hierarchy`] drains this
-    /// into [`MaterializeReport::notices`] once the entries are done.
+    /// entry worker has no report of its own; [`sync_hierarchy_until`] drains
+    /// this into [`MaterializeReport::notices`] once the entries are done.
     notices: std::sync::Mutex<Vec<String>>,
     /// The hash [`crate::config::ManagedFileRecord`] recorded for each managed
     /// output path when this sync started, copied out of
@@ -212,7 +213,7 @@ struct SyncSharedState {
     /// What earlier runs proved about the outputs that share no inode with
     /// their CAS object, so a run that finds a library unchanged does not read
     /// it to learn that. Consulted and recorded by [`Self::separate_output_holds`]
-    /// and by the write path, and written out once by [`sync_hierarchy`].
+    /// and by the write path, and written out once by [`sync_hierarchy_until`].
     outputs: OutputCache,
 }
 
@@ -222,8 +223,10 @@ fn hierarchy_worker_count() -> usize {
     count.clamp(1, 1024)
 }
 
-/// Synchronises all hierarchy entries from CAS content to the filesystem
-/// hierarchy root.
+/// Unbounded hierarchy sync: the shape the materializer's own tests call.
+///
+/// Production goes through the deadline-aware variant, so this wrapper is
+/// compiled only for tests.
 ///
 /// # Fast-path
 ///
@@ -234,10 +237,10 @@ fn hierarchy_worker_count() -> usize {
 ///
 /// Hierarchy entries are processed concurrently using a bounded worker pool
 /// sized to the number of available CPU cores (capped at 1024).
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "sync_hierarchy orchestrates the full materialization pipeline in one place"
+    reason = "test wrapper mirrors sync_hierarchy_until's signature minus the deadline"
 )]
 pub async fn sync_hierarchy(
     paths: &MediaPmPaths,
@@ -253,7 +256,65 @@ pub async fn sync_hierarchy(
     metadata_cache: Option<Arc<MetadataCache>>,
     inherited_env_pairs: Vec<(String, String)>,
 ) -> Result<MaterializeReport, MediaPmError> {
+    sync_hierarchy_until(
+        paths,
+        document,
+        state,
+        cas,
+        verify_materialization,
+        conductor_state,
+        generated_doc,
+        deployments,
+        progress_group,
+        overall_bar,
+        metadata_cache,
+        inherited_env_pairs,
+        None,
+    )
+    .await
+}
+
+/// Synchronises all hierarchy entries from CAS content to the filesystem
+/// hierarchy root, bounded by an optional phase deadline.
+///
+/// The deadline is checked before entry paths are resolved, before each entry
+/// is dispatched, and by each worker before it touches the library. Once it has
+/// passed no new entry starts, the workers already running are joined, and the
+/// run returns [`MediaPmError::PhaseTimeout`] before stale-path cleanup or the
+/// output-cache flush: a run that saw only part of the hierarchy must not decide
+/// that the paths it never visited are stale. Joining the workers is what makes
+/// that promise hold for writes too: none is still in flight when this returns.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "sync_hierarchy orchestrates the full materialization pipeline in one place"
+)]
+pub(crate) async fn sync_hierarchy_until(
+    paths: &MediaPmPaths,
+    document: &MediaPmDocument,
+    state: &mut MediaPmState,
+    cas: &FileSystemCas,
+    verify_materialization: bool,
+    conductor_state: &ConductorState,
+    generated_doc: &NickelDocument,
+    deployments: &ToolDeployments,
+    progress_group: Option<Arc<dyn ProgressScreenApi + Send + Sync>>,
+    overall_bar: Option<Arc<dyn ProgressBarApi>>,
+    metadata_cache: Option<Arc<MetadataCache>>,
+    inherited_env_pairs: Vec<(String, String)>,
+    deadline: Option<PhaseDeadline>,
+) -> Result<MaterializeReport, MediaPmError> {
     let hierarchy_root = &paths.hierarchy_root_dir;
+
+    // Nothing below is worth starting once the budget is gone: resolution
+    // alone reads every entry, and the run could only write what it can. An
+    // empty hierarchy is no exception: an expired budget is reported even
+    // when there would have been nothing to do.
+    if let Some(deadline) = deadline
+        && deadline.expired()
+    {
+        return Err(phase_timeout(deadline));
+    }
 
     let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
     if flattened.is_empty() {
@@ -324,8 +385,18 @@ pub async fn sync_hierarchy(
 
     let mut join_set = tokio::task::JoinSet::new();
     let document_arc = Arc::new(document.clone());
+    let mut deadline_skipped = false;
 
     for entry in &validated {
+        // Every entry is a file's worth of work; stopping at the boundary
+        // rather than starting one past the deadline is what keeps the
+        // timeout from writing more than it can report.
+        if let Some(deadline) = deadline
+            && deadline.expired()
+        {
+            deadline_skipped = true;
+            break;
+        }
         let entry = entry.clone();
         let document = document_arc.clone();
         let shared = shared.clone();
@@ -336,6 +407,13 @@ pub async fn sync_hierarchy(
 
         join_set.spawn(async move {
             let _permit = semaphore.acquire().await.unwrap();
+            // A worker queued behind the slot pool may only start after the
+            // deadline: it stands down before opening a row or writing.
+            if let Some(deadline) = deadline
+                && deadline.expired()
+            {
+                return Err(phase_timeout(deadline));
+            }
             let result = prepare_hierarchy_entry(
                 &entry,
                 document.as_ref(),
@@ -351,16 +429,32 @@ pub async fn sync_hierarchy(
 
     let mut report = MaterializeReport::default();
     let mut desired_managed_paths = BTreeSet::new();
-    let materialize_error =
+    let (materialize_error, worker_deadline_skipped) =
         drain_entry_results(join_set, state, &mut report, &mut desired_managed_paths).await;
 
     // Whatever the entries reported about how they wrote, whether or not one
     // failed: a notice describes work that already finished.
     // Entry workers finish in whatever order the filesystem and the slot pool
-    // give them, so the drained vector is completion-ordered; sorting makes the
-    // printed lines a property of the library rather than of the schedule.
+    // give them, so the drained vector is completion-ordered; sorting makes
+    // the printed lines a property of the library rather than of the schedule.
     report.notices = shared.drain_notices();
     report.notices.sort();
+
+    // A deadline that stopped any entry ends the run here. The hierarchy was
+    // only partly examined, so the stale-path sweep below would call every
+    // unvisited path stale and remove managed files the document still wants.
+    // The workers were joined above, so no write is still in flight.
+    // A real failure wins over the deadline: the deadline may have expired
+    // just after an entry failed for a reason of its own, and replacing that
+    // error with a timeout would hide it. The error path below returns before
+    // the flush and the stale sweep either way.
+    if materialize_error.is_none()
+        && let Some(deadline) = deadline
+        && deadline_stopped_the_run(deadline, deadline_skipped, worker_deadline_skipped)
+    {
+        pb.finish_error();
+        return Err(phase_timeout(deadline));
+    }
 
     // A path left unwritten ends the row as an error, not as a neutral
     // success: its content was unavailable, so the library is not the shape
@@ -420,14 +514,17 @@ pub async fn sync_hierarchy(
 /// Collects every worker result before returning the first error.
 ///
 /// A worker already writing when another fails still has to finish. Returning
-/// first lets its write recreate a tree that teardown already removed.
+/// first lets its write recreate a tree that teardown already removed. The
+/// second value reports whether any worker stood down for the phase deadline,
+/// which its caller must treat as an incomplete run rather than a finished one.
 async fn drain_entry_results(
     mut join_set: tokio::task::JoinSet<Result<PreparedHierarchyEntryResult, MediaPmError>>,
     state: &mut MediaPmState,
     report: &mut MaterializeReport,
     desired_managed_paths: &mut BTreeSet<String>,
-) -> Option<MediaPmError> {
+) -> (Option<MediaPmError>, bool) {
     let mut first_error = None;
+    let mut deadline_skipped = false;
     while let Some(result) = join_set.join_next().await {
         match result {
             Ok(Ok(entry_result)) => {
@@ -442,6 +539,9 @@ async fn drain_entry_results(
                 }
             }
             Ok(Err(error)) => {
+                if matches!(error, MediaPmError::PhaseTimeout { .. }) {
+                    deadline_skipped = true;
+                }
                 if first_error.is_none() {
                     first_error = Some(error);
                 }
@@ -455,7 +555,29 @@ async fn drain_entry_results(
             }
         }
     }
-    first_error
+    (first_error, deadline_skipped)
+}
+
+/// Whether a materialization run must report a timeout once its workers were
+/// joined.
+///
+/// The expiry check after the drain is what covers a phase whose entries all
+/// started before the deadline and finished after it: no entry was skipped,
+/// but the phase still overran and must not be reported as success.
+fn deadline_stopped_the_run(
+    deadline: PhaseDeadline,
+    deadline_skipped: bool,
+    worker_deadline_skipped: bool,
+) -> bool {
+    deadline.expired() || deadline_skipped || worker_deadline_skipped
+}
+
+/// The typed error a materialization deadline produces.
+fn phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
+    MediaPmError::PhaseTimeout {
+        phase: crate::SyncStep::Materialize,
+        budget_secs: deadline.budget_secs,
+    }
 }
 
 /// Sanitizes and validates every flattened hierarchy entry's path components,
@@ -2223,6 +2345,8 @@ mod tests_materialization_severity;
 mod tests_overall_row_finish;
 #[cfg(test)]
 mod tests_path_validation;
+#[cfg(test)]
+mod tests_phase_deadline;
 #[cfg(test)]
 mod tests_phase_sequence;
 #[cfg(test)]
