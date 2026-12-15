@@ -38,6 +38,7 @@ use std::future::Future;
 
 use futures_util::stream;
 use futures_util::stream::StreamExt;
+use mediapm_conductor::TaskPool;
 use tokio::sync::watch;
 
 /// One unit of pool work: a job index, the indices of its same-step
@@ -138,8 +139,16 @@ pub(crate) struct PoolFailure<E> {
     pub source: E,
 }
 
-/// Runs `jobs` through `run` with at most `concurrency` jobs in flight, wiring
+/// Runs `jobs` through `run` with at most `pool`'s IO cap in flight, wiring
 /// DAG-edge channels between jobs that declare same-step dependencies.
+///
+/// `pool` is the task pool of the phase ([`TaskPool::for_tool_provisioning`]
+/// for tool sync): it owns the optional `MEDIAPM_TOOL_PROVISION_CONCURRENCY`
+/// cap, and an uncapped pool lets every job start at once. Jobs are polled
+/// inline on the driving future, so the pool's cap is the only bound. The
+/// pool's cancellation token is not consumed here: the jobs observe it at
+/// their own checkpoints (the provider's source and archive-member checks),
+/// and dropping the stream on abort cancels the joined job futures.
 ///
 /// Every job gets a version channel and a payload-map channel keyed by its
 /// [`PoolJob::index`]; `run` receives the job, a [`DepGates`] holding cloned
@@ -153,8 +162,8 @@ pub(crate) struct PoolFailure<E> {
 /// by index, so the caller applies outcomes in job order regardless of
 /// completion order.
 ///
-/// `concurrency` is clamped up to 1. Duplicate `PoolJob::index` values are a
-/// caller bug and panic.
+/// The cap is clamped up to 1. Duplicate `PoolJob::index` values are a caller
+/// bug and panic.
 ///
 /// The `run` closure and its returned future need only be `Send`, not
 /// `'static`: jobs are polled inline on the driving future via
@@ -168,7 +177,7 @@ pub(crate) struct PoolFailure<E> {
 /// index and its source error.
 pub(crate) async fn run_pool<I, O, E, F, Fut>(
     jobs: Vec<PoolJob<I>>,
-    concurrency: usize,
+    pool: &TaskPool,
     run: F,
 ) -> Result<Vec<(usize, O)>, PoolFailure<E>>
 where
@@ -231,13 +240,14 @@ where
 
     // buffer_unordered polls the futures inline (no spawn), so dropping the
     // stream on abort drops every in-flight job future.
+    let concurrency = pool.io_cap().unwrap_or(jobs.len()).max(1);
     let mut tasks =
         stream::iter(jobs.into_iter().zip(prepared).map(|(job, (gates, publisher))| {
             let index = job.index;
             let run = run.clone();
             async move { (index, run(job, gates, publisher).await) }
         }))
-        .buffer_unordered(concurrency.max(1));
+        .buffer_unordered(concurrency);
 
     let mut outcomes = Vec::new();
     while let Some((index, result)) = tasks.next().await {
@@ -268,6 +278,11 @@ mod tests {
 
     use super::*;
 
+    /// A pool whose IO cap is `cap`, for driving [`run_pool`] in tests.
+    fn pool_with_cap(cap: usize) -> TaskPool {
+        TaskPool::with_io_cap(Some(cap))
+    }
+
     /// Outcomes must come back sorted by job index even when jobs complete in
     /// a different order, so callers can apply results deterministically.
     #[tokio::test(start_paused = true)]
@@ -277,7 +292,7 @@ mod tests {
             PoolJob { index: 1, same_step_deps: vec![], input: Duration::from_millis(10) },
             PoolJob { index: 2, same_step_deps: vec![], input: Duration::from_millis(20) },
         ];
-        let outcomes = run_pool(jobs, 4, |job, _gates, _publisher| async move {
+        let outcomes = run_pool(jobs, &pool_with_cap(4), |job, _gates, _publisher| async move {
             tokio::time::sleep(job.input).await;
             Ok::<_, ()>(job.index)
         })
@@ -302,7 +317,7 @@ mod tests {
             PoolJob { index: 0, same_step_deps: vec![], input: () },
             PoolJob { index: 1, same_step_deps: vec![0], input: () },
         ];
-        let outcomes = run_pool(jobs, 4, move |job, gates, mut publisher| {
+        let outcomes = run_pool(jobs, &pool_with_cap(4), move |job, gates, mut publisher| {
             let log = if job.index == 0 { log_dep.clone() } else { log_ind.clone() };
             let log_gate = log_gate.clone();
             async move {
@@ -358,7 +373,7 @@ mod tests {
         // wait for a channel that never resolves would never return at all.
         let outcomes = tokio::time::timeout(
             Duration::from_mins(2),
-            run_pool(jobs, 2, |job, _gates, _publisher| async move {
+            run_pool(jobs, &pool_with_cap(2), |job, _gates, _publisher| async move {
                 tokio::time::sleep(job.input).await;
                 Ok::<_, ()>(job.index)
             }),
@@ -392,7 +407,7 @@ mod tests {
             PoolJob { index: 0, same_step_deps: vec![], input: () },
             PoolJob { index: 1, same_step_deps: vec![], input: () },
         ];
-        let failure = run_pool(jobs, 2, move |job, _gates, _publisher| {
+        let failure = run_pool(jobs, &pool_with_cap(2), move |job, _gates, _publisher| {
             let guard = (job.index == 0).then(|| CancelProbe(probe.clone()));
             let completed_job = completed_job.clone();
             async move {
@@ -428,7 +443,7 @@ mod tests {
         let max_seen = Arc::new(AtomicUsize::new(0));
         let jobs: Vec<PoolJob<()>> =
             (0..6).map(|index| PoolJob { index, same_step_deps: vec![], input: () }).collect();
-        let outcomes = run_pool(jobs, 2, {
+        let outcomes = run_pool(jobs, &pool_with_cap(2), {
             let active = active.clone();
             let max_seen = max_seen.clone();
             move |_job, _gates, _publisher| {
@@ -454,9 +469,11 @@ mod tests {
     async fn pool_with_no_jobs_returns_empty_success() {
         let jobs: Vec<PoolJob<()>> = vec![];
         let outcomes: Vec<(usize, ())> =
-            run_pool(jobs, 4, |_job, _gates, _publisher| async { Ok::<(), ()>(()) })
-                .await
-                .expect("empty pool succeeds");
+            run_pool(jobs, &pool_with_cap(4), |_job, _gates, _publisher| async {
+                Ok::<(), ()>(())
+            })
+            .await
+            .expect("empty pool succeeds");
         assert_eq!(outcomes.len(), 0, "an empty job list produces no outcome");
     }
 }

@@ -1669,9 +1669,10 @@ mod tests {
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
-        let result = process_tool_sources(&downloaded, &cas, None)
-            .await
-            .expect("the shared archive processes");
+        let result =
+            process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                .await
+                .expect("the shared archive processes");
 
         assert_eq!(
             result.os_exec_paths.get("linux").map(String::as_str),

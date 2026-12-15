@@ -8,6 +8,7 @@
 //! and fetching and processing that list succeeds without touching the network.
 
 use mediapm_cas::InMemoryCas;
+use mediapm_conductor::TaskPool;
 use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::UserLevelCache;
 use mediapm_conductor::tools::provider::{
@@ -93,7 +94,7 @@ async fn a_builtin_provisions_without_fetching() {
     let fetch = resolve_echo().await;
     let (cache, _cache_root) = open_echo_cache().await;
 
-    let downloaded = fetch_tool_sources(&fetch, &cache, "default", None)
+    let downloaded = fetch_tool_sources(&fetch, &cache, "default", None, &TaskPool::new())
         .await
         .expect("fetching no sources succeeds");
     assert!(downloaded.entries.is_empty(), "no source, no entry: {:?}", downloaded.entries);
@@ -101,7 +102,7 @@ async fn a_builtin_provisions_without_fetching() {
     assert!(downloaded.warnings.is_empty(), "nothing was tried: {:?}", downloaded.warnings);
 
     let cas = InMemoryCas::default();
-    let result = process_tool_sources(&downloaded, &cas, None)
+    let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
         .await
         .expect("processing no sources succeeds");
     assert!(
@@ -176,9 +177,10 @@ async fn progress_aggregation_over_a_mocked_fetch_source_covers_every_byte() {
         recorder.lock().expect("the snapshot recorder is never poisoned").push(snap);
     });
 
-    let downloaded = fetch_tool_sources(&fetch, &cache, "default", Some(cb))
-        .await
-        .expect("both mocked sources serve their bytes");
+    let downloaded =
+        fetch_tool_sources(&fetch, &cache, "default", Some(cb), &TaskPool::for_source_fetch())
+            .await
+            .expect("both mocked sources serve their bytes");
     assert_eq!(downloaded.entries.len(), 2, "each source yields its own entry");
 
     let all = snapshots.lock().expect("the snapshot recorder is never poisoned").clone();
@@ -212,15 +214,15 @@ async fn progress_aggregation_over_a_mocked_fetch_source_covers_every_byte() {
     cache.shutdown().await;
 }
 
-/// `process_tool_sources` advances the Process items count once per source,
-/// in source order, and finishes at total.
+/// `process_tool_sources` advances the Process items count monotonically and
+/// finishes at total.
 ///
 /// Three already-downloaded binary sources, one budget item each, so the run
-/// needs no network, no download cache, and no launcher payload. Each binary
-/// source fires twice with the same items value — once when its CAS import
-/// completes inside `process_single_source` and once from the per-source loop
-/// fire in `process_tool_sources` — so the exact sequence below pins both
-/// fires per source: dropping either collapses a pair and fails the assertion.
+/// needs no network, no download cache, and no launcher payload. The sources
+/// are processed concurrently, so the assertions pin the invariants that hold
+/// whatever the interleaving (never decreasing, one step per source, final
+/// count equal to the total) instead of an exact sequence. Forcing a specific
+/// out-of-order completion needs a witness hook and belongs to T4c.
 #[tokio::test]
 async fn process_fires_progress_per_source_entry() {
     let downloaded = DownloadedSources {
@@ -251,14 +253,25 @@ async fn process_fires_progress_per_source_entry() {
     });
 
     let cas = InMemoryCas::default();
-    process_tool_sources(&downloaded, &cas, Some(cb)).await.expect("three binary sources process");
+    process_tool_sources(&downloaded, &cas, Some(cb), &TaskPool::new())
+        .await
+        .expect("three binary sources process");
 
     let all = snapshots.lock().expect("the snapshot recorder is never poisoned").clone();
     let items: Vec<(u64, u64)> = all.iter().map(|snapshot| snapshot.items).collect();
+    assert_eq!(items.first(), Some(&(0, 3)), "the initial snapshot starts at zero: {all:?}");
+    let mut completed_so_far = 0;
+    for (completed, total) in &items {
+        assert_eq!(*total, 3, "every snapshot counts all three sources: {all:?}");
+        assert!(*completed >= completed_so_far, "the completed count decreased: {all:?}");
+        completed_so_far = *completed;
+    }
+    assert_eq!(completed_so_far, 3, "every source counts exactly once: {all:?}");
+    let last = all.last().expect("at least one snapshot was recorded");
+    assert_eq!(last.items, (3, 3), "the final snapshot is at total: {last:?}");
     assert_eq!(
-        items,
-        vec![(0, 3), (1, 3), (1, 3), (2, 3), (2, 3), (3, 3), (3, 3)],
-        "one items step per source, in order, each source's step fired by its \
-         in-source completion and the per-source loop fire, ending at total: {all:?}"
+        last.bytes,
+        (3 * 1_024, 3 * 1_024),
+        "the final byte aggregate is the summed source size: {last:?}"
     );
 }

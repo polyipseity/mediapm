@@ -19,16 +19,16 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry
 ///
 /// Every entry corresponds to a `*_ENV` const or a documented literal read:
 /// the four provider seams (`tools/provider/{mod.rs,ffmpeg.rs}`),
-/// `MEDIAPM_TOOL_PROVISION_CONCURRENCY` (`conductor_bridge/sync/mod.rs`),
 /// `MEDIAPM_HTTP_TIMEOUT_SECONDS` (`builtins/media_tagger/musicbrainz.rs`),
 /// `MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN` (`builtins/media_tagger/mod.rs`),
 /// `MEDIAPM_UPDATE_FIXTURES`
 /// (`materializer/resolve.rs`, cfg(test)) and the example-isolation roots
 /// (`example_isolation.rs`), the self-binary fixture hook
 /// (`conductor_bridge/sync/mod.rs`, read by integration tests) and the five
-/// conductor-owned instance-key switches are read under `src/mediapm/src`, while
-/// `MEDIAPM_SOURCE_FETCH_CONCURRENCY` is read only by `mediapm-conductor`'s
-/// provider (`tools/provider/mod.rs`) and `MEDIAPM_PROGRESS_DEBUG` only by
+/// conductor-owned instance-key switches are read under `src/mediapm/src`,
+/// while `MEDIAPM_TOOL_PROVISION_CONCURRENCY` and
+/// `MEDIAPM_SOURCE_FETCH_CONCURRENCY` are read only by `mediapm-conductor`'s
+/// task pool (`task_pool.rs`) and `MEDIAPM_PROGRESS_DEBUG` only by
 /// `mediapm-utils` (`progress/inner/debug.rs`). Names shared with
 /// other tables carry byte-identical `default`, `doc` and `group`, which is
 /// what makes the composer's first-wins dedup render either copy
@@ -49,13 +49,13 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
         EnvVarEntry {
             name: "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             default: "",
-            doc: "Concurrent downloads inside one tool's fetch phase; the host's available parallelism (minimum 1) when unset or zero.",
+            doc: "Concurrent downloads inside one tool's fetch phase; every source starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {
             name: "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             default: "",
-            doc: "Concurrent provisioning entries; the host's available parallelism (minimum 1) when unset or zero.",
+            doc: "Concurrent provisioning entries; every entry starts when unset or zero.",
             group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {

@@ -56,7 +56,13 @@ const CONDUCTOR_ENV_ENTRIES: &[EnvVarEntry] = &[
     EnvVarEntry {
         name: "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
         default: "",
-        doc: "Concurrent downloads inside one tool's fetch phase; the host's available parallelism (minimum 1) when unset or zero.",
+        doc: "Concurrent downloads inside one tool's fetch phase; every source starts when unset or zero.",
+        group: EnvVarGroup::Concurrency,
+    },
+    EnvVarEntry {
+        name: "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
+        default: "",
+        doc: "Concurrent provisioning entries; every entry starts when unset or zero.",
         group: EnvVarGroup::Concurrency,
     },
     EnvVarEntry {
@@ -254,6 +260,7 @@ mod tests {
             "MEDIAPM_TEST_INHERITED",
             "MEDIAPM_HTTP_TIMEOUT_SECONDS",
             "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
+            "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             "MEDIAPM_GITHUB_API_BASE",
             "MEDIAPM_GITHUB_DOWNLOAD_BASE",
             "MEDIAPM_MARTIN_RIEDL_BASE",

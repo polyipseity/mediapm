@@ -39,7 +39,7 @@ use mediapm_conductor::tools::payload_readme::{
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::tools::spec::spec_matches_entry;
 use mediapm_conductor::{
-    ConfigPayloadStaging, NickelDocument, PayloadStaging, ToolRuntime, ToolSpec,
+    ConfigPayloadStaging, NickelDocument, PayloadStaging, TaskPool, ToolRuntime, ToolSpec,
 };
 use mediapm_platforms::{PLATFORMS, Platform};
 use mediapm_utils::progress::PrefixComponents;
@@ -67,9 +67,6 @@ use crate::source_metadata::resolve_conductor_cas_root;
 use crate::tools::downloader::ToolDownloadCache;
 use crate::tools::provider::{self, GitHubAuth};
 
-/// Environment override for tool provisioning concurrency.
-const ENV_TOOL_PROVISION_CONCURRENCY: &str = "MEDIAPM_TOOL_PROVISION_CONCURRENCY";
-
 /// Environment hook standing in for the running executable's directory.
 ///
 /// The resolver looks for the payload set under `libexec/mediapm/` there, the
@@ -79,18 +76,6 @@ const ENV_TOOL_PROVISION_CONCURRENCY: &str = "MEDIAPM_TOOL_PROVISION_CONCURRENCY
 ///
 /// [`MediaRuntimeStorage::self_binary_dir_override`]: crate::config::MediaRuntimeStorage::self_binary_dir_override
 const SELF_BINARY_DIR_ENV: &str = "MEDIAPM_SELF_BINARY_DIR";
-
-/// Returns the maximum number of provisioning entries resolved/fetched/processed at once.
-///
-/// Reads `MEDIAPM_TOOL_PROVISION_CONCURRENCY` from env. Falls back to the
-/// host's available parallelism, capped at 1 minimum.
-fn default_tool_provision_concurrency() -> usize {
-    std::env::var(ENV_TOOL_PROVISION_CONCURRENCY)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, usize::from).max(1))
-}
 
 /// The provisioning phase in which a managed-tool failure occurred.
 ///
@@ -2774,12 +2759,13 @@ pub(crate) async fn reconcile_desired_tools(
         })
         .collect();
 
-    // One bounded pool for every tool: `default_tool_provision_concurrency()`
-    // caps how many are resolved/fetched/processed at once. A job awaits only
-    // its same-step deps' published versions (before the composite/skip check)
-    // and payload maps (before inlining), so nothing is serialized behind an
-    // unrelated tool's full pipeline.
-    let concurrency = default_tool_provision_concurrency().min(jobs.len()).max(1);
+    // One pool for every tool: `TaskPool::for_tool_provisioning()` owns the
+    // optional `MEDIAPM_TOOL_PROVISION_CONCURRENCY` cap, and an unset value
+    // lets every entry start its resolve/fetch/process at once. A job awaits
+    // only its same-step deps' published versions (before the composite/skip
+    // check) and payload maps (before inlining), so nothing is serialized
+    // behind an unrelated tool's full pipeline.
+    let task_pool = TaskPool::for_tool_provisioning();
     // Pre-bind immutable views of the shared collaborators so the pool closure
     // captures plain `&` references (the mutable borrows are released once the
     // pool's closure/future are dropped, before the sequential apply below).
@@ -2791,7 +2777,7 @@ pub(crate) async fn reconcile_desired_tools(
     let dep_view: &BTreeMap<String, usize> = &dep_indices;
     let progress_view: &OverallProgress = &progress;
     let deployments_view: &ToolDeployments = &deployments;
-    let pool_result = pool::run_pool(jobs, concurrency, |job, gates, mut publisher| async move {
+    let pool_result = pool::run_pool(jobs, &task_pool, |job, gates, mut publisher| async move {
         let outcome = provision_entry(
             &job.input,
             gen_view,

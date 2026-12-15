@@ -3437,9 +3437,10 @@ mod tests {
                 cached_count: 0,
                 warnings: Vec::new(),
             };
-            let result = process_tool_sources(&downloaded, &cas, None)
-                .await
-                .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+            let result =
+                process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                    .await
+                    .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
             assert_eq!(
                 result.os_exec_paths.get("linux").map(String::as_str),
                 Some(expected_exec),
@@ -3654,9 +3655,10 @@ mod tests {
                 cached_count: 0,
                 warnings: Vec::new(),
             };
-            let result = process_tool_sources(&downloaded, &cas, None)
-                .await
-                .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+            let result =
+                process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                    .await
+                    .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
             assert_payload_root_has_no_wrapper(tool, &result, &cas).await;
         }
     }
@@ -3689,9 +3691,10 @@ mod tests {
             cached_count: 0,
             warnings: Vec::new(),
         };
-        let result = process_tool_sources(&downloaded, &cas, None)
-            .await
-            .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
+        let result =
+            process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                .await
+                .unwrap_or_else(|error| panic!("tool {tool}: {error}"));
         (result, cas)
     }
 
@@ -3759,9 +3762,13 @@ mod tests {
 
         let cas = InMemoryCas::default();
         let first =
-            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
+            process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                .await
+                .expect("first process succeeds");
         let second =
-            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+            process_tool_sources(&downloaded, &cas, None, &mediapm_conductor::TaskPool::new())
+                .await
+                .expect("second process succeeds");
 
         assert!(
             first.content_map.contains_key("README.md"),

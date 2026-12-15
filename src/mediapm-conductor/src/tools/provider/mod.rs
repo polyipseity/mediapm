@@ -15,18 +15,31 @@
 //!
 //! The entire module is gated behind the `tool-presets` feature since all types
 //! reference progress types from `mediapm-utils` that are behind that gate.
+//!
+//! # Concurrency
+//!
+//! The asynchronous work of a phase runs as joined futures: each source's
+//! future is polled inline by `buffer_unordered` and bounded by the
+//! [`TaskPool`] handle the caller passes in, whose optional cap comes from
+//! `MEDIAPM_SOURCE_FETCH_CONCURRENCY`. Joined futures may borrow the budget and
+//! the resolved sources, which is why they are not spawned through
+//! [`TaskPool::spawn_io`] (that requires `'static`). The same handle's
+//! cancellation token is checked at every source and archive-member
+//! checkpoint, and its CPU workers run synchronous work (binary hashing)
+//! through [`TaskPool::spawn_cpu`].
 
 #![cfg(feature = "tool-presets")]
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use futures_util::stream::{self, StreamExt};
+
+use crate::task_pool::TaskPool;
 use mediapm_utils::progress::{
     MultiItemBudget, ProviderPhase, ProviderProgressCallback, ProviderProgressSnapshot,
 };
@@ -38,22 +51,6 @@ use mediapm_utils::progress::{
 const ARCHIVE_ZIP: &str = "zip";
 const ARCHIVE_TAR_GZ: &str = "tar.gz";
 const ARCHIVE_TAR_XZ: &str = "tar.xz";
-
-/// Environment override for per-tool source fetch concurrency.
-const ENV_SOURCE_FETCH_CONCURRENCY: &str = "MEDIAPM_SOURCE_FETCH_CONCURRENCY";
-
-/// Returns the maximum concurrent HTTP downloads within a single tool's fetch
-/// phase.
-///
-/// Reads `MEDIAPM_SOURCE_FETCH_CONCURRENCY` from env. Falls back to the
-/// host's available parallelism, capped at 1 minimum.
-fn default_source_fetch_concurrency() -> usize {
-    std::env::var(ENV_SOURCE_FETCH_CONCURRENCY)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(3, usize::from).max(1))
-}
 
 /// Maximum number of sources to probe concurrently for expected sizes.
 /// Covers all current tools (≤3 sources) with headroom.
@@ -547,6 +544,7 @@ pub async fn fetch_tool_sources(
     cache: &crate::cache_user_level::UserLevelCache,
     domain: &str,
     progress_cb: Option<ProviderProgressCallback>,
+    pool: &TaskPool,
 ) -> Result<DownloadedSources, crate::error::ConductorError> {
     type FetchResult = Result<FetchedBytes, crate::error::ConductorError>;
 
@@ -599,6 +597,18 @@ pub async fn fetch_tool_sources(
             let budget = budget.clone();
             let completed_sources = Arc::clone(&completed_sources);
             async move {
+                // A cancelled pool stops the work at the source checkpoint:
+                // the future is a joined future, polled inline, so this is the
+                // cheapest place to observe the token.
+                if pool.is_cancelled() {
+                    return (
+                        idx,
+                        Err(crate::error::ConductorError::Workflow(format!(
+                            "tool {tool_id}: fetch was cancelled"
+                        ))),
+                        false,
+                    );
+                }
                 // Try cache lookup for each fallback URL, under the key
                 // that URL is stored with: the URL itself, plus the
                 // source's resolved identity when its URL is a moving
@@ -665,12 +675,17 @@ pub async fn fetch_tool_sources(
         })
         .collect();
 
-    // Run all fetch futures concurrently, bounded by default_source_fetch_concurrency().
+    // Run all fetch futures concurrently as joined futures bounded by the
+    // pool's IO cap (`TaskPool::for_source_fetch` owns the optional
+    // `MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap; unset means every source of every
+    // tool starts at once). The futures borrow the budget and the resolved
+    // sources, so they are polled inline rather than spawned through
+    // `TaskPool::spawn_io`, which requires `'static`.
     //
     // The `.max(1)` floor is what lets a source list be empty: `buffer_unordered(0)`
     // never polls its inner stream, so a zero-source fetch would never complete.
     // A builtin tool resolves to exactly that list.
-    let fetch_concurrency = default_source_fetch_concurrency().min(fetch_futures.len()).max(1);
+    let fetch_concurrency = pool.io_cap().unwrap_or(fetch_futures.len()).max(1);
     let fetch_results: Vec<(usize, FetchResult, bool)> =
         stream::iter(fetch_futures).buffer_unordered(fetch_concurrency).collect().await;
 
@@ -1048,9 +1063,8 @@ fn url_serves_checksum(url: &str) -> bool {
 ///   tar entry, and sub-entry callbacks fire every `SUB_ENTRY_CHUNK` (64
 ///   KiB) bytes consumed.
 ///
-/// - **Binary sources**: a single callback fires after the
-///   source is fully processed (CAS import is an instant in-memory
-///   operation).
+/// - **Binary sources**: a single callback fires after the source is fully
+///   processed (hashing runs on the CPU pool, then the bytes are CAS-imported).
 ///
 /// - **Repacking (compress item)**: each member is written once into the
 ///   payload, and the sink fires sub-entry callbacks every `SUB_ENTRY_CHUNK`
@@ -1084,8 +1098,9 @@ pub async fn process_tool_sources(
     downloaded: &DownloadedSources,
     cas: &impl mediapm_cas::CasApi,
     progress_cb: Option<ProviderProgressCallback>,
+    pool: &TaskPool,
 ) -> Result<ProvisionResult, crate::error::ConductorError> {
-    process_tool_sources_with_recorded_version(downloaded, cas, progress_cb, None).await
+    process_tool_sources_with_recorded_version(downloaded, cas, progress_cb, None, pool).await
 }
 
 /// [`process_tool_sources`] with the tool's canonical version recorded in the
@@ -1107,8 +1122,29 @@ pub async fn process_tool_sources_with_recorded_version(
     cas: &impl mediapm_cas::CasApi,
     progress_cb: Option<ProviderProgressCallback>,
     recorded_version: Option<&str>,
+    pool: &TaskPool,
 ) -> Result<ProvisionResult, crate::error::ConductorError> {
-    process_tool_sources_inner(downloaded, cas, progress_cb, recorded_version).await
+    process_tool_sources_inner(downloaded, cas, progress_cb, recorded_version, pool).await
+}
+
+/// One source's share of the process-phase plan, in source order.
+///
+/// Computed once up front because both the concurrent pass and the ordered
+/// merge need it.
+#[cfg(feature = "tool-presets")]
+struct SourcePlan {
+    /// First budget item of this source.
+    item_idx: usize,
+    /// `2` for an archive (decompress + compress), `1` for a binary.
+    item_count: usize,
+    /// Whether this source's OS slot carries several architectures.
+    is_dual_arch_slot: bool,
+    /// Content-key prefix (`{os}` or `{os}/{arch}`).
+    key_prefix: String,
+    /// Detected archive format, `None` for a binary source.
+    archive_format: Option<&'static str>,
+    /// Binary payload file name (empty for archives).
+    filename: String,
 }
 
 #[cfg(feature = "tool-presets")]
@@ -1121,6 +1157,7 @@ async fn process_tool_sources_inner(
     cas: &impl mediapm_cas::CasApi,
     progress_cb: Option<ProviderProgressCallback>,
     recorded_version: Option<&str>,
+    pool: &TaskPool,
 ) -> Result<ProvisionResult, crate::error::ConductorError> {
     let mut content_map: BTreeMap<String, String> = BTreeMap::new();
     let mut os_exec_paths: BTreeMap<String, String> = BTreeMap::new();
@@ -1159,6 +1196,12 @@ async fn process_tool_sources_inner(
         }
     }
     let total_items_u64 = total_items as u64;
+    // One shared count of finished budget items, guarded together with the
+    // delivery of every snapshot. Concurrent sources each publish their
+    // completions here, so every callback reports the same monotone aggregate
+    // instead of a per-source scalar, and a slower source cannot deliver an
+    // older count after a faster one.
+    let completed_items = Arc::new(Mutex::new(0u64));
 
     // Fire initial progress snapshot so the bar shows the byte aggregate
     // immediately, not just the item count from bar construction.
@@ -1166,40 +1209,99 @@ async fn process_tool_sources_inner(
         fire_progress(cb, ProviderPhase::Process, (0, total_items_u64), &budget);
     }
 
+    // Per-source plan in source order: the budget item offset, the item count,
+    // and the content-key shape.
     let mut next_item_idx: usize = 0;
-    for source in &downloaded.entries {
+    let plans: Vec<SourcePlan> = downloaded
+        .entries
+        .iter()
+        .map(|source| {
+            let os_label = &source.os;
+            let slot_size = os_entry_counts.get(os_label.as_str()).copied().unwrap_or(1);
+            let distinct_arches = os_arches.get(os_label.as_str()).map_or(0, BTreeSet::len);
+            let is_dual_arch_slot = slot_size > 1 && distinct_arches >= 2;
+            // Content-key prefix: arch-segmented for dual-arch slots, flat
+            // otherwise (see the `os_entry_counts` rule above).
+            let key_prefix = if is_dual_arch_slot {
+                format!("{os_label}/{}", source.arch)
+            } else {
+                os_label.clone()
+            };
+            let item_count = if is_archive_source(source) { 2usize } else { 1usize };
+            let (archive_format, filename) =
+                resolve_format_and_filename(source, &downloaded.tool_id);
+            let plan = SourcePlan {
+                item_idx: next_item_idx,
+                item_count,
+                is_dual_arch_slot,
+                key_prefix,
+                archive_format,
+                filename,
+            };
+            next_item_idx += item_count;
+            plan
+        })
+        .collect();
+
+    // Process every source concurrently: each owns disjoint budget items, so
+    // only the shared item counter and the byte aggregate are contended.
+    // Results keep their source index and are merged below in source order, so
+    // content maps, errors, and exec paths stay deterministic whatever the
+    // completion order.
+    let mut process_futures = Vec::with_capacity(downloaded.entries.len());
+    for (index, (source, plan)) in downloaded.entries.iter().zip(&plans).enumerate() {
+        let completed_items = Arc::clone(&completed_items);
+        // Bind shared views before the `async move` so the future captures
+        // references instead of moving the budget and callback out of this
+        // loop.
+        let budget = &budget;
+        let progress_cb = progress_cb.as_ref();
+        process_futures.push(async move {
+            // Source checkpoint: a cancelled pool fails fast instead of
+            // decoding a source whose result will be discarded.
+            if pool.is_cancelled() {
+                return (
+                    index,
+                    Err(crate::error::ConductorError::Workflow(format!(
+                        "tool {}: processing was cancelled",
+                        downloaded.tool_id
+                    ))),
+                );
+            }
+            let result = process_single_source(
+                &source.bytes,
+                plan.archive_format,
+                &plan.key_prefix,
+                &downloaded.tool_id,
+                &plan.filename,
+                source.layout,
+                cas,
+                budget,
+                plan.item_idx,
+                plan.item_count,
+                pool,
+                progress_cb,
+                &completed_items,
+                total_items_u64,
+            )
+            .await;
+            (index, result)
+        });
+    }
+    let mut processed: Vec<(usize, Result<ProcessedSource, crate::error::ConductorError>)> =
+        stream::iter(process_futures)
+            .buffer_unordered(pool.io_cap().unwrap_or(downloaded.entries.len()).max(1))
+            .collect()
+            .await;
+    processed.sort_by_key(|(index, _)| *index);
+
+    // Merge in source index order: the first failing source in that order is
+    // the one reported, and duplicate-key checks see sources in declaration
+    // order.
+    for ((source, plan), (_, result)) in downloaded.entries.iter().zip(&plans).zip(processed) {
         let os_label = &source.os;
-        let slot_size = os_entry_counts.get(os_label.as_str()).copied().unwrap_or(1);
-        let distinct_arches = os_arches.get(os_label.as_str()).map_or(0, BTreeSet::len);
-        let is_dual_arch_slot = slot_size > 1 && distinct_arches >= 2;
-        // Content-key prefix: arch-segmented for dual-arch slots, flat
-        // otherwise (see the `os_entry_counts` rule above).
-        let key_prefix = if is_dual_arch_slot {
-            format!("{os_label}/{}", source.arch)
-        } else {
-            os_label.clone()
-        };
-        let is_archive = is_archive_source(source);
-        let item_count = if is_archive { 2usize } else { 1usize };
-
-        let (archive_format, filename) = resolve_format_and_filename(source, &downloaded.tool_id);
-
-        let processed = process_single_source(
-            &source.bytes,
-            archive_format,
-            &key_prefix,
-            &downloaded.tool_id,
-            &filename,
-            source.layout,
-            cas,
-            &budget,
-            next_item_idx,
-            item_count,
-            progress_cb.as_ref(),
-            next_item_idx as u64,
-            total_items_u64,
-        )
-        .await?;
+        let is_dual_arch_slot = plan.is_dual_arch_slot;
+        let processed = result?;
 
         skipped_archive_entries += processed.skipped_archive_entries;
 
@@ -1253,16 +1355,14 @@ async fn process_tool_sources_inner(
             };
             os_exec_paths.insert(os_label.clone(), exec_value);
         }
+    }
 
-        if let Some(cb) = progress_cb.as_ref() {
-            fire_progress(
-                cb,
-                ProviderPhase::Process,
-                ((next_item_idx + item_count) as u64, total_items_u64),
-                &budget,
-            );
-        }
-        next_item_idx += item_count;
+    // Final snapshot: every source item completed during the merge. No source
+    // runs anymore, so the lock is uncontended here.
+    if let Some(cb) = progress_cb.as_ref() {
+        let items = *completed_items.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        debug_assert_eq!(items, total_items_u64, "every budget item completes on success");
+        fire_progress(cb, ProviderPhase::Process, (items, total_items_u64), &budget);
     }
 
     // The README is written here, once, because this is the first point where
@@ -1309,11 +1409,20 @@ fn payload_readme_os_rank(os: &str) -> usize {
         .unwrap_or(PAYLOAD_README_OS_ORDER.len())
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
+/// Lowercase hex SHA-256 of `bytes`, hashed in bounded chunks.
+///
+/// Fixed-size windows keep the digest's working set independent of the payload
+/// size, so a large binary source is never hashed as one monolithic call.
 #[cfg(feature = "tool-presets")]
-fn sha256_hex(bytes: &[u8]) -> String {
+fn stream_sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    /// Bytes fed to the hasher per update.
+    const HASH_CHUNK: usize = 64 * 1024;
+    let mut hasher = sha2::Sha256::new();
+    for chunk in bytes.chunks(HASH_CHUNK) {
+        hasher.update(chunk);
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// One asset row of the payload README.
@@ -1709,10 +1818,10 @@ fn estimate_uncompressed_size(bytes: &[u8], format: Option<&str>) -> u64 {
 ///
 /// `items.0` is the count of sources **completed so far**, read from a shared
 /// monotone counter — never the reporting source's own index. Under
-/// `buffer_unordered(default_source_fetch_concurrency().min(n))` several sources download
-/// concurrently and finish out of order, so a per-future index would make the
-/// rendered `{completed}/{total}` prefix oscillate (e.g. `3/3` reported by the
-/// fastest source, then `1/3` by a slower one still streaming).
+/// `buffer_unordered` several sources download concurrently and finish out of
+/// order, so a per-future index would make the rendered `{completed}/{total}`
+/// prefix oscillate (e.g. `3/3` reported by the fastest source, then `1/3` by a
+/// slower one still streaming).
 ///
 /// The byte aggregate still comes from the shared [`MultiItemBudget`], so the
 /// bar's fill keeps advancing smoothly while the item counter stays monotone.
@@ -1778,6 +1887,26 @@ async fn stream_payload_into_cas(
     Ok((hash, tee.finish_hex()))
 }
 
+/// Records `items` completed Process-phase items and delivers one snapshot.
+///
+/// The counter and the callback run under one lock: concurrent sources finish
+/// out of order, and incrementing outside the lock would let a slower source
+/// deliver a lower count after a faster one. Every Process snapshot goes
+/// through this function for that reason; byte-only updates pass `items = 0`.
+fn report_process_progress(
+    completed: &Mutex<u64>,
+    items: u64,
+    progress_cb: Option<&ProviderProgressCallback>,
+    total_items: u64,
+    budget: &MultiItemBudget,
+) {
+    let mut done = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *done += items;
+    if let Some(cb) = progress_cb {
+        fire_progress(cb, ProviderPhase::Process, (*done, total_items), budget);
+    }
+}
+
 /// Processes one downloaded source: pack archives or import binaries to CAS.
 ///
 /// For archive formats (ZIP, tar.gz, tar.xz): unpack and pack in one pass →
@@ -1802,13 +1931,18 @@ async fn stream_payload_into_cas(
 ///
 /// When `progress_cb` is `Some`, fires per-chunk callbacks during extraction
 /// and compression so the progress bar updates smoothly instead of freezing
-/// for seconds at a time. The `items_completed` and `total_items` parameters
-/// let the caller report how many items have been completed before this
-/// source (for the prefix counter).
+/// for seconds at a time. The `completed_items` counter and `total_items`
+/// parameter let the caller report a monotone aggregate across concurrent
+/// sources (the prefix counter); `pool` supplies the cancellation token and
+/// the CPU workers binary hashing runs on.
 #[cfg(feature = "tool-presets")]
 #[expect(
     clippy::too_many_arguments,
     reason = "pipeline plumbing passes per-source context explicitly"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the archive and binary arms share the per-item progress accounting; splitting them separates the callbacks from the budget they advance"
 )]
 async fn process_single_source(
     bytes: &[u8],
@@ -1821,8 +1955,9 @@ async fn process_single_source(
     budget: &MultiItemBudget,
     item_idx: usize,
     item_count: usize,
+    pool: &TaskPool,
     progress_cb: Option<&ProviderProgressCallback>,
-    items_completed: u64,
+    completed_items: &Mutex<u64>,
     total_items: u64,
 ) -> Result<ProcessedSource, crate::error::ConductorError> {
     use crate::error::ConductorError;
@@ -1838,36 +1973,30 @@ async fn process_single_source(
         // via local_cb.
         budget.set_total(item_idx, total_compressed);
 
-        // The callbacks share a monotone item counter, so they are scoped to
-        // the pack call: the counter is not `Send`, and the payload is
-        // streamed into CAS after this block.
+        // The first compress callback proves the decompress item is done; it
+        // and the final pack completion each advance the shared item counter
+        // exactly once. Concurrent sources share that counter, so every
+        // callback reports the same monotone aggregate.
+        let decompress_counted = AtomicBool::new(false);
         let packed = {
-            // The decompress and compress callbacks describe one source's two
-            // consecutive budget items, but they interleave: a member is
-            // written (compress) before its compressed bytes are counted
-            // (decompress), so reporting `items_completed` from one and
-            // `items_completed + 1` from the other makes the `[pro]` prefix
-            // oscillate N <-> N+1 within one source. Both report the highest
-            // count reached instead.
-            let reported_items = Cell::new(items_completed);
             let decompress_wrapper = {
                 let progress_cb = progress_cb.cloned();
-                let reported_items = &reported_items;
                 move |pos: u64| {
                     budget.set_pos(item_idx, pos);
-                    if let Some(ref cb) = progress_cb {
-                        // Decompress is item 0 of this source (not yet completed)
-                        let items = reported_items.get().max(items_completed);
-                        reported_items.set(items);
-                        fire_progress(cb, ProviderPhase::Process, (items, total_items), budget);
-                    }
+                    report_process_progress(
+                        completed_items,
+                        0,
+                        progress_cb.as_ref(),
+                        total_items,
+                        budget,
+                    );
                 }
             };
             let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
 
             let compress_wrapper = {
                 let progress_cb = progress_cb.cloned();
-                let reported_items = &reported_items;
+                let decompress_counted = &decompress_counted;
                 move |pos: u64| {
                     // The content total is only known once the payload is written,
                     // so grow the pre-extraction estimate when it falls short
@@ -1877,23 +2006,30 @@ async fn process_single_source(
                         budget.set_total(compress_idx, pos);
                     }
                     budget.set_pos(compress_idx, pos);
-                    if let Some(ref cb) = progress_cb {
-                        // Compress: decompress item (item_idx) of this source is done
-                        let items = reported_items.get().max(items_completed + 1);
-                        reported_items.set(items);
-                        fire_progress(cb, ProviderPhase::Process, (items, total_items), budget);
-                    }
+                    let items = u64::from(!decompress_counted.swap(true, Ordering::AcqRel));
+                    report_process_progress(
+                        completed_items,
+                        items,
+                        progress_cb.as_ref(),
+                        total_items,
+                        budget,
+                    );
                 }
             };
             let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
 
-            pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb)?
+            pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb, pool)?
         };
         // Ensure final pos = total (callbacks may already have set it).
         budget.set_pos(item_idx, total_compressed);
         // Item 1: compress — refine total to the bytes actually written.
         budget.set_total(compress_idx, packed.content_bytes);
         budget.set_pos(compress_idx, packed.content_bytes);
+        // An archive that wrote nothing never fired a compress callback, so
+        // the decompress item is counted here; the compress item is complete
+        // now either way.
+        let items = if decompress_counted.swap(true, Ordering::AcqRel) { 1 } else { 2 };
+        report_process_progress(completed_items, items, progress_cb, total_items, budget);
 
         let exec_path = match packed.exec_candidate.clone() {
             Some(found) => found,
@@ -1936,14 +2072,28 @@ async fn process_single_source(
         let cost = bytes.len() as u64;
         budget.set_total(item_idx, cost);
         budget.advance(item_idx, cost);
-        if let Some(cb) = progress_cb.as_ref() {
-            // Binary: this single item is now complete
-            let completed = items_completed + 1;
-            fire_progress(cb, ProviderPhase::Process, (completed, total_items), budget);
-        }
-        let hash = cas.put(Bytes::from(bytes.to_vec())).await.map_err(ConductorError::Cas)?;
+        // The source bytes are borrowed, so the CPU closure receives an owned
+        // copy and returns it together with its digest: the copy, the hash,
+        // and the CAS payload stay one buffer, and the hashing runs off the
+        // async thread.
+        let owned = bytes.to_vec();
+        let (sha256, owned) =
+            match pool.spawn_cpu(move || (stream_sha256_hex(&owned), owned)).wait().await {
+                crate::task_pool::TaskOutcome::Completed(value) => value,
+                crate::task_pool::TaskOutcome::Cancelled => {
+                    return Err(ConductorError::Workflow(format!(
+                        "tool {tool_id}: binary hashing was cancelled"
+                    )));
+                }
+                crate::task_pool::TaskOutcome::Panicked => {
+                    return Err(ConductorError::Workflow(format!(
+                        "tool {tool_id}: binary hashing panicked"
+                    )));
+                }
+            };
+        report_process_progress(completed_items, 1, progress_cb, total_items, budget);
+        let hash = cas.put(Bytes::from(owned)).await.map_err(ConductorError::Cas)?;
         let key = format!("{key_prefix}/{filename}");
-        let sha256 = sha256_hex(bytes);
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
         let mut asset_sha256 = BTreeMap::new();
@@ -1965,30 +2115,31 @@ async fn process_single_source(
 ///
 /// Used to report per-entry progress during tar.gz/xz extraction, where the
 /// compressed-bytes-consumed count is the best available estimate of
-/// extraction progress. Uses a plain `u64` (not `AtomicU64`) since extraction
-/// is single-threaded and sequential.
+/// extraction progress. The counters are atomic, matching the accounting
+/// concurrent sources share, even though one reader is driven by one
+/// sequential decoder.
 ///
-/// `bytes_read` uses [`Cell`] so the consuming code can read the current value
-/// without owning the reader (which is deeply nested inside decoder + tar
-/// archive wrappers).  `progress_cb` fires sub-entry callbacks every
-/// [`SUB_ENTRY_CHUNK`] bytes consumed.
+/// `bytes_read` is shared by reference so the consuming code can read the
+/// current value without owning the reader (which is deeply nested inside
+/// decoder + tar archive wrappers). `progress_cb` fires sub-entry callbacks
+/// every [`SUB_ENTRY_CHUNK`] bytes consumed.
 struct CountingReader<'a> {
     cursor: std::io::Cursor<&'a [u8]>,
-    bytes_read: &'a Cell<u64>,
-    last_cb_pos: Cell<u64>,
+    bytes_read: &'a AtomicU64,
+    last_cb_pos: AtomicU64,
     progress_cb: Option<&'a dyn Fn(u64)>,
 }
 
 impl Read for CountingReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.cursor.read(buf)?;
-        let new = self.bytes_read.get() + n as u64;
-        self.bytes_read.set(new);
+        let new = self.bytes_read.fetch_add(n as u64, Ordering::AcqRel) + n as u64;
         // Fire sub-entry callback at SUB_ENTRY_CHUNK boundaries.
+        let last = self.last_cb_pos.load(Ordering::Acquire);
         if let Some(cb) = self.progress_cb
-            && new - self.last_cb_pos.get() >= SUB_ENTRY_CHUNK
+            && new - last >= SUB_ENTRY_CHUNK
         {
-            self.last_cb_pos.set(new);
+            self.last_cb_pos.store(new, Ordering::Release);
             cb(new);
         }
         Ok(n)
@@ -2121,14 +2272,19 @@ impl StripPlanner {
 /// the one-pass stream does not have, and following a link is the unsafe
 /// choice. The returned count is the number of skipped entries; the caller
 /// reports it as a non-critical warning.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the sequential tar stream threads decoder state, sink, progress, and the cancellation token through one call; a context struct would obscure which values the decoder advances"
+)]
 fn pack_tar_entries<R: Read>(
     mut archive: tar::Archive<R>,
     sink: &mut PayloadSink<'_>,
-    consumed: &Cell<u64>,
+    consumed: &AtomicU64,
     total_compressed: u64,
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
 ) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2140,6 +2296,13 @@ fn pack_tar_entries<R: Read>(
         .entries()
         .map_err(|e| ConductorError::io("read tar entries", std::path::PathBuf::new(), e))?
     {
+        // Member checkpoint: a cancelled pool stops between members, which is
+        // the finest granularity a synchronous decoder can offer.
+        if pool.is_cancelled() {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: archive processing was cancelled"
+            )));
+        }
         let mut entry = result
             .map_err(|e| ConductorError::io("read tar entry", std::path::PathBuf::new(), e))?;
         let entry_type = entry.header().entry_type();
@@ -2173,7 +2336,7 @@ fn pack_tar_entries<R: Read>(
                 sink.write_chunk(&buffer[..len])?;
             }
         }
-        let current = consumed.get().min(total_compressed);
+        let current = consumed.load(Ordering::Acquire).min(total_compressed);
         if let Some(cb) = local_cb.as_ref() {
             cb(current);
         }
@@ -2372,14 +2535,23 @@ fn pack_archive(
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
     compress_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
 ) -> Result<PackedArchive, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
     let temp_root = mediapm_utils::temp::output_dir().map_err(|source| {
         ConductorError::io("create payload temp dir", std::env::temp_dir(), source)
     })?;
-    let meta =
-        pack_archive_into(bytes, format, layout, tool_id, local_cb, compress_cb, temp_root.path())?;
+    let meta = pack_archive_into(
+        bytes,
+        format,
+        layout,
+        tool_id,
+        local_cb,
+        compress_cb,
+        temp_root.path(),
+        pool,
+    )?;
     Ok(PackedArchive {
         temp_root,
         content_bytes: meta.content_bytes,
@@ -2392,6 +2564,10 @@ fn pack_archive(
 ///
 /// Split from [`pack_archive`] so a caller can supply the temp root and prove
 /// its cleanup; production always goes through [`pack_archive`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the payload pipeline passes format, layout, callbacks, temp root, and pool explicitly; grouping them would hide the production/test seam"
+)]
 fn pack_archive_into(
     bytes: &[u8],
     format: Option<&str>,
@@ -2400,6 +2576,7 @@ fn pack_archive_into(
     local_cb: Option<&dyn Fn(u64)>,
     compress_cb: Option<&dyn Fn(u64)>,
     temp_root: &std::path::Path,
+    pool: &TaskPool,
 ) -> Result<PayloadMeta, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2409,13 +2586,13 @@ fn pack_archive_into(
     let mut sink = PayloadSink::new(tool_id, compress_cb, file);
     let skipped_entries = match format {
         Some(ARCHIVE_ZIP) => {
-            pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
+            pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
         }
         Some(ARCHIVE_TAR_GZ) => {
-            pack_tar_gz(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
+            pack_tar_gz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
         }
         Some(ARCHIVE_TAR_XZ) => {
-            pack_tar_xz(bytes, &mut sink, layout.strip_components, tool_id, local_cb)?
+            pack_tar_xz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
         }
         Some(other) => {
             return Err(ConductorError::Workflow(format!("unsupported archive format: {other}")));
@@ -2505,6 +2682,7 @@ fn pack_zip_entries(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
 ) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2518,6 +2696,11 @@ fn pack_zip_entries(
     let mut members = Vec::with_capacity(archive.len());
     let mut skipped_entries = 0usize;
     for i in 0..archive.len() {
+        if pool.is_cancelled() {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: archive processing was cancelled at member {i}"
+            )));
+        }
         let file = archive
             .by_index(i)
             .map_err(|e| ConductorError::Workflow(format!("ZIP entry error: {e}")))?;
@@ -2548,6 +2731,12 @@ fn pack_zip_entries(
     let mut buffer = vec![0u8; read_chunk_len()];
 
     for (member, planned) in members.iter().zip(&enclosed_paths) {
+        if pool.is_cancelled() {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: archive processing was cancelled before member {}",
+                member.index
+            )));
+        }
         let Some(out_path) = planned else { continue };
         if member.is_directory {
             continue;
@@ -2591,13 +2780,14 @@ fn pack_tar_gz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
 ) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
-    let consumed = Cell::new(0u64);
+    let consumed = AtomicU64::new(0);
     let reader = CountingReader {
         cursor: std::io::Cursor::new(bytes),
         bytes_read: &consumed,
-        last_cb_pos: Cell::new(0),
+        last_cb_pos: AtomicU64::new(0),
         progress_cb: local_cb,
     };
     let decoder = flate2::read::GzDecoder::new(reader);
@@ -2610,6 +2800,7 @@ fn pack_tar_gz(
         strip_components,
         tool_id,
         local_cb,
+        pool,
     )
 }
 
@@ -2620,13 +2811,14 @@ fn pack_tar_xz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
+    pool: &TaskPool,
 ) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
-    let consumed = Cell::new(0u64);
+    let consumed = AtomicU64::new(0);
     let reader = CountingReader {
         cursor: std::io::Cursor::new(bytes),
         bytes_read: &consumed,
-        last_cb_pos: Cell::new(0),
+        last_cb_pos: AtomicU64::new(0),
         progress_cb: local_cb,
     };
     let decoder = xz2::read::XzDecoder::new(reader);
@@ -2639,6 +2831,7 @@ fn pack_tar_xz(
         strip_components,
         tool_id,
         local_cb,
+        pool,
     )
 }
 
@@ -2774,7 +2967,7 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_ZIP), layout, tool_id, cb, None)
+        pack_archive(bytes, Some(ARCHIVE_ZIP), layout, tool_id, cb, None, &TaskPool::new())
             .map(|packed| packed.skipped_entries)
     }
 
@@ -2786,7 +2979,7 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_TAR_GZ), layout, tool_id, cb, None)
+        pack_archive(bytes, Some(ARCHIVE_TAR_GZ), layout, tool_id, cb, None, &TaskPool::new())
             .map(|packed| packed.skipped_entries)
     }
 
@@ -2798,7 +2991,7 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_TAR_XZ), layout, tool_id, cb, None)
+        pack_archive(bytes, Some(ARCHIVE_TAR_XZ), layout, tool_id, cb, None, &TaskPool::new())
             .map(|packed| packed.skipped_entries)
     }
 
@@ -2809,7 +3002,8 @@ mod tests {
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
     ) -> Result<usize, crate::error::ConductorError> {
-        pack_archive(bytes, format, layout, tool_id, cb, None).map(|packed| packed.skipped_entries)
+        pack_archive(bytes, format, layout, tool_id, cb, None, &TaskPool::new())
+            .map(|packed| packed.skipped_entries)
     }
 
     // ── Synthetic archive helpers ─────────────────────────────────────
@@ -3056,8 +3250,9 @@ mod tests {
             &budget,
             0usize,
             2usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             2u64,
         )
         .await
@@ -3085,8 +3280,9 @@ mod tests {
             &budget,
             0usize,
             2usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             2u64,
         )
         .await
@@ -3114,8 +3310,9 @@ mod tests {
             &budget,
             0usize,
             2usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             2u64,
         )
         .await
@@ -3142,8 +3339,9 @@ mod tests {
             &budget,
             0usize,
             1usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             1u64,
         )
         .await
@@ -3175,8 +3373,9 @@ mod tests {
             &budget,
             0usize,
             1usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             1u64,
         )
         .await
@@ -3295,9 +3494,10 @@ mod tests {
             snap_clone.lock().unwrap().push(snap);
         });
 
-        let _downloaded = fetch_tool_sources(&fetch, &cache, "download", Some(cb))
-            .await
-            .expect("fetch should succeed with cached data");
+        let _downloaded =
+            fetch_tool_sources(&fetch, &cache, "download", Some(cb), &TaskPool::new())
+                .await
+                .expect("fetch should succeed with cached data");
 
         let all = snapshots.lock().unwrap().clone();
         assert!(!all.is_empty(), "should have recorded at least one snapshot");
@@ -3379,7 +3579,7 @@ mod tests {
             }],
         };
 
-        let result = fetch_tool_sources(&fetch, &cache, "download", None)
+        let result = fetch_tool_sources(&fetch, &cache, "download", None, &TaskPool::new())
             .await
             .expect("fetch should succeed via cached URL 'b'");
 
@@ -3429,7 +3629,7 @@ mod tests {
                 layout: ArchiveLayout::none(),
             }],
         };
-        let downloaded = fetch_tool_sources(&fetch, cache, "tools", None)
+        let downloaded = fetch_tool_sources(&fetch, cache, "tools", None, &TaskPool::new())
             .await
             .expect("the permalink chain serves");
         let entry = downloaded.entries.first().expect("one source, one entry");
@@ -3536,6 +3736,7 @@ mod tests {
         let content = b"binary-content-for-cost-test";
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
+        let completed = Mutex::new(0);
         let _result = process_single_source(
             content,
             None,
@@ -3547,12 +3748,18 @@ mod tests {
             &budget,
             0usize,
             1usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &completed,
             1u64,
         )
         .await
         .unwrap();
+        assert_eq!(
+            *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            1,
+            "the binary item completes once"
+        );
         let (pos, total) = budget.snap(0);
         assert_eq!(
             pos, total,
@@ -3569,6 +3776,7 @@ mod tests {
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
+        let completed = Mutex::new(0);
         let _result = process_single_source(
             &zip,
             Some(ARCHIVE_ZIP),
@@ -3580,12 +3788,18 @@ mod tests {
             &budget,
             0usize,
             2usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &completed,
             2u64,
         )
         .await
         .unwrap();
+        assert_eq!(
+            *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            2,
+            "both archive items complete once"
+        );
         // Item 0 (decompress): pos should == total_compressed
         let (pos0, total0) = budget.snap(0);
         assert_eq!(
@@ -3639,8 +3853,9 @@ mod tests {
             &budget,
             0usize,
             2usize,
+            &TaskPool::new(),
             Some(&cb),
-            0u64,
+            &Mutex::new(0),
             2u64,
         )
         .await
@@ -3697,8 +3912,9 @@ mod tests {
             &budget,
             0,
             2,
+            &TaskPool::new(),
             Some(&cb),
-            0,
+            &Mutex::new(0),
             2,
         )
         .await
@@ -3766,7 +3982,7 @@ mod tests {
             snap_clone.lock().unwrap().push(snap);
         });
 
-        let _result = process_tool_sources(&downloaded, &cas, Some(cb))
+        let _result = process_tool_sources(&downloaded, &cas, Some(cb), &TaskPool::new())
             .await
             .expect("process should succeed with synthetic entries");
 
@@ -3866,7 +4082,7 @@ mod tests {
         };
 
         let cas = InMemoryCas::default();
-        let err = process_tool_sources(&downloaded, &cas, None)
+        let err = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
             .await
             .expect_err("duplicate content_map key must be rejected");
 
@@ -3900,9 +4116,16 @@ mod tests {
     fn provider_zip_rejects_escaping_member() {
         let bytes = synthetic_zip(&[("inside.txt", b"safe"), ("../outside.txt", b"escape")]);
 
-        let error =
-            pack_archive(&bytes, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
-                .expect_err("escape must be rejected");
+        let error = pack_archive(
+            &bytes,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "test",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .expect_err("escape must be rejected");
 
         assert!(
             error.to_string().contains("../outside.txt"),
@@ -3919,9 +4142,16 @@ mod tests {
     fn provider_zip_rejects_undecodable_member_name() {
         let bytes = synthetic_zip_with_raw_name(b"bad\0name.txt");
 
-        let error =
-            pack_archive(&bytes, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
-                .expect_err("NUL name must be rejected");
+        let error = pack_archive(
+            &bytes,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "test",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .expect_err("NUL name must be rejected");
 
         assert!(
             error.to_string().contains("unsafe ZIP entry name"),
@@ -3950,9 +4180,16 @@ mod tests {
     #[test]
     fn pack_archive_writes_every_file_entry() {
         let zip = synthetic_zip(&[("a.txt", &b"aaa"[..]), ("sub/b.txt", &b"bbb"[..])]);
-        let packed =
-            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, None)
-                .unwrap();
+        let packed = pack_archive(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "test",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .unwrap();
         assert_eq!(packed.content_bytes, 6);
         let mut archive =
             zip::ZipArchive::new(std::fs::File::open(packed.payload_path()).unwrap()).unwrap();
@@ -4027,8 +4264,16 @@ mod tests {
     fn assert_contents_equivalence(bytes: &[u8], format: &str) {
         use std::io::Read as _;
 
-        let packed = pack_archive(bytes, Some(format), ArchiveLayout::none(), "tool", None, None)
-            .expect("archive packs");
+        let packed = pack_archive(
+            bytes,
+            Some(format),
+            ArchiveLayout::none(),
+            "tool",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .expect("archive packs");
         let mut archive =
             zip::ZipArchive::new(std::fs::File::open(packed.payload_path()).unwrap()).unwrap();
         let mut payload = Vec::new();
@@ -4080,6 +4325,7 @@ mod tests {
             None,
             None,
             temp_root.path(),
+            &TaskPool::new(),
         )
         .expect_err("tar bytes are not a ZIP");
         assert!(
@@ -4097,9 +4343,16 @@ mod tests {
     #[tokio::test]
     async fn streamed_payload_hash_equals_in_memory_hash() {
         let zip = synthetic_zip(&[("a.txt", b"aaa"), ("dir/b.bin", b"bbbb")]);
-        let packed =
-            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
-                .unwrap();
+        let packed = pack_archive(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "tool",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .unwrap();
         let payload = std::fs::read(packed.payload_path()).unwrap();
 
         let cas = InMemoryCas::default();
@@ -4119,9 +4372,16 @@ mod tests {
     #[test]
     fn payload_temp_file_is_removed_on_success_and_error() {
         let zip = synthetic_zip(&[("a.txt", b"aaa")]);
-        let packed =
-            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "tool", None, None)
-                .unwrap();
+        let packed = pack_archive(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "tool",
+            None,
+            None,
+            &TaskPool::new(),
+        )
+        .unwrap();
         let success_root = packed.temp_root.path().to_path_buf();
         assert!(packed.payload_path().exists(), "the payload file exists while packed");
         drop(packed);
@@ -4139,6 +4399,7 @@ mod tests {
                 None,
                 None,
                 dir.path(),
+                &TaskPool::new(),
             )
             .is_err()
         );
@@ -4390,8 +4651,9 @@ mod tests {
             snap_clone.lock().unwrap().push(snap);
         }));
 
-        let result =
-            fetch_tool_sources(&fetch, &cache, "default", cb).await.expect("fetch should succeed");
+        let result = fetch_tool_sources(&fetch, &cache, "default", cb, &TaskPool::new())
+            .await
+            .expect("fetch should succeed");
         assert_eq!(result.entries.len(), 3, "every cached source yields an entry");
 
         let all = snapshots.lock().unwrap().clone();
@@ -4556,7 +4818,7 @@ mod tests {
 
         let downloaded = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            fetch_tool_sources(&fetch, &cache, "tools", None),
+            fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new()),
         )
         .await
         .expect("fetch_tool_sources must not hang on an empty source list")
@@ -4578,7 +4840,7 @@ mod tests {
     fn counting_reader_tracks_exact_compressed_bytes() {
         // Feed 1 MB of data through CountingReader and verify consumed == 1 MB.
         let data = vec![0xABu8; 1_000_000];
-        let consumed = Cell::new(0u64);
+        let consumed = AtomicU64::new(0);
         let positions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let positions_clone = Arc::clone(&positions);
         let cb = move |pos: u64| {
@@ -4588,7 +4850,7 @@ mod tests {
             let reader = CountingReader {
                 cursor: std::io::Cursor::new(&data[..]),
                 bytes_read: &consumed,
-                last_cb_pos: Cell::new(0),
+                last_cb_pos: AtomicU64::new(0),
                 progress_cb: Some(&cb),
             };
             // Read all bytes through CountingReader.
@@ -4598,7 +4860,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            consumed.get(),
+            consumed.load(Ordering::Acquire),
             1_000_000,
             "CountingReader should track exactly all bytes consumed"
         );
@@ -4624,11 +4886,11 @@ mod tests {
         let compressed = encoder.finish().unwrap();
         assert!(compressed.len() < original.len(), "gzip should compress 500 KB of uniform bytes");
 
-        let consumed = Cell::new(0u64);
+        let consumed = AtomicU64::new(0);
         let reader = CountingReader {
             cursor: std::io::Cursor::new(&compressed[..]),
             bytes_read: &consumed,
-            last_cb_pos: Cell::new(0),
+            last_cb_pos: AtomicU64::new(0),
             progress_cb: None,
         };
         let decoder = flate2::read::GzDecoder::new(reader);
@@ -4639,18 +4901,19 @@ mod tests {
 
         assert_eq!(decompressed.len(), original.len(), "decompressed data should match original");
         assert!(
-            consumed.get() <= compressed.len() as u64,
+            consumed.load(Ordering::Acquire) <= compressed.len() as u64,
             "CountingReader consumed {} should not exceed compressed input size {}",
-            consumed.get(),
+            consumed.load(Ordering::Acquire),
             compressed.len()
         );
         // GzDecoder consumes all compressed data to fully decompress,
         // so consumed should be the compressed size (or very close).
         assert!(
-            usize::try_from(consumed.get()).expect("consumed byte count fits usize")
+            usize::try_from(consumed.load(Ordering::Acquire))
+                .expect("consumed byte count fits usize")
                 >= compressed.len() - 100,
             "CountingReader consumed {} should be close to compressed size {}",
-            consumed.get(),
+            consumed.load(Ordering::Acquire),
             compressed.len()
         );
     }
@@ -4898,6 +5161,7 @@ mod tests {
             "test",
             None,
             Some(&cb),
+            &TaskPool::new(),
         )
         .unwrap();
         assert_eq!(packed.content_bytes, expected_uncompressed_total);
@@ -4925,9 +5189,16 @@ mod tests {
             positions_clone.lock().unwrap().push(pos);
         };
 
-        let packed =
-            pack_archive(&zip, Some(ARCHIVE_ZIP), ArchiveLayout::none(), "test", None, Some(&cb))
-                .unwrap();
+        let packed = pack_archive(
+            &zip,
+            Some(ARCHIVE_ZIP),
+            ArchiveLayout::none(),
+            "test",
+            None,
+            Some(&cb),
+            &TaskPool::new(),
+        )
+        .unwrap();
         assert_eq!(packed.content_bytes, 60_000);
 
         let recorded = positions.lock().unwrap();
@@ -5220,41 +5491,7 @@ mod tests {
         assert!(result.is_err(), "unknown fields should be rejected");
     }
 
-    #[test]
-    fn source_fetch_concurrency_default_returns_positive() {
-        // Clear any env override so we get the default path.
-        unsafe {
-            std::env::remove_var(ENV_SOURCE_FETCH_CONCURRENCY);
-        }
-        let concurrency = default_source_fetch_concurrency();
-        assert!(concurrency >= 1, "concurrency must be >= 1, got {concurrency}");
-    }
-
-    #[test]
-    fn source_fetch_concurrency_env_override() {
-        unsafe {
-            std::env::set_var(ENV_SOURCE_FETCH_CONCURRENCY, "1");
-        }
-        let concurrency = default_source_fetch_concurrency();
-        assert_eq!(concurrency, 1);
-        unsafe {
-            std::env::remove_var(ENV_SOURCE_FETCH_CONCURRENCY);
-        }
-    }
-
-    #[test]
-    fn source_fetch_concurrency_env_invalid_falls_back() {
-        unsafe {
-            std::env::set_var(ENV_SOURCE_FETCH_CONCURRENCY, "xyz");
-        }
-        let concurrency = default_source_fetch_concurrency();
-        assert!(concurrency >= 1, "invalid env must fall back to default >= 1, got {concurrency}");
-        unsafe {
-            std::env::remove_var(ENV_SOURCE_FETCH_CONCURRENCY);
-        }
-    }
-
-    // ── dual-arch slots, checksum chains, exhaustion ─────────────────
+    // ── dual-arch slots, checksum chains, exhaustion ───────────────────
 
     /// Computes the lowercase hex SHA-256 of `bytes`, the digest format the
     /// sibling `.sha256` endpoints serve.
@@ -5335,8 +5572,9 @@ mod tests {
         };
 
         let cas = InMemoryCas::default();
-        let result =
-            process_tool_sources(&downloaded, &cas, None).await.expect("process dual-arch slot");
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("process dual-arch slot");
 
         // Both macOS payloads land under arch-segmented keys; the
         // single-source windows slot keeps its flat key. The payload README is
@@ -5526,7 +5764,7 @@ mod tests {
         };
 
         let cas = InMemoryCas::default();
-        let result = process_tool_sources(&downloaded, &cas, None)
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
             .await
             .expect("a mixed-format chain must be processed as the format its bytes are");
 
@@ -5609,7 +5847,7 @@ mod tests {
         };
 
         let cas = InMemoryCas::default();
-        let error = process_tool_sources(&downloaded, &cas, None)
+        let error = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
             .await
             .expect_err("same-arch dupes must fail");
         let message = error.to_string();
@@ -5682,8 +5920,9 @@ mod tests {
         };
 
         let (cache, _cache_dir) = open_tools_cache().await;
-        let downloaded =
-            fetch_tool_sources(&fetch, &cache, "tools", None).await.expect("chain succeeds");
+        let downloaded = fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new())
+            .await
+            .expect("chain succeeds");
 
         assert_eq!(
             downloaded.entries[0].bytes, fallback_body,
@@ -5745,8 +5984,9 @@ mod tests {
         };
 
         let (cache, _cache_dir) = open_tools_cache().await;
-        let error =
-            fetch_tool_sources(&fetch, &cache, "tools", None).await.expect_err("chain exhausted");
+        let error = fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new())
+            .await
+            .expect_err("chain exhausted");
 
         let message = error.to_string();
         assert!(message.contains("all sources exhausted"), "exhaustion phrasing: {message}");
@@ -5799,7 +6039,7 @@ mod tests {
         };
 
         let (cache, _cache_dir) = open_tools_cache().await;
-        let downloaded = fetch_tool_sources(&fetch, &cache, "tools", None)
+        let downloaded = fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new())
             .await
             .expect("the second candidate serves, so the fetch succeeds");
 
@@ -5852,8 +6092,9 @@ mod tests {
             &budget,
             0usize,
             item_count,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             item_count as u64,
         )
         .await;
@@ -6042,8 +6283,9 @@ mod tests {
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
-        let result =
-            process_tool_sources(&downloaded, &cas, None).await.expect("archive processes");
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("archive processes");
 
         assert_eq!(
             result.warnings,
@@ -6173,7 +6415,9 @@ mod tests {
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
-        let result = process_tool_sources(&downloaded, &cas, None).await.expect("archives process");
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("archives process");
 
         assert_eq!(
             result.warnings,
@@ -6205,8 +6449,9 @@ mod tests {
             warnings: Vec::new(),
         };
         let cas = InMemoryCas::default();
-        let result =
-            process_tool_sources(&downloaded, &cas, None).await.expect("archive processes");
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("archive processes");
         assert!(result.warnings.is_empty(), "zero skipped entries add no warning");
     }
 
@@ -6227,8 +6472,9 @@ mod tests {
             &budget,
             0usize,
             1usize,
+            &TaskPool::new(),
             None,
-            0u64,
+            &Mutex::new(0),
             1u64,
         )
         .await
@@ -6415,7 +6661,7 @@ mod tests {
     #[tokio::test]
     async fn payload_readme_lists_every_asset_at_the_payload_root() {
         let cas = InMemoryCas::default();
-        let result = process_tool_sources(&readme_fixture(), &cas, None)
+        let result = process_tool_sources(&readme_fixture(), &cas, None, &TaskPool::new())
             .await
             .expect("the fixture processes");
 
@@ -6461,10 +6707,12 @@ mod tests {
     async fn payload_readme_is_byte_identical_across_two_runs() {
         let cas = InMemoryCas::default();
         let downloaded = readme_fixture();
-        let first =
-            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
-        let second =
-            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+        let first = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("first process succeeds");
+        let second = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("second process succeeds");
 
         assert_eq!(
             readme_text(&first, &cas).await,
@@ -6479,10 +6727,12 @@ mod tests {
     async fn payload_readme_carries_no_absolute_path_or_date_like_text() {
         let cas = InMemoryCas::default();
         let downloaded = readme_fixture();
-        let first =
-            process_tool_sources(&downloaded, &cas, None).await.expect("first process succeeds");
-        let second =
-            process_tool_sources(&downloaded, &cas, None).await.expect("second process succeeds");
+        let first = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("first process succeeds");
+        let second = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("second process succeeds");
         let text = readme_text(&first, &cas).await;
         assert_eq!(text, readme_text(&second, &cas).await, "two runs stay byte-identical");
 
@@ -6519,8 +6769,9 @@ mod tests {
             cached_count: 0,
             warnings: Vec::new(),
         };
-        let result =
-            process_tool_sources(&downloaded, &cas, None).await.expect("no sources processes");
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("no sources processes");
         assert!(result.content_map.is_empty(), "no assets, no README: {:?}", result.content_map);
         assert!(result.os_exec_paths.is_empty());
     }
@@ -6539,6 +6790,7 @@ mod tests {
             &cas,
             None,
             Some(version),
+            &TaskPool::new(),
         )
         .await
         .expect("the fixture processes");
@@ -6604,22 +6856,30 @@ mod tests {
         let (cache, _cache_dir) = open_tools_cache().await;
         let cas = InMemoryCas::default();
 
-        let cold = fetch_tool_sources(&fetch, &cache, "tools", None).await.expect("cold fetch");
+        let cold = fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new())
+            .await
+            .expect("cold fetch");
         assert_ne!(
             cold.entries[0].actual_url.as_deref(),
             Some(requested.as_str()),
             "the cold fetch records the redirect target"
         );
-        let cold = process_tool_sources(&cold, &cas, None).await.expect("cold payload processes");
+        let cold = process_tool_sources(&cold, &cas, None, &TaskPool::new())
+            .await
+            .expect("cold payload processes");
 
-        let warm = fetch_tool_sources(&fetch, &cache, "tools", None).await.expect("warm fetch");
+        let warm = fetch_tool_sources(&fetch, &cache, "tools", None, &TaskPool::new())
+            .await
+            .expect("warm fetch");
         assert_eq!(warm.cached_count, 1, "the second fetch is served from cache");
         assert_eq!(
             warm.entries[0].actual_url.as_deref(),
             Some(requested.as_str()),
             "a cache hit reports the requested URL"
         );
-        let warm = process_tool_sources(&warm, &cas, None).await.expect("warm payload processes");
+        let warm = process_tool_sources(&warm, &cas, None, &TaskPool::new())
+            .await
+            .expect("warm payload processes");
 
         let cold_readme = readme_text(&cold, &cas).await;
         assert_eq!(

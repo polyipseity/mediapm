@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mediapm_cas::CasApi;
+use mediapm_conductor::TaskPool;
 use mediapm_conductor::tools::provider::{
     MAX_LOOKAHEAD, ResolvedSource, ResolvedToolFetch, SourceProducer, fetch_tool_sources,
     process_tool_sources_with_recorded_version,
@@ -384,16 +385,23 @@ pub(super) async fn fetch_and_import_tool_payload(
     // visible across the probe.
     prefetch_expected_sizes(&mut fetch.sources).await;
 
-    let downloaded = match fetch_tool_sources(&fetch, cache, "tools", fetch_progress).await {
-        Ok(d) => d,
-        Err(e) => {
-            finish_error_bars(&error_bars);
-            return Err(ProvisionFailure {
-                phase: ProvisionPhase::Fetch,
-                source: MediaPmError::Workflow(format!("fetch failed: {e}")),
-            });
-        }
-    };
+    // One pool handle for the source phases (fetch and process): its optional
+    // `MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap bounds the joined futures of both,
+    // and its cancellation token is what each source and member checkpoint
+    // reads. The handle stays alive until both calls return, so the token is
+    // never dropped mid-phase.
+    let source_pool = TaskPool::for_source_fetch();
+    let downloaded =
+        match fetch_tool_sources(&fetch, cache, "tools", fetch_progress, &source_pool).await {
+            Ok(d) => d,
+            Err(e) => {
+                finish_error_bars(&error_bars);
+                return Err(ProvisionFailure {
+                    phase: ProvisionPhase::Fetch,
+                    source: MediaPmError::Workflow(format!("fetch failed: {e}")),
+                });
+            }
+        };
     // Set fetch bar RHS message if some sources were cache-served.
     if downloaded.cached_count > 0 {
         let cached_count = u32::try_from(downloaded.cached_count).unwrap_or(u32::MAX);
@@ -451,6 +459,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         cas,
         pp_progress,
         readme_version,
+        &source_pool,
     )
     .await
     {
