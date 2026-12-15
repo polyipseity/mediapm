@@ -27,6 +27,7 @@ pub mod orchestration;
 pub mod provision;
 pub mod runtime_env;
 pub mod state;
+pub mod task_pool;
 pub mod tools;
 pub mod work_material;
 
@@ -73,6 +74,7 @@ pub use state::{
     CapturedOutput, EnvVarEntry, EnvVarSource, OutputSaveMode, ResolvedInput, StepRef,
     ToolCallInstance, derive_tool_call_instance_key,
 };
+pub use task_pool::{TaskHandle, TaskOutcome, TaskPool};
 pub use tools::registered_builtin_ids;
 #[cfg(feature = "tool-presets")]
 pub use tools::spec;
