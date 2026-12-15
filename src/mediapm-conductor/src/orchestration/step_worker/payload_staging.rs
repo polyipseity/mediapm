@@ -30,6 +30,7 @@ use crate::orchestration::protocol::{
 use crate::runtime_env::provisioned_payload_dir;
 use crate::state::ConductorState;
 
+use super::StepCancellation;
 use super::executor::execute_step;
 use super::sandbox::prepare_tool_payload;
 
@@ -352,7 +353,7 @@ async fn run_step_in(
         force_rerun: false,
         instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
     };
-    let bundle = execute_step(&fixture.cas, request).await?;
+    let bundle = execute_step(&fixture.cas, request, &StepCancellation::new()).await?;
     // The sandbox is named for the instance key, so the answer names the tree the
     // run actually used rather than whichever tree a directory scan finds first.
     let sandbox = conductor_tmp_dir.join("sandbox").join(super::sandbox::sanitize_for_path(

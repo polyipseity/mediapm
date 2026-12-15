@@ -8,7 +8,7 @@ use mediapm_cas::{CasApi, Hash};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use super::{EXECUTABLE_TIMEOUT_ENV_VAR, executable_timeout};
+use super::{EXECUTABLE_TIMEOUT_ENV_VAR, StepCancellation, executable_timeout};
 use crate::error::ConductorError;
 use crate::tools::{HostBuiltinRequest, HostBuiltins};
 
@@ -112,25 +112,34 @@ async fn kill_and_reap_child(
 /// On Windows the child is placed in a job object so a timeout kills the whole
 /// process tree, not only the direct child.
 ///
+/// `cancellation` is the conductor's shutdown signal. A step abandoned by the
+/// run-level RPC budget keeps running inside the actor, and this is the only
+/// path that can reach its child: when the signal fires, the child (and its
+/// tree on Windows) is killed and reaped here, before the caller removes the
+/// sandbox the child holds as its working directory.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError::Io`] when the process cannot be spawned, a
-/// captured stream cannot be read, or the child cannot be waited on, and
-/// [`ConductorError::Workflow`] when the watchdog times the process out or
-/// its exit code is not in `success_codes`. A timeout error carries the
-/// captured output tails (last 2048 bytes of each stream) so a killed step
-/// still reports what its child wrote before the kill.
+/// captured stream cannot be read, or the child cannot be waited on,
+/// [`ConductorError::Workflow`] when the watchdog times the process out,
+/// cancellation is requested, or its exit code is not in `success_codes`. A
+/// timeout error carries the captured output tails (last 2048 bytes of each
+/// stream) so a killed step still reports what its child wrote before the
+/// kill.
 pub(super) async fn run_executable_process(
     command_parts: &[String],
     success_codes: &[i32],
     sandbox_dir: &Path,
     execution_env_vars: &BTreeMap<String, String>,
+    cancellation: &StepCancellation,
 ) -> Result<ExecutionResult, ConductorError> {
     run_executable_process_with_progress_sink(
         command_parts,
         success_codes,
         sandbox_dir,
         execution_env_vars,
+        cancellation,
         &mut default_progress_frame_sink,
     )
     .await
@@ -143,6 +152,7 @@ pub(super) async fn run_executable_process_with_progress_sink(
     success_codes: &[i32],
     sandbox_dir: &Path,
     execution_env_vars: &BTreeMap<String, String>,
+    cancellation: &StepCancellation,
     on_progress_frame: &mut (dyn FnMut(&str) + Send),
 ) -> Result<ExecutionResult, ConductorError> {
     let timeout_duration = executable_timeout();
@@ -152,6 +162,12 @@ pub(super) async fn run_executable_process_with_progress_sink(
             "executable process called with empty command_parts".to_string(),
         ));
     };
+    // A step dispatched after the cancellation would spawn a child nobody is
+    // waiting for any more, so it is refused before the spawn rather than
+    // killed right after it.
+    if cancellation.is_cancelled() {
+        return Err(cancelled_process_error(command, &[], &[]));
+    }
 
     let command_path = Path::new(command);
     // A relative path with a separator is a path the step staged, not a name to
@@ -204,16 +220,18 @@ pub(super) async fn run_executable_process_with_progress_sink(
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
 
-    let exit_code = match timeout(timeout_duration, async {
-        drain_child_output(&mut child, &mut stdout, &mut stderr, on_progress_frame).await?;
-        child
-            .wait()
-            .await
-            .map_err(|source| ConductorError::io("wait for child process", command, source))
-    })
+    let exit_code = match wait_for_child(
+        &mut child,
+        &mut stdout,
+        &mut stderr,
+        command,
+        timeout_duration,
+        cancellation,
+        on_progress_frame,
+    )
     .await
     {
-        Ok(Ok(status)) => {
+        ChildWaitOutcome::Exited(status) => {
             let exit_code = status.code().unwrap_or(-1);
             if !status.success() {
                 let stderr_str = String::from_utf8_lossy(&stderr);
@@ -221,7 +239,7 @@ pub(super) async fn run_executable_process_with_progress_sink(
             }
             exit_code
         }
-        Ok(Err(error)) => {
+        ChildWaitOutcome::Failed(error) => {
             // Drain or wait failed while the child may still be running. Kill and reap
             // before returning so the sandbox CWD handle is released on Windows.
             kill_and_reap_child(
@@ -232,7 +250,7 @@ pub(super) async fn run_executable_process_with_progress_sink(
             .await;
             return Err(error);
         }
-        Err(_elapsed) => {
+        ChildWaitOutcome::TimedOut => {
             // The timed future was dropped, which dropped the pipe handles.
             // Kill and reap the child (and its tree on Windows) so its sandbox
             // CWD handle is released before the caller removes the sandbox
@@ -245,22 +263,96 @@ pub(super) async fn run_executable_process_with_progress_sink(
             .await;
             return Err(ConductorError::Workflow(format!(
                 "executable process '{command}' timed out after {timeout_duration:?} \
-             ({EXECUTABLE_TIMEOUT_ENV_VAR}); stdout tail (last 2048 bytes): {}; \
-             stderr tail (last 2048 bytes): {}",
+                 ({EXECUTABLE_TIMEOUT_ENV_VAR}); stdout tail (last 2048 bytes): {}; \
+                 stderr tail (last 2048 bytes): {}",
                 output_tail(&stdout),
                 output_tail(&stderr),
             )));
         }
+        ChildWaitOutcome::Cancelled => {
+            // The run this child belongs to was abandoned (its run-level RPC
+            // budget expired) and the conductor is shutting down. Kill and
+            // reap the child (and its tree on Windows) so it cannot hold the
+            // sandbox as its working directory while the runtime tmp tree is
+            // removed.
+            kill_and_reap_child(
+                &mut child,
+                #[cfg(windows)]
+                child_job.as_ref(),
+            )
+            .await;
+            return Err(cancelled_process_error(command, &stdout, &stderr));
+        }
     };
 
-    if !success_codes.is_empty() && !success_codes.contains(&exit_code) {
-        let stderr_str = String::from_utf8_lossy(&stderr);
-        return Err(ConductorError::Workflow(format!(
-            "executable process '{command}' exited with code {exit_code}: {stderr_str}",
-        )));
-    }
+    check_exit_code(command, success_codes, exit_code, &stderr)?;
 
     Ok(ExecutionResult { stdout, stderr, exit_code })
+}
+
+/// Fails the step when the child's exit code is not one it accepts.
+///
+/// An empty `success_codes` accepts any exit code.
+fn check_exit_code(
+    command: &str,
+    success_codes: &[i32],
+    exit_code: i32,
+    stderr: &[u8],
+) -> Result<(), ConductorError> {
+    if success_codes.is_empty() || success_codes.contains(&exit_code) {
+        return Ok(());
+    }
+    let stderr_str = String::from_utf8_lossy(stderr);
+    Err(ConductorError::Workflow(format!(
+        "executable process '{command}' exited with code {exit_code}: {stderr_str}",
+    )))
+}
+
+/// Why waiting for a step child ended, before cleanup and diagnostics.
+enum ChildWaitOutcome {
+    /// The child exited with this status.
+    Exited(std::process::ExitStatus),
+    /// Draining its output or waiting on it failed.
+    Failed(ConductorError),
+    /// The executable watchdog expired.
+    TimedOut,
+    /// Conductor shutdown cancelled the step.
+    Cancelled,
+}
+
+/// Waits for `child` under the executable watchdog and the shutdown signal.
+///
+/// The captured buffers stay with the caller: the timed future is dropped on
+/// timeout or cancellation (dropping the pipe handles), but bytes the child
+/// wrote before the kill stay readable for the diagnostics.
+async fn wait_for_child(
+    child: &mut Child,
+    stdout: &mut Vec<u8>,
+    stderr: &mut Vec<u8>,
+    command: &str,
+    timeout_duration: std::time::Duration,
+    cancellation: &StepCancellation,
+    on_progress_frame: &mut (dyn FnMut(&str) + Send),
+) -> ChildWaitOutcome {
+    // The select is what lets cancellation reach a running child: when the
+    // signal wins, the timed future is dropped (with its pipe handles) and the
+    // child is free to be killed and reaped by the caller.
+    let outcome = tokio::select! {
+        outcome = timeout(timeout_duration, async {
+            drain_child_output(child, stdout, stderr, on_progress_frame).await?;
+            child
+                .wait()
+                .await
+                .map_err(|source| ConductorError::io("wait for child process", command, source))
+        }) => Some(outcome),
+        () = cancellation.cancelled() => None,
+    };
+    match outcome {
+        Some(Ok(Ok(status))) => ChildWaitOutcome::Exited(status),
+        Some(Ok(Err(error))) => ChildWaitOutcome::Failed(error),
+        Some(Err(_elapsed)) => ChildWaitOutcome::TimedOut,
+        None => ChildWaitOutcome::Cancelled,
+    }
 }
 
 /// Renders the last 2048 bytes of one captured output stream for timeout
@@ -271,6 +363,20 @@ fn output_tail(bytes: &[u8]) -> String {
         return "(empty)".to_string();
     }
     String::from_utf8_lossy(&bytes[bytes.len() - TAIL_BYTES.min(bytes.len())..]).into_owned()
+}
+
+/// The failure a step reports when conductor shutdown stopped its child.
+///
+/// It carries the same output tails as the watchdog timeout, because both
+/// paths kill the child and the captured streams are the only evidence of what
+/// it did before the kill.
+fn cancelled_process_error(command: &str, stdout: &[u8], stderr: &[u8]) -> ConductorError {
+    ConductorError::Workflow(format!(
+        "executable process '{command}' was cancelled by conductor shutdown; \
+         stdout tail (last 2048 bytes): {}; stderr tail (last 2048 bytes): {}",
+        output_tail(stdout),
+        output_tail(stderr),
+    ))
 }
 
 /// Default sink: forward each stripped progress frame to the conductor progress
@@ -683,10 +789,15 @@ mod tests {
                 .map(|part| (*part).to_string())
                 .collect();
 
-        let error =
-            run_executable_process(&command, &[], &sandbox_dir, &BTreeMap::<String, String>::new())
-                .await
-                .expect_err("watchdog timeout must fail the step");
+        let error = run_executable_process(
+            &command,
+            &[],
+            &sandbox_dir,
+            &BTreeMap::<String, String>::new(),
+            &StepCancellation::new(),
+        )
+        .await
+        .expect_err("watchdog timeout must fail the step");
 
         let message = error.to_string();
         assert!(message.contains("timed out"), "timeout wording missing: {message}");
@@ -721,10 +832,15 @@ mod tests {
         .map(|part| (*part).to_string())
         .collect();
 
-        let error =
-            run_executable_process(&command, &[], &sandbox_dir, &BTreeMap::<String, String>::new())
-                .await
-                .expect_err("watchdog timeout must fail the wedged-free step");
+        let error = run_executable_process(
+            &command,
+            &[],
+            &sandbox_dir,
+            &BTreeMap::<String, String>::new(),
+            &StepCancellation::new(),
+        )
+        .await
+        .expect_err("watchdog timeout must fail the wedged-free step");
 
         let message = error.to_string();
         assert!(message.contains("timed out"), "timeout wording missing: {message}");
@@ -783,6 +899,7 @@ mod tests {
             &[0],
             dir.path(),
             &BTreeMap::<String, String>::new(),
+            &StepCancellation::new(),
             &mut sink,
         )
         .await
@@ -830,10 +947,15 @@ mod tests {
             vec![ping.to_string_lossy().into_owned(), "-n".into(), "30".into(), "127.0.0.1".into()]
         };
 
-        let error =
-            run_executable_process(&command, &[], &sandbox, &BTreeMap::<String, String>::new())
-                .await
-                .expect_err("watchdog timeout must fail the step");
+        let error = run_executable_process(
+            &command,
+            &[],
+            &sandbox,
+            &BTreeMap::<String, String>::new(),
+            &StepCancellation::new(),
+        )
+        .await
+        .expect_err("watchdog timeout must fail the step");
         assert!(error.to_string().contains("timed out"), "timeout wording missing: {error}");
 
         // The sandbox was the child's CWD. On Windows, removal fails while a
@@ -858,6 +980,103 @@ mod tests {
             assert!(
                 !status.success(),
                 "timed-out child process {pid} must be reaped before return"
+            );
+        }
+    }
+
+    /// A cancelled child must be reaped before the cancellation error returns.
+    ///
+    /// Mirrors `executable_timeout_reaps_child_before_removing_sandbox_cwd` for
+    /// the shutdown path: the sandbox is the child's CWD, so on Windows a
+    /// removable sandbox proves the child no longer holds it, and on Unix the
+    /// PID probe proves the process is gone. The cancel runs on a task, after
+    /// the child is running, so the test exercises the kill path rather than
+    /// the pre-spawn refusal.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn cancellation_reaps_child_before_removing_sandbox_cwd() {
+        let _lock = super::super::EXECUTABLE_TIMEOUT_ENV_LOCK.lock().await;
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let sandbox = dir.path().join("sandbox");
+        std::fs::create_dir_all(&sandbox).expect("create sandbox");
+        #[cfg(unix)]
+        let pid_file = dir.path().join("child.pid");
+
+        #[cfg(unix)]
+        let command: Vec<String> = vec![
+            "sh".into(),
+            "-c".into(),
+            // Write the shell PID, then exec sleep so the cancelled process keeps
+            // that PID (and the sandbox as its CWD) until it is reaped.
+            "echo $$ > \"$1\"; exec sleep 30".into(),
+            "_".into(),
+            pid_file.display().to_string(),
+        ];
+        #[cfg(windows)]
+        let command: Vec<String> = {
+            let Ok(system_root) = std::env::var("SystemRoot") else {
+                panic!("SystemRoot env var must be set on Windows");
+            };
+            let ping = std::path::PathBuf::from(system_root).join("System32").join("ping.exe");
+            vec![ping.to_string_lossy().into_owned(), "-n".into(), "30".into(), "127.0.0.1".into()]
+        };
+
+        let cancellation = StepCancellation::new();
+        let cancel_handle = cancellation.clone();
+        #[cfg(unix)]
+        let ready_file = pid_file.clone();
+        let cancel_task = tokio::spawn(async move {
+            // Wait until the child is running before cancelling.
+            #[cfg(unix)]
+            while !ready_file.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            #[cfg(windows)]
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            cancel_handle.cancel();
+        });
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_executable_process(
+                &command,
+                &[],
+                &sandbox,
+                &BTreeMap::<String, String>::new(),
+                &cancellation,
+            ),
+        )
+        .await
+        .expect("cancellation must stop the sleeping child")
+        .expect_err("cancellation must fail the step");
+        cancel_task.await.expect("cancel task");
+        assert!(
+            error.to_string().contains("cancelled by conductor shutdown"),
+            "cancellation wording missing: {error}"
+        );
+
+        // The sandbox was the child's CWD. On Windows, removal fails while a
+        // terminated process still holds its CWD handle, so this proves reap.
+        std::fs::remove_dir_all(&sandbox).expect("sandbox removable after cancellation");
+
+        // On Unix, directory removal succeeds even while a process still holds
+        // the directory as CWD, so also confirm the child process is gone.
+        #[cfg(unix)]
+        {
+            let pid =
+                std::fs::read_to_string(&pid_file).expect("child wrote pid").trim().to_owned();
+            let mut probe = tokio::process::Command::new("kill");
+            super::set_child_environment(&mut probe, &BTreeMap::<String, String>::new());
+            let status = probe
+                .args(["-0", &pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await
+                .expect("probe child process");
+            assert!(
+                !status.success(),
+                "cancelled child process {pid} must be reaped before return"
             );
         }
     }

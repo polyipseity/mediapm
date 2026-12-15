@@ -37,7 +37,7 @@ use super::config::default_worker_pool_size;
 use super::protocol::{
     StepExecutionBundle, StepExecutionRequest, StepOutputs, UnifiedNickelDocument, UnifiedToolSpec,
 };
-use super::step_worker::{StepWorkerMessage, spawn_step_worker_pool};
+use super::step_worker::{StepCancellation, StepWorkerMessage, spawn_step_worker_pool};
 use crate::tools::host_builtin;
 
 // ---------------------------------------------------------------------------
@@ -386,6 +386,9 @@ where
     conductor_tools_dir: PathBuf,
     /// Facade's runtime gate, handed to every step request for leased creation.
     runtime_gate: Arc<DirGate>,
+    /// Facade's cancellation handle, cloned into every step worker so a
+    /// shutdown can stop work an abandoned run left in flight.
+    cancellation: StepCancellation,
     /// Pool of step-worker actors for concurrent step execution.
     workers: Vec<ractor::ActorRef<StepWorkerMessage>>,
     /// Supervisor cell (the conductor actor itself) that linked step workers
@@ -669,12 +672,14 @@ where
         conductor_tmp_dir: PathBuf,
         conductor_tools_dir: PathBuf,
         runtime_gate: Arc<DirGate>,
+        cancellation: StepCancellation,
     ) -> Self {
         Self {
             cas,
             conductor_tmp_dir,
             conductor_tools_dir,
             runtime_gate,
+            cancellation,
             workers: Vec::new(),
             supervisor: None,
         }
@@ -695,7 +700,13 @@ where
                     "cannot spawn step workers without a supervisor cell".to_string(),
                 )
             })?;
-            self.workers = spawn_step_worker_pool(self.cas.clone(), pool_size, supervisor).await?;
+            self.workers = spawn_step_worker_pool(
+                self.cas.clone(),
+                pool_size,
+                supervisor,
+                self.cancellation.clone(),
+            )
+            .await?;
         }
         Ok(())
     }

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use mediapm_cas::{CasApi, ConstraintApi};
 use ractor::{Actor, ActorProcessingErr, ActorRef, RpcReplyPort};
+use tokio::sync::watch;
 
 use crate::error::ConductorError;
 use crate::orchestration::protocol::{StepExecutionBundle, StepExecutionRequest};
@@ -59,6 +60,59 @@ fn executable_timeout() -> Duration {
     if secs > 0 { Duration::from_secs(secs) } else { DEFAULT_EXECUTABLE_TIMEOUT }
 }
 
+/// Cooperative cancellation of the step work one conductor has in flight.
+///
+/// The facade owns one handle per conductor and every step worker holds a
+/// clone. It exists because a workflow abandoned by the run-level RPC budget
+/// is still executing inside the actor: the caller has given up, but another
+/// message cannot reach that work (the actor is busy with it), so shutdown
+/// needs a channel that is independent of the actor's mailbox.
+///
+/// The value travels through a `watch` channel rather than a one-shot
+/// notification because a waiter may subscribe after the cancellation: `watch`
+/// keeps the latest value, so a late subscriber still observes it, while a
+/// notification sent to no waiter would be lost and the child would run on.
+#[derive(Debug, Clone)]
+pub(crate) struct StepCancellation {
+    /// Latest cancellation state; `true` once requested and never reset.
+    sender: Arc<watch::Sender<bool>>,
+}
+
+impl StepCancellation {
+    /// Creates a handle nothing has cancelled yet.
+    pub(crate) fn new() -> Self {
+        Self { sender: Arc::new(watch::channel(false).0) }
+    }
+
+    /// Requests cancellation of every step observing this handle.
+    ///
+    /// `send_replace` rather than `send`: `send` drops the value when no
+    /// receiver exists at that instant, and `cancelled()` subscribes per call,
+    /// so a cancellation landing between two subscriptions would be lost and
+    /// the child would keep running. `send_replace` updates the value the
+    /// channel retains, which every later subscriber reads.
+    pub(crate) fn cancel(&self) {
+        self.sender.send_replace(true);
+    }
+
+    /// Whether cancellation has been requested.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        *self.sender.borrow()
+    }
+
+    /// Resolves once cancellation is requested, immediately if it already was.
+    ///
+    /// The receiver is created here rather than held, so a step that starts
+    /// after the cancellation still sees it: `wait_for` checks the current
+    /// value before waiting.
+    pub(crate) async fn cancelled(&self) {
+        // The sender lives in `self`, so the channel cannot close while this
+        // borrow exists; `wait_for` therefore only returns once the value is
+        // `true`, immediately for a late subscriber because `watch` retains it.
+        let _ = self.sender.subscribe().wait_for(|cancelled| *cancelled).await;
+    }
+}
+
 /// Serializes tests that read or mutate [`EXECUTABLE_TIMEOUT_ENV_VAR`].
 ///
 /// The variable is process-global. Every test that reads or mutates it holds
@@ -88,6 +142,10 @@ impl<C> Default for StepWorkerActor<C> {
 struct StepWorkerState<C: CasApi + ConstraintApi + Send + Sync> {
     /// Shared CAS handle for content I/O.
     cas: Arc<C>,
+    /// Cancellation of the conductor's step work, observed by the executable
+    /// process runner so a shutdown can stop a child that an abandoned run
+    /// left running.
+    cancellation: StepCancellation,
 }
 
 impl<C: CasApi + ConstraintApi + Send + Sync + 'static> Actor for StepWorkerActor<C> {
@@ -111,7 +169,8 @@ impl<C: CasApi + ConstraintApi + Send + Sync + 'static> Actor for StepWorkerActo
     ) -> Result<(), ActorProcessingErr> {
         match message {
             StepWorkerMessage::ExecuteStep(request, reply) => {
-                let result = executor::execute_step(&*state.cas, *request).await;
+                let result =
+                    executor::execute_step(&*state.cas, *request, &state.cancellation).await;
                 let _ = reply.send(result);
             }
         }
@@ -125,10 +184,11 @@ pub(crate) async fn spawn_step_worker_pool<C: CasApi + ConstraintApi + Send + Sy
     cas: Arc<C>,
     pool_size: usize,
     supervisor: ractor::ActorCell,
+    cancellation: StepCancellation,
 ) -> Result<Vec<ActorRef<StepWorkerMessage>>, ConductorError> {
     let mut workers = Vec::with_capacity(pool_size);
     for _ in 0..pool_size {
-        let state = StepWorkerState { cas: cas.clone() };
+        let state = StepWorkerState { cas: cas.clone(), cancellation: cancellation.clone() };
         let (actor_ref, _handle) = StepWorkerActor::<C>::spawn_linked(
             None,
             StepWorkerActor::<C>::default(),
@@ -181,6 +241,32 @@ mod tests {
         let result =
             inputs::resolve_step_output_refs("${step_output.missing-step.output}", &step_outputs);
         assert!(result.is_err());
+    }
+
+    /// A cancellation with no subscriber must not be lost.
+    ///
+    /// `watch::Sender::send` drops the value when no receiver exists, and
+    /// `cancelled()` subscribes per call, so a cancel landing between two
+    /// subscriptions would vanish and leave the child running. The retained
+    /// value is what the next subscriber reads.
+    #[tokio::test]
+    async fn cancel_without_a_subscriber_is_retained() {
+        let cancellation = StepCancellation::new();
+        cancellation.cancel();
+        assert!(cancellation.is_cancelled(), "cancel must be visible with no receiver");
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancellation.cancelled())
+            .await
+            .expect("a cancellation with no subscriber must still resolve `cancelled()`");
+    }
+
+    /// A subscriber created after the cancellation resolves immediately.
+    #[tokio::test]
+    async fn a_late_subscriber_observes_an_earlier_cancellation() {
+        let cancellation = StepCancellation::new();
+        cancellation.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancellation.cancelled())
+            .await
+            .expect("a late subscriber must observe the retained cancellation");
     }
 
     /// Verifies `derive_instance_key` produces deterministic keys.

@@ -26,6 +26,7 @@ use crate::work_material::{
     warn_discarded_step_fields,
 };
 
+use super::StepCancellation;
 use super::cache::{CurrentMaterial, LookupResult, lookup_instance};
 use super::capture::capture_outputs;
 use super::inputs::resolve_step_inputs;
@@ -61,6 +62,7 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
     resolved_inputs: &[ResolvedInput],
     sandbox_dir: &Path,
     key_material: &[DerivedHash],
+    cancellation: &StepCancellation,
 ) -> Result<DispatchedExecution, ConductorError> {
     if tool_spec.command_parts.is_empty() {
         let args: BTreeMap<String, String> =
@@ -142,6 +144,7 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
             &tool_spec.success_codes,
             sandbox_dir,
             &tool_spec.execution_env_vars,
+            cancellation,
         )
         .await?;
         Ok(DispatchedExecution {
@@ -353,15 +356,25 @@ async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync>(
     resolved_inputs: &[ResolvedInput],
     lookup_side_effects: BTreeMap<DerivedHash, ToolCallInstance>,
     maintenance_rekey: Option<(DerivedHash, DerivedHash)>,
+    cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
-    execute_miss(cas, request, prepared, resolved_inputs, lookup_side_effects, maintenance_rekey)
-        .await
+    execute_miss(
+        cas,
+        request,
+        prepared,
+        resolved_inputs,
+        lookup_side_effects,
+        maintenance_rekey,
+        cancellation,
+    )
+    .await
 }
 
 /// Executes one step: resolves inputs, runs the tool, captures outputs.
 pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
     cas: &C,
     request: StepExecutionRequest,
+    cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
     let resolved_inputs = resolve_step_inputs::<C>(&request).await?;
     let prepared = prepare_step_execution(&request, &resolved_inputs)?;
@@ -377,13 +390,23 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
                     &resolved_inputs,
                     lookup_side_effects,
                     maintenance_rekey,
+                    cancellation,
                 )
                 .await;
             }
         }
     }
 
-    execute_prepared_step(cas, &request, &prepared, &resolved_inputs, BTreeMap::new(), None).await
+    execute_prepared_step(
+        cas,
+        &request,
+        &prepared,
+        &resolved_inputs,
+        BTreeMap::new(),
+        None,
+        cancellation,
+    )
+    .await
 }
 
 /// Executes a step on cache miss (or forced rerun/blob-miss fallback).
@@ -394,6 +417,7 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     resolved_inputs: &[ResolvedInput],
     lookup_side_effects: BTreeMap<DerivedHash, ToolCallInstance>,
     maintenance_rekey: Option<(DerivedHash, DerivedHash)>,
+    cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
     let tool_call_id = &prepared.tool_call_id;
     let tool_spec = prepared.tool_spec;
@@ -427,6 +451,7 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
         resolved_inputs,
         &sandbox_dir,
         key_material,
+        cancellation,
     )
     .await?;
 
@@ -560,7 +585,7 @@ mod tests {
 
     use mediapm_cas::Hash;
 
-    use super::{build_env_vars, execute_step};
+    use super::{StepCancellation, build_env_vars, execute_step};
     use crate::config::{OutputCaptureSpec, SaveMode, WorkflowStepSpec};
     use crate::derived_hash::DerivedHash;
     use crate::orchestration::protocol::{
@@ -721,7 +746,7 @@ mod tests {
             force_rerun: false,
             instance_key_mode: mode,
         };
-        execute_step(cas, request).await.expect("the echo builtin runs")
+        execute_step(cas, request, &StepCancellation::new()).await.expect("the echo builtin runs")
     }
 
     /// A keyed run keeps CAS output hashes unkeyed while every identity digest
@@ -1591,7 +1616,7 @@ mod tests {
             force_rerun: false,
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
         };
-        execute_step(cas, request).await
+        execute_step(cas, request, &StepCancellation::new()).await
     }
 
     /// A step that declares only a sidecar inherits the tool's tolerant
@@ -1728,7 +1753,9 @@ mod tests {
             force_rerun: false,
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
         };
-        let err = execute_step(&cas, request).await.expect_err("bare logical id must not resolve");
+        let err = execute_step(&cas, request, &StepCancellation::new())
+            .await
+            .expect_err("bare logical id must not resolve");
         let msg = err.to_string();
         assert!(msg.contains("unknown tool"), "{msg}");
         assert!(msg.contains("echo"), "{msg}");

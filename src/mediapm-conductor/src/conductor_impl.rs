@@ -26,6 +26,7 @@ use crate::instance_key_secret::{
 use crate::keyed_hash::KeyedHash;
 use crate::orchestration::node::ConductorActorClient;
 use crate::orchestration::protocol::UnifiedNickelDocument;
+use crate::orchestration::step_worker::StepCancellation;
 use crate::orchestration::step_worker::process::set_child_environment;
 use crate::state::{ConductorState, StepRef};
 
@@ -64,6 +65,12 @@ where
     /// recreating a tree its owner has already removed; it is independent of
     /// the CAS store's own gate.
     runtime_gate: Arc<DirGate>,
+    /// Cancellation of the step work this facade's actor has in flight.
+    ///
+    /// A run the caller abandoned (its RPC budget expired) keeps executing in
+    /// the actor, where no further message can reach it; this handle is what
+    /// [`Self::shutdown`] uses to stop it before removing the runtime tree.
+    step_cancellation: StepCancellation,
     /// Cancellation guard for the background maintenance task, if it was
     /// started. Dropping the facade drops the guard, which aborts the task.
     background_maintenance: std::sync::Mutex<Option<BackgroundMaintenanceGuard>>,
@@ -112,6 +119,7 @@ where
             state: Arc::new(std::sync::Mutex::new(initial_state)),
             state_gate: Arc::new(tokio::sync::Mutex::new(())),
             runtime_gate: Arc::new(DirGate::new()),
+            step_cancellation: StepCancellation::new(),
             background_maintenance: std::sync::Mutex::new(None),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
@@ -172,6 +180,7 @@ where
                     self.storage_paths.conductor_tmp_dir.clone(),
                     self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
+                    self.step_cancellation.clone(),
                 )
                 .await
             })
@@ -852,6 +861,13 @@ where
     /// It is safe to call when neither was started (for example, config-only
     /// usage).
     ///
+    /// When the actor's `Shutdown` RPC itself times out, the actor is still
+    /// executing the run the caller abandoned, so this cancels that run's step
+    /// work and waits for the actor to stop before removing the tree: a step
+    /// child holds its sandbox as its working directory, and removing the tree
+    /// under it leaves the directory behind on Windows. The RPC failure is
+    /// still what the caller reads; the cleanup outcome is folded in as usual.
+    ///
     /// # Errors
     ///
     /// Returns an error when the shutdown RPC, the bounded actor stop wait,
@@ -868,6 +884,23 @@ where
         let shutdown_result = match self.actor_client.get() {
             Some(client) => client.shutdown().await,
             None => Ok(()),
+        };
+        let shutdown_result = match shutdown_result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // The RPC budget expired first: the actor is still executing
+                // the run the caller gave up on, and its step children hold
+                // sandboxes under the tree removed below. Cancelling that work
+                // and waiting for the actor to go keeps the removal from
+                // racing a live child, which leaves the tree behind on
+                // Windows. The caller's diagnostic stays the RPC failure;
+                // cleanup is folded in below.
+                self.step_cancellation.cancel();
+                if let Some(client) = self.actor_client.get() {
+                    client.stop_after_failed_shutdown().await;
+                }
+                Err(error)
+            }
         };
         self.runtime_gate.close();
         // Closing the gate waits for in-flight sandboxes and refuses later

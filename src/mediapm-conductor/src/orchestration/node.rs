@@ -22,6 +22,7 @@ use crate::state::ConductorState;
 
 use super::coordinator::WorkflowCoordinator;
 use super::protocol::UnifiedNickelDocument;
+use super::step_worker::StepCancellation;
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -360,6 +361,25 @@ impl ConductorActorClient {
             .map_err(|e| ConductorError::rpc_error("ConductorActor", e))
     }
 
+    /// Stops an actor whose `Shutdown` RPC did not answer, killing it when it
+    /// does not come down on its own.
+    ///
+    /// A failed RPC means the actor is still inside the run that outlasted the
+    /// budget, so there is no reply to wait for. The caller cancels that run's
+    /// step work first; this then waits for the run to settle and the actor to
+    /// stop. The bounded wait keeps a wedged in-process step from holding
+    /// shutdown forever, and the kill terminates message processing outright
+    /// (with it, the linked step workers).
+    pub(crate) async fn stop_after_failed_shutdown(&self) {
+        const FORCED_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+        if let Err(error) = self.actor_ref.stop_and_wait(None, Some(FORCED_STOP_TIMEOUT)).await {
+            tracing::warn!("forced conductor actor stop failed ({error}); killing it");
+            if let Err(error) = self.actor_ref.kill_and_wait(Some(FORCED_STOP_TIMEOUT)).await {
+                tracing::warn!("killing the conductor actor failed: {error}");
+            }
+        }
+    }
+
     /// Requests a best-effort stop of the actor without waiting (used from
     /// [`Drop`] and other non-async teardown paths).
     pub(crate) fn stop(&self) {
@@ -377,12 +397,18 @@ pub(crate) async fn spawn_conductor_actor<C>(
     conductor_tmp_dir: PathBuf,
     conductor_tools_dir: PathBuf,
     runtime_gate: Arc<DirGate>,
+    cancellation: StepCancellation,
 ) -> Result<ConductorActorClient, ConductorError>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
 {
-    let coordinator =
-        WorkflowCoordinator::new(cas, conductor_tmp_dir, conductor_tools_dir, runtime_gate);
+    let coordinator = WorkflowCoordinator::new(
+        cas,
+        conductor_tmp_dir,
+        conductor_tools_dir,
+        runtime_gate,
+        cancellation,
+    );
     // Use anonymous spawn to avoid ractor global name registry conflicts
     // when multiple Conductor instances coexist (e.g. in tests).
     let (actor_ref, _handle) = ractor::spawn::<ConductorActor<C>>(coordinator)
