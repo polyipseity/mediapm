@@ -104,7 +104,8 @@ mod tests {
     use clap::Parser;
 
     use super::materialization::{
-        SCENARIOS, render_materialization_screen_for_folder, render_states_formatted, scenario,
+        SCENARIOS, render_live_child_row, render_materialization_screen_for_folder,
+        render_states_formatted, scenario,
     };
     use super::scenarios::ScenarioName;
     use super::scenarios::{assert_every_scenario_transcript_matches, split_scenario_flag};
@@ -297,13 +298,37 @@ mod tests {
         assert_eq!(
             grid,
             concat!(
-                "·                   ██████████████ 01 - Telepathy.flac\n",
-                "⠧                   ██████████████ Never Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
-                "⠧           [links] ██████████████ Never Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
-                "⠧                   ██████████████ 01 - In the Flesh?.m4a\n",
-                "⠧     materializing ██████████████ 1/3 1/m 2m"
+                "·                   ███████████████████ 01 - Telepathy.flac\n",
+                "⠧                   ███████████████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "⠧           [links] ███████████████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "⠧                   ███████████████████ 01 - In the Flesh?.m4a\n",
+                "⠧     materializing ███████████████████ 1/3 1/m 2m"
             )
         );
+    }
+
+    /// A live child row still draws a bar at 80 and 100 columns.
+    ///
+    /// The row carries a media id, a variant, and a basename past the label's
+    /// cap, which is the shape that used to sit at the fill floor until the
+    /// terminal was about a hundred columns wide: the uncapped name took the
+    /// whole suffix slot and the prefix took the rest, leaving the fill at its
+    /// minimum. Four cells is the floor the renderer refuses to draw, so more
+    /// than that is what "the bar exists" means here.
+    #[test]
+    fn a_live_child_row_draws_a_bar_at_narrow_widths() {
+        /// `MIN_BAR_FILL` in `mediapm-utils`: a fill this narrow is not drawn.
+        const MIN_BAR_FILL: usize = 4;
+        for width in [80u16, 100] {
+            let grid =
+                strip_ansi_escapes(&render_live_child_row(ScreenConfig { width, height: 8 }));
+            let row = grid
+                .lines()
+                .find(|line| line.contains("[video]"))
+                .unwrap_or_else(|| panic!("no variant row at width {width}: {grid:?}"));
+            let bar_cells = row.chars().filter(|cell| matches!(cell, '█' | '░')).count();
+            assert!(bar_cells > MIN_BAR_FILL, "fill at its floor at width {width}: {row:?}");
+        }
     }
 
     /// The flags that pick the size have to reach the terminal, and an absent
@@ -369,15 +394,15 @@ mod tests {
         assert_eq!(
             rows[0],
             concat!(
-                "·               \x1b[33m[W]\x1b[m \x1b[33m██████████████████████████████████\x1b[m ",
-                "02 - The Thin Ice.m4a                        \x1b[m"
+                "·               \x1b[33m[W]\x1b[m \x1b[33m███████████████████████████████████████\x1b[m ",
+                "02 - The Thin Ice.m4a                   \x1b[m"
             )
         );
         assert_eq!(
             rows[6],
             concat!(
-                "·               \x1b[31m[F]\x1b[m \x1b[31m██████████████████████████████████\x1b[m ",
-                "rickroll.m3u8                                \x1b[m"
+                "·               \x1b[31m[F]\x1b[m \x1b[31m███████████████████████████████████████\x1b[m ",
+                "rickroll.m3u8                           \x1b[m"
             )
         );
     }

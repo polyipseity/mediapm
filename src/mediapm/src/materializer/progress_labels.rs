@@ -6,6 +6,13 @@
 //! the right. Neither draws elapsed seconds or a phase tag; the fraction and
 //! the outcome colour already say what the row is doing and how it ended.
 //!
+//! Each identity field is capped before it reaches the row
+//! ([`ENTRY_NAME_MAX_WIDTH`], [`MEDIA_ID_MAX_WIDTH`],
+//! [`VARIANT_MAX_WIDTH`]), and a child row reserves no suffix width
+//! ([`BarLabelTruncation::suffix_reserved_width`]), so the fill keeps its
+//! columns at ordinary terminal widths instead of being pinned at its floor
+//! by a long name.
+//!
 //! [`MaterializationBarLabel`] owns its field names and truncation order
 //! independently of the conductor's `StepBarLabel` and `WorkerBarLabel`,
 //! which live in `mediapm-conductor` and are not visible to rustdoc from
@@ -22,6 +29,36 @@ use mediapm_utils::progress::{
 /// this name, and the example screens quote the same seed, so the label can
 /// tell the two apart without a separate role field.
 pub(crate) const OVERALL_LABEL: &str = "materializing";
+
+/// Columns an `entry_name` may occupy, marker included.
+///
+/// The name is the row's only suffix field and the widest one, so an uncapped
+/// name is what starves the bar: a 59-65 column YouTube-style basename takes
+/// the whole suffix slot and leaves the fill at its floor. Forty columns keep
+/// the discriminating tail (a title's end and the extension) while leaving
+/// the fill room at ordinary terminal widths.
+const ENTRY_NAME_MAX_WIDTH: usize = 40;
+
+/// Columns a `media_id` may occupy.
+///
+/// The id is the row's identity on the left and yields after the variant, so
+/// the cap bounds what it can ever take from the fill. Twenty-four holds
+/// `youtube.dQw4w9WgXcQ` whole.
+const MEDIA_ID_MAX_WIDTH: usize = 24;
+
+/// Columns a `variant`'s own text may occupy, brackets aside.
+///
+/// The brackets are decoration and are drawn only while the variant is
+/// whole, so a capped variant renders bare exactly as a fitter-shortened one
+/// does. Twelve holds `thumbnails` whole.
+const VARIANT_MAX_WIDTH: usize = 12;
+
+/// Character that marks where an `entry_name` was cut.
+///
+/// One column, and it sits at the head because the name keeps its tail. The
+/// cap counts it, so a capped name is exactly [`ENTRY_NAME_MAX_WIDTH`]
+/// columns rather than one more.
+const ELISION_MARKER: char = '\u{2026}';
 
 /// Truncation order for a materialization bar.
 ///
@@ -102,10 +139,14 @@ impl MaterializationBarLabel {
             segs.push(Segment::keep(marker));
         }
         if !self.media_id.is_empty() {
-            segs.push(Segment::elastic(self.media_id.clone()));
+            segs.push(Segment::elastic(cap_tail(&self.media_id, MEDIA_ID_MAX_WIDTH).0));
         }
         if !self.variant.is_empty() {
-            segs.push(Segment::elastic(self.variant.clone()).brackets(Brackets::Square));
+            let (variant, capped) = cap_tail(&self.variant, VARIANT_MAX_WIDTH);
+            let segment = Segment::elastic(variant);
+            // A shortened field loses its decoration, the same rule the
+            // fitter applies when it clips a bracketed segment.
+            segs.push(if capped { segment } else { segment.brackets(Brackets::Square) });
         }
         segs
     }
@@ -135,10 +176,64 @@ impl MaterializationBarLabel {
             return segs;
         }
         if !self.entry_name.is_empty() {
-            segs.push(Segment::elastic(self.entry_name.clone()));
+            segs.push(Segment::elastic(elide_start(&self.entry_name, ENTRY_NAME_MAX_WIDTH)));
         }
         segs
     }
+}
+
+/// Shorten `text` to at most `max_width` columns, keeping its tail, and say
+/// whether anything was cut.
+///
+/// The caller decides what a cut costs: a decorated field drops its brackets, a
+/// bare one is just shorter.
+fn cap_tail(text: &str, max_width: usize) -> (String, bool) {
+    let len = text.chars().count();
+    if len <= max_width {
+        return (text.to_string(), false);
+    }
+    (text.chars().skip(len - max_width).collect(), true)
+}
+
+/// Shorten `text` to at most `max_width` columns, keeping its tail and marking
+/// the cut with [`ELISION_MARKER`].
+///
+/// The marker is part of the budget, so the result is never wider than
+/// `max_width`. A name that already fits is returned unchanged and unmarked.
+fn elide_start(text: &str, max_width: usize) -> String {
+    let len = text.chars().count();
+    if len <= max_width {
+        return text.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let keep = max_width - 1;
+    let mut out = String::with_capacity(max_width);
+    out.push(ELISION_MARKER);
+    out.extend(text.chars().skip(len - keep));
+    out
+}
+
+/// Visible column count of `text`, skipping SGR escapes.
+///
+/// A tally rendered in the bar's colour carries escapes that occupy no
+/// columns, so counting bytes would over-reserve the suffix slot.
+fn visible_width(text: &str) -> usize {
+    let mut count = 0;
+    let mut in_escape = false;
+    for ch in text.chars() {
+        if in_escape {
+            if ch == 'm' {
+                in_escape = false;
+            }
+        } else if ch == '\x1b' {
+            in_escape = true;
+        } else {
+            count += 1;
+        }
+    }
+    count
 }
 
 impl BarLabelTruncation for MaterializationBarLabel {
@@ -157,6 +252,14 @@ impl BarLabelTruncation for MaterializationBarLabel {
         color_code: &str,
     ) -> String {
         fit_segments(&self.suffix_segments(suffix, color_code), max_width)
+    }
+
+    /// A child row reserves nothing: its only suffix field is the elastic
+    /// `entry_name`, which is capped already, so the layout may hand the
+    /// squeeze to it rather than to the prefix. The overall row reserves its
+    /// tally, rate and ETA, which are `keep` segments and cannot yield.
+    fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
+        if self.is_overall() { visible_width(&self.truncate_suffix(max_width, suffix)) } else { 0 }
     }
 }
 
@@ -303,22 +406,69 @@ mod tests {
         assert_eq!(label.truncate_prefix(9), "media-001");
     }
 
+    /// The identity fields are capped before the row sees them: the media id
+    /// keeps its tail at [`MEDIA_ID_MAX_WIDTH`], and a variant past
+    /// [`VARIANT_MAX_WIDTH`] keeps its tail and loses its brackets.
+    ///
+    /// Without the caps a live id and variant alone take the prefix past what
+    /// the widest label can have, and the fill pays for it.
+    #[test]
+    fn identity_fields_are_capped_before_the_row_sees_them() {
+        let label = MaterializationBarLabel {
+            media_id: "0123456789abcdefghijklmnopqrstuv".into(),
+            variant: "a-very-long-variant".into(),
+            ..Default::default()
+        };
+        assert_eq!(label.truncate_prefix(80), "89abcdefghijklmnopqrstuv long-variant");
+    }
+
+    /// The entry-name cap is tail-keeping and marked, and the marker counts
+    /// toward the cap: the result is exactly [`ENTRY_NAME_MAX_WIDTH`] columns,
+    /// never one more.
+    #[test]
+    fn a_capped_entry_name_keeps_its_tail_under_the_marker() {
+        let label = MaterializationBarLabel { entry_name: "x".repeat(70), ..Default::default() };
+        let out = label.truncate_suffix(80, &no_auto_timing());
+        assert_eq!(out, format!("{ELISION_MARKER}{}", "x".repeat(ENTRY_NAME_MAX_WIDTH - 1)));
+        assert_eq!(out.chars().count(), ENTRY_NAME_MAX_WIDTH);
+    }
+
+    /// A child row reserves none of the suffix: its only suffix field is the
+    /// capped, elastic entry name, so the layout may squeeze it rather than the
+    /// prefix.
+    ///
+    /// Reserving it whole is what pinned the fill at its floor: the prefix then
+    /// took only what the suffix left over, at every width.
+    #[test]
+    fn a_child_row_reserves_no_suffix_width() {
+        let label = MaterializationBarLabel {
+            media_id: "youtube.dQw4w9WgXcQ".into(),
+            variant: "video".into(),
+            entry_name: "Never Gonna Give You Up [youtube.dQw4w9WgXcQ]".into(),
+            ..Default::default()
+        };
+        assert_eq!(label.suffix_reserved_width(65, &no_auto_timing()), 0);
+    }
+
+    /// The overall row reserves the tally, rate and ETA it draws, which are
+    /// `keep` segments and cannot yield.
+    #[test]
+    fn the_overall_row_reserves_its_keep_tally_rate_and_eta() {
+        let label =
+            MaterializationBarLabel { entry_name: OVERALL_LABEL.into(), ..Default::default() };
+        let suffix = SuffixComponents {
+            count: "2".into(),
+            total: "5".into(),
+            rate: Some("1.2 MiB/s".into()),
+            eta: Some("[0m03s]".into()),
+            ..Default::default()
+        };
+        assert_eq!(label.suffix_reserved_width(65, &suffix), "2/5 1.2 MiB/s [0m03s]".len());
+    }
+
     /// Count the columns a rendered label occupies, ignoring its SGR escapes.
     fn visible_width(s: &str) -> usize {
-        let mut count = 0;
-        let mut in_escape = false;
-        for ch in s.chars() {
-            if in_escape {
-                if ch == 'm' {
-                    in_escape = false;
-                }
-            } else if ch == '\x1b' {
-                in_escape = true;
-            } else {
-                count += 1;
-            }
-        }
-        count
+        super::visible_width(s)
     }
 
     /// The status marker survives every width that can hold it, and no width
@@ -368,11 +518,12 @@ mod tests {
         }
     }
 
-    /// A basename wider than the suffix budget still names itself by its tail.
+    /// A basename wider than the cap keeps its tail under the marker.
     ///
     /// The name is the online demo's 59-column folder basename, ordinary for
-    /// a YouTube-style title. The media id stays on the left where it cannot
-    /// compete with the name, so the whole suffix can go to the name's tail.
+    /// a YouTube-style title. The cap is what stops it from taking the whole
+    /// suffix slot, and the tail is what a reader needs: the title's end and
+    /// the bracket group that carries the media id.
     #[test]
     fn a_basename_wider_than_the_budget_shortens_rather_than_dropping() {
         let label = MaterializationBarLabel {
@@ -380,7 +531,7 @@ mod tests {
             ..Default::default()
         };
         let out = label.truncate_suffix(40, &no_auto_timing());
-        assert_eq!(out, " Gonna Give You Up [youtube.dQw4w9WgXcQ]");
+        assert_eq!(out, "\u{2026}Gonna Give You Up [youtube.dQw4w9WgXcQ]");
         assert!(out.chars().count() <= 40, "overflowed: {out:?}");
     }
 
@@ -396,7 +547,7 @@ mod tests {
             ..Default::default()
         };
         let out = label.truncate_suffix(44, &no_auto_timing());
-        assert_eq!(out, "deo) (4K Remaster) [youtube.dQw4w9WgXcQ].mkv");
+        assert_eq!(out, "\u{2026}(4K Remaster) [youtube.dQw4w9WgXcQ].mkv");
         assert!(
             std::path::Path::new(&out).extension() == Some(std::ffi::OsStr::new("mkv")),
             "truncated entry_name lost its extension tail: {out:?}",

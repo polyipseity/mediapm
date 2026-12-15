@@ -348,8 +348,9 @@ impl ProgressRenderer {
     /// the fill comes back differs per screen rather than being one number the
     /// renderer could hard-code. Measured over the three example screens at
     /// every width from 8 to 120, the fill sits at the floor at every width up
-    /// to 58 on tool sync and materialization and up to 65 on the workflow
-    /// screen, whose labels are seven columns wider.
+    /// to 58 on tool sync, 48 on the baseline materialization screen, 65 on the
+    /// dense and states materialization scenarios, and 65 on the workflow
+    /// screen, whose labels are seven columns wider than tool sync's.
     ///
     /// # The budget a row that kept its timing is drawn into
     ///

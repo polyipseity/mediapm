@@ -407,8 +407,9 @@ pub fn assert_every_transcript_matches(
 /// It no longer asserts that a row carries a fill. Below the fill threshold a
 /// row draws no bar on purpose and the label is what a reader wants there
 /// instead, so "has a bar cell" is false by design at every width below 59 on
-/// tool sync and materialization and below 66 on the workflow screen, whose
-/// labels are seven columns wider than the other two. Which of those applies to
+/// tool sync, below 49 on the baseline materialization screen, below 66 on the
+/// dense and states materialization scenarios, and below 66 on the workflow
+/// screen. Which of those applies to
 /// a given width is a property of that screen's labels, not of the width, so
 /// pinning one number here would be wrong for two of the three screens.
 ///

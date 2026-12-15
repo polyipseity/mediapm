@@ -350,6 +350,43 @@ fn render_materialization_screen_for(config: ScreenConfig, folder_entry: &str) -
     grid.contents()
 }
 
+/// Render one live child row at `config`'s size and return the raw grid.
+///
+/// The row carries what the materializer installs on a media entry: the
+/// resolved media id, the variant, and the entry's basename. Both strings are
+/// the online demo's shape, and the basename is wider than the label's cap, so
+/// the row is the ordinary live case rather than a short placeholder. The
+/// overall bar is present because a screen always has one.
+#[cfg(test)]
+#[must_use]
+pub fn render_live_child_row(config: ScreenConfig) -> String {
+    /// Media id the online demo's media folder resolves.
+    const LIVE_MEDIA_ID: &str = "youtube.dQw4w9WgXcQ";
+    /// Variant the row writes.
+    const LIVE_VARIANT: &str = "video";
+    /// Materialized basename, the long single-source title shape.
+    const LIVE_ENTRY_NAME: &str =
+        "Never Gonna Give You Up (Official Video) [youtube.dQw4w9WgXcQ].mkv";
+
+    let (terminal, grid, clock) = capture_terminal(config);
+    let (screen, overall) = terminal.screen().with_overall("materializing", 1).build();
+    overall.set_animating(true);
+    let bar = screen.add_bar(ENTRY_TOTAL, LIVE_ENTRY_NAME);
+    bar.set_animating(true);
+    bar.set_truncation(Arc::new(MaterializationBarLabel {
+        media_id: LIVE_MEDIA_ID.to_string(),
+        variant: LIVE_VARIANT.to_string(),
+        entry_name: LIVE_ENTRY_NAME.to_string(),
+        ..Default::default()
+    }));
+    screen.tick();
+    clock.advance(Duration::from_secs(1));
+    screen.tick();
+    screen.join();
+    drop(terminal);
+    grid.contents()
+}
+
 /// Media entry the board of Canada album track, quoted from the online demo's
 /// hierarchy and kept whole rather than shortened, because a real sync writes
 /// a path this long.
