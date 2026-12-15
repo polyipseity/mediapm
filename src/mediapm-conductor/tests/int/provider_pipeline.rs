@@ -235,7 +235,7 @@ async fn process_fires_progress_per_source_entry() {
                 producer: SourceProducer::Fetch {
                     urls: vec![format!("https://example.com/{os}-payload.bin")],
                 },
-                bytes: vec![0x5A; 1_024],
+                bytes: vec![0x5A; 1_024].into(),
                 expected_size: Some(1_024),
                 actual_url: None,
                 layout: ArchiveLayout::none(),

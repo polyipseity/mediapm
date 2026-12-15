@@ -443,6 +443,16 @@ impl TaskPool {
         self.cancelled.load(Ordering::Acquire)
     }
 
+    /// Returns a handle to this pool's cancellation flag.
+    ///
+    /// The flag outlives any borrow of the pool, so work moved onto the CPU
+    /// pool itself (whose closures must be `'static`) can still stop at its
+    /// own checkpoints when the pool is cancelled.
+    #[must_use]
+    pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
     /// Resolves once the pool is cancelled.
     ///
     /// Long-running IO futures select on this to stop at a checkpoint; a CPU

@@ -1661,7 +1661,7 @@ mod tests {
                     ],
                 },
                 expected_size: Some(archive.len() as u64),
-                bytes: archive,
+                bytes: archive.into(),
                 actual_url: None,
                 layout: FFMPEG_BUILDS_LAYOUT,
             }],

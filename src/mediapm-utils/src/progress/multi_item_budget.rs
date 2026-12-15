@@ -1,11 +1,15 @@
 //! Multi-item progress budget for batch operations.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Thread-safe collection of per-item progress budgets.
 ///
 /// Each item tracks `(position, total)` as a pair of [`AtomicU64`] values.
-/// Aggregate progress is the sum of all items' positions and totals.
+/// Aggregate progress is the sum of all items' positions and totals. A clone
+/// shares the same items (the atomics), so progress reported through one
+/// handle is visible through every other; that is what lets a callback own a
+/// budget across a `'static` task boundary.
 ///
 /// # Invariants (hard-fail with `assert!`)
 ///
@@ -15,9 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///   or dynamically via [`set_total`](Self::set_total)).
 /// - Items with `total == 0` are indeterminate — counted in
 ///   [`item_count`](Self::item_count) but contribute 0 bytes to aggregate totals.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MultiItemBudget {
-    items: Vec<ItemBudget>,
+    /// Shared by every clone; never mutated after the first share.
+    items: Arc<Vec<ItemBudget>>,
 }
 
 #[derive(Debug)]
@@ -30,18 +35,25 @@ impl MultiItemBudget {
     /// Create a new empty budget.
     #[must_use]
     pub fn new() -> Self {
-        Self { items: Vec::new() }
+        Self { items: Arc::new(Vec::new()) }
     }
 
     /// Create a budget pre-allocated for `capacity` items.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { items: Vec::with_capacity(capacity) }
+        Self { items: Arc::new(Vec::with_capacity(capacity)) }
     }
 
     /// Add one item with the given `total`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the budget was already cloned: adding items to one clone
+    /// would silently diverge from the others.
     pub fn add_item(&mut self, total: u64) {
-        self.items.push(ItemBudget { pos: AtomicU64::new(0), total: AtomicU64::new(total) });
+        Arc::get_mut(&mut self.items)
+            .expect("items are added before the budget is shared")
+            .push(ItemBudget { pos: AtomicU64::new(0), total: AtomicU64::new(total) });
     }
 
     /// Number of items.
@@ -123,7 +135,7 @@ impl MultiItemBudget {
     pub fn aggregate(&self) -> (u64, u64) {
         let mut sum_pos = 0u64;
         let mut sum_total = 0u64;
-        for item in &self.items {
+        for item in self.items.iter() {
             sum_pos = sum_pos.saturating_add(item.pos.load(Ordering::Acquire));
             sum_total = sum_total.saturating_add(item.total.load(Ordering::Acquire));
         }
@@ -321,6 +333,27 @@ mod tests {
         writer.join().unwrap();
         reader.join().unwrap();
         assert_eq!(b.snap(0), (500, 1000));
+    }
+
+    #[test]
+    fn clone_shares_items_and_progress() {
+        let mut b = MultiItemBudget::new();
+        b.add_item(100);
+        let shared = b.clone();
+        b.advance(0, 40);
+        assert_eq!(shared.snap(0), (40, 100), "a clone sees the original's progress");
+        shared.set_pos(0, 70);
+        assert_eq!(b.snap(0), (70, 100), "the original sees the clone's progress");
+        assert_eq!(b.aggregate(), shared.aggregate());
+    }
+
+    #[test]
+    #[should_panic(expected = "items are added before the budget is shared")]
+    fn add_item_panics_after_clone() {
+        let mut b = MultiItemBudget::new();
+        b.add_item(10);
+        let _shared = b.clone();
+        b.add_item(20);
     }
 
     #[test]

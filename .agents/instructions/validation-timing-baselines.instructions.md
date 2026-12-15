@@ -41,7 +41,7 @@ Older runs: git history before `91776606`.
 
 2026-11-14/15/17 local records: git history.
 
-Hermetic tool-sync (`local-tool-sync-hermetic-t4c-ddec8e28`): `RUSTC_WRAPPER= cargo test -q -p mediapm --test mod int::all_platform::every_managed_tool_provisions_a_payload_for_every_os_slot -- --exact` (macOS arm64, seeded cache + stub HTTP): 1.41-1.60s, best 1.46s at provision/fetch 2/1; 1 passed. Not comparable to the pre-fusion online baseline (ffmpeg `[pro]` 46s, 1m39s).
+Hermetic tool-sync (`local-tool-sync-hermetic-t4d-5a41c2`): `RUSTC_WRAPPER= cargo test -q -p mediapm --test mod int::all_platform::every_managed_tool_provisions_a_payload_for_every_os_slot -- --exact` (macOS arm64, seeded cache + stub HTTP): 1.38s warm (three warm runs: 1.41s, 1.33s, 1.38s), with archive sources packing concurrently on the CPU pool. The earlier T4c row measured 1.41-1.60s in another session; session load moves both, so read the difference as approximate rather than a clean before/after. 1 passed. Not comparable to the pre-fusion online baseline (ffmpeg `[pro]` 46s, 1m39s).
 
 ## Residual dispositions
 

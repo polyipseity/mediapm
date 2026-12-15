@@ -25,8 +25,9 @@
 //! the resolved sources, which is why they are not spawned through
 //! [`TaskPool::spawn_io`] (that requires `'static`). The same handle's
 //! cancellation token is checked at every source and archive-member
-//! checkpoint, and its CPU workers run synchronous work (binary hashing)
-//! through [`TaskPool::spawn_cpu`].
+//! checkpoint, and its CPU workers run synchronous work (binary hashing and
+//! archive packing) through [`TaskPool::spawn_cpu`], so one source's pack never
+//! blocks another source's turn.
 
 #![cfg(feature = "tool-presets")]
 
@@ -382,7 +383,7 @@ pub struct DownloadedSource {
     /// The producer that created these bytes (preserved from phase 1).
     pub producer: SourceProducer,
     /// Raw bytes of the payload.
-    pub bytes: Vec<u8>,
+    pub bytes: bytes::Bytes,
     /// Expected byte size, if known.
     pub expected_size: Option<u64>,
     /// The URL the bytes actually came from, when this source was fetched
@@ -731,7 +732,7 @@ pub async fn fetch_tool_sources(
                 let actual_size = bytes.len() as u64;
                 source.expected_size.map(|s| s.max(actual_size)).or(Some(actual_size))
             },
-            bytes,
+            bytes: bytes.into(),
             actual_url,
             layout: source.layout,
         });
@@ -1195,6 +1196,9 @@ async fn process_tool_sources_inner(
             budget.add_item(compress_estimate); // item 1: compress — starts at accurate estimate
         }
     }
+    // Shared so the archive pack, which runs on the CPU pool, can carry its
+    // progress callbacks in a `'static` closure.
+    let budget = Arc::new(budget);
     let total_items_u64 = total_items as u64;
     // One shared count of finished budget items, guarded together with the
     // delivery of every snapshot. Concurrent sources each publish their
@@ -1269,7 +1273,7 @@ async fn process_tool_sources_inner(
                 );
             }
             let result = process_single_source(
-                &source.bytes,
+                source.bytes.clone(),
                 plan.archive_format,
                 &plan.key_prefix,
                 &downloaded.tool_id,
@@ -1945,7 +1949,7 @@ fn report_process_progress(
     reason = "the archive and binary arms share the per-item progress accounting; splitting them separates the callbacks from the budget they advance"
 )]
 async fn process_single_source(
-    bytes: &[u8],
+    bytes: bytes::Bytes,
     archive_format: Option<&str>,
     key_prefix: &str,
     tool_id: &str,
@@ -1957,11 +1961,10 @@ async fn process_single_source(
     item_count: usize,
     pool: &TaskPool,
     progress_cb: Option<&ProviderProgressCallback>,
-    completed_items: &Mutex<u64>,
+    completed_items: &Arc<Mutex<u64>>,
     total_items: u64,
 ) -> Result<ProcessedSource, crate::error::ConductorError> {
     use crate::error::ConductorError;
-    use bytes::Bytes;
 
     if archive_format.is_some() {
         // ── Archive format ────────────────────────────────────────────
@@ -1977,48 +1980,81 @@ async fn process_single_source(
         // and the final pack completion each advance the shared item counter
         // exactly once. Concurrent sources share that counter, so every
         // callback reports the same monotone aggregate.
-        let decompress_counted = AtomicBool::new(false);
-        let packed = {
-            let decompress_wrapper = {
-                let progress_cb = progress_cb.cloned();
-                move |pos: u64| {
-                    budget.set_pos(item_idx, pos);
+        let decompress_counted = Arc::new(AtomicBool::new(false));
+        // The pack runs on the CPU pool so several archive sources can pack at
+        // once: `buffer_unordered` polls their futures inline, so a
+        // synchronous pack would let one poll run a whole archive before any
+        // other source got a turn. The closure must be `'static`, so every
+        // callback owns its share of the budget, the progress sink, and the
+        // item counter through an `Arc`.
+        let pack_control = PackControl::from_pool(pool);
+        let pack_tool_id = tool_id.to_string();
+        let pack_format = archive_format.map(str::to_string);
+        let decompress_budget = budget.clone();
+        let compress_budget = budget.clone();
+        let decompress_items = Arc::clone(completed_items);
+        let compress_items = Arc::clone(completed_items);
+        let decompress_progress = progress_cb.cloned();
+        let compress_progress = progress_cb.cloned();
+        let counted_in_pack = Arc::clone(&decompress_counted);
+        let packed = pool
+            .spawn_cpu(move || {
+                let decompress_wrapper = move |pos: u64| {
+                    decompress_budget.set_pos(item_idx, pos);
                     report_process_progress(
-                        completed_items,
+                        &decompress_items,
                         0,
-                        progress_cb.as_ref(),
+                        decompress_progress.as_ref(),
                         total_items,
-                        budget,
+                        &decompress_budget,
                     );
-                }
-            };
-            let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
+                };
+                let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
 
-            let compress_wrapper = {
-                let progress_cb = progress_cb.cloned();
-                let decompress_counted = &decompress_counted;
-                move |pos: u64| {
+                let compress_wrapper = move |pos: u64| {
                     // The content total is only known once the payload is written,
                     // so grow the pre-extraction estimate when it falls short
                     // before recording the position.
-                    let (_, total) = budget.snap(compress_idx);
+                    let (_, total) = compress_budget.snap(compress_idx);
                     if pos > total {
-                        budget.set_total(compress_idx, pos);
+                        compress_budget.set_total(compress_idx, pos);
                     }
-                    budget.set_pos(compress_idx, pos);
-                    let items = u64::from(!decompress_counted.swap(true, Ordering::AcqRel));
+                    compress_budget.set_pos(compress_idx, pos);
+                    let items = u64::from(!counted_in_pack.swap(true, Ordering::AcqRel));
                     report_process_progress(
-                        completed_items,
+                        &compress_items,
                         items,
-                        progress_cb.as_ref(),
+                        compress_progress.as_ref(),
                         total_items,
-                        budget,
+                        &compress_budget,
                     );
-                }
-            };
-            let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
+                };
+                let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
 
-            pack_archive(bytes, archive_format, layout, tool_id, local_cb, compress_cb, pool)?
+                pack_archive(
+                    &bytes,
+                    pack_format.as_deref(),
+                    layout,
+                    &pack_tool_id,
+                    local_cb,
+                    compress_cb,
+                    &pack_control,
+                )
+            })
+            .wait()
+            .await;
+        let packed = match packed {
+            crate::task_pool::TaskOutcome::Completed(result) => result?,
+            crate::task_pool::TaskOutcome::Cancelled => {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: archive processing was cancelled"
+                )));
+            }
+            crate::task_pool::TaskOutcome::Panicked => {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: archive processing panicked"
+                )));
+            }
         };
         // Ensure final pos = total (callbacks may already have set it).
         budget.set_pos(item_idx, total_compressed);
@@ -2072,11 +2108,10 @@ async fn process_single_source(
         let cost = bytes.len() as u64;
         budget.set_total(item_idx, cost);
         budget.advance(item_idx, cost);
-        // The source bytes are borrowed, so the CPU closure receives an owned
-        // copy and returns it together with its digest: the copy, the hash,
-        // and the CAS payload stay one buffer, and the hashing runs off the
-        // async thread.
-        let owned = bytes.to_vec();
+        // The source bytes are already owned (`Bytes`), so the CPU closure
+        // takes them without a copy: the buffer, the hash, and the CAS payload
+        // stay one allocation, and the hashing runs off the async thread.
+        let owned = bytes;
         let (sha256, owned) =
             match pool.spawn_cpu(move || (stream_sha256_hex(&owned), owned)).wait().await {
                 crate::task_pool::TaskOutcome::Completed(value) => value,
@@ -2092,7 +2127,7 @@ async fn process_single_source(
                 }
             };
         report_process_progress(completed_items, 1, progress_cb, total_items, budget);
-        let hash = cas.put(Bytes::from(owned)).await.map_err(ConductorError::Cas)?;
+        let hash = cas.put(owned).await.map_err(ConductorError::Cas)?;
         let key = format!("{key_prefix}/{filename}");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -2254,7 +2289,417 @@ impl StripPlanner {
     }
 }
 
-/// Streams tar entries into the payload sink with per-entry progress.
+/// Upper bound on tar member bytes buffered ahead of the ordered writer.
+///
+/// The tar decoder is one sequential stream, so members are read in order and
+/// handed to preparation workers; this cap keeps at most this many payload
+/// bytes alive between the decoder and the writer. A member larger than the cap
+/// is streamed by the writer at its turn instead of being buffered, so a huge
+/// member costs one read chunk, not the cap. Each archive pipeline holds this
+/// bound of its own; concurrent archive sources hold one each.
+const TAR_LOOKAHEAD_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How long the ordered writer waits for a member before re-checking
+/// cancellation.
+const TAR_WRITE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// One file member read from the sequential tar decoder, waiting for a worker.
+struct TarWorkItem {
+    /// Member index in file-member order.
+    position: usize,
+    /// Payload-relative destination.
+    path: std::path::PathBuf,
+    /// The member body.
+    bytes: Vec<u8>,
+    /// Bytes this member holds in the look-ahead budget.
+    reserved: u64,
+}
+
+/// A member a preparation worker finished for the ordered writer.
+struct TarPreparedMember {
+    position: usize,
+    path: std::path::PathBuf,
+    /// Wire path rendered by the worker; the writer only commits it.
+    wire: String,
+    bytes: Vec<u8>,
+    reserved: u64,
+}
+
+/// What a preparation worker sends the ordered writer.
+enum TarWorkMessage {
+    /// A member prepared at its position.
+    Prepared(TarPreparedMember),
+    /// A member failed; the run stops. The position is kept so the lowest
+    /// failing member wins even when failures arrive out of order.
+    Failed { position: usize, error: crate::error::ConductorError },
+}
+
+/// Test hook fired when a worker starts preparing one member.
+///
+/// Production passes `None`; the parallel-witness test installs a barrier so
+/// two preparations must overlap before either can finish.
+type TarPrepareHook<'a> = Option<&'a (dyn Fn(usize) + Sync)>;
+
+/// The decoder's queue of members waiting for a preparation worker.
+///
+/// A hand-rolled queue rather than an `mpsc` receiver: `Receiver` is not
+/// `Sync`, so several workers cannot share one, and a mutex held across a
+/// blocking `recv` would serialize them.
+struct TarWorkQueue {
+    state: Mutex<TarWorkQueueState>,
+    ready: std::sync::Condvar,
+}
+
+/// The mutable half of [`TarWorkQueue`].
+struct TarWorkQueueState {
+    items: std::collections::VecDeque<TarWorkItem>,
+    closed: bool,
+}
+
+impl TarWorkQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(TarWorkQueueState {
+                items: std::collections::VecDeque::new(),
+                closed: false,
+            }),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Queues one member and wakes one worker.
+    fn push(&self, item: TarWorkItem) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.items.push_back(item);
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    /// Tells the workers no more members will arrive.
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    /// Takes the next member, waiting for one; `None` once closed and empty.
+    fn pop(&self) -> Option<TarWorkItem> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(item) = state.items.pop_front() {
+                return Some(item);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.ready.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// Closes the work queue however the pipeline leaves, including by panic.
+///
+/// Without it an early return would leave the workers waiting on an empty
+/// queue forever, and the thread scope would never join.
+struct TarQueueClose<'a>(&'a TarWorkQueue);
+
+impl Drop for TarQueueClose<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Runs one preparation worker until the queue closes or the run stops.
+fn tar_prepare_worker(
+    queue: &TarWorkQueue,
+    sender: &std::sync::mpsc::Sender<TarWorkMessage>,
+    stop: &AtomicBool,
+    pool: &PackControl,
+    tool_id: &str,
+    prepare_hook: TarPrepareHook<'_>,
+) {
+    use crate::error::ConductorError;
+
+    while let Some(item) = queue.pop() {
+        if stop.load(Ordering::Acquire) || pool.is_cancelled() {
+            return;
+        }
+        // The same process-wide gate ZIP decoders use: once archive sources
+        // overlap, per-archive workers would otherwise multiply to sources x
+        // cores threads. The slot is held only while preparing this member.
+        let _slot = archive_worker_slots().acquire();
+        let position = item.position;
+        let reserved = item.reserved;
+        let path = item.path;
+        let bytes = item.bytes;
+        // A panicking hook must not hang the scope: the catch reports it as a
+        // member failure and stops the run.
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            if let Some(hook) = prepare_hook {
+                hook(position);
+            }
+            let wire = wire_path(&path);
+            TarPreparedMember { position, path, wire, bytes, reserved }
+        }));
+        if let Ok(member) = prepared {
+            if sender.send(TarWorkMessage::Prepared(member)).is_err() {
+                return;
+            }
+        } else {
+            let _ = sender.send(TarWorkMessage::Failed {
+                position,
+                error: ConductorError::Workflow(format!(
+                    "tool {tool_id}: tar member preparation panicked at member {position}"
+                )),
+            });
+            return;
+        }
+    }
+}
+
+/// The ordered sink: commits prepared members to the payload in archive order.
+///
+/// Progress and the executable candidate are decided here, in member order, so
+/// out-of-order preparation can never reorder the payload or move the progress
+/// position backwards.
+struct TarWriter<'a> {
+    receiver: &'a std::sync::mpsc::Receiver<TarWorkMessage>,
+    /// The preparation queue, closed before a failure drain.
+    ///
+    /// A parked worker keeps its sender alive until the queue closes, so the
+    /// drain would otherwise wait forever for a disconnect that only the
+    /// scope body's [`TarQueueClose`] can cause.
+    queue: &'a TarWorkQueue,
+    /// Prepared members that arrived before their turn.
+    pending: BTreeMap<usize, TarPreparedMember>,
+    /// Next member position to write.
+    next_write: usize,
+    /// Bytes held by members read but not written yet.
+    in_flight: u64,
+    /// Look-ahead bound.
+    capacity: u64,
+    stop: &'a AtomicBool,
+    /// Lowest-position failure seen, so an out-of-order worker failure never
+    /// masks an earlier member's error (the ZIP writer keeps the same rule).
+    lowest_error: Option<(usize, crate::error::ConductorError)>,
+    tool_id: &'a str,
+}
+
+impl TarWriter<'_> {
+    /// Blocks for one message, parks it, and writes whatever became ready.
+    fn receive_one(
+        &mut self,
+        sink: &mut PayloadSink<'_>,
+        pool: &PackControl,
+    ) -> Result<(), crate::error::ConductorError> {
+        let message = loop {
+            match self.receiver.recv_timeout(TAR_WRITE_POLL) {
+                Ok(message) => break message,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.check_running(pool)?,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(self.cancelled());
+                }
+            }
+        };
+        match message {
+            TarWorkMessage::Prepared(member) => {
+                self.pending.insert(member.position, member);
+                self.write_ready(sink, pool)
+            }
+            TarWorkMessage::Failed { position, error } => {
+                self.stop.store(true, Ordering::Release);
+                self.record_failure(position, error);
+                // Release a worker parked on an empty queue first: it holds a
+                // sender, and the drain below ends only when the channel
+                // disconnects, which happens once every worker has left.
+                self.queue.close();
+                self.drain_after_stop();
+                Err(self.lowest_error.take().expect("a failure was recorded above").1)
+            }
+        }
+    }
+
+    /// Records a worker failure, keeping the lowest member position.
+    fn record_failure(&mut self, position: usize, error: crate::error::ConductorError) {
+        if self.lowest_error.as_ref().is_none_or(|(lowest, _)| position < *lowest) {
+            self.lowest_error = Some((position, error));
+        }
+    }
+
+    /// Drains the remaining worker messages after a stop so a failure at a
+    /// lower position than the one that stopped the run is still reported.
+    fn drain_after_stop(&mut self) {
+        loop {
+            match self.receiver.recv_timeout(TAR_WRITE_POLL) {
+                Ok(TarWorkMessage::Failed { position, error }) => {
+                    self.record_failure(position, error);
+                }
+                Ok(TarWorkMessage::Prepared(_))
+                | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    /// Writes every prepared member that is next in order.
+    fn write_ready(
+        &mut self,
+        sink: &mut PayloadSink<'_>,
+        pool: &PackControl,
+    ) -> Result<(), crate::error::ConductorError> {
+        loop {
+            // A cancelled or stopped run must not commit more pending members
+            // first; this is the writer's per-member checkpoint.
+            if pool.is_cancelled() || self.stop.load(Ordering::Acquire) {
+                return Err(self.cancelled());
+            }
+            let Some(member) = self.pending.remove(&self.next_write) else {
+                return Ok(());
+            };
+            let written = sink.start_file_with_wire(&member.path, member.wire).and_then(|()| {
+                for chunk in member.bytes.chunks(read_chunk_len()) {
+                    sink.write_chunk(chunk)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = written {
+                // Wake the preparation workers: without this they drain the
+                // queue before the scope can join them.
+                self.stop.store(true, Ordering::Release);
+                return Err(error);
+            }
+            // The decoder reserved exactly what the member holds.
+            self.in_flight -= member.reserved;
+            self.next_write += 1;
+        }
+    }
+
+    /// Reserves `want` look-ahead bytes, writing members until they fit.
+    fn reserve(
+        &mut self,
+        sink: &mut PayloadSink<'_>,
+        want: u64,
+        pool: &PackControl,
+    ) -> Result<(), crate::error::ConductorError> {
+        while self.in_flight + want > self.capacity {
+            self.check_running(pool)?;
+            self.receive_one(sink, pool)?;
+        }
+        self.in_flight += want;
+        Ok(())
+    }
+
+    /// Waits until every member before `position` is written.
+    fn drain_until(
+        &mut self,
+        sink: &mut PayloadSink<'_>,
+        position: usize,
+        pool: &PackControl,
+    ) -> Result<(), crate::error::ConductorError> {
+        while self.next_write < position {
+            self.check_running(pool)?;
+            self.receive_one(sink, pool)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until every member is written.
+    fn finish(
+        &mut self,
+        sink: &mut PayloadSink<'_>,
+        total: usize,
+        pool: &PackControl,
+    ) -> Result<(), crate::error::ConductorError> {
+        while self.next_write < total {
+            self.receive_one(sink, pool)?;
+        }
+        Ok(())
+    }
+
+    /// Fails when the run was cancelled or stopped.
+    fn check_running(&self, pool: &PackControl) -> Result<(), crate::error::ConductorError> {
+        if pool.is_cancelled() || self.stop.load(Ordering::Acquire) {
+            return Err(self.cancelled());
+        }
+        Ok(())
+    }
+
+    fn cancelled(&self) -> crate::error::ConductorError {
+        crate::error::ConductorError::Workflow(format!(
+            "tool {}: archive processing was cancelled",
+            self.tool_id
+        ))
+    }
+}
+
+/// Reads one member body, capped by the header's declared size.
+///
+/// The buffer is reserved up front at the declared size (which the look-ahead
+/// admitted), so the body never grows past what the budget accounts for.
+fn read_tar_member<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    declared: u64,
+    path: &std::path::Path,
+    buffer: &mut [u8],
+    pool: &PackControl,
+    tool_id: &str,
+) -> Result<Vec<u8>, crate::error::ConductorError> {
+    use crate::error::ConductorError;
+
+    let wanted = usize::try_from(declared).map_err(|_| {
+        ConductorError::Workflow(format!(
+            "tool {tool_id}: tar member '{}' declares {declared} bytes, more than this host can \
+             address",
+            path.display()
+        ))
+    })?;
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(wanted).is_err() {
+        return Err(ConductorError::Workflow(format!(
+            "tool {tool_id}: cannot allocate {declared} bytes for tar member '{}'",
+            path.display()
+        )));
+    }
+    let mut remaining = declared;
+    while remaining > 0 {
+        if pool.is_cancelled() {
+            return Err(ConductorError::Workflow(format!(
+                "tool {tool_id}: archive processing was cancelled"
+            )));
+        }
+        let want = usize::try_from(remaining.min(buffer.len() as u64))
+            .expect("a length bounded by the read buffer fits usize");
+        let len = entry
+            .read(&mut buffer[..want])
+            .map_err(|e| ConductorError::io("read tar entry", path, e))?;
+        if len == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..len]);
+        remaining -= len as u64;
+    }
+    Ok(bytes)
+}
+
+/// Streams tar entries into the payload while pipelining member preparation.
+///
+/// The decoder stays single and sequential ([`tar::Archive`] over one
+/// decompressor): a tar entry's body can only be read in order, and this does
+/// not split the gzip/xz stream. What is pipelined is the per-member downstream
+/// work: a file body is read into a bounded buffer and handed to a preparation
+/// worker, and one ordered writer commits prepared members to the payload in
+/// archive order. Look-ahead is bounded by bytes ([`TAR_LOOKAHEAD_BYTES`]); a
+/// member larger than the bound is streamed by the writer at its turn instead
+/// of buffered, so memory stays at one read chunk. Preparation workers are
+/// scoped threads that borrow the decoder's queue, the message sender, the
+/// stop flag, and the pool rather than `spawn_cpu` tasks: a CPU closure would
+/// need all of that state owned, and a worker submitted to the same CPU pool
+/// could starve behind the pack jobs that wait for it. The payload sink stays
+/// with the single ordered writer, the only thread that writes it. They share
+/// the process-wide [`ArchiveWorkerSlots`] gate with ZIP decoders, so
+/// overlapping archive sources cannot multiply into sources x cores
+/// preparation threads.
 ///
 /// Fires the progress callback after every kept entry using `consumed`
 /// (compressed bytes consumed so far from [`CountingReader`]) as the progress
@@ -2274,9 +2719,47 @@ impl StripPlanner {
 /// reports it as a non-critical warning.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the sequential tar stream threads decoder state, sink, progress, and the cancellation token through one call; a context struct would obscure which values the decoder advances"
+    reason = "the tar pipeline threads decoder state, sink, progress, the cancellation token, and the worker bound through one call; a context struct would obscure which values the decoder advances"
 )]
 fn pack_tar_entries<R: Read>(
+    archive: tar::Archive<R>,
+    sink: &mut PayloadSink<'_>,
+    consumed: &AtomicU64,
+    total_compressed: u64,
+    strip_components: u8,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+    pool: &PackControl,
+) -> Result<usize, crate::error::ConductorError> {
+    pack_tar_entries_with_limits(
+        archive,
+        sink,
+        consumed,
+        total_compressed,
+        strip_components,
+        tool_id,
+        local_cb,
+        pool,
+        pool.cpu_parallelism().max(1),
+        TAR_LOOKAHEAD_BYTES,
+        None,
+    )
+}
+
+/// [`pack_tar_entries`] with an explicit worker count, look-ahead, and hook.
+///
+/// The seam exists so a test can bound the run deterministically; production
+/// always passes the pool's CPU parallelism, the default look-ahead, and no
+/// hook.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the tar pipeline passes archive, sink, progress, pool, worker bound, look-ahead, and a test hook explicitly; grouping them would hide the production/test seam"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one loop interleaves decoding, admission, and ordered writes; splitting it would duplicate the stop and drain state"
+)]
+fn pack_tar_entries_with_limits<R: Read>(
     mut archive: tar::Archive<R>,
     sink: &mut PayloadSink<'_>,
     consumed: &AtomicU64,
@@ -2284,64 +2767,148 @@ fn pack_tar_entries<R: Read>(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
+    workers: usize,
+    budget_bytes: u64,
+    prepare_hook: TarPrepareHook<'_>,
 ) -> Result<usize, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
-    let mut planner = StripPlanner::new(strip_components, tool_id);
-    let mut skipped_entries = 0usize;
-    let mut buffer = vec![0u8; read_chunk_len()];
-
-    for result in archive
-        .entries()
-        .map_err(|e| ConductorError::io("read tar entries", std::path::PathBuf::new(), e))?
-    {
-        // Member checkpoint: a cancelled pool stops between members, which is
-        // the finest granularity a synchronous decoder can offer.
-        if pool.is_cancelled() {
-            return Err(ConductorError::Workflow(format!(
-                "tool {tool_id}: archive processing was cancelled"
-            )));
-        }
-        let mut entry = result
-            .map_err(|e| ConductorError::io("read tar entry", std::path::PathBuf::new(), e))?;
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_pax_global_extensions()
-            || entry_type.is_pax_local_extensions()
-            || entry_type.is_gnu_longname()
-            || entry_type.is_gnu_longlink()
-        {
-            continue;
-        }
-        if !entry_type.is_file() && !entry_type.is_dir() {
-            skipped_entries += 1;
-            continue;
-        }
-        let member_path = entry
-            .path()
-            .map_err(|e| ConductorError::io("read tar entry path", std::path::PathBuf::new(), e))?
-            .into_owned();
-        let Some(stripped) = planner.plan(&member_path, entry_type.is_dir())? else {
-            continue;
+    let capacity = budget_bytes.max(1);
+    let worker_count = workers.max(1);
+    // The queue, the stop flag, and the message channel outlive the thread
+    // scope so the spawned workers may borrow them; the scope joins every
+    // worker before this function returns.
+    let stop = AtomicBool::new(false);
+    let queue = TarWorkQueue::new();
+    let (sender, receiver) = std::sync::mpsc::channel::<TarWorkMessage>();
+    std::thread::scope(|scope| -> Result<usize, ConductorError> {
+        let _close_on_exit = TarQueueClose(&queue);
+        let mut sender = Some(sender);
+        let mut spawned = 0usize;
+        let mut writer = TarWriter {
+            receiver: &receiver,
+            queue: &queue,
+            pending: BTreeMap::new(),
+            next_write: 0,
+            in_flight: 0,
+            capacity,
+            stop: &stop,
+            lowest_error: None,
+            tool_id,
         };
-        if entry_type.is_file() {
-            sink.start_file(&stripped)?;
-            loop {
-                let len = entry
-                    .read(&mut buffer)
-                    .map_err(|e| ConductorError::io("read tar entry", &stripped, e))?;
-                if len == 0 {
-                    break;
+        let mut planner = StripPlanner::new(strip_components, tool_id);
+        let mut skipped_entries = 0usize;
+        let mut buffer = vec![0u8; read_chunk_len()];
+        let mut position = 0usize;
+
+        for result in archive
+            .entries()
+            .map_err(|e| ConductorError::io("read tar entries", std::path::PathBuf::new(), e))?
+        {
+            // Member checkpoint: the decoder stops between members, and a
+            // member body and its prepared write are checked at their own
+            // chunk and queue checkpoints.
+            if pool.is_cancelled() {
+                return Err(ConductorError::Workflow(format!(
+                    "tool {tool_id}: archive processing was cancelled"
+                )));
+            }
+            let mut entry = result
+                .map_err(|e| ConductorError::io("read tar entry", std::path::PathBuf::new(), e))?;
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_pax_global_extensions()
+                || entry_type.is_pax_local_extensions()
+                || entry_type.is_gnu_longname()
+                || entry_type.is_gnu_longlink()
+            {
+                continue;
+            }
+            if !entry_type.is_file() && !entry_type.is_dir() {
+                skipped_entries += 1;
+                continue;
+            }
+            let member_path = entry
+                .path()
+                .map_err(|e| {
+                    ConductorError::io("read tar entry path", std::path::PathBuf::new(), e)
+                })?
+                .into_owned();
+            let Some(stripped) = planner.plan(&member_path, entry_type.is_dir())? else {
+                continue;
+            };
+            if entry_type.is_file() {
+                let declared = entry.size();
+                if declared > capacity {
+                    // Larger than the look-ahead: the writer streams it at its
+                    // turn, so a huge declared size never becomes a huge buffer.
+                    writer.drain_until(sink, position, pool)?;
+                    sink.start_file(&stripped)?;
+                    loop {
+                        if pool.is_cancelled() {
+                            return Err(ConductorError::Workflow(format!(
+                                "tool {tool_id}: archive processing was cancelled"
+                            )));
+                        }
+                        let len = entry
+                            .read(&mut buffer)
+                            .map_err(|e| ConductorError::io("read tar entry", &stripped, e))?;
+                        if len == 0 {
+                            break;
+                        }
+                        sink.write_chunk(&buffer[..len])?;
+                    }
+                    writer.next_write += 1;
+                } else {
+                    writer.reserve(sink, declared.max(1), pool)?;
+                    if spawned == 0 {
+                        let sender = sender.take().expect("workers spawn once");
+                        for _ in 0..worker_count {
+                            let sender = sender.clone();
+                            let queue = &queue;
+                            let stop = &stop;
+                            scope.spawn(move || {
+                                tar_prepare_worker(
+                                    queue,
+                                    &sender,
+                                    stop,
+                                    pool,
+                                    tool_id,
+                                    prepare_hook,
+                                );
+                            });
+                        }
+                        spawned = worker_count;
+                        // Every worker holds its own clone; the original went
+                        // with the binding above, so the receiver disconnects
+                        // once they all finish.
+                    }
+                    let bytes = read_tar_member(
+                        &mut entry,
+                        declared,
+                        &stripped,
+                        &mut buffer,
+                        pool,
+                        tool_id,
+                    )?;
+                    queue.push(TarWorkItem {
+                        position,
+                        path: stripped,
+                        bytes,
+                        reserved: declared.max(1),
+                    });
                 }
-                sink.write_chunk(&buffer[..len])?;
+                position += 1;
+            }
+            let current = consumed.load(Ordering::Acquire).min(total_compressed);
+            if let Some(cb) = local_cb.as_ref() {
+                cb(current);
             }
         }
-        let current = consumed.load(Ordering::Acquire).min(total_compressed);
-        if let Some(cb) = local_cb.as_ref() {
-            cb(current);
-        }
-    }
-    Ok(skipped_entries)
+        queue.close();
+        writer.finish(sink, position, pool)?;
+        Ok(skipped_entries)
+    })
 }
 
 /// Splits `path` into normal components, dropping `.` entries.
@@ -2466,9 +3033,21 @@ impl<'a> PayloadSink<'a> {
     /// Starts one file member at its payload-relative path and records it as
     /// an executable candidate when its name matches the tool id.
     fn start_file(&mut self, path: &std::path::Path) -> Result<(), crate::error::ConductorError> {
+        let wire = wire_path(path);
+        self.start_file_with_wire(path, wire)
+    }
+
+    /// [`PayloadSink::start_file`] with the wire path already rendered.
+    ///
+    /// The tar pipeline renders it on a preparation worker, so the ordered
+    /// writer only commits the prepared entry.
+    fn start_file_with_wire(
+        &mut self,
+        path: &std::path::Path,
+        wire: String,
+    ) -> Result<(), crate::error::ConductorError> {
         use crate::error::ConductorError;
 
-        let wire = wire_path(path);
         self.writer.start_file(wire.clone(), self.options).map_err(|e| {
             ConductorError::Workflow(format!("failed to start zip entry '{wire}': {e}"))
         })?;
@@ -2511,6 +3090,82 @@ impl<'a> PayloadSink<'a> {
     }
 }
 
+/// The scheduling facts archive packing needs from a [`TaskPool`].
+///
+/// Owned rather than borrowed so a pack can run on the CPU pool itself: the
+/// closure handed to [`TaskPool::spawn_cpu`] must be `'static`, and a
+/// `&TaskPool` cannot cross. The cancellation flag is shared with the pool, so
+/// a cancelled run still stops the pack at its member and chunk checkpoints.
+#[derive(Clone)]
+struct PackControl {
+    /// Shared with the owning pool; see [`TaskPool::cancellation_flag`].
+    cancelled: Arc<AtomicBool>,
+    /// How many archive workers may run at once.
+    parallelism: usize,
+    /// Test-only hook run when a pack starts; production never installs one.
+    #[cfg(test)]
+    entry_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl PackControl {
+    /// Captures a pool's cancellation flag and CPU width.
+    fn from_pool(pool: &TaskPool) -> Self {
+        Self {
+            cancelled: pool.cancellation_flag(),
+            parallelism: pool.cpu_parallelism(),
+            #[cfg(test)]
+            entry_hook: pack_entry_hook(),
+        }
+    }
+
+    /// Returns whether the owning pool was cancelled.
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Returns how many archive workers may run at once.
+    fn cpu_parallelism(&self) -> usize {
+        self.parallelism
+    }
+
+    /// A control for unit tests: an uncancelled flag and the host's width.
+    ///
+    /// Built directly rather than from a temporary [`TaskPool`], whose drop
+    /// would cancel the shared flag.
+    #[cfg(test)]
+    fn isolated() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            parallelism: std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get),
+            entry_hook: pack_entry_hook(),
+        }
+    }
+
+    /// Runs the test-only pack-entry hook, if one is installed.
+    #[cfg(test)]
+    fn observe_entry(&self) {
+        if let Some(hook) = &self.entry_hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Hook installed by a test on this thread and cloned into every
+    /// [`PackControl`] created from it afterwards: a witness that several
+    /// sources pack at once. Production never sets it.
+    static PACK_ENTRY_HOOK: std::cell::RefCell<Option<Arc<dyn Fn() + Send + Sync>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Returns the pack-entry hook installed on this thread, if any.
+#[cfg(test)]
+fn pack_entry_hook() -> Option<Arc<dyn Fn() + Send + Sync>> {
+    PACK_ENTRY_HOOK.with(|hook| hook.borrow().clone())
+}
+
 /// Packs archive bytes into an uncompressed ZIP payload in one pass.
 ///
 /// `format` must be `Some(ARCHIVE_ZIP)`, `Some(ARCHIVE_TAR_GZ)`, or
@@ -2535,7 +3190,7 @@ fn pack_archive(
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
     compress_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
 ) -> Result<PackedArchive, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2576,10 +3231,12 @@ fn pack_archive_into(
     local_cb: Option<&dyn Fn(u64)>,
     compress_cb: Option<&dyn Fn(u64)>,
     temp_root: &std::path::Path,
-    pool: &TaskPool,
+    pool: &PackControl,
 ) -> Result<PayloadMeta, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
+    #[cfg(test)]
+    pool.observe_entry();
     let payload_path = temp_root.join(PAYLOAD_FILE_NAME);
     let file = std::fs::File::create(&payload_path)
         .map_err(|source| ConductorError::io("create payload file", &payload_path, source))?;
@@ -2796,7 +3453,7 @@ impl ZipByteBudget {
         position: usize,
         want: u64,
         stop_after: &AtomicUsize,
-        pool: &TaskPool,
+        pool: &PackControl,
     ) -> Option<ZipReservation<'_>> {
         let want = want.clamp(1, self.capacity);
         {
@@ -2836,7 +3493,7 @@ impl ZipByteBudget {
 
     /// Advances past `position` without reserving, for a member the writer
     /// streams instead of buffering.
-    fn pass(&self, position: usize, stop_after: &AtomicUsize, pool: &TaskPool) -> bool {
+    fn pass(&self, position: usize, stop_after: &AtomicUsize, pool: &PackControl) -> bool {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if state.stopped
@@ -2950,14 +3607,18 @@ impl ZipGlobalBudget {
     }
 }
 
-/// Process-wide cap on ZIP decoders actually decoding at once.
+/// Process-wide cap on archive workers actually decoding or preparing at once.
 ///
-/// Decoder threads still exist per archive, but only a host-sized number
-/// decompress at a time, so concurrent sources cannot multiply the working
-/// set. A thread waits for a slot only after its byte reservation is granted
-/// and holds the slot only while decoding, so slot holders always progress.
+/// Worker threads still exist per archive, but only a host-sized number work
+/// at a time, so concurrent sources cannot multiply the working set: a ZIP
+/// archive runs one decoder thread per worker, and a tar archive runs one
+/// preparation worker per worker, so several overlapping archives would
+/// otherwise reach sources x cores threads. A thread waits for a slot only
+/// after its byte reservation or queue turn is granted and holds the slot only
+/// while working, so slot holders always progress. ZIP and tar share the gate
+/// because they are the same kind of work on the same host.
 #[cfg(feature = "tool-presets")]
-struct ZipWorkerSlots {
+struct ArchiveWorkerSlots {
     /// Kept for tests to state the expected overlap; production only counts.
     #[cfg(test)]
     capacity: usize,
@@ -2966,13 +3627,13 @@ struct ZipWorkerSlots {
 }
 
 #[cfg(feature = "tool-presets")]
-static ZIP_WORKER_SLOTS: std::sync::OnceLock<ZipWorkerSlots> = std::sync::OnceLock::new();
+static ARCHIVE_WORKER_SLOTS: std::sync::OnceLock<ArchiveWorkerSlots> = std::sync::OnceLock::new();
 
 #[cfg(feature = "tool-presets")]
-fn zip_worker_slots() -> &'static ZipWorkerSlots {
-    ZIP_WORKER_SLOTS.get_or_init(|| {
+fn archive_worker_slots() -> &'static ArchiveWorkerSlots {
+    ARCHIVE_WORKER_SLOTS.get_or_init(|| {
         let capacity = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        ZipWorkerSlots {
+        ArchiveWorkerSlots {
             #[cfg(test)]
             capacity,
             available: Mutex::new(capacity),
@@ -2983,16 +3644,16 @@ fn zip_worker_slots() -> &'static ZipWorkerSlots {
 
 /// One held decoder slot, returned on drop.
 #[cfg(feature = "tool-presets")]
-struct ZipWorkerSlot;
+struct ArchiveWorkerSlot;
 
 #[cfg(feature = "tool-presets")]
-impl ZipWorkerSlots {
+impl ArchiveWorkerSlots {
     #[cfg(test)]
     fn capacity(&self) -> usize {
         self.capacity
     }
 
-    fn acquire(&self) -> ZipWorkerSlot {
+    fn acquire(&self) -> ArchiveWorkerSlot {
         let mut available =
             self.available.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         while *available == 0 {
@@ -3000,7 +3661,7 @@ impl ZipWorkerSlots {
                 self.changed.wait(available).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         *available -= 1;
-        ZipWorkerSlot
+        ArchiveWorkerSlot
     }
 
     fn release(&self) {
@@ -3012,9 +3673,9 @@ impl ZipWorkerSlots {
 }
 
 #[cfg(feature = "tool-presets")]
-impl Drop for ZipWorkerSlot {
+impl Drop for ArchiveWorkerSlot {
     fn drop(&mut self) {
-        zip_worker_slots().release();
+        archive_worker_slots().release();
     }
 }
 
@@ -3030,13 +3691,16 @@ type ZipDecodeHook<'a> = Option<&'a (dyn Fn(usize) + Sync)>;
 ///
 /// Validation and path planning stay sequential and happen first, so a bad
 /// member rejects the whole archive before any payload byte is written. The
-/// decoders then run on scoped threads bounded by the pool's CPU parallelism:
-/// they borrow the source bytes directly (a `spawn_cpu` closure would need an
-/// owned copy and could starve the shared CPU pool from inside one of its own
-/// tasks), while the pool supplies the cancellation token every decoder checks
-/// per member and per chunk. One ordered writer on the calling thread consumes
-/// the decoded members in archive order, which is what keeps the payload
-/// deterministic and the first-executable selection stable.
+/// pack itself runs on the CPU pool ([`TaskPool::spawn_cpu`]), so several
+/// source archives pack at once; the decoders then run on scoped threads
+/// rather than through `spawn_cpu`: they borrow the source bytes directly (a
+/// CPU closure would need an owned copy per member), and a decoder submitted to
+/// the same CPU pool could starve behind the pack jobs that wait for it. The
+/// process-wide [`ArchiveWorkerSlots`] gate bounds how many decode at once, and
+/// the shared cancellation flag is checked per member and per chunk. One
+/// ordered writer on the enclosing thread consumes the decoded members in
+/// archive order, which is what keeps the payload deterministic and the
+/// first-executable selection stable.
 #[cfg(feature = "tool-presets")]
 fn pack_zip_entries(
     bytes: &[u8],
@@ -3044,7 +3708,7 @@ fn pack_zip_entries(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
 ) -> Result<usize, crate::error::ConductorError> {
     let workers = pool.cpu_parallelism().max(1);
     pack_zip_entries_with_workers(
@@ -3074,7 +3738,7 @@ fn pack_zip_entries_with_workers(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
     workers: usize,
     decode_hook: ZipDecodeHook<'_>,
 ) -> Result<usize, crate::error::ConductorError> {
@@ -3106,7 +3770,7 @@ fn pack_zip_entries_with_limits(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
     workers: usize,
     budget_bytes: u64,
     decode_hook: ZipDecodeHook<'_>,
@@ -3230,7 +3894,7 @@ fn decode_zip_workers<'a>(
     next_claim: &AtomicUsize,
     stop_after: &AtomicUsize,
     budget: &'a ZipByteBudget,
-    pool: &TaskPool,
+    pool: &PackControl,
     tool_id: &str,
     decode_hook: ZipDecodeHook<'_>,
     sender: &std::sync::mpsc::Sender<ZipDecodeMessage<'a>>,
@@ -3277,7 +3941,7 @@ fn decode_zip_workers<'a>(
             budget.stop();
             return;
         };
-        let slot = zip_worker_slots().acquire();
+        let slot = archive_worker_slots().acquire();
         // A panicking decoder or progress hook must not hang the scope: the
         // catch turns it into a member failure and stops the run.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3348,7 +4012,7 @@ fn decode_zip_member(
     item: &ZipWorkItem,
     buffer: &mut [u8],
     tool_id: &str,
-    pool: &TaskPool,
+    pool: &PackControl,
     stop_after: &AtomicUsize,
     position: usize,
 ) -> ZipMemberOutcome {
@@ -3461,7 +4125,7 @@ fn write_zip_members<'a>(
     sink: &mut PayloadSink<'_>,
     budget: &'a ZipByteBudget,
     stop_after: &'a AtomicUsize,
-    pool: &TaskPool,
+    pool: &PackControl,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
 ) -> Result<usize, crate::error::ConductorError> {
@@ -3593,7 +4257,7 @@ fn write_sequential_member<'a>(
     sink: &mut PayloadSink<'_>,
     bytes_done: &mut u64,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
     stop_after: &AtomicUsize,
     position: usize,
     tool_id: &str,
@@ -3687,7 +4351,41 @@ fn pack_tar_gz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
+) -> Result<usize, crate::error::ConductorError> {
+    pack_tar_gz_with_limits(
+        bytes,
+        sink,
+        strip_components,
+        tool_id,
+        local_cb,
+        pool,
+        pool.cpu_parallelism().max(1),
+        TAR_LOOKAHEAD_BYTES,
+        None,
+    )
+}
+
+/// [`pack_tar_gz`] with an explicit worker count, look-ahead, and hook.
+///
+/// The seam exists so a test can bound the run deterministically; production
+/// always passes the pool's CPU parallelism, the default look-ahead, and no
+/// hook.
+#[cfg(feature = "tool-presets")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the tar pipeline passes source bytes, sink, layout, progress, pool, worker bound, look-ahead, and a test hook explicitly; grouping them would hide the production/test seam"
+)]
+fn pack_tar_gz_with_limits(
+    bytes: &[u8],
+    sink: &mut PayloadSink<'_>,
+    strip_components: u8,
+    tool_id: &str,
+    local_cb: Option<&dyn Fn(u64)>,
+    pool: &PackControl,
+    workers: usize,
+    budget_bytes: u64,
+    prepare_hook: TarPrepareHook<'_>,
 ) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
     let consumed = AtomicU64::new(0);
@@ -3699,7 +4397,7 @@ fn pack_tar_gz(
     };
     let decoder = flate2::read::GzDecoder::new(reader);
     let archive = tar::Archive::new(decoder);
-    pack_tar_entries(
+    pack_tar_entries_with_limits(
         archive,
         sink,
         &consumed,
@@ -3708,6 +4406,9 @@ fn pack_tar_gz(
         tool_id,
         local_cb,
         pool,
+        workers,
+        budget_bytes,
+        prepare_hook,
     )
 }
 
@@ -3718,7 +4419,7 @@ fn pack_tar_xz(
     strip_components: u8,
     tool_id: &str,
     local_cb: Option<&dyn Fn(u64)>,
-    pool: &TaskPool,
+    pool: &PackControl,
 ) -> Result<usize, crate::error::ConductorError> {
     let total_compressed = bytes.len() as u64;
     let consumed = AtomicU64::new(0);
@@ -3874,7 +4575,7 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_ZIP), layout, tool_id, cb, None, &TaskPool::new())
+        pack_archive(bytes, Some(ARCHIVE_ZIP), layout, tool_id, cb, None, &PackControl::isolated())
             .map(|packed| packed.skipped_entries)
     }
 
@@ -3886,8 +4587,16 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_TAR_GZ), layout, tool_id, cb, None, &TaskPool::new())
-            .map(|packed| packed.skipped_entries)
+        pack_archive(
+            bytes,
+            Some(ARCHIVE_TAR_GZ),
+            layout,
+            tool_id,
+            cb,
+            None,
+            &PackControl::isolated(),
+        )
+        .map(|packed| packed.skipped_entries)
     }
 
     fn extract_tar_xz(
@@ -3898,8 +4607,16 @@ mod tests {
     ) -> Result<usize, crate::error::ConductorError> {
         let layout =
             ArchiveLayout { strip_components: strip, executable: ExecutableName::Upstream };
-        pack_archive(bytes, Some(ARCHIVE_TAR_XZ), layout, tool_id, cb, None, &TaskPool::new())
-            .map(|packed| packed.skipped_entries)
+        pack_archive(
+            bytes,
+            Some(ARCHIVE_TAR_XZ),
+            layout,
+            tool_id,
+            cb,
+            None,
+            &PackControl::isolated(),
+        )
+        .map(|packed| packed.skipped_entries)
     }
 
     fn extract_archive(
@@ -3909,7 +4626,7 @@ mod tests {
         tool_id: &str,
         cb: Option<&dyn Fn(u64)>,
     ) -> Result<usize, crate::error::ConductorError> {
-        pack_archive(bytes, format, layout, tool_id, cb, None, &TaskPool::new())
+        pack_archive(bytes, format, layout, tool_id, cb, None, &PackControl::isolated())
             .map(|packed| packed.skipped_entries)
     }
 
@@ -4178,7 +4895,7 @@ mod tests {
         budget.add_item(0);
         budget.add_item(0);
         let result = process_single_source(
-            &zip,
+            bytes::Bytes::copy_from_slice(&zip),
             Some(ARCHIVE_ZIP),
             "linux",
             "sd",
@@ -4190,7 +4907,7 @@ mod tests {
             2usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2u64,
         )
         .await
@@ -4208,7 +4925,7 @@ mod tests {
         budget.add_item(0);
         budget.add_item(0);
         let result = process_single_source(
-            &tgz,
+            bytes::Bytes::copy_from_slice(&tgz),
             Some(ARCHIVE_TAR_GZ),
             "macos",
             "sd",
@@ -4220,7 +4937,7 @@ mod tests {
             2usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2u64,
         )
         .await
@@ -4238,7 +4955,7 @@ mod tests {
         budget.add_item(0);
         budget.add_item(0);
         let result = process_single_source(
-            &txz,
+            bytes::Bytes::copy_from_slice(&txz),
             Some(ARCHIVE_TAR_XZ),
             "windows",
             "sd",
@@ -4250,7 +4967,7 @@ mod tests {
             2usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2u64,
         )
         .await
@@ -4267,7 +4984,7 @@ mod tests {
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         let result = process_single_source(
-            payload,
+            bytes::Bytes::copy_from_slice(payload),
             None,
             "linux",
             "echo",
@@ -4279,7 +4996,7 @@ mod tests {
             1usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             1u64,
         )
         .await
@@ -4301,7 +5018,7 @@ mod tests {
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         let result = process_single_source(
-            binary_content,
+            bytes::Bytes::copy_from_slice(binary_content),
             None, // no archive format → binary path
             "linux",
             tool_id,
@@ -4313,7 +5030,7 @@ mod tests {
             1usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             1u64,
         )
         .await
@@ -4524,7 +5241,8 @@ mod tests {
         assert_eq!(result.cached_count, 1, "exactly one source should be served from cache");
         assert_eq!(result.entries.len(), 1, "should have exactly one entry");
         assert_eq!(
-            result.entries[0].bytes, cached_data,
+            &result.entries[0].bytes[..],
+            &cached_data[..],
             "returned bytes should match cached content from URL 'b'"
         );
         cache.shutdown().await;
@@ -4573,7 +5291,7 @@ mod tests {
         let entry = downloaded.entries.first().expect("one source, one entry");
         let bytes = entry.bytes.clone();
         let actual_url = entry.actual_url.clone();
-        (bytes, download_request_count(server).await - before, actual_url)
+        (bytes.to_vec(), download_request_count(server).await - before, actual_url)
     }
 
     /// Number of requests the mock server has received for the versioned
@@ -4674,9 +5392,9 @@ mod tests {
         let content = b"binary-content-for-cost-test";
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
-        let completed = Mutex::new(0);
+        let completed = Arc::new(Mutex::new(0));
         let _result = process_single_source(
-            content,
+            bytes::Bytes::copy_from_slice(content),
             None,
             "linux",
             "tool",
@@ -4714,9 +5432,9 @@ mod tests {
         let mut budget = MultiItemBudget::new();
         budget.add_item(0);
         budget.add_item(0);
-        let completed = Mutex::new(0);
+        let completed = Arc::new(Mutex::new(0));
         let _result = process_single_source(
-            &zip,
+            bytes::Bytes::copy_from_slice(&zip),
             Some(ARCHIVE_ZIP),
             "linux",
             "tool",
@@ -4781,7 +5499,7 @@ mod tests {
         });
 
         let _result = process_single_source(
-            &tgz,
+            bytes::Bytes::copy_from_slice(&tgz),
             Some(ARCHIVE_TAR_GZ),
             "linux",
             "tool",
@@ -4793,7 +5511,7 @@ mod tests {
             2usize,
             &TaskPool::new(),
             Some(&cb),
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2u64,
         )
         .await
@@ -4840,7 +5558,7 @@ mod tests {
         });
 
         let _ = process_single_source(
-            &zip,
+            bytes::Bytes::copy_from_slice(&zip),
             Some(ARCHIVE_ZIP),
             "linux",
             "tool",
@@ -4852,7 +5570,7 @@ mod tests {
             2,
             &TaskPool::new(),
             Some(&cb),
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2,
         )
         .await
@@ -4891,7 +5609,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/tool.zip".to_string()],
                     },
-                    bytes: zip.clone(),
+                    bytes: zip.clone().into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -4902,7 +5620,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/tool-bin".to_string()],
                     },
-                    bytes: binary_bytes.clone(),
+                    bytes: binary_bytes.clone().into(),
                     expected_size: Some(100),
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -4987,7 +5705,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/tool-a.zip".to_string()],
                     },
-                    bytes: first,
+                    bytes: first.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -4998,7 +5716,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/tool-b.zip".to_string()],
                     },
-                    bytes: second,
+                    bytes: second.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -5009,7 +5727,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/tool-c.zip".to_string()],
                     },
-                    bytes: third,
+                    bytes: third.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -5061,7 +5779,7 @@ mod tests {
             "test",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .expect_err("escape must be rejected");
 
@@ -5087,7 +5805,7 @@ mod tests {
             "test",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .expect_err("NUL name must be rejected");
 
@@ -5125,7 +5843,7 @@ mod tests {
             "test",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .unwrap();
         assert_eq!(packed.content_bytes, 6);
@@ -5209,7 +5927,7 @@ mod tests {
             "tool",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .expect("archive packs");
         let mut archive =
@@ -5239,16 +5957,12 @@ mod tests {
     // ── Parallel ZIP member decode ───────────────────────────────────
 
     /// Payload entries in order, the executable candidate, and the content
-    /// total, as returned by [`packed_zip_entries`].
-    type PackedZipEntries = (Vec<(String, Vec<u8>)>, Option<String>, u64);
+    /// total, as returned by [`packed_zip_entries`] and [`packed_tar_entries`].
+    type PackedEntries = (Vec<(String, Vec<u8>)>, Option<String>, u64);
 
     /// Packs `zip` with `workers` decoders and returns the payload entries in
     /// order, the executable candidate, and the content total.
-    fn packed_zip_entries(
-        zip: &[u8],
-        workers: usize,
-        cb: Option<&dyn Fn(u64)>,
-    ) -> PackedZipEntries {
+    fn packed_zip_entries(zip: &[u8], workers: usize, cb: Option<&dyn Fn(u64)>) -> PackedEntries {
         let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
         let payload_path = temp_root.path().join("payload.zip");
         let file = std::fs::File::create(&payload_path).unwrap();
@@ -5259,7 +5973,7 @@ mod tests {
             0,
             "tool",
             cb,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             workers,
             None,
         )
@@ -5368,6 +6082,27 @@ mod tests {
         }
     }
 
+    /// Installs a pack-entry witness on this thread: every pack started while
+    /// the guard lives counts in the witness and waits for `expected` packs to
+    /// run together. Returns the witness and the guard that clears the hook.
+    fn witness_pack_overlap(expected: usize) -> (Arc<DecodeWitness>, PackEntryHookGuard) {
+        let witness = Arc::new(DecodeWitness::new());
+        let hooked = Arc::clone(&witness);
+        PACK_ENTRY_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::new(move || hooked.observe(expected)));
+        });
+        (witness, PackEntryHookGuard)
+    }
+
+    /// Clears the thread's pack-entry hook on drop, panic included.
+    struct PackEntryHookGuard;
+
+    impl Drop for PackEntryHookGuard {
+        fn drop(&mut self) {
+            PACK_ENTRY_HOOK.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
     /// Two decoders are in flight at the same time when the process-wide slot
     /// cap allows it; the witness waits for the second before the first may
     /// finish, so a sequential implementation times out and reports a peak of
@@ -5382,7 +6117,7 @@ mod tests {
             ("d.bin", payload.as_slice()),
         ]);
         let witness = DecodeWitness::new();
-        let expected = zip_worker_slots().capacity().min(2);
+        let expected = archive_worker_slots().capacity().min(2);
         let hook = |_: usize| witness.observe(expected);
         let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
         let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
@@ -5393,7 +6128,7 @@ mod tests {
             0,
             "tool",
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             2,
             Some(&hook),
         )
@@ -5418,9 +6153,17 @@ mod tests {
         let payload_path = temp_root.path().join("payload.zip");
         let file = std::fs::File::create(&payload_path).unwrap();
         let mut sink = PayloadSink::new("tool", None, file);
-        let error =
-            pack_zip_entries_with_workers(&zip, &mut sink, 0, "tool", None, &pool, 2, Some(&hook))
-                .expect_err("a cancelled run fails");
+        let error = pack_zip_entries_with_workers(
+            &zip,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &PackControl::from_pool(&pool),
+            2,
+            Some(&hook),
+        )
+        .expect_err("a cancelled run fails");
         assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
         let (content_bytes, _exec) = sink.finish().expect("the empty payload finalizes");
         assert_eq!(content_bytes, 0, "no member completed after cancellation");
@@ -5435,7 +6178,7 @@ mod tests {
         workers: usize,
         budget_bytes: u64,
         hook: Option<&(dyn Fn(usize) + Sync)>,
-    ) -> PackedZipEntries {
+    ) -> PackedEntries {
         let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
         let payload_path = temp_root.path().join("payload.zip");
         let file = std::fs::File::create(&payload_path).unwrap();
@@ -5446,7 +6189,7 @@ mod tests {
             0,
             "tool",
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             workers,
             budget_bytes,
             hook,
@@ -5481,7 +6224,7 @@ mod tests {
             0,
             "tool",
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             workers,
             budget_bytes,
             None,
@@ -5581,7 +6324,7 @@ mod tests {
             0,
             "tool",
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             3,
             ZIP_LOOKAHEAD_BYTES,
             Some(&hook),
@@ -5610,7 +6353,7 @@ mod tests {
             &item,
             &mut buffer,
             "tool",
-            &TaskPool::new(),
+            &PackControl::isolated(),
             &AtomicUsize::new(usize::MAX),
             0,
         );
@@ -5667,9 +6410,17 @@ mod tests {
         let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
         let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
         let mut sink = PayloadSink::new("tool", None, file);
-        let error =
-            pack_zip_entries_with_workers(&zip, &mut sink, 0, "tool", Some(&cb), &pool, 2, None)
-                .expect_err("the cancelled run fails");
+        let error = pack_zip_entries_with_workers(
+            &zip,
+            &mut sink,
+            0,
+            "tool",
+            Some(&cb),
+            &PackControl::from_pool(&pool),
+            2,
+            None,
+        )
+        .expect_err("the cancelled run fails");
         assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
         assert!(cancelled.load(Ordering::Acquire), "progress was reported before the stop");
     }
@@ -5691,7 +6442,7 @@ mod tests {
             0,
             "tool",
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
             2,
             Some(&hook),
         )
@@ -5720,12 +6471,233 @@ mod tests {
                 0,
                 "tool",
                 Some(&cb),
-                &TaskPool::new(),
+                &PackControl::isolated(),
                 2,
                 None,
             )
         }));
         assert!(result.is_err(), "the panic propagates rather than hanging");
+    }
+
+    // ── Pipelined tar member preparation ─────────────────────────────
+
+    /// Packs `tgz` with `workers` preparation workers and `budget_bytes` of
+    /// look-ahead, returning the payload entries in order, the executable
+    /// candidate, and the content total.
+    fn packed_tar_entries(
+        tgz: &[u8],
+        workers: usize,
+        budget_bytes: u64,
+        hook: Option<&(dyn Fn(usize) + Sync)>,
+    ) -> PackedEntries {
+        use std::io::Read as _;
+
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let payload_path = temp_root.path().join("payload.zip");
+        let file = std::fs::File::create(&payload_path).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        pack_tar_gz_with_limits(
+            tgz,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &PackControl::isolated(),
+            workers,
+            budget_bytes,
+            hook,
+        )
+        .expect("tar packs");
+        let (content_bytes, exec) = sink.finish().expect("payload finalizes");
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(&payload_path).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).unwrap();
+            entries.push((name, body));
+        }
+        (entries, exec, content_bytes)
+    }
+
+    /// The pipelined path writes the same tree the sequential one does: same
+    /// member order, same bytes, same executable, same total. The fixture
+    /// mixes nested directories, an executable pair, an empty file, and a
+    /// member spanning several progress chunks.
+    #[test]
+    fn tar_parallel_prepare_matches_sequential_contents() {
+        let nested = vec![7u8; 150_000];
+        let tgz = synthetic_tar_gz(&[
+            ("root/bin/tool.exe", b"windows-payload"),
+            ("root/bin/tool", EXEC_BYTES),
+            ("root/nested/deep/data.bin", nested.as_slice()),
+            ("root/README.txt", b"readme"),
+            ("root/empty.txt", b""),
+        ]);
+
+        let (parallel, parallel_exec, parallel_bytes) =
+            packed_tar_entries(&tgz, 4, TAR_LOOKAHEAD_BYTES, None);
+        let (sequential, sequential_exec, sequential_bytes) =
+            packed_tar_entries(&tgz, 1, TAR_LOOKAHEAD_BYTES, None);
+
+        assert_eq!(parallel, sequential, "member order and bytes are deterministic");
+        assert_eq!(parallel_exec, sequential_exec, "executable selection is deterministic");
+        assert_eq!(parallel_bytes, sequential_bytes, "content total is deterministic");
+        assert_eq!(
+            parallel_exec.as_deref(),
+            Some("root/bin/tool"),
+            "the direct executable wins over the .exe variant whatever the member order"
+        );
+    }
+
+    /// Two preparation workers run at the same time: the witness holds the
+    /// first two until each other arrives, so a sequential implementation times
+    /// out and reports a peak of one.
+    #[test]
+    fn tar_members_prepare_concurrently() {
+        let payload = pseudo_random_buffer(200_000);
+        let tgz = synthetic_tar_gz(&[
+            ("a.bin", payload.as_slice()),
+            ("b.bin", payload.as_slice()),
+            ("c.bin", payload.as_slice()),
+        ]);
+        let witness = DecodeWitness::new();
+        let expected = archive_worker_slots().capacity().min(2);
+        let hook = |_: usize| witness.observe(expected);
+
+        let (_, _, content) = packed_tar_entries(&tgz, 2, TAR_LOOKAHEAD_BYTES, Some(&hook));
+
+        assert_eq!(witness.peak(), expected, "preparation workers overlap up to the gate cap");
+        assert_eq!(content, 3 * payload.len() as u64, "every member is written");
+    }
+
+    /// Cancelling inside a preparation worker stops the run, and nothing
+    /// prepared after the stop reaches the payload: the only file left is the
+    /// payload itself.
+    #[test]
+    fn tar_cancellation_writes_no_members_after_return() {
+        let payload = pseudo_random_buffer(200_000);
+        let tgz = synthetic_tar_gz(&[
+            ("a.bin", payload.as_slice()),
+            ("b.bin", payload.as_slice()),
+            ("c.bin", payload.as_slice()),
+        ]);
+        let pool = TaskPool::new();
+        let hook = |_: usize| pool.cancel();
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let payload_path = temp_root.path().join("payload.zip");
+        let file = std::fs::File::create(&payload_path).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error = pack_tar_gz_with_limits(
+            &tgz,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &PackControl::from_pool(&pool),
+            2,
+            TAR_LOOKAHEAD_BYTES,
+            Some(&hook),
+        )
+        .expect_err("a cancelled run fails");
+        assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
+        let (content_bytes, _exec) = sink.finish().expect("the empty payload finalizes");
+        assert_eq!(content_bytes, 0, "no member completed after cancellation");
+        let entries: Vec<_> = std::fs::read_dir(temp_root.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1, "workers leave no temp files behind");
+    }
+
+    /// A panicking preparation hook is reported as a member failure instead of
+    /// leaving the ordered writer waiting on a worker that never reports.
+    #[test]
+    fn tar_panicking_prepare_hook_does_not_hang() {
+        let tgz = synthetic_tar_gz(&[("a.bin", b"a"), ("b.bin", b"b")]);
+        let hook = |position: usize| {
+            assert!(position != 0, "injected preparation panic");
+        };
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error = pack_tar_gz_with_limits(
+            &tgz,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &PackControl::isolated(),
+            2,
+            TAR_LOOKAHEAD_BYTES,
+            Some(&hook),
+        )
+        .expect_err("the panicking member fails");
+        assert!(
+            error.to_string().contains("panicked at member 0"),
+            "the panic is reported as a member failure: {error}"
+        );
+    }
+
+    /// A preparation panic while the decoder is blocked on the look-ahead must
+    /// still end the run. The drain after a failure waits for the channel to
+    /// disconnect, and a worker parked on an empty queue keeps its sender
+    /// alive until the queue closes; with a one-byte look-ahead the second
+    /// member's reservation blocks, so the failure is consumed from inside
+    /// `reserve`.
+    #[test]
+    fn tar_panicking_prepare_hook_while_reserve_blocked_does_not_hang() {
+        let tgz = synthetic_tar_gz(&[("a.bin", b"a"), ("b.bin", b"b"), ("c.bin", b"c")]);
+        let hook = |position: usize| {
+            assert!(position != 0, "injected preparation panic");
+        };
+        let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
+        let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
+        let mut sink = PayloadSink::new("tool", None, file);
+        let error = pack_tar_gz_with_limits(
+            &tgz,
+            &mut sink,
+            0,
+            "tool",
+            None,
+            &PackControl::isolated(),
+            2,
+            1,
+            Some(&hook),
+        )
+        .expect_err("the panicking member fails");
+        assert!(
+            error.to_string().contains("panicked at member 0"),
+            "the panic is reported as a member failure: {error}"
+        );
+    }
+
+    /// A member larger than the look-ahead is never buffered: the writer
+    /// streams it at its turn, so a small budget still packs a big member with
+    /// the right contents.
+    #[test]
+    fn tar_member_beyond_the_budget_streams_instead_of_buffering() {
+        let big = vec![3u8; 1_000_000];
+        let tgz = synthetic_tar_gz(&[
+            ("small.bin", b"small"),
+            ("big.bin", big.as_slice()),
+            ("tail.bin", b"tail"),
+        ]);
+        let prepared: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&prepared);
+        let hook = move |position: usize| recorder.lock().unwrap().push(position);
+
+        let (entries, _, content) = packed_tar_entries(&tgz, 2, 1024, Some(&hook));
+        let (expected, _, expected_content) =
+            packed_tar_entries(&tgz, 2, TAR_LOOKAHEAD_BYTES, None);
+
+        assert_eq!(entries, expected, "streamed and buffered members hold the same bytes");
+        assert_eq!(content, expected_content, "content total matches the buffered pack");
+        let prepared = prepared.lock().unwrap();
+        assert!(prepared.contains(&0), "a member that fits the budget is prepared by a worker");
+        assert!(
+            !prepared.contains(&1),
+            "the member past the budget is streamed by the writer, never buffered: {prepared:?}"
+        );
     }
 
     /// A CAS that counts writes, so a cancelled source can be shown to store
@@ -5778,7 +6750,7 @@ mod tests {
         budget.add_item(zip.len() as u64);
         budget.add_item(0);
         let error = process_single_source(
-            &zip,
+            bytes::Bytes::copy_from_slice(&zip),
             Some(ARCHIVE_ZIP),
             "linux",
             "tool",
@@ -5790,7 +6762,7 @@ mod tests {
             2,
             &pool,
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             2,
         )
         .await
@@ -5826,7 +6798,7 @@ mod tests {
             None,
             None,
             temp_root.path(),
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .expect_err("tar bytes are not a ZIP");
         assert!(
@@ -5851,7 +6823,7 @@ mod tests {
             "tool",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .unwrap();
         let payload = std::fs::read(packed.payload_path()).unwrap();
@@ -5880,7 +6852,7 @@ mod tests {
             "tool",
             None,
             None,
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .unwrap();
         let success_root = packed.temp_root.path().to_path_buf();
@@ -5900,7 +6872,7 @@ mod tests {
                 None,
                 None,
                 dir.path(),
-                &TaskPool::new(),
+                &PackControl::isolated(),
             )
             .is_err()
         );
@@ -6662,7 +7634,7 @@ mod tests {
             "test",
             None,
             Some(&cb),
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .unwrap();
         assert_eq!(packed.content_bytes, expected_uncompressed_total);
@@ -6697,7 +7669,7 @@ mod tests {
             "test",
             None,
             Some(&cb),
-            &TaskPool::new(),
+            &PackControl::isolated(),
         )
         .unwrap();
         assert_eq!(packed.content_bytes, 60_000);
@@ -7040,7 +8012,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/macos-aarch64.zip".to_string()],
                     },
-                    bytes: arm_zip,
+                    bytes: arm_zip.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -7051,7 +8023,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/macos-x86_64.zip".to_string()],
                     },
-                    bytes: intel_zip,
+                    bytes: intel_zip.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -7062,7 +8034,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/windows.zip".to_string()],
                     },
-                    bytes: win_zip,
+                    bytes: win_zip.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -7154,7 +8126,7 @@ mod tests {
             producer: SourceProducer::Fetch {
                 urls: urls.into_iter().map(str::to_string).collect(),
             },
-            bytes: Vec::new(),
+            bytes: bytes::Bytes::new(),
             expected_size: None,
             actual_url: actual_url.map(str::to_string),
             layout: ArchiveLayout::none(),
@@ -7184,7 +8156,7 @@ mod tests {
         );
 
         let mut bytes_decide = fetch(vec!["https://example.com/tool.zip"], None);
-        bytes_decide.bytes = synthetic_tar_xz(&[("tool", b"payload")]);
+        bytes_decide.bytes = synthetic_tar_xz(&[("tool", b"payload")]).into();
         assert_eq!(
             resolve_format_and_filename(&bytes_decide, "tool").0,
             Some(ARCHIVE_TAR_XZ),
@@ -7233,7 +8205,7 @@ mod tests {
                             "https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/arm64/jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz".to_string(),
                         ],
                     },
-                    bytes: arm,
+                    bytes: arm.into(),
                     expected_size: None,
                     actual_url: Some(
                         "https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/arm64/jellyfin-ffmpeg_8.1.3-1_portable_macarm64-gpl.tar.xz"
@@ -7251,7 +8223,7 @@ mod tests {
                             "https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/x86_64/jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz".to_string(),
                         ],
                     },
-                    bytes: intel,
+                    bytes: intel.into(),
                     expected_size: None,
                     actual_url: Some(
                         "https://repo.jellyfin.org/files/ffmpeg/macos/latest-8.x/x86_64/jellyfin-ffmpeg_8.1.3-1_portable_mac64-gpl.tar.xz"
@@ -7309,6 +8281,68 @@ mod tests {
         );
     }
 
+    /// The ffmpeg source shape: one ZIP for Windows and three tar.xz payloads
+    /// (Linux plus the two macOS arches). Every slot is processed in one call
+    /// and merged, so one tool exercises both archive pipelines.
+    ///
+    /// A pack-entry witness proves the sources really overlap: each pack counts
+    /// in and waits for another before it may finish, so a synchronous pack
+    /// times out and reports a peak of one. On a one-core host the CPU pool has
+    /// one worker and no overlap is possible.
+    #[tokio::test]
+    async fn ffmpeg_shaped_sources_process_every_slot() {
+        let expected = TaskPool::new().cpu_parallelism().min(2);
+        let (overlap, _hook) = witness_pack_overlap(expected);
+        let windows = synthetic_zip(&[("ffmpeg.exe", b"windows-payload")]);
+        let linux = synthetic_tar_xz(&[("ffmpeg", b"linux-payload")]);
+        let mac_arm = synthetic_tar_xz(&[("ffmpeg", b"arm-payload")]);
+        let mac_intel = synthetic_tar_xz(&[("ffmpeg", b"intel-payload")]);
+        let source = |os: &str, arch: &str, url: &str, bytes: Vec<u8>| DownloadedSource {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            producer: SourceProducer::Fetch { urls: vec![url.to_string()] },
+            bytes: bytes.into(),
+            expected_size: None,
+            actual_url: None,
+            layout: ArchiveLayout::none(),
+        };
+        let downloaded = DownloadedSources {
+            tool_id: "ffmpeg".to_string(),
+            entries: vec![
+                source("windows", "x86_64", "https://example.com/ffmpeg-win64.zip", windows),
+                source("linux", "x86_64", "https://example.com/ffmpeg-linux64.tar.xz", linux),
+                source("macos", "aarch64", "https://example.com/ffmpeg-mac-arm.tar.xz", mac_arm),
+                source("macos", "x86_64", "https://example.com/ffmpeg-mac-intel.tar.xz", mac_intel),
+            ],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+
+        let cas = InMemoryCas::default();
+        let result = process_tool_sources(&downloaded, &cas, None, &TaskPool::new())
+            .await
+            .expect("every ffmpeg-shaped slot must process");
+
+        let keys: Vec<&str> = result
+            .content_map
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != PAYLOAD_README_FILE_NAME)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["linux/", "macos/aarch64/", "macos/x86_64/", "windows/"],
+            "one content key per OS slot, arch-segmented for the dual-arch macOS slot"
+        );
+        assert_eq!(result.os_exec_paths.get("windows").map(String::as_str), Some("ffmpeg.exe"));
+        assert_eq!(result.os_exec_paths.get("linux").map(String::as_str), Some("ffmpeg"));
+        assert_eq!(
+            result.os_exec_paths.get("macos").map(String::as_str),
+            Some(format!("{}/ffmpeg", host_arch_label()).as_str())
+        );
+        assert_eq!(overlap.peak(), expected, "archive sources pack at the same time");
+    }
+
     /// An OS label carrying more than one source that ALL share one
     /// architecture is rejected outright: those sources would resolve to
     /// identical flat content-map keys and silently overwrite one another.
@@ -7326,7 +8360,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/macos-a.zip".to_string()],
                     },
-                    bytes: zip_a,
+                    bytes: zip_a.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -7337,7 +8371,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/macos-b.zip".to_string()],
                     },
-                    bytes: zip_b,
+                    bytes: zip_b.into(),
                     expected_size: None,
                     actual_url: None,
                     layout: ArchiveLayout::none(),
@@ -7426,7 +8460,8 @@ mod tests {
             .expect("chain succeeds");
 
         assert_eq!(
-            downloaded.entries[0].bytes, fallback_body,
+            &downloaded.entries[0].bytes[..],
+            &fallback_body[..],
             "the checksum-verified fallback member's bytes must win"
         );
         assert_eq!(
@@ -7545,7 +8580,7 @@ mod tests {
             .expect("the second candidate serves, so the fetch succeeds");
 
         assert_eq!(downloaded.entries.len(), 1, "one source, one entry");
-        assert_eq!(downloaded.entries[0].bytes.as_slice(), b"payload");
+        assert_eq!(downloaded.entries[0].bytes.as_ref(), b"payload");
         assert_eq!(
             downloaded.warnings.len(),
             1,
@@ -7583,7 +8618,7 @@ mod tests {
             budget.add_item(0);
         }
         let result = process_single_source(
-            bytes,
+            bytes::Bytes::copy_from_slice(bytes),
             format,
             "linux",
             tool_id,
@@ -7595,7 +8630,7 @@ mod tests {
             item_count,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             item_count as u64,
         )
         .await;
@@ -7775,7 +8810,7 @@ mod tests {
                 producer: SourceProducer::Fetch {
                     urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
                 },
-                bytes: tgz,
+                bytes: tgz.into(),
                 expected_size: None,
                 actual_url: None,
                 layout: ArchiveLayout::none(),
@@ -7895,7 +8930,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
                     },
-                    bytes: archive(),
+                    bytes: archive().into(),
                     expected_size: None,
                     actual_url: None,
                     layout,
@@ -7906,7 +8941,7 @@ mod tests {
                     producer: SourceProducer::Fetch {
                         urls: vec!["https://example.com/sd-macos.tar.gz".to_string()],
                     },
-                    bytes: archive(),
+                    bytes: archive().into(),
                     expected_size: None,
                     actual_url: None,
                     layout,
@@ -7941,7 +8976,7 @@ mod tests {
                 producer: SourceProducer::Fetch {
                     urls: vec!["https://example.com/sd-linux.tar.gz".to_string()],
                 },
-                bytes: tgz,
+                bytes: tgz.into(),
                 expected_size: None,
                 actual_url: None,
                 layout,
@@ -7963,7 +8998,7 @@ mod tests {
         budget.add_item(0);
         let layout = ArchiveLayout { strip_components: 0, executable: ExecutableName::Canonical };
         let result = process_single_source(
-            b"yt-dlp-binary",
+            bytes::Bytes::from_static(b"yt-dlp-binary"),
             None,
             "macos",
             "yt-dlp",
@@ -7975,7 +9010,7 @@ mod tests {
             1usize,
             &TaskPool::new(),
             None,
-            &Mutex::new(0),
+            &Arc::new(Mutex::new(0)),
             1u64,
         )
         .await
@@ -8130,7 +9165,7 @@ mod tests {
             os: os.to_string(),
             arch: arch.to_string(),
             producer: SourceProducer::Fetch { urls: vec![url.to_string()] },
-            bytes: synthetic_zip(&[("ffmpeg", member)]),
+            bytes: synthetic_zip(&[("ffmpeg", member)]).into(),
             expected_size: None,
             actual_url: Some(url.to_string()),
             layout: ArchiveLayout::none(),
