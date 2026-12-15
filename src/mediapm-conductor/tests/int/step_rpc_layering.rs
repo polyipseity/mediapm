@@ -125,12 +125,29 @@ async fn the_control_plane_arms_keep_their_short_rpc_timeout_text() {
     let gc = tc.conductor().run_gc().await;
     assert_short_timeout_text("RunGc", gc.map(|_| ()));
 
-    let shutdown = tc.conductor().shutdown().await;
+    // The shutdown RPC shares the run's budget, which the 20s sleeper still
+    // holds, so it times out too.
+    let shutdown =
+        tokio::time::timeout(std::time::Duration::from_secs(10), tc.conductor().shutdown())
+            .await
+            .expect("shutdown must stop the sleeper rather than wait it out");
     assert_short_timeout_text("Shutdown", shutdown);
 
-    // The step is still in flight, so the fixture stops the actor through the
-    // path that tolerates the client's own timed-out shutdown RPC.
-    tc.shutdown_broken_client().await;
+    // The timed-out shutdown must not return with the sleeper still running:
+    // it cancels the step, reaps the child, and stops the actor before
+    // removing the runtime root. A live child holds its sandbox open, which is
+    // what leaves the roots behind on Windows.
+    assert!(
+        !tc.runtime_tmp_root().exists(),
+        "the runtime tmp root must be gone once shutdown returns",
+    );
+    let fixture_root = tc.path().to_path_buf();
+    drop(tc);
+    assert!(
+        !fixture_root.exists(),
+        "the fixture root must be removable: {}",
+        fixture_root.display()
+    );
 }
 
 /// Proves a step that outlives a short per-step RPC budget still completes.
@@ -218,4 +235,48 @@ async fn a_run_workflow_rpc_timeout_names_the_budget_and_the_knob() {
         "timeout error must name the per-step bound: {message}"
     );
     tc.shutdown_broken_client().await;
+}
+
+/// A shutdown whose own RPC budget expires still stops the abandoned run.
+///
+/// The run-level budget abandoned a 20s step, so the actor is busy when the
+/// Shutdown RPC arrives and that RPC times out too. Returning there would leave
+/// the actor and its step child alive: the child holds a sandbox under the
+/// runtime tmp root, so on Windows the root cannot be removed and the fixture
+/// leaks a `mediapm-output-*` directory. The second shutdown is the
+/// cross-platform observation that the first one did not return with the run
+/// still executing: a live-but-busy actor times it out, a stopped one cannot
+/// answer at all.
+#[tokio::test]
+async fn a_timed_out_shutdown_stops_the_abandoned_run() {
+    let _lock = rpc_env_lock().await;
+    let _budget = RpcEnvGuard::set_seconds("1");
+    let tc = TestConductor::new();
+    stub_sleeping_workflow(&tc, 20);
+
+    let _ = tc.conductor().run_workflow("default", RunWorkflowOptions::default()).await;
+
+    let first = tc.conductor().shutdown().await;
+    let first = first.expect_err("the shutdown RPC shares the run's budget and must time out");
+    assert!(
+        first.to_string().contains("RPC timeout"),
+        "the first shutdown reports the timeout: {first}"
+    );
+
+    let second = tc.conductor().shutdown().await;
+    let message = second.expect_err("a stopped actor cannot answer").to_string();
+    assert!(
+        !message.contains("RPC timeout"),
+        "the timed-out shutdown must not leave the actor running: {message}",
+    );
+
+    let root = tc.runtime_tmp_root();
+    assert!(!root.exists(), "the runtime tmp root must be gone: {}", root.display());
+    let fixture_root = tc.path().to_path_buf();
+    drop(tc);
+    assert!(
+        !fixture_root.exists(),
+        "the fixture root must be removable: {}",
+        fixture_root.display(),
+    );
 }

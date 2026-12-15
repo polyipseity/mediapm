@@ -223,6 +223,14 @@ impl TestConductor {
         self.dir.path()
     }
 
+    /// The runtime tmp root this fixture's conductor owns.
+    ///
+    /// The step worker sandboxes live under it, so a child left running is
+    /// what keeps it from being removed on Windows.
+    fn runtime_tmp_root(&self) -> std::path::PathBuf {
+        self.conductor.storage_paths().conductor_tmp_dir.clone()
+    }
+
     /// Stops the conductor and waits for its background pass to finish.
     ///
     /// A fixture owns the directory its conductor writes into, so it must
@@ -235,7 +243,8 @@ impl TestConductor {
         self.conductor.shutdown().await.expect("conductor shutdown");
     }
 
-    /// Stops the conductor when the test has already broken its actor client.
+    /// Stops the conductor when the test has already broken its actor client,
+    /// then proves the fixture left nothing behind.
     ///
     /// [`Conductor::shutdown`] stops the background pass first and
     /// unconditionally, then asks the actor client to stop. A test that shrinks
@@ -243,13 +252,32 @@ impl TestConductor {
     /// half, so its error says nothing about the fixture — but only that error
     /// is tolerated here, because the pass is what writes into the directory
     /// the fixture owns and any other failure is still a fixture problem.
+    ///
+    /// The removal assertions are the point: a step child the abandoned run
+    /// left running holds its sandbox as its working directory, and on Windows
+    /// that keeps both the runtime tmp root and the fixture root from being
+    /// removed, leaving a `mediapm-output-*` behind. Dropping the fixture here,
+    /// inside the test, is what turns the silent best-effort removal into a
+    /// failure.
     async fn shutdown_broken_client(self) {
-        if let Err(error) = self.conductor.shutdown().await {
+        // Bound in this order so the pattern's reverse drop order still drops
+        // the conductor before the directory it writes into, as the struct's
+        // field order does.
+        let Self { dir, conductor } = self;
+        if let Err(error) = conductor.shutdown().await {
             assert!(
                 error.to_string().contains("RPC timeout"),
                 "only the client's own timed-out shutdown is expected here: {error}",
             );
         }
+        assert!(
+            !conductor.storage_paths().conductor_tmp_dir.exists(),
+            "the runtime tmp root must be gone once shutdown returns",
+        );
+        drop(conductor);
+        let root = dir.path().to_path_buf();
+        drop(dir);
+        assert!(!root.exists(), "the fixture root must be removable: {}", root.display());
     }
 
     fn conductor(&self) -> &Conductor<InMemoryCas> {
