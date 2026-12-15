@@ -632,10 +632,16 @@ pub(super) async fn run_builtin<C: CasApi + Send + Sync>(
 /// hash and returns the bytes, so a `cas_hash` input is resolved against the
 /// run's store before the builtin's own argument validation runs.
 ///
+/// The synchronous content-map execution runs on a blocking thread: a fetch
+/// can block for a whole HTTP round trip (and on the per-host gate), and a
+/// blocking call on a runtime worker could neither be cancelled by the step
+/// deadline nor leave the worker free for other steps.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError::Workflow`] when the arguments or the resolved
-/// content are rejected, and forwards a CAS read failure the same way.
+/// content are rejected, forwards a CAS read failure the same way, and reports
+/// a panicked blocking task as a workflow error.
 async fn run_import_builtin<C: CasApi + Send + Sync>(
     cas: &C,
     args: &BTreeMap<String, String>,
@@ -668,11 +674,23 @@ async fn run_import_builtin<C: CasApi + Send + Sync>(
         )
         .map_err(|e| ConductorError::Workflow(format!("import builtin failed: {e}")))?
     } else {
-        mediapm_conductor_builtin_import::execute_content_map(
-            outermost_config_dir,
-            args,
-            &BTreeMap::new(),
-        )
+        // The builtin's content-map execution is synchronous, and a fetch
+        // blocks on the network and the per-host gate. Offloading it keeps the
+        // runtime worker free, so the step deadline can drop this future while
+        // the blocking task finishes on its own thread.
+        let import_root_dir = outermost_config_dir.to_path_buf();
+        let args = args.clone();
+        tokio::task::spawn_blocking(move || {
+            mediapm_conductor_builtin_import::execute_content_map(
+                &import_root_dir,
+                &args,
+                &BTreeMap::new(),
+            )
+        })
+        .await
+        .map_err(|join_error| {
+            ConductorError::Workflow(format!("import builtin task failed: {join_error}"))
+        })?
         .map_err(|e| ConductorError::Workflow(format!("import builtin failed: {e}")))?
     };
     Ok(ExecutionResult { stdout: bytes, stderr: Vec::new(), exit_code: 0 })
@@ -788,6 +806,57 @@ mod tests {
                 entry.builtin_id,
             );
         }
+    }
+
+    /// A blocked import fetch is cancellable: the synchronous fetch runs on a
+    /// blocking thread, so the step deadline can drop its future while the
+    /// request is still waiting for the server to answer.
+    ///
+    /// The server accepts the request and holds it past the deadline, then
+    /// answers, so the offloaded fetch finishes instead of outliving the test
+    /// runtime.
+    #[cfg(feature = "fetch")]
+    #[tokio::test]
+    async fn the_import_builtin_is_cancellable_while_a_fetch_blocks() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalled server");
+        let address = listener.local_addr().expect("stalled server address");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let cas = mediapm_cas::InMemoryCas::default();
+        let config_dir = mediapm_utils::temp::output_dir().expect("config dir");
+        let sandbox = mediapm_utils::temp::output_dir().expect("sandbox dir");
+        let args = BTreeMap::from([
+            ("kind".to_string(), "fetch".to_string()),
+            ("url".to_string(), format!("http://{address}/stalled")),
+            ("expected_hash".to_string(), format!("blake3:{}", "0".repeat(64))),
+        ]);
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            run_builtin(
+                &cas,
+                mediapm_conductor_builtin_import::TOOL_BUILTIN_ID,
+                &args,
+                config_dir.path(),
+                sandbox.path(),
+                &HostBuiltins::default(),
+            ),
+        )
+        .await;
+
+        assert!(outcome.is_err(), "the deadline must cancel a blocked import fetch");
     }
 
     /// RAII guard that overrides [`EXECUTABLE_TIMEOUT_ENV_VAR`] for one test

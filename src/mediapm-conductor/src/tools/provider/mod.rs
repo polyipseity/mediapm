@@ -845,7 +845,7 @@ async fn fetch_bytes_from_candidates(
 
     for url in urls {
         let request = client.get(url);
-        match request.send().await {
+        match crate::http::client::send_gated(client, request).await {
             Ok(response) if response.status().is_success() => {
                 let final_url = response.url().to_string();
                 let total_bytes = response.content_length();
@@ -961,11 +961,15 @@ async fn verify_sha256_sibling(
     let checksum_url = format!("{url}.sha256");
     // A short timeout: the checksum file is a few dozen bytes; an endpoint
     // that stalls on it is treated as not serving one.
-    let response =
-        match client.get(&checksum_url).timeout(std::time::Duration::from_secs(10)).send().await {
-            Ok(response) if response.status().is_success() => response,
-            _ => return Ok(()),
-        };
+    let response = match crate::http::client::send_gated(
+        client,
+        client.get(&checksum_url).timeout(std::time::Duration::from_secs(10)),
+    )
+    .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        _ => return Ok(()),
+    };
     let body = response.text().await.unwrap_or_default();
     let Some(expected) = parse_sha256_checksum(&body) else {
         tracing::warn!("unparseable sha256 checksum at {checksum_url}; accepting {url} unverified");

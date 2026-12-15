@@ -314,7 +314,7 @@ async fn fetch_text(
                 tracing::warn!("HTTP client unavailable while reading {url}");
                 return Err("the HTTP client is unavailable".to_string());
             };
-            match client.get(url).send().await {
+            match mediapm_conductor::http::client::send_gated(client, client.get(url)).await {
                 Ok(response) if response.status().is_success() => match response.text().await {
                     Ok(text) => {
                         if let Some(cache) = metadata_cache {
@@ -666,7 +666,7 @@ async fn probe_macos_build_id(permalink: &str) -> Option<String> {
         }
     };
     let request = client.get(permalink).header(reqwest::header::RANGE, "bytes=0-0");
-    match request.send().await {
+    match mediapm_conductor::http::client::send_gated(client, request).await {
         Ok(response) if response.status().is_success() => {
             let final_url = response.url().to_string();
             let build_id = martin_riedl_build_id_from_url(&final_url);

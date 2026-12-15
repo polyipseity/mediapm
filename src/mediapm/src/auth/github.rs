@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use mediapm_conductor::http::client::shared_http_client;
+use mediapm_conductor::http::client::{send_gated, shared_http_client};
 use serde::Deserialize;
 
 use super::error::AuthError;
@@ -67,10 +67,14 @@ async fn validate_token(endpoint: &str, token: &str) -> Result<String, AuthError
             "Could not create the GitHub HTTP client. Run `mediapm auth login github`.".to_owned(),
         )
     })?;
-    let response = http_client.get(endpoint).bearer_auth(token).send().await.map_err(|error| {
-        let _error = error.without_url();
-        AuthError::Service("The GitHub request failed. Run `mediapm auth login github`.".to_owned())
-    })?;
+    let response = send_gated(http_client, http_client.get(endpoint).bearer_auth(token))
+        .await
+        .map_err(|error| {
+            let _error = error.without_url();
+            AuthError::Service(
+                "The GitHub request failed. Run `mediapm auth login github`.".to_owned(),
+            )
+        })?;
     let status = response.status();
     let payload = response.text().await.map_err(|_error| {
         AuthError::Service(

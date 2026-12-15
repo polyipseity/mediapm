@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use mediapm_conductor::http::client::shared_http_client;
+use mediapm_conductor::http::client::{send_gated, shared_http_client};
 use serde::{Deserialize, Serialize};
 
 use super::error::AuthError;
@@ -161,24 +161,24 @@ pub async fn validate_api_keys(
                 .to_owned(),
         )
     })?;
-    let response = http_client
-        .get(endpoint)
-        .query(&ProbeQuery {
+    let response = send_gated(
+        http_client,
+        http_client.get(endpoint).query(&ProbeQuery {
             client: application_key,
             user: user_key,
             fingerprint: PROBE_FINGERPRINT,
             duration: PROBE_DURATION_SECONDS,
             meta: "recordings releases",
             format: "json",
-        })
-        .send()
-        .await
-        .map_err(|error| {
-            let _error = error.without_url();
-            AuthError::Service(
-                "The AcoustID request failed. Run `mediapm auth login acoustid`.".to_owned(),
-            )
-        })?;
+        }),
+    )
+    .await
+    .map_err(|error| {
+        let _error = error.without_url();
+        AuthError::Service(
+            "The AcoustID request failed. Run `mediapm auth login acoustid`.".to_owned(),
+        )
+    })?;
     // AcoustID explains a rejection in JSON with a 4xx status. Reading the
     // body first keeps that explanation alive; `error_for_status` would
     // throw it away.

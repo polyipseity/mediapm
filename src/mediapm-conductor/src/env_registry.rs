@@ -48,6 +48,12 @@ const CONDUCTOR_ENV_ENTRIES: &[EnvVarEntry] = &[
         group: EnvVarGroup::Timeouts,
     },
     EnvVarEntry {
+        name: "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
+        default: "4",
+        doc: "Concurrent HTTP requests per host:port across every client; 4 when unset, zero or unparseable.",
+        group: EnvVarGroup::Concurrency,
+    },
+    EnvVarEntry {
         name: "MEDIAPM_CONDUCTOR_WORKER_POOL_SIZE",
         default: "",
         doc: "Step-worker pool size; the host's available parallelism (minimum 1) when unset or zero.",
@@ -259,6 +265,7 @@ mod tests {
             "MEDIAPM_TEST_TOOL_CONFIG_ONLY",
             "MEDIAPM_TEST_INHERITED",
             "MEDIAPM_HTTP_TIMEOUT_SECONDS",
+            "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             "MEDIAPM_GITHUB_API_BASE",

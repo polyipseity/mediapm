@@ -8,6 +8,7 @@
 //! - [`generated`] — `GENERATED_FILE_BANNER`, `prepend_banner`
 //! - [`fs`] — atomic publication of a document's bytes
 //! - [`child_env`] — whitelist resolution and application for child processes
+//! - [`http_gate`] — process-wide per-host HTTP concurrency gate
 //! - `dir_gate` with the `dir-gate` feature — lease-counting gate for directory-entry mutations
 //! - [`temp`] — prefixed temp directories for tests, examples, and runtime
 //! - `report` — result-line formatting
@@ -24,6 +25,7 @@ pub mod child_env;
 pub mod env_registry;
 pub mod fs;
 pub mod generated;
+pub mod http_gate;
 pub mod path;
 pub mod progress;
 pub mod temp;

@@ -15,7 +15,7 @@ use mediapm_cas::{CasApi, CasMaintenanceApi, FileSystemCas, Hash};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::{Instant, sleep};
 
-use mediapm_conductor::http::client::shared_http_client;
+use mediapm_conductor::http::client::{GatedResponse, send_gated, shared_http_client};
 
 use super::acoustid::AcoustIdLookupResponse;
 use super::images::{ImageType, WriteImages};
@@ -699,11 +699,12 @@ pub(super) const COVER_ART_PHASE_BUDGET: Duration = Duration::from_mins(1);
 pub(super) async fn http_get_with_retry(
     http_client: &reqwest::Client,
     url: &str,
-) -> Result<reqwest::Response, reqwest::Error> {
+) -> Result<GatedResponse, reqwest::Error> {
     let mut backoff_millis = MEDIA_TAGGER_HTTP_RETRY_BASE_DELAY_MILLIS;
 
     for attempt in 0..MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS {
-        match http_client.get(url).timeout(MEDIA_TAGGER_COVER_ART_REQUEST_TIMEOUT).send().await {
+        let request = http_client.get(url).timeout(MEDIA_TAGGER_COVER_ART_REQUEST_TIMEOUT);
+        match send_gated(http_client, request).await {
             Ok(response)
                 if response.status().is_server_error()
                     && attempt + 1 < MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS =>

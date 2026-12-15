@@ -74,6 +74,10 @@ mod runtime_tmp_lifecycle;
 /// otherwise only reports as a build abort.
 mod http_decoupling;
 
+/// Per-host HTTP gate: one limit per `host:port` shared by every client,
+/// charged per redirect hop, held for the response body's lifetime.
+mod http_gate;
+
 /// Workflow progress screen: an overall bar the caller creates, one
 /// pre-created worker-slot bar per pool member that is relabelled with
 /// `SetTruncation` on every dispatch, plus `Advance` and

@@ -7,7 +7,7 @@ use chromaprint::{Algorithm, fingerprint_audio};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use mediapm_conductor::http::client::shared_http_client;
+use mediapm_conductor::http::client::{send_gated, shared_http_client};
 
 use super::cover_art::MediaTaggerHttpCache;
 use super::util::resolve_ffmpeg_executable;
@@ -259,9 +259,9 @@ pub(super) async fn lookup_acoustid_match(
     let http_client = shared_http_client()
         .map_err(|error| anyhow::anyhow!("initializing shared HTTP client failed: {error}"))?;
 
-    let payload = http_client
-        .get(endpoint)
-        .query(&AcoustIdLookupQuery {
+    let payload = send_gated(
+        http_client,
+        http_client.get(endpoint).query(&AcoustIdLookupQuery {
             client: application_key,
             user: user_key,
             // Keep payload lean: only recording/release MBIDs are needed for
@@ -270,18 +270,18 @@ pub(super) async fn lookup_acoustid_match(
             duration: duration_seconds,
             fingerprint,
             format: "json",
-        })
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("sending AcoustID lookup request")?
-        .error_for_status()
-        .map_err(reqwest::Error::without_url)
-        .context("AcoustID lookup returned non-success status")?
-        .text()
-        .await
-        .map_err(reqwest::Error::without_url)
-        .context("reading AcoustID lookup response body")?;
+        }),
+    )
+    .await
+    .map_err(reqwest::Error::without_url)
+    .context("sending AcoustID lookup request")?
+    .error_for_status()
+    .map_err(reqwest::Error::without_url)
+    .context("AcoustID lookup returned non-success status")?
+    .text()
+    .await
+    .map_err(reqwest::Error::without_url)
+    .context("reading AcoustID lookup response body")?;
 
     let response = serde_json::from_str::<AcoustIdLookupResponse>(&payload)
         .context("decoding AcoustID lookup response JSON")?;

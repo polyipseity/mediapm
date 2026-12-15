@@ -543,9 +543,8 @@ async fn prefetch_expected_sizes(sources: &mut [ResolvedSource]) {
                 let request = client
                     .get(&url)
                     .header(reqwest::header::RANGE, "bytes=0-0")
-                    .timeout(probe_timeout)
-                    .send()
-                    .await;
+                    .timeout(probe_timeout);
+                let request = mediapm_conductor::http::client::send_gated(&client, request).await;
                 if let Ok(response) = request
                     && response.status().is_success()
                 {

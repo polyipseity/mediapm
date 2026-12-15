@@ -66,7 +66,8 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 - User cache (`default_mediapm_user_download_cache_root()` / `<os-cache-dir>/mediapm/cache/`) tiers: content `tools.json` (7d last-use, bytes by URI + resolved identity), metadata `tool_metadata.json` (1d creation TTL, never touch), provision (24h last-use, extracted binaries in workspace tools dir). Workspace `<runtime_root>/tools/` and user cache never interchangeable.
 - `OnceLock` clients: conductor async (30s connect, 30 min request, shared UA, no-redirect), import blocking (`fetch`, 60s/60s); `MEDIAPM_HTTP_TIMEOUT_SECONDS` min 30s. Call sites keep the HTTP policy docstring.
-- `mediapm-conductor/src/http/` self-contained: no `use crate::`, no `ConductorError`, copy + Cargo.toml extractable, errors mapped at call sites, `build.rs` enforces; MediaPM/tagger use shared client.
+- Per-host gate: one process-wide `mediapm_utils::http_gate::HostGate` shared by every HTTP client (async and blocking), keyed by `host:port` taken from the URL's host plus explicit or scheme-default port. `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` sets the limit (positive integer, default 4; zero or invalid falls back to 4), read once per process. A permit is held for the response body's lifetime, so a streamed body keeps its slot until the stream is dropped. `send_gated` in `mediapm-conductor/src/http/` is the send entry point; it follows redirects hop by hop so each hop re-acquires against the host serving it.
+- `mediapm-conductor/src/http/` self-contained: no `use crate::`, no `ConductorError`, copy + Cargo.toml extractable (with `http_gate`), errors mapped at call sites, `build.rs` enforces; MediaPM/tagger use shared client.
 
 ## Credentials and login gates
 

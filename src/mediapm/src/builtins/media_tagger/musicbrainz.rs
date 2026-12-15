@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use mediapm_conductor::http::client::shared_http_client;
+use mediapm_conductor::http::client::{GatedResponse, send_gated, shared_http_client};
 use musicbrainz_rs::entity::recording::Recording;
 use musicbrainz_rs::entity::release::Release;
 use parking_lot::Mutex;
@@ -433,7 +433,7 @@ fn release_includes(shape: &MusicBrainzFetchShape) -> Vec<&'static str> {
 }
 
 /// Returns `Some(seconds)` when the response carries a whole-second `Retry-After`.
-fn retry_after_secs(response: &reqwest::Response) -> Option<u64> {
+fn retry_after_secs(response: &GatedResponse) -> Option<u64> {
     response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
@@ -463,7 +463,7 @@ async fn fetch_entity<T: DeserializeOwned>(
         if let Some(token) = bearer_token {
             request = request.bearer_auth(token);
         }
-        let send_result = request.send().await;
+        let send_result = send_gated(client, request).await;
         match send_result {
             Ok(response) => {
                 let status = response.status();
@@ -492,6 +492,10 @@ async fn fetch_entity<T: DeserializeOwned>(
                     }
                     last_error = Some(error);
                     let delay = retry_delay(attempt, policy, retry_after, u64::from(attempt));
+                    // Release the host slot before waiting: the backoff can be
+                    // seconds long, and holding the slot would starve every
+                    // other request to this host.
+                    drop(response);
                     tokio::time::sleep(delay).await;
                     continue;
                 }

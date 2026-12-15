@@ -1,10 +1,11 @@
 //! mediapm's env-var table and the root registry composition.
 //!
 //! [`env_registry`] is this crate's own slice: the provider seams, the
-//! provisioning and fetch concurrency knobs, the shared HTTP timeout,
-//! media-tagger's binary override, the progress debug sink and the
-//! test/example-only isolation roots and self-binary fixture hook, and the
-//! example preflight opt-out. [`composed_env_registry`] is what the runtime root renders:
+//! provisioning and fetch concurrency knobs, the shared HTTP timeout and
+//! per-host concurrency limit, media-tagger's binary override, the progress
+//! debug sink and the test/example-only isolation roots and self-binary
+//! fixture hook, and the example preflight opt-out. [`composed_env_registry`]
+//! is what the runtime root renders:
 //! conductor's table first (design B1 ordering), this crate's beside it,
 //! and the `mediapm-cli` clap readers when the `cli` feature is on, all
 //! through [`compose_env_registry`]'s first-wins dedup, so a name two
@@ -20,6 +21,7 @@ use mediapm_utils::env_registry::{EnvVarEntry, EnvVarGroup, compose_env_registry
 /// Every entry corresponds to a `*_ENV` const or a documented literal read:
 /// the four provider seams (`tools/provider/{mod.rs,ffmpeg.rs}`),
 /// `MEDIAPM_HTTP_TIMEOUT_SECONDS` (`builtins/media_tagger/musicbrainz.rs`),
+/// `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` (`mediapm-utils/src/http_gate.rs`),
 /// `MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN` (`builtins/media_tagger/mod.rs`),
 /// `MEDIAPM_UPDATE_FIXTURES`
 /// (`materializer/resolve.rs`, cfg(test)) and the example-isolation roots
@@ -45,6 +47,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             default: "1800",
             doc: "Shared HTTP request timeout in seconds; 1800 (30 minutes) when unset, values below 30 ignored.",
             group: EnvVarGroup::Timeouts,
+        },
+        EnvVarEntry {
+            name: "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
+            default: "4",
+            doc: "Concurrent HTTP requests per host:port across every client; 4 when unset, zero or unparseable.",
+            group: EnvVarGroup::Concurrency,
         },
         EnvVarEntry {
             name: "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
@@ -202,6 +210,7 @@ mod tests {
             "MEDIAPM_TOOL_PROVISION_CONCURRENCY",
             "MEDIAPM_SOURCE_FETCH_CONCURRENCY",
             "MEDIAPM_HTTP_TIMEOUT_SECONDS",
+            "MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST",
             "MEDIAPM_MEDIA_TAGGER_FFMPEG_BIN",
             "MEDIAPM_MUSICBRAINZ_CALLBACK_PORT",
             "MEDIAPM_UPDATE_FIXTURES",

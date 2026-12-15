@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use mediapm_conductor::cache::Cache;
+use mediapm_conductor::http::client::{GatedResponse, send_gated};
 use mediapm_conductor::tools::provider::{
     DownloadedSource, ResolvedToolFetch, SourceProducer, VersionSpec,
 };
@@ -425,7 +426,7 @@ fn github_api_backoff_ceiling_ms(attempt: u32) -> u64 {
 /// The HTTP-date form is ignored: the exponential backoff still bounds the
 /// retry, and parsing a date would need a dependency this crate does not
 /// carry for one header.
-fn retry_after_delay(response: &reqwest::Response) -> Option<Duration> {
+fn retry_after_delay(response: &GatedResponse) -> Option<Duration> {
     let value = response.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
@@ -613,7 +614,7 @@ async fn github_api_attempt(
         }
         None => client.get(url),
     };
-    match request.send().await {
+    match send_gated(client, request).await {
         Ok(response) if response.status().is_success() => match response.bytes().await {
             Ok(body) => GitHubApiAttempt::Body(body.to_vec()),
             Err(error) => GitHubApiAttempt::Retryable {

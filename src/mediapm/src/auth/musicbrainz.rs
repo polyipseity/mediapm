@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use mediapm_conductor::http::client::{GatedResponse, send_gated};
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -258,12 +259,12 @@ fn token_response_to_token(resp: TokenResponse, now_unix: u64) -> MusicBrainzTok
 async fn post_token_form(
     endpoint: &str,
     form: &[(&str, &str)],
-) -> Result<reqwest::Response, MusicBrainzAuthError> {
+) -> Result<GatedResponse, MusicBrainzAuthError> {
     let client = mediapm_conductor::http::client::shared_http_client().map_err(|err| {
         tracing::warn!(error = %err, "could not create the MusicBrainz HTTP client");
         MusicBrainzAuthError::HttpClient
     })?;
-    client.post(endpoint).form(form).send().await.map_err(|err| {
+    send_gated(client, client.post(endpoint).form(form)).await.map_err(|err| {
         tracing::warn!(error = %err, "MusicBrainz token form request failed");
         MusicBrainzAuthError::HttpRequest
     })
@@ -378,7 +379,8 @@ async fn fetch_account_username(
             return None;
         }
     };
-    let response = match client.post(&endpoint).bearer_auth(access_token).send().await {
+    let response = match send_gated(client, client.post(&endpoint).bearer_auth(access_token)).await
+    {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(%error, "MusicBrainz userinfo lookup failed");

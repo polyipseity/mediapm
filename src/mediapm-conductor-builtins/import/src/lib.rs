@@ -241,6 +241,7 @@ fn shared_http_client() -> Result<&'static Client, String> {
                 .unwrap_or(60);
             Client::builder()
                 .timeout(std::time::Duration::from_secs(timeout_seconds))
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!(
                     "mediapm/",
                     env!("CARGO_PKG_VERSION"),
@@ -253,6 +254,40 @@ fn shared_http_client() -> Result<&'static Client, String> {
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+/// Maximum redirect hops the import fetch follows, matching `reqwest`'s default.
+#[cfg(feature = "fetch")]
+const MAX_REDIRECTS: usize = 10;
+
+/// Extracts the `host:port` gate key from a URL.
+///
+/// The port is the explicit one or the scheme's default, so `https://a/x` and
+/// `https://a:443/y` share a key. Answers `None` for a URL with no host or no
+/// known default port; fetch only reaches here with an `http`/`https` URL.
+#[cfg(feature = "fetch")]
+fn host_port_key(url: &url::Url) -> Option<String> {
+    Some(mediapm_utils::http_gate::HostGate::key(url.host_str()?, url.port_or_known_default()?))
+}
+
+/// The target of a redirect response, resolved against the serving URL.
+#[cfg(feature = "fetch")]
+fn redirect_location(
+    response: &reqwest::blocking::Response,
+    previous: &url::Url,
+) -> Option<url::Url> {
+    if !matches!(
+        response.status(),
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    ) {
+        return None;
+    }
+    let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    previous.join(location).ok()
 }
 
 /// Performs URL fetch with strict integrity pinning.
@@ -289,12 +324,35 @@ fn execute_fetch(params: &StringMap) -> Result<Vec<u8>, String> {
 
     let client = shared_http_client()?;
 
-    let response =
-        client.get(url).send().map_err(|err| format!("import fetch request failed: {err}"))?;
+    // Every hop takes a slot on the process-wide per-host gate, the same gate
+    // the async clients use, so the blocking import client cannot exceed a
+    // host's limit either. The client itself follows no redirect, because a
+    // followed hop would hide the host that served it.
+    let gate = mediapm_utils::http_gate::global_host_gate();
+    let mut current = parsed_url;
+    let mut hops = 0usize;
+    let (response, _permit) = loop {
+        let permit = host_port_key(&current).map(|key| gate.acquire_blocking(key));
+        let response = client
+            .get(current.clone())
+            .send()
+            .map_err(|err| format!("import fetch request failed: {err}"))?;
+        let Some(location) = redirect_location(&response, &current) else {
+            break (response, permit);
+        };
+        if hops >= MAX_REDIRECTS {
+            break (response, permit);
+        }
+        hops += 1;
+        drop(response);
+        drop(permit);
+        current = location;
+    };
     if !response.status().is_success() {
         return Err(format!("import fetch got non-OK status: {}", response.status().as_u16()));
     }
 
+    // The permit is still held: the body is read before the slot is released.
     let bytes = response
         .bytes()
         .map_err(|err| format!("reading import fetch response failed: {err}"))?
@@ -530,5 +588,103 @@ mod tests {
         assert!(user_agent.contains(env!("CARGO_PKG_REPOSITORY")));
         assert!(user_agent.contains("https://github.com/polyipseity/mediapm"));
         assert!(user_agent.starts_with(&format!("mediapm/{} (+", env!("CARGO_PKG_VERSION"))));
+    }
+
+    /// The blocking fetch client takes its slot from the same per-host gate as
+    /// the async clients: concurrent fetches of one host never exceed the
+    /// gate's configured limit, and the limit really admits overlap.
+    #[cfg(feature = "fetch")]
+    #[test]
+    fn the_blocking_fetch_client_respects_the_per_host_gate() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        const FETCHES: usize = 6;
+        // The process-wide limit is whatever the environment configured; the
+        // test reads it instead of assuming the default.
+        let limit = mediapm_utils::http_gate::global_host_gate().limit();
+        // Two requests must overlap when the limit allows it; with a limit of
+        // one the rendezvous waits for nothing.
+        let overlap_target = limit.min(2);
+        let body = b"payload".to_vec();
+        let in_flight = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe server");
+        let address = listener.local_addr().expect("probe address");
+        let server = {
+            let in_flight = Arc::clone(&in_flight);
+            let peak = Arc::clone(&peak);
+            let body = body.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().take(FETCHES) {
+                    let Ok(mut stream) = stream else { break };
+                    let in_flight = Arc::clone(&in_flight);
+                    let peak = Arc::clone(&peak);
+                    let body = body.clone();
+                    std::thread::spawn(move || {
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request);
+                        let (count, released) = &*in_flight;
+                        {
+                            let mut active = count.lock().expect("in-flight count");
+                            *active += 1;
+                            peak.fetch_max(*active, Ordering::SeqCst);
+                            released.notify_all();
+                            // Hold the response until enough requests are in
+                            // flight, so the overlap assertion is an observed
+                            // fact rather than a timing guess. The condvar
+                            // releases the lock while waiting.
+                            let give_up = Instant::now() + Duration::from_secs(2);
+                            while *active < overlap_target {
+                                let now = Instant::now();
+                                if now >= give_up {
+                                    break;
+                                }
+                                active = released
+                                    .wait_timeout(active, give_up - now)
+                                    .expect("wait for overlap")
+                                    .0;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let mut active = count.lock().expect("in-flight count");
+                        *active -= 1;
+                        released.notify_all();
+                    });
+                }
+            })
+        };
+
+        let url = format!("http://{address}/payload");
+        let expected_hash = format!("blake3:{}", blake3::hash(&body).to_hex());
+        let fetches: Vec<_> = (0..FETCHES)
+            .map(|_| {
+                let params = BTreeMap::from([
+                    ("kind".to_string(), "fetch".to_string()),
+                    ("url".to_string(), url.clone()),
+                    ("expected_hash".to_string(), expected_hash.clone()),
+                ]);
+                std::thread::spawn(move || super::execute_fetch(&params))
+            })
+            .collect();
+        for fetch in fetches {
+            assert_eq!(fetch.join().expect("join fetch").expect("fetch"), body);
+        }
+        server.join().expect("join probe server");
+
+        let peak = peak.load(Ordering::SeqCst);
+        assert!(peak <= limit, "the gate admits at most {limit} requests per host, saw {peak}");
+        if overlap_target > 1 {
+            assert!(peak >= overlap_target, "the fetches really overlapped, saw {peak}");
+        }
     }
 }
