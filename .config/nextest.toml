@@ -49,17 +49,18 @@ leak-timeout = "100ms"
 # integration tests by name contains. Non-network tests in these binaries are
 # fast and just join the group.
 #
-# The budget is `period x terminate-after` = 60s x 16 = 960s (16 minutes) per
-# test. It must terminate strictly later than every demo deadline in
-# `src/mediapm/examples/mediapm_demo_online.rs` so the demo can report which
-# phase timed out: tool sync 600s, workflow run 300s, overall cap 900s.
-# 900s / 60s = 15 periods, so 16 periods (960s) leaves one period of margin.
+# The budget is `period x terminate-after` = 60s x 17 = 1020s (17 minutes) per
+# test. It must terminate strictly later than the demo's overall cap in
+# `src/mediapm/examples/mediapm_demo_online.rs` (930s: tools 600s, workflow
+# 300s, materialize 30s, shared by both syncs of one run) so the demo can report
+# which phase timed out. The 90s above the cap covers the demo's own non-sync
+# work (preflight, post-sync assertions).
 # `default` is the only profile, so local, pre-push and CI runs all carry this
-# same 960s budget.
+# same 1020s budget.
 [test-groups]
 network = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'binary(mediapm_demo) or binary(mediapm_demo_online) or test(all_platform)'
 test-group = 'network'
-slow-timeout = { period = "60s", terminate-after = 16 }
+slow-timeout = { period = "60s", terminate-after = 17 }

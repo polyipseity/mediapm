@@ -173,12 +173,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::Command;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "cli")]
 use clap::Parser;
@@ -319,16 +317,25 @@ const DEMO_TOOL_SYNC_TIMEOUT_SECS: u64 = 600;
 
 /// Workflow-run deadline in seconds.
 ///
-/// Covers the first workflow run, post-sync checks, and the idempotency rerun.
-/// A warm sync took about 120 seconds.
+/// Bounds the workflow phase of one sync: every managed workflow that phase
+/// runs shares the one deadline. A warm sync took about 120 seconds.
 const DEMO_WORKFLOW_TIMEOUT_SECS: u64 = 300;
+
+/// Materialization deadline in seconds.
+///
+/// Materialization only links bytes the workflow already produced, so it is
+/// far quicker than either upstream phase; a generous 30 seconds still catches
+/// a stalled filesystem.
+const DEMO_MATERIALIZE_TIMEOUT_SECS: u64 = 30;
 
 /// Overall deadline in seconds.
 ///
-/// A backstop over both phases. The nextest `network` group budget in
+/// One deadline spans the whole run, both syncs included: each sync is capped
+/// by what is left of it. The nextest `network` group budget in
 /// `.config/nextest.toml` must stay above this value so the demo can report
 /// which phase timed out.
-const DEMO_OVERALL_TIMEOUT_SECS: u64 = DEMO_TOOL_SYNC_TIMEOUT_SECS + DEMO_WORKFLOW_TIMEOUT_SECS;
+const DEMO_OVERALL_TIMEOUT_SECS: u64 =
+    DEMO_TOOL_SYNC_TIMEOUT_SECS + DEMO_WORKFLOW_TIMEOUT_SECS + DEMO_MATERIALIZE_TIMEOUT_SECS;
 
 const DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV: &str =
     "MEDIAPM_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS";
@@ -415,13 +422,6 @@ fn stub_chain_refusal(route: ToolRoute, debug_build: bool) -> Option<&'static st
 }
 
 static DEMO_FFPROBE_COMMAND: OnceLock<String> = OnceLock::new();
-
-#[must_use]
-fn format_phase_timeout_notice(phase: &str, timeout_seconds: u64) -> String {
-    format!(
-        "Online demo {phase} timed out after {timeout_seconds} seconds. Check logs before retrying."
-    )
-}
 
 /// Tally of the second, idempotency-proving sync a full demo run performs.
 ///
@@ -548,18 +548,69 @@ fn unix_timestamp_seconds() -> u64 {
 struct DemoTimeouts {
     tool_sync: Duration,
     workflow: Duration,
+    materialize: Duration,
     overall: Duration,
 }
 
 /// Resolves demo deadlines from an optional overall-cap override.
 ///
-/// `--timeout-secs` overrides the overall cap. Per-phase defaults remain in
-/// place and are capped by that overall cap.
+/// `--timeout-secs` overrides the overall cap. Each phase default is capped by
+/// that overall cap, and each sync is then capped again by what is left of one
+/// overall deadline (see [`timeouts_for_sync`]).
 fn demo_timeouts(overall_override_secs: Option<u64>) -> DemoTimeouts {
     let overall = Duration::from_secs(overall_override_secs.unwrap_or(DEMO_OVERALL_TIMEOUT_SECS));
     let tool_sync = Duration::from_secs(DEMO_TOOL_SYNC_TIMEOUT_SECS).min(overall);
     let workflow = Duration::from_secs(DEMO_WORKFLOW_TIMEOUT_SECS).min(overall);
-    DemoTimeouts { tool_sync, workflow, overall }
+    let materialize = Duration::from_secs(DEMO_MATERIALIZE_TIMEOUT_SECS).min(overall);
+    DemoTimeouts { tool_sync, workflow, materialize, overall }
+}
+
+/// Caps one sync's phase budgets at what is left of the overall deadline.
+///
+/// The three budgets keep their relative shares and their sum stays within
+/// `remaining`. Scaling rather than giving each phase the whole remainder is
+/// what makes the overall cap a bound on the run: every phase starts its own
+/// clock, so with a shared remainder a phase could spend it again after an
+/// earlier phase finished early, and two syncs could reach twice the cap.
+fn cap_timeouts_to_remaining(timeouts: DemoTimeouts, remaining: Duration) -> DemoTimeouts {
+    let total = timeouts.tool_sync + timeouts.workflow + timeouts.materialize;
+    if total <= remaining {
+        return DemoTimeouts { overall: remaining, ..timeouts };
+    }
+    let fraction = remaining.as_secs_f64() / total.as_secs_f64();
+    let mut left = remaining;
+    let mut take = |phase: Duration| {
+        // Round up so a sub-second share is not truncated to zero, and clamp to
+        // what earlier phases left so the sum can never pass `remaining`.
+        let share = Duration::from_secs_f64((phase.as_secs_f64() * fraction).ceil());
+        let capped = share.min(left);
+        left = left.saturating_sub(capped);
+        capped
+    };
+    let tool_sync = take(timeouts.tool_sync);
+    let workflow = take(timeouts.workflow);
+    let materialize = take(timeouts.materialize);
+    DemoTimeouts { tool_sync, workflow, materialize, overall: remaining }
+}
+
+/// One sync's budgets, capped by what is left of the run's overall deadline.
+///
+/// `next_sync` names the sync in the error, so an expired cap says which one
+/// could not start instead of failing later inside a phase.
+fn timeouts_for_sync(
+    timeouts: DemoTimeouts,
+    deadline: Instant,
+    next_sync: &str,
+) -> ExampleResult<DemoTimeouts> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(format!(
+            "online demo overall timeout of {}s expired before the {next_sync} sync",
+            timeouts.overall.as_secs()
+        )
+        .into());
+    }
+    Ok(cap_timeouts_to_remaining(timeouts, remaining))
 }
 
 fn conductor_budget_secs(phase_timeout: Duration) -> u64 {
@@ -625,36 +676,73 @@ fn apply_demo_conductor_budgets(
     }
 }
 
-fn spawn_timeout_watchdog(phase: &str, timeout: Duration) -> Arc<AtomicBool> {
-    let completed = Arc::new(AtomicBool::new(false));
-    let completed_for_thread = Arc::clone(&completed);
-    let phase = phase.to_owned();
-    let timeout_seconds = timeout.as_secs();
-
-    thread::spawn(move || {
-        thread::sleep(timeout);
-        if completed_for_thread.load(Ordering::SeqCst) {
-            return;
-        }
-
-        emit_notice(&format_phase_timeout_notice(&phase, timeout_seconds));
-        process::exit(124);
-    });
-
-    completed
+#[cfg(test)]
+thread_local! {
+    /// Phase reports the demo's observer saw, in order.
+    ///
+    /// Thread local because each test runs on its own thread and the demo's
+    /// current-thread runtime keeps its sync on that same thread.
+    static OBSERVED_PHASES: std::cell::RefCell<Vec<mediapm::SyncPhaseReport>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Disarms a timeout watchdog when dropped.
-struct TimeoutGuard(Arc<AtomicBool>);
-
-impl Drop for TimeoutGuard {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+/// The demo's observer: the CLI observer, wrapped in tests to record reports.
+///
+/// Recording happens on the real observer path, so a test can count the phase
+/// screens a run drew without capturing terminal output.
+fn demo_observer() -> Arc<dyn mediapm::SyncPhaseObserver + Send + Sync> {
+    let cli = mediapm::output::observer::cli_observer();
+    #[cfg(test)]
+    {
+        Arc::new(RecordingObserver(cli))
+    }
+    #[cfg(not(test))]
+    {
+        cli
     }
 }
 
-fn spawn_timeout_guard(phase: &str, timeout: Duration) -> TimeoutGuard {
-    TimeoutGuard(spawn_timeout_watchdog(phase, timeout))
+/// Records each phase report before handing it to the CLI observer.
+#[cfg(test)]
+struct RecordingObserver(Arc<dyn mediapm::SyncPhaseObserver + Send + Sync>);
+
+#[cfg(test)]
+impl mediapm::SyncPhaseObserver for RecordingObserver {
+    fn on_phase(&self, report: mediapm::SyncPhaseReport) {
+        OBSERVED_PHASES.with(|reports| reports.borrow_mut().push(report.clone()));
+        self.0.on_phase(report);
+    }
+}
+
+/// The options both demo syncs use: the three phase budgets, materialization
+/// verification, the CLI observer, and `no_progress` for the idempotency re-run.
+///
+/// One constructor for both calls is what makes "the second sync passes the same
+/// phase timeouts" structural instead of a copy that can drift.
+fn demo_sync_options(timeouts: DemoTimeouts, no_progress: bool) -> mediapm::SyncLibraryOptions {
+    mediapm::SyncLibraryOptions {
+        verify_materialization: true,
+        no_progress,
+        phase_timeouts: mediapm::SyncPhaseTimeouts {
+            tools: Some(timeouts.tool_sync),
+            workflow: Some(timeouts.workflow),
+            materialize: Some(timeouts.materialize),
+        },
+        observer: Some(demo_observer()),
+        ..Default::default()
+    }
+}
+
+/// Boxes a sync failure under `context`, keeping a phase timeout typed.
+///
+/// A [`mediapm::MediaPmError::PhaseTimeout`] is returned unchanged so the caller
+/// can still match on it; that caller must downcast the box to reach the variant.
+/// Every other failure is a string with the demo's context.
+fn demo_sync_error(context: &str, error: mediapm::MediaPmError) -> Box<dyn Error> {
+    match error {
+        timeout @ mediapm::MediaPmError::PhaseTimeout { .. } => Box::new(timeout),
+        other => format!("{context}: {other}").into(),
+    }
 }
 
 fn emit_notice(message: &str) {
@@ -4196,6 +4284,13 @@ async fn run_online_demo(
          one decision rather than two that could disagree"
     );
 
+    // One deadline for the whole run, both syncs included. Each sync is capped
+    // by what is left of it, so a second sync cannot start with a full budget
+    // after the first consumed the cap.
+    let overall_deadline = Instant::now().checked_add(timeouts.overall).ok_or_else(|| {
+        format!("overall timeout {}s is too large to represent", timeouts.overall.as_secs())
+    })?;
+
     // Every early error leaves the demo body as this one result. The service
     // stays outside the body so shutdown runs once whether the result is Ok
     // or Err, and no return path can drop it unquieted.
@@ -4224,10 +4319,6 @@ async fn run_online_demo(
         let logical_tool_ids =
             configure_document_for_online_demo(&workspace_root, tagger_endpoint.as_deref())?;
 
-        // Full library sync with a filesystem-backed CAS. `sync_library*` re-provisions
-        // managed tools internally (step 2), so there is no separate tool-sync
-        // precheck: running one would only re-provision the same tools into a
-        // discarded in-memory CAS before the real sync re-provisions them again.
         let created = MediaPmService::new_fs_at_with_runtime_storage_overrides(
             &workspace_root,
             runtime_storage,
@@ -4237,33 +4328,16 @@ async fn run_online_demo(
         service = Some(created);
         let sync_service = service.as_mut().expect("the service was just installed");
 
+        let sync_timeouts = timeouts_for_sync(timeouts, overall_deadline, "first")?;
         eprintln!(
-            "[demo_online] tool sync (budget {}s) in '{}'",
-            timeouts.tool_sync.as_secs(),
-            workspace_root.display()
+            "[demo_online] sync in '{}' (budgets: tools {}s, workflow {}s, materialize {}s, \
+             overall cap {}s)",
+            workspace_root.display(),
+            sync_timeouts.tool_sync.as_secs(),
+            sync_timeouts.workflow.as_secs(),
+            sync_timeouts.materialize.as_secs(),
+            sync_timeouts.overall.as_secs(),
         );
-        {
-            let _phase_guard = spawn_timeout_guard("tool sync", timeouts.tool_sync);
-            {
-                let _env_lock = example_isolation::lock_process_env();
-                apply_demo_conductor_budgets(
-                    timeouts.tool_sync,
-                    caller_owns_executable_timeout,
-                    caller_owns_rpc_timeout,
-                );
-            }
-            sync_service
-                .sync_tools()
-                .await
-                .map_err(|error| format!("online demo tool sync failed: {error}"))?;
-        }
-
-        eprintln!(
-            "[demo_online] workflow run (budget {}s) in '{}'",
-            timeouts.workflow.as_secs(),
-            workspace_root.display()
-        );
-        let _workflow_guard = spawn_timeout_guard("workflow run", timeouts.workflow);
         {
             let _env_lock = example_isolation::lock_process_env();
             apply_demo_conductor_budgets(
@@ -4273,15 +4347,10 @@ async fn run_online_demo(
             );
         }
 
-        let options = mediapm::SyncLibraryOptions {
-            verify_materialization: true,
-            observer: Some(mediapm::output::observer::cli_observer()),
-            ..Default::default()
-        };
         let summary = sync_service
-            .sync_library_with_options(options)
+            .sync_library_with_options(demo_sync_options(sync_timeouts, false))
             .await
-            .map_err(|error| format!("online demo sync failed: {error}"))?;
+            .map_err(|error| demo_sync_error("online demo sync failed", error))?;
 
         mediapm::output::print_sync_summary(&summary);
 
@@ -4332,16 +4401,12 @@ async fn run_online_demo(
         eprintln!("re-running sync: it must do nothing");
         eprintln!();
         let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
-        let second_options = mediapm::SyncLibraryOptions {
-            verify_materialization: true,
-            no_progress: true,
-            observer: Some(mediapm::output::observer::cli_observer()),
-            ..Default::default()
-        };
+        let second_timeouts = timeouts_for_sync(timeouts, overall_deadline, "idempotency")?;
+        let second_options = demo_sync_options(second_timeouts, true);
         let second = sync_service
             .sync_library_with_options(second_options)
             .await
-            .map_err(|error| format!("online demo second sync failed: {error}"))?;
+            .map_err(|error| demo_sync_error("online demo second sync failed", error))?;
         let materialized_after = snapshot_materialized_files(&hierarchy_root)?;
         let second_run = SecondRunTally {
             executed_steps: second.workflow.executed,
@@ -4711,8 +4776,8 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
 ///
 /// # Errors
 ///
-/// Returns whatever the run reports; a conductor-layer timeout is turned into
-/// the watchdog notice and exit code 124 by the caller.
+/// Returns whatever the run reports; a phase that outlives its budget fails with
+/// [`mediapm::MediaPmError::PhaseTimeout`] and a nonzero exit.
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
     // Under `cargo test` the harness owns argv and the embedded test calls
@@ -4779,8 +4844,8 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
 
     // The refusal lives in `stub_chain_refusal`, which the tests reach
     // directly; the arm is unconditional because every build can take the
-    // offline route into it. It runs before any watchdog is armed, before a
-    // chain is mounted and before a tool is resolved.
+    // offline route into it. It runs before a chain is mounted and before a
+    // tool is resolved.
     if let Some(refusal) = stub_chain_refusal(route, cfg!(debug_assertions)) {
         return Err(refusal.into());
     }
@@ -4806,8 +4871,6 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
             std::env::var_os(DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV).is_some(),
         )
     };
-
-    let _overall_guard = spawn_timeout_guard("run", timeouts.overall);
 
     let outcome = match route {
         ToolRoute::RealUpstream => {
@@ -6182,7 +6245,7 @@ mod tests {
         assert!(text.contains("abc"), "the error must echo what was passed: {text}");
     }
 
-    /// Zero budget is rejected: it would fire the watchdog instantly.
+    /// Zero budget is rejected: it would leave no time for any phase.
     #[test]
     fn parse_demo_args_rejects_a_zero_timeout() {
         let text = super::parse_demo_args(["--timeout-secs", "0"].map(std::ffi::OsString::from))
@@ -6576,9 +6639,14 @@ mod tests {
             timeouts.workflow,
             std::time::Duration::from_secs(super::DEMO_WORKFLOW_TIMEOUT_SECS)
         );
+        assert_eq!(
+            timeouts.materialize,
+            std::time::Duration::from_secs(super::DEMO_MATERIALIZE_TIMEOUT_SECS)
+        );
     }
 
-    /// An overall-cap override is honored and caps the per-phase budgets.
+    /// An overall-cap override is honored and caps the per-phase budgets; a
+    /// phase already below the cap keeps its default.
     #[test]
     fn demo_timeouts_use_the_overall_override() {
         let timeouts = super::demo_timeouts(Some(42));
@@ -6587,9 +6655,61 @@ mod tests {
             super::DemoTimeouts {
                 tool_sync: std::time::Duration::from_secs(42),
                 workflow: std::time::Duration::from_secs(42),
+                materialize: std::time::Duration::from_secs(30),
                 overall: std::time::Duration::from_secs(42),
             }
         );
+
+        let below_materialize = super::demo_timeouts(Some(10));
+        assert_eq!(
+            below_materialize.materialize,
+            std::time::Duration::from_secs(10),
+            "an overall cap below the materialize default caps it too"
+        );
+    }
+
+    /// Both syncs draw from one overall deadline, so their phase budgets
+    /// together can never exceed the cap.
+    #[test]
+    fn both_syncs_share_one_overall_cap() {
+        let cap = std::time::Duration::from_secs(120);
+        let timeouts = super::demo_timeouts(Some(cap.as_secs()));
+        let total = |t: super::DemoTimeouts| t.tool_sync + t.workflow + t.materialize;
+
+        let first = super::cap_timeouts_to_remaining(timeouts, cap);
+        assert!(total(first) <= cap, "the first sync fits the cap: {first:?}");
+        assert!(
+            first.tool_sync > std::time::Duration::ZERO
+                && first.workflow > std::time::Duration::ZERO
+                && first.materialize > std::time::Duration::ZERO,
+            "scaling keeps every phase reachable: {first:?}"
+        );
+
+        for consumed in [0, 1, 30, 60, 119, 120, 500] {
+            let remaining = cap.saturating_sub(std::time::Duration::from_secs(consumed));
+            let second = super::cap_timeouts_to_remaining(timeouts, remaining);
+            assert_eq!(second.overall, remaining, "the second sync sees only the remainder");
+            assert!(
+                total(second) <= remaining,
+                "after {consumed}s the second sync may spend at most the rest: {second:?}"
+            );
+        }
+    }
+
+    /// An expired overall cap refuses the next sync with a clear message.
+    #[test]
+    fn an_expired_overall_cap_stops_the_next_sync() {
+        let timeouts = super::demo_timeouts(Some(10));
+        let expired = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("one second before now is representable");
+        let error = super::timeouts_for_sync(timeouts, expired, "idempotency")
+            .expect_err("an expired cap must stop the sync");
+        assert!(
+            error.to_string().contains("overall timeout of 10s"),
+            "the error must name the overall timeout: {error}"
+        );
+        assert!(error.to_string().contains("idempotency"), "and the sync: {error}");
     }
 
     /// The offline route's refusal is one testable decision, not a `cfg` arm.
@@ -6905,8 +7025,8 @@ mod tests {
     /// materialized. The media facts come from an in-process read of the
     /// materialized file, never from the chain's own `ffprobe`.
     ///
-    /// Conductor budgets: the demo exports RPC budgets per phase and leaves a
-    /// caller-set budget alone.
+    /// Conductor budgets: the demo exports one RPC/executable budget pair from
+    /// the workflow phase budget and leaves a caller-set budget alone.
     ///
     /// One `main()` call can only observe one branch of each knob, so this
     /// asserts the caller-set executable budget and the computed RPC budget.
@@ -6932,7 +7052,26 @@ mod tests {
             }
         });
 
+        super::OBSERVED_PHASES.with(|reports| reports.borrow_mut().clear());
         super::main().expect("example main should run to completion");
+
+        let phases: Vec<&str> = super::OBSERVED_PHASES.with(|reports| {
+            reports
+                .borrow()
+                .iter()
+                .map(|report| match report {
+                    mediapm::SyncPhaseReport::Tools(_) => "tools",
+                    mediapm::SyncPhaseReport::Workflow(_) => "workflow",
+                    mediapm::SyncPhaseReport::Materialization(_) => "materialize",
+                })
+                .collect()
+        });
+        assert_eq!(
+            phases,
+            ["tools", "workflow", "materialize", "tools", "workflow", "materialize"],
+            "one Tools screen per sync call and exactly two sync calls: a separate tool sync \
+             would report Tools twice in the first call"
+        );
 
         assert_eq!(
             std::env::var(super::DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV).ok().as_deref(),
@@ -7161,7 +7300,7 @@ mod tests {
         }
 
         super::configure_demo_conductor_rpc_timeout(std::time::Duration::from_secs(
-            super::DEMO_TOOL_SYNC_TIMEOUT_SECS,
+            super::DEMO_WORKFLOW_TIMEOUT_SECS,
         ));
 
         let observed = std::env::var(super::DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV).ok();
@@ -7183,7 +7322,7 @@ mod tests {
         );
         assert_ne!(
             CALLER_RPC_BUDGET,
-            (super::DEMO_TOOL_SYNC_TIMEOUT_SECS - super::DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
+            (super::DEMO_WORKFLOW_TIMEOUT_SECS - super::DEMO_CONDUCTOR_BUDGET_MARGIN_SECS)
                 .to_string(),
             "the sentinel must differ from the computed budget, or this assertion could not \
              see an overwrite"
@@ -7447,29 +7586,19 @@ mod tests {
         assert!(!super::is_share_violation_remove_error(&std::io::Error::other("unrelated")));
     }
 
-    /// Pins the timeout message. It names the phase and the budget.
-    #[test]
-    fn phase_timeout_notice_names_phase_and_budget() {
-        assert_eq!(
-            super::format_phase_timeout_notice("tool sync", 600),
-            "Online demo tool sync timed out after 600 seconds. Check logs before retrying."
-        );
-        assert_eq!(
-            super::format_phase_timeout_notice("workflow run", 300),
-            "Online demo workflow run timed out after 300 seconds. Check logs before retrying."
-        );
-    }
-
-    /// Pins the demo deadlines. Tool sync and workflow run are independent;
-    /// the overall cap covers both.
+    /// Pins the demo deadlines. Tool sync, workflow run and materialization are
+    /// independent; the overall cap covers all three.
     #[test]
     fn demo_deadlines_are_round_and_independent() {
         assert_eq!(super::DEMO_TOOL_SYNC_TIMEOUT_SECS, 600);
         assert_eq!(super::DEMO_WORKFLOW_TIMEOUT_SECS, 300);
-        assert_eq!(super::DEMO_OVERALL_TIMEOUT_SECS, 900);
+        assert_eq!(super::DEMO_MATERIALIZE_TIMEOUT_SECS, 30);
+        assert_eq!(super::DEMO_OVERALL_TIMEOUT_SECS, 930);
         assert_eq!(
             super::DEMO_OVERALL_TIMEOUT_SECS,
-            super::DEMO_TOOL_SYNC_TIMEOUT_SECS + super::DEMO_WORKFLOW_TIMEOUT_SECS
+            super::DEMO_TOOL_SYNC_TIMEOUT_SECS
+                + super::DEMO_WORKFLOW_TIMEOUT_SECS
+                + super::DEMO_MATERIALIZE_TIMEOUT_SECS
         );
 
         let defaults = super::demo_timeouts(None);
@@ -7478,7 +7607,8 @@ mod tests {
             super::DemoTimeouts {
                 tool_sync: std::time::Duration::from_secs(600),
                 workflow: std::time::Duration::from_secs(300),
-                overall: std::time::Duration::from_secs(900),
+                materialize: std::time::Duration::from_secs(30),
+                overall: std::time::Duration::from_secs(930),
             }
         );
 
@@ -7488,8 +7618,58 @@ mod tests {
             super::DemoTimeouts {
                 tool_sync: std::time::Duration::from_secs(120),
                 workflow: std::time::Duration::from_secs(120),
+                materialize: std::time::Duration::from_secs(30),
                 overall: std::time::Duration::from_secs(120),
             }
+        );
+    }
+
+    /// The one sync call carries all three phase budgets, and the idempotency
+    /// re-run reuses them with progress suppressed.
+    #[test]
+    fn the_sync_call_carries_all_three_phase_budgets() {
+        let timeouts = super::demo_timeouts(None);
+        let options = super::demo_sync_options(timeouts, false);
+        assert_eq!(
+            options.phase_timeouts,
+            mediapm::SyncPhaseTimeouts {
+                tools: Some(std::time::Duration::from_secs(600)),
+                workflow: Some(std::time::Duration::from_secs(300)),
+                materialize: Some(std::time::Duration::from_secs(30)),
+            }
+        );
+        assert!(options.verify_materialization, "the demo verifies what it materialized");
+        assert!(!options.no_progress, "the first sync draws the progress screens");
+        assert!(options.observer.is_some(), "the demo observes its phases");
+        let second = super::demo_sync_options(timeouts, true);
+        assert_eq!(
+            second.phase_timeouts, options.phase_timeouts,
+            "the idempotency re-run reuses the first call's phase budgets"
+        );
+        assert!(second.no_progress, "the idempotency re-run suppresses progress");
+    }
+
+    /// A phase timeout stays typed through the demo's error boxing, while any
+    /// other failure keeps the demo's context.
+    #[test]
+    fn a_phase_timeout_stays_typed_in_the_demo_error() {
+        let timeout = mediapm::MediaPmError::PhaseTimeout {
+            phase: mediapm::SyncStep::Workflow,
+            budget_secs: 300,
+        };
+        let boxed = super::demo_sync_error("online demo sync failed", timeout);
+        assert!(
+            boxed.downcast_ref::<mediapm::MediaPmError>().is_some(),
+            "a caller must be able to match the timeout variant"
+        );
+
+        let other = super::demo_sync_error(
+            "online demo sync failed",
+            mediapm::MediaPmError::Workflow("boom".to_string()),
+        );
+        assert!(
+            other.to_string().contains("online demo sync failed"),
+            "a non-timeout failure keeps the demo's context: {other}"
         );
     }
 
@@ -7544,13 +7724,13 @@ mod tests {
             let Some(period_match) = period.captures(body) else {
                 panic!(
                     "the [{profile}] override matching binary(mediapm_demo_online) declares no \
-                     slow-timeout period to compare with the demo watchdog"
+                     slow-timeout period to compare with the demo deadline"
                 );
             };
             let Some(terminate_match) = terminate_after.captures(body) else {
                 panic!(
                     "the [{profile}] override matching binary(mediapm_demo_online) declares no \
-                     slow-timeout terminate-after to compare with the demo watchdog"
+                     slow-timeout terminate-after to compare with the demo deadline"
                 );
             };
             let period_secs: u64 = period_match[1].parse().expect("period digits parse");
