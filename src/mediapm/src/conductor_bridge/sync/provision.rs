@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 
 use crate::conductor_bridge::sync::{ProvisionFailure, ProvisionPhase};
 use crate::error::MediaPmError;
-use crate::output::ProgressScreenApi;
+use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::tools::downloader::ToolDownloadCache;
 #[cfg(test)]
 use crate::tools::provider;
@@ -150,12 +150,38 @@ pub(crate) fn display_version(version: &str) -> &str {
     version.split_once('+').map_or(version, |(base, _meta)| base)
 }
 
+/// Fills the pre-resolve `[res]` row with the version and lookup count the
+/// resolve produced.
+///
+/// The row is created before the lookup (see `provision_entry`) so a
+/// fetch-provider entry shows a child bar from job start instead of only once
+/// its resolve returns; this is the post-resolve half. The version is the
+/// provider's human-readable one with build metadata stripped, and the total is
+/// the number of metadata lookups, so the row reads `{tool} {version} [res]
+/// n/n`.
+pub(super) fn fill_resolve_bar(
+    bar: &dyn ProgressBarApi,
+    tool_id: &str,
+    human_readable_version: &str,
+    metadata_fetch_count: u32,
+) {
+    bar.set_prefix_components(PrefixComponents {
+        tool_name: tool_id.to_string(),
+        version: display_version(human_readable_version).to_string(),
+        phase: "res".to_string(),
+        ..Default::default()
+    });
+    bar.set_total(metadata_fetch_count.into());
+}
+
 /// Fetches a tool payload for **all** platforms, extracts each to a
 /// per-OS temp directory, imports files to CAS under `{os}/` key prefixes,
 /// and builds an OS-conditional command-selector template.
 ///
 /// `group` provides 3 phase-agnostic progress bars per tool (res, fch,
-/// pro). Routes
+/// pro). `resolve_bar` arrives already created and labelled by the caller,
+/// which registers it before the lookup so the entry shows a child row from
+/// job start; this function finishes it. Routes
 /// [`mediapm_utils::progress::ProviderProgressSnapshot`] callbacks to the
 /// matching bar by `snap.phase`. Item counters are displayed via
 /// `set_prefix_components`; byte counters drive bar position
@@ -179,12 +205,13 @@ pub(crate) fn display_version(version: &str) -> &str {
 /// hits, the bar shows `"N cached"` where N = `metadata_fetch_count` (e.g.
 /// `6 cached`). When the tool is already up-to-date (Skip), the bar shows
 /// `"skipped N cached"` (with the count when cached, e.g. `skipped 6 cached`)
-/// or `"skipped"` otherwise. Fetch bar shows
-/// `sources.len()` items (one per source).  Process bar shows the sum
+/// or `"skipped"` otherwise. The fetch bar carries the source tally in its
+/// prefix and bytes in its total: the providers' soft size bounds until the
+/// fetch callbacks replace them with served sizes.  Process bar shows the sum
 /// of per-source items: archive sources contribute 2 items (decompress +
-/// compress), binary sources contribute 1 item.  Phase 2
-/// and 3 bars are created on-demand — one before fetching, one before
-/// processing — so bars only appear when their phase actively runs.
+/// compress), binary sources contribute 1 item.  The fetch and process bars
+/// are created on-demand, the fetch row before the size probe and the process
+/// row before processing, so bars only appear when their phase actively runs.
 ///
 /// `metadata_cache` is passed to the resolve phase for caching version/tag
 /// resolution results. The consumer must NOT call `touch()` on the metadata
@@ -203,6 +230,7 @@ pub(super) async fn fetch_and_import_tool_payload(
     tool_id: &str,
     cache: &ToolDownloadCache,
     group: &dyn ProgressScreenApi,
+    resolve_bar: Arc<dyn ProgressBarApi>,
     outcome: PreResolveOutcome,
 ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
     // Track created bars so we can mark them red on error.
@@ -245,10 +273,10 @@ pub(super) async fn fetch_and_import_tool_payload(
         PreResolveOutcome::Skip { metadata_fetch_count, .. } => *metadata_fetch_count,
     };
     let bar_total = metadata_fetch_count;
-    let resolve_bar = group.add_bar_with_prefix(bar_total.into(), &bar_prefix("res"));
-    // Phase bars animate while they carry live work (Task 6); their
-    // `finish_*` transitions park the row.
-    resolve_bar.set_animating(true);
+    // The `[res]` row was created before the resolve lookup (see
+    // `provision_entry`) and already carries the resolved version and lookup
+    // count; this pass renders its outcome. Phase bars animate while they
+    // carry live work (Task 6); their `finish_*` transitions park the row.
     error_bars.push(resolve_bar.clone());
     let (
         mut fetch,
@@ -310,10 +338,6 @@ pub(super) async fn fetch_and_import_tool_payload(
         }
     };
 
-    // Phase 1b: Prefetch expected sizes with a one-byte ranged GET (the method
-    // the fetch uses — `HEAD` is refused by martin-riedl).
-    prefetch_expected_sizes(&mut fetch.sources).await;
-
     if fetch.sources.is_empty() {
         // No sources to fetch — return None without error bars since
         // no bars beyond resolve were created. Tools that perform metadata
@@ -332,9 +356,13 @@ pub(super) async fn fetch_and_import_tool_payload(
         .map(|s| if is_archive_source(&s.producer) { 2u64 } else { 1u64 })
         .sum();
 
-    // Phase 2: Fetch — download (or generate) bytes for each source.
+    // Phase 2: Fetch — download (or generate) bytes for each source. The row is
+    // created before the prefetch probe so it is visible during that gap too;
+    // its byte denominator starts from the providers' soft size bounds (0 when
+    // none is declared) and the fetch callbacks replace it with served sizes.
     let fetch_bar = group.add_bar_with_prefix(total, &bar_prefix("fch"));
     fetch_bar.set_animating(true);
+    fetch_bar.set_total(fetch.sources.iter().filter_map(|s| s.size_hint_bytes).sum());
     error_bars.push(fetch_bar.clone());
     let fetch_bar_cb = fetch_bar.clone();
     let fetch_tool_id = tool_id.to_string();
@@ -351,6 +379,11 @@ pub(super) async fn fetch_and_import_tool_payload(
         fetch_bar_cb.set_position(snap.bytes.0);
         fetch_bar_cb.set_total(snap.bytes.1);
     }));
+    // Phase 1b: Prefetch expected sizes with a one-byte ranged GET (the method
+    // the fetch uses — `HEAD` is refused by martin-riedl). The fetch row stays
+    // visible across the probe.
+    prefetch_expected_sizes(&mut fetch.sources).await;
+
     let downloaded = match fetch_tool_sources(&fetch, cache, "tools", fetch_progress).await {
         Ok(d) => d,
         Err(e) => {
@@ -577,6 +610,49 @@ mod tests {
         }
     }
 
+    /// The pre-resolve `[res]` row `provision_entry` creates and fills,
+    /// rebuilt here for tests that call [`fetch_and_import_tool_payload`]
+    /// directly.
+    fn resolve_row(
+        group: &dyn ProgressScreenApi,
+        tool_id: &str,
+        outcome: &PreResolveOutcome,
+    ) -> Arc<dyn ProgressBarApi> {
+        let (version, total) = match outcome {
+            PreResolveOutcome::Resolved(_, metadata) => {
+                (metadata.human_readable_version.as_str(), metadata.metadata_fetch_count)
+            }
+            PreResolveOutcome::Skip { human_readable_version, metadata_fetch_count, .. } => {
+                (human_readable_version.as_str(), *metadata_fetch_count)
+            }
+        };
+        let bar = group.add_bar_with_prefix(
+            0,
+            &PrefixComponents {
+                tool_name: tool_id.to_string(),
+                phase: "res".to_string(),
+                ..Default::default()
+            },
+        );
+        bar.set_animating(true);
+        fill_resolve_bar(bar.as_ref(), tool_id, version, total);
+        bar
+    }
+
+    /// [`fetch_and_import_tool_payload`] with the pre-resolve row rebuilt from
+    /// the outcome, so a test states the tool behaviour it checks rather than
+    /// the row bookkeeping `provision_entry` does around it.
+    async fn fetch_and_import_with_resolve_row(
+        cas: &impl CasApi,
+        tool_id: &str,
+        cache: &ToolDownloadCache,
+        group: &dyn ProgressScreenApi,
+        outcome: PreResolveOutcome,
+    ) -> Result<Option<FetchedToolPayload>, ProvisionFailure> {
+        let resolve_row = resolve_row(group, tool_id, &outcome);
+        fetch_and_import_tool_payload(cas, tool_id, cache, group, resolve_row, outcome).await
+    }
+
     #[tokio::test]
     async fn fetch_and_import_rejects_unknown_tool() {
         let _env = lock_process_env();
@@ -669,7 +745,7 @@ mod tests {
         let outcome =
             PreResolveOutcome::Resolved(fetch, test_metadata("2025.07.15", "abc", true, 1));
 
-        let failure = fetch_and_import_tool_payload(&cas, "yt-dlp", &cache, &screen, outcome)
+        let failure = fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &screen, outcome)
             .await
             .expect_err("an unreachable candidate must fail the pass");
         assert_eq!(failure.phase, ProvisionPhase::Fetch, "the failure names its phase");
@@ -771,7 +847,8 @@ mod tests {
         }
 
         let outcome = PreResolveOutcome::Resolved(fetch, metadata);
-        let result = fetch_and_import_tool_payload(&cas, "yt-dlp", &cache, &tracker, outcome).await;
+        let result =
+            fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &tracker, outcome).await;
         let os_labels = ["windows", "macos", "linux"];
         match result {
             Ok(Some(payload)) => {
@@ -961,7 +1038,8 @@ mod tests {
         );
         let outcome = PreResolveOutcome::Resolved(fetch, metadata);
 
-        let result = fetch_and_import_tool_payload(&cas, "ffmpeg", &cache, &tracker, outcome).await;
+        let result =
+            fetch_and_import_with_resolve_row(&cas, "ffmpeg", &cache, &tracker, outcome).await;
 
         // SAFETY: same env-lock scope as the sets above.
         unsafe {
@@ -1084,7 +1162,8 @@ mod tests {
         let outcome =
             PreResolveOutcome::Resolved(fetch, test_metadata("", "test-canonical", false, 1));
 
-        let result = fetch_and_import_tool_payload(&cas, "yt-dlp", &cache, &tracker, outcome).await;
+        let result =
+            fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &tracker, outcome).await;
         match result {
             Ok(Some(payload)) => {
                 assert_eq!(
@@ -1131,7 +1210,8 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 1));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -1171,13 +1251,14 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 2));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
         assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::AddBar { total: 2, .. })),
-            "expected AddBar total=2 in ops\ngot: {ops:#?}",
+            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
+            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
         );
         assert!(
             ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
@@ -1215,7 +1296,7 @@ mod tests {
             metadata_fetch_count: 1,
         };
         let result =
-            fetch_and_import_tool_payload(&cas, "test-tool", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
         assert!(result.is_ok(), "Skip should return Ok");
         assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
 
@@ -1264,7 +1345,7 @@ mod tests {
             metadata_fetch_count: 1,
         };
         let result =
-            fetch_and_import_tool_payload(&cas, "test-tool", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
         assert!(result.is_ok(), "Skip should return Ok");
         assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
 
@@ -1310,7 +1391,8 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -1353,7 +1435,8 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 0));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -1398,13 +1481,14 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", true, 2));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
         assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::AddBar { total: 2, .. })),
-            "expected AddBar total=2 in ops\ngot: {ops:#?}",
+            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
+            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
         );
         assert!(
             ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
@@ -1460,14 +1544,14 @@ mod tests {
             metadata_fetch_count: 2,
         };
         let result =
-            fetch_and_import_tool_payload(&cas, "test-tool", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
         assert!(result.is_ok(), "Skip should return Ok");
         assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
 
         let ops = tracker.ops();
         assert!(
-            ops.iter().any(|op| matches!(op, ProgressOp::AddBar { total: 2, .. })),
-            "expected AddBar total=2 in ops\ngot: {ops:#?}",
+            ops.iter().any(|op| matches!(op, ProgressOp::SetTotal { total: 2 })),
+            "expected SetTotal total=2 in ops\ngot: {ops:#?}",
         );
         assert!(
             ops.iter().any(|op| matches!(op, ProgressOp::SetPosition { pos: 2 })),
@@ -1519,7 +1603,7 @@ mod tests {
             metadata_fetch_count: 0,
         };
         let result =
-            fetch_and_import_tool_payload(&cas, "test-tool", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
         assert!(result.is_ok(), "Skip should return Ok");
         assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
 
@@ -1832,16 +1916,18 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("v7.1", "v7.1", false, 1));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
         assert!(
             ops.iter().any(|op| matches!(
                 op,
-                ProgressOp::AddBar { label, .. } if label.contains("v7.1") && label.contains("[res]")
+                ProgressOp::SetPrefixComponents { version, phase, .. }
+                    if version.contains("v7.1") && phase == "res"
             )),
-            "expected AddBar label with 'v7.1' and '[res]' in ops\ngot: {ops:#?}",
+            "expected the resolve row's prefix to carry 'v7.1' and the [res] phase in ops\ngot: {ops:#?}",
         );
         cache.shutdown().await;
     }
@@ -1852,7 +1938,8 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -1875,7 +1962,7 @@ mod tests {
             metadata_fetch_count: 1,
         };
         let result =
-            fetch_and_import_tool_payload(&cas, "test-tool", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome).await;
         assert!(result.is_ok(), "Skip should return Ok");
         assert!(result.unwrap().is_none(), "Skip should return Ok(None)");
 
@@ -1883,9 +1970,10 @@ mod tests {
         assert!(
             ops.iter().any(|op| matches!(
                 op,
-                ProgressOp::AddBar { label, .. } if label.contains("v7.1") && label.contains("[res]")
+                ProgressOp::SetPrefixComponents { version, phase, .. }
+                    if version.contains("v7.1") && phase == "res"
             )),
-            "expected AddBar label with 'v7.1' and '[res]' in ops\ngot: {ops:#?}",
+            "expected the resolve row's prefix to carry 'v7.1' and the [res] phase in ops\ngot: {ops:#?}",
         );
         cache.shutdown().await;
     }
@@ -1896,7 +1984,8 @@ mod tests {
         let fetch = provider::media_tagger::sources();
         let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("", "v1.0.0", false, 1));
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -1947,7 +2036,8 @@ mod tests {
             test_metadata("0.0.0+cfa32c3182b", "0.0.0+cfa32c3182b", false, 1),
         );
         let result =
-            fetch_and_import_tool_payload(&cas, "media-tagger", &cache, &tracker, outcome).await;
+            fetch_and_import_with_resolve_row(&cas, "media-tagger", &cache, &tracker, outcome)
+                .await;
         assert!(result.is_ok(), "resolve should succeed");
 
         let ops = tracker.ops();
@@ -2047,7 +2137,7 @@ mod tests {
             PreResolveOutcome::Resolved(fetch, test_metadata("2025.07.15", "abc", true, 1));
 
         let screen = ProgressScreen::disabled();
-        let payload = fetch_and_import_tool_payload(&cas, "ffmpeg", &cache, &screen, outcome)
+        let payload = fetch_and_import_with_resolve_row(&cas, "ffmpeg", &cache, &screen, outcome)
             .await
             .expect("the stub archive provisions")
             .expect("ffmpeg yields a payload");
@@ -2180,16 +2270,11 @@ mod tests {
         let cache = UserLevelCache::from_cache(cache);
         let cas = new_in_memory_cas();
         let screen = ProgressScreen::disabled();
-        let payload = fetch_and_import_tool_payload(
-            &cas,
-            "yt-dlp",
-            &cache,
-            &screen,
-            PreResolveOutcome::Resolved(fetch, metadata),
-        )
-        .await
-        .expect("the stub payload provisions")
-        .expect("yt-dlp yields a payload");
+        let outcome = PreResolveOutcome::Resolved(fetch, metadata);
+        let payload = fetch_and_import_with_resolve_row(&cas, "yt-dlp", &cache, &screen, outcome)
+            .await
+            .expect("the stub payload provisions")
+            .expect("yt-dlp yields a payload");
 
         unsafe {
             std::env::remove_var(GITHUB_API_BASE_ENV);

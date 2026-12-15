@@ -42,6 +42,7 @@ use mediapm_conductor::{
     ConfigPayloadStaging, NickelDocument, PayloadStaging, ToolRuntime, ToolSpec,
 };
 use mediapm_platforms::{PLATFORMS, Platform};
+use mediapm_utils::progress::PrefixComponents;
 
 use crate::config::ToolRecheck;
 use crate::tools::dependency::DependencyTypes;
@@ -53,7 +54,7 @@ use crate::conductor_bridge::documents::{
 };
 use crate::conductor_bridge::sync::lifecycle::is_builtin_source_ingest_requirement;
 use crate::conductor_bridge::sync::provision::{
-    FetchedToolPayload, PreResolveOutcome, fetch_and_import_tool_payload,
+    FetchedToolPayload, PreResolveOutcome, fetch_and_import_tool_payload, fill_resolve_bar,
 };
 
 use crate::conductor_bridge::tool_runtime::{build_tool_spec, resolve_ffmpeg_slot_limits};
@@ -632,6 +633,65 @@ async fn record_self_binary_readme(
     Ok(())
 }
 
+/// The pre-resolve `[res]` row of a fetch-provider entry.
+///
+/// The row is created before the lookup so the entry shows a child bar from
+/// job start instead of only once its resolve returns. [`fill`](Self::fill)
+/// renders the resolved version and lookup count, [`take`](Self::take) hands
+/// the row to the fetch pass that finishes it, and a drop while the row is
+/// still unfinished marks it failed, so an early return in the resolve arm
+/// cannot leave it animating forever.
+struct ResolveRow(Option<Arc<dyn ProgressBarApi>>);
+
+impl ResolveRow {
+    /// Creates the row for a fetch-provider entry. Self-binary and no-payload
+    /// entries draw no phase bars, so they get no row.
+    fn new(group: &dyn ProgressScreenApi, tool_id: &str, fetch_provider: bool) -> Self {
+        Self(fetch_provider.then(|| {
+            let bar = group.add_bar_with_prefix(
+                0,
+                &PrefixComponents {
+                    tool_name: tool_id.to_string(),
+                    phase: "res".to_string(),
+                    ..Default::default()
+                },
+            );
+            bar.set_animating(true);
+            bar
+        }))
+    }
+
+    /// Renders the resolve outcome on the row.
+    fn fill(&self, tool_id: &str, human_readable_version: &str, metadata_fetch_count: u32) {
+        if let Some(bar) = &self.0 {
+            fill_resolve_bar(bar.as_ref(), tool_id, human_readable_version, metadata_fetch_count);
+        }
+    }
+
+    /// Parks a resolved row that will not fetch as succeeded at `total`.
+    fn finish_success(&self, total: u32) {
+        if let Some(bar) = &self.0 {
+            bar.set_position(total.into());
+            bar.finish_success();
+        }
+    }
+
+    /// Hands the row to the fetch pass, which finishes it.
+    fn take(mut self) -> Option<Arc<dyn ProgressBarApi>> {
+        self.0.take()
+    }
+}
+
+impl Drop for ResolveRow {
+    fn drop(&mut self) {
+        if let Some(bar) = &self.0
+            && !bar.is_finished()
+        {
+            bar.finish_error();
+        }
+    }
+}
+
 /// Provisions a single tool entry: resolve metadata, skip checks, and fetch
 /// the tool payload. Returns an [`EntryOutcome`] carrying all computed data;
 /// state mutations happen in [`apply_entry_outcome`].
@@ -744,6 +804,12 @@ async fn provision_entry(
     // target drives resolution: a tag-pinned GitHub tool fetches that
     // release's assets; a bare vcs_hash/version pin resolves latest and the
     // validation below still compares.
+    let payload_source = crate::tools::preset::payload_source_for_tool_id(tool_id);
+    let resolve_row = ResolveRow::new(
+        effective_group,
+        tool_id,
+        matches!(payload_source, crate::tools::preset::PayloadSource::Fetch),
+    );
     let version_target = VersionSpec::from(&tool_req.version_spec);
     let mut resolved_canonical_version = String::new();
     // Composite canonical version (bare + gated same-step dep segments), kept
@@ -762,6 +828,11 @@ async fn provision_entry(
     .await
     {
         Ok((fetch, metadata)) => {
+            resolve_row.fill(
+                tool_id,
+                &metadata.human_readable_version,
+                metadata.metadata_fetch_count,
+            );
             let human_readable_version = metadata.human_readable_version.clone();
             let canonical_version = metadata.canonical_version.clone();
             resolved_canonical_version.clone_from(&canonical_version);
@@ -921,6 +992,7 @@ async fn provision_entry(
                 // (pre-inline) own map so a same-step dependent can inline it
                 // without re-provisioning it.
                 publisher.publish_own_map(own_map);
+                resolve_row.finish_success(metadata.metadata_fetch_count);
                 return Ok(EntryOutcome::SkippedAfterResolve {
                     key: key.clone(),
                     backfill,
@@ -941,16 +1013,25 @@ async fn provision_entry(
     };
 
     // Fetch and import tool payload.
-    let payload_result = match crate::tools::preset::payload_source_for_tool_id(tool_id) {
+    let payload_result = match payload_source {
         crate::tools::preset::PayloadSource::SelfBinary => {
             provision_self_binary_payload(workspace_cas, self_binary_dir_override).await.map(Some)
         }
         crate::tools::preset::PayloadSource::Fetch => {
+            let Some(resolve_bar) = resolve_row.take() else {
+                return Err(ProvisionFailure {
+                    phase: ProvisionPhase::Resolve,
+                    source: MediaPmError::Workflow(
+                        "fetch-provider entry lost its resolve progress row".to_string(),
+                    ),
+                });
+            };
             fetch_and_import_tool_payload(
                 workspace_cas,
                 tool_id,
                 cache,
                 effective_group,
+                resolve_bar,
                 pre_resolved,
             )
             .await
