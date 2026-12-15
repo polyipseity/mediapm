@@ -352,6 +352,7 @@ async fn run_step_in(
         required_output_names: BTreeSet::from(["out".to_string()]),
         force_rerun: false,
         instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+        deadline: None,
     };
     let bundle = execute_step(&fixture.cas, request, &StepCancellation::new()).await?;
     // The sandbox is named for the instance key, so the answer names the tree the

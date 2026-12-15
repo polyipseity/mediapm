@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Instant;
 
 use mediapm_cas::{CasApi, Hash};
 use tokio::process::{Child, Command};
@@ -118,21 +119,28 @@ async fn kill_and_reap_child(
 /// tree on Windows) is killed and reaped here, before the caller removes the
 /// sandbox the child holds as its working directory.
 ///
+/// `deadline` is the run's own bound (see
+/// [`RunWorkflowOptions::deadline`](crate::RunWorkflowOptions::deadline)). It
+/// reaches the child the same way the shutdown signal does: on expiry the
+/// child is killed and reaped before this returns, so a run that outlived its
+/// budget leaves no process behind.
+///
 /// # Errors
 ///
 /// Returns [`ConductorError::Io`] when the process cannot be spawned, a
 /// captured stream cannot be read, or the child cannot be waited on,
 /// [`ConductorError::Workflow`] when the watchdog times the process out,
-/// cancellation is requested, or its exit code is not in `success_codes`. A
-/// timeout error carries the captured output tails (last 2048 bytes of each
-/// stream) so a killed step still reports what its child wrote before the
-/// kill.
+/// cancellation is requested, the run deadline expired, or its exit code is
+/// not in `success_codes`. A timeout error carries the captured output tails
+/// (last 2048 bytes of each stream) so a killed step still reports what its
+/// child wrote before the kill.
 pub(super) async fn run_executable_process(
     command_parts: &[String],
     success_codes: &[i32],
     sandbox_dir: &Path,
     execution_env_vars: &BTreeMap<String, String>,
     cancellation: &StepCancellation,
+    deadline: Option<Instant>,
 ) -> Result<ExecutionResult, ConductorError> {
     run_executable_process_with_progress_sink(
         command_parts,
@@ -140,6 +148,7 @@ pub(super) async fn run_executable_process(
         sandbox_dir,
         execution_env_vars,
         cancellation,
+        deadline,
         &mut default_progress_frame_sink,
     )
     .await
@@ -147,12 +156,17 @@ pub(super) async fn run_executable_process(
 
 /// Runs an executable process and forwards stripped `::mediapm-progress:` frames
 /// to `on_progress_frame`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one process lifetime: spawn, pump both streams, and settle exit, timeout, cancel, or deadline in one place"
+)]
 pub(super) async fn run_executable_process_with_progress_sink(
     command_parts: &[String],
     success_codes: &[i32],
     sandbox_dir: &Path,
     execution_env_vars: &BTreeMap<String, String>,
     cancellation: &StepCancellation,
+    deadline: Option<Instant>,
     on_progress_frame: &mut (dyn FnMut(&str) + Send),
 ) -> Result<ExecutionResult, ConductorError> {
     let timeout_duration = executable_timeout();
@@ -167,6 +181,11 @@ pub(super) async fn run_executable_process_with_progress_sink(
     // killed right after it.
     if cancellation.is_cancelled() {
         return Err(cancelled_process_error(command, &[], &[]));
+    }
+    // Same for a run that already outlived its deadline: spawning and killing
+    // would only cost a process lifetime.
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(ConductorError::RunDeadlineExceeded);
     }
 
     let command_path = Path::new(command);
@@ -227,6 +246,7 @@ pub(super) async fn run_executable_process_with_progress_sink(
         command,
         timeout_duration,
         cancellation,
+        deadline,
         on_progress_frame,
     )
     .await
@@ -283,6 +303,27 @@ pub(super) async fn run_executable_process_with_progress_sink(
             .await;
             return Err(cancelled_process_error(command, &stdout, &stderr));
         }
+        ChildWaitOutcome::Deadline => {
+            // The run outlived the deadline its caller set. Kill and reap the
+            // child (and its tree on Windows) for the same reason as a
+            // cancellation: the sandbox is removed once the run drains. The
+            // captured streams are logged because the typed error cannot carry
+            // them, and they are the only evidence of what the child did
+            // before the kill.
+            kill_and_reap_child(
+                &mut child,
+                #[cfg(windows)]
+                child_job.as_ref(),
+            )
+            .await;
+            tracing::warn!(
+                "executable process '{command}' was stopped by the workflow run deadline; \
+                 stdout tail (last 2048 bytes): {}; stderr tail (last 2048 bytes): {}",
+                output_tail(&stdout),
+                output_tail(&stderr),
+            );
+            return Err(ConductorError::RunDeadlineExceeded);
+        }
     };
 
     check_exit_code(command, success_codes, exit_code, &stderr)?;
@@ -318,6 +359,8 @@ enum ChildWaitOutcome {
     TimedOut,
     /// Conductor shutdown cancelled the step.
     Cancelled,
+    /// The run's deadline expired.
+    Deadline,
 }
 
 /// Waits for `child` under the executable watchdog and the shutdown signal.
@@ -325,6 +368,10 @@ enum ChildWaitOutcome {
 /// The captured buffers stay with the caller: the timed future is dropped on
 /// timeout or cancellation (dropping the pipe handles), but bytes the child
 /// wrote before the kill stay readable for the diagnostics.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the wait observes one child plus the buffers, watchdog, cancellation, and deadline it settles against"
+)]
 async fn wait_for_child(
     child: &mut Child,
     stdout: &mut Vec<u8>,
@@ -332,8 +379,17 @@ async fn wait_for_child(
     command: &str,
     timeout_duration: std::time::Duration,
     cancellation: &StepCancellation,
+    deadline: Option<Instant>,
     on_progress_frame: &mut (dyn FnMut(&str) + Send),
 ) -> ChildWaitOutcome {
+    // A run with no deadline waits on a future that never resolves, so the
+    // select below stays one shape whether or not a deadline was set.
+    let deadline_wait = async {
+        match deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+            None => std::future::pending().await,
+        }
+    };
     // The select is what lets cancellation reach a running child: when the
     // signal wins, the timed future is dropped (with its pipe handles) and the
     // child is free to be killed and reaped by the caller.
@@ -346,6 +402,7 @@ async fn wait_for_child(
                 .map_err(|source| ConductorError::io("wait for child process", command, source))
         }) => Some(outcome),
         () = cancellation.cancelled() => None,
+        () = deadline_wait => return ChildWaitOutcome::Deadline,
     };
     match outcome {
         Some(Ok(Ok(status))) => ChildWaitOutcome::Exited(status),
@@ -795,6 +852,7 @@ mod tests {
             &sandbox_dir,
             &BTreeMap::<String, String>::new(),
             &StepCancellation::new(),
+            None,
         )
         .await
         .expect_err("watchdog timeout must fail the step");
@@ -838,6 +896,7 @@ mod tests {
             &sandbox_dir,
             &BTreeMap::<String, String>::new(),
             &StepCancellation::new(),
+            None,
         )
         .await
         .expect_err("watchdog timeout must fail the wedged-free step");
@@ -900,6 +959,7 @@ mod tests {
             dir.path(),
             &BTreeMap::<String, String>::new(),
             &StepCancellation::new(),
+            None,
             &mut sink,
         )
         .await
@@ -953,6 +1013,7 @@ mod tests {
             &sandbox,
             &BTreeMap::<String, String>::new(),
             &StepCancellation::new(),
+            None,
         )
         .await
         .expect_err("watchdog timeout must fail the step");
@@ -1044,6 +1105,7 @@ mod tests {
                 &sandbox,
                 &BTreeMap::<String, String>::new(),
                 &cancellation,
+                None,
             ),
         )
         .await

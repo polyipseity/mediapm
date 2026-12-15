@@ -230,6 +230,15 @@ impl ConductorActorClient {
         outermost_config_dir: PathBuf,
         instance_key_mode: ResolvedSecretMode,
     ) -> Result<(RunSummary, ConductorState), ConductorError> {
+        // A run carrying its own deadline answers by that deadline: the actor
+        // enforces it and replies with the typed error, so the once-captured
+        // RPC budget must not fire first and abandon a run the actor is still
+        // draining. The grace covers the drain and the sandbox removal that
+        // follow the expiry.
+        const DEADLINE_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+        let call_timeout = options.deadline.map_or(self.rpc_timeout, |deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now()) + DEADLINE_DRAIN_GRACE
+        });
         match self
             .actor_ref
             .call(
@@ -242,7 +251,7 @@ impl ConductorActorClient {
                     instance_key_mode,
                     reply,
                 },
-                Some(self.rpc_timeout),
+                Some(call_timeout),
             )
             .await
         {

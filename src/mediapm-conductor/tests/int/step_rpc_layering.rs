@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use crate::{RpcEnvGuard, TestConductor, doc_with_workflows, rpc_env_lock, workflow_with_steps};
 use mediapm_conductor::api::RunWorkflowOptions;
-use mediapm_conductor::{ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec};
+use mediapm_conductor::{ConductorError, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowStepSpec};
 use mediapm_test_support::stub_tool_path;
 
 /// Asserts `result` failed with the RPC layer's own short timeout text.
@@ -235,6 +235,51 @@ async fn a_run_workflow_rpc_timeout_names_the_budget_and_the_knob() {
         "timeout error must name the per-step bound: {message}"
     );
     tc.shutdown_broken_client().await;
+}
+
+/// A run deadline stops a sleeping step and removes its sandbox.
+///
+/// Unlike the RPC budget, which is captured once when the client is built and
+/// only abandons the caller, the deadline travels with the run: the actor kills
+/// and reaps the child, drains the run, removes the runtime tmp tree, and
+/// answers with the typed error. The 20s sleeper would outlive a 10s bound if
+/// any of that were missing.
+#[tokio::test]
+async fn a_run_deadline_stops_a_sleeping_step_and_removes_its_sandbox() {
+    let _lock = rpc_env_lock().await;
+    // The RPC budget must not be what fires: unset it so the client captures
+    // the default, which is far longer than this deadline.
+    let _restore = RpcEnvGuard::remove();
+    let tc = TestConductor::new();
+    stub_sleeping_workflow(&tc, 20);
+
+    let started = std::time::Instant::now();
+    let error = tc
+        .conductor()
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+                ..RunWorkflowOptions::default()
+            },
+        )
+        .await
+        .expect_err("the 1s deadline expires while the 20s step sleeps");
+
+    assert!(
+        matches!(error, ConductorError::RunDeadlineExceeded),
+        "the deadline is reported as itself, not as a step failure: {error}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the deadline must stop the sleeper rather than wait it out: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !tc.runtime_tmp_root().exists(),
+        "the run drains before it answers, so the sandbox tree is removed",
+    );
+    tc.shutdown().await;
 }
 
 /// A shutdown whose own RPC budget expires still stops the abandoned run.

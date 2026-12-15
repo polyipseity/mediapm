@@ -7,6 +7,7 @@
 //! | CND-E003 | Serialization error | JSON or Nickel encode/decode failure | `Serialization` |
 //! | CND-E004 | I/O error | Filesystem operation failed | `Io` |
 //! | CND-E005 | Internal error | Unexpected conductor state | `Internal` |
+//! | CND-E006 | Run deadline exceeded | A workflow run outlived the deadline its caller set | `RunDeadlineExceeded` |
 //!
 //! See `.agents/instructions/sdd-tdd.instructions.md` for the
 //! workspace-wide SDD/TDD and error-handling reference.
@@ -46,6 +47,16 @@ pub enum ConductorError {
     /// Internal conductor error (unexpected state, invariants, etc.).
     #[error("internal conductor error: {0}")]
     Internal(String),
+
+    /// A workflow run outlived the `deadline` its caller passed in
+    /// [`crate::RunWorkflowOptions`].
+    ///
+    /// The coordinator stops the run's in-flight step children and drains it
+    /// before answering with this, so the caller may start another run right
+    /// away. The message names no budget: the caller set the deadline and
+    /// knows the budget it came from.
+    #[error("workflow run exceeded the deadline set by its caller")]
+    RunDeadlineExceeded,
 }
 
 impl ConductorError {

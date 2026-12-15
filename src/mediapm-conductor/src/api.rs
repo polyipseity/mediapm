@@ -284,6 +284,21 @@ pub struct RunWorkflowOptions {
     /// id no runner supplies fails the run before its first step (see
     /// [`HostBuiltins`]).
     pub host_builtins: HostBuiltins,
+    /// Instant this run must finish by, enforced inside the coordinator.
+    ///
+    /// Unlike the run-level RPC budget (captured once when the actor client is
+    /// built), this bound travels with the run: a step dispatched after it fails
+    /// before doing any work, in-process builtins are stopped at it, running
+    /// step children are killed and reaped, the run drains, and it answers with
+    /// [`ConductorError::RunDeadlineExceeded`], so the caller is not left
+    /// waiting on a run it already abandoned. `None` leaves the run unbounded
+    /// by this field.
+    ///
+    /// The run-level RPC budget is widened to the remaining deadline plus a
+    /// drain grace while a run is draining, so the once-captured RPC timeout
+    /// does not abandon a run the actor is still stopping; the per-child
+    /// executable watchdog still applies to every process.
+    pub deadline: Option<std::time::Instant>,
     /// Optional progress group the conductor composes its own workflow
     /// progress screen into (one overall bar + one child bar per step).
     /// When `None`, the conductor runs silently with no progress output.
@@ -307,7 +322,8 @@ impl std::fmt::Debug for RunWorkflowOptions {
         let mut dbg = f.debug_struct("RunWorkflowOptions");
         dbg.field("force_rerun", &self.force_rerun)
             .field("tool_selector", &self.tool_selector)
-            .field("host_builtins", &self.host_builtins);
+            .field("host_builtins", &self.host_builtins)
+            .field("deadline", &self.deadline);
         #[cfg(feature = "progress")]
         {
             dbg.field("progress_group", &self.progress_group.as_ref().map(|_| "…"));

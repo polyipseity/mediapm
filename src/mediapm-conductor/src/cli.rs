@@ -251,6 +251,7 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         // naming an id this build does not supply fails the run before its first
         // step, naming the registration it is missing.
         host_builtins: HostBuiltins::default(),
+        deadline: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };

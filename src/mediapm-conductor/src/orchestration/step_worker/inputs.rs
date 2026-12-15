@@ -446,6 +446,7 @@ mod tests {
             required_output_names: BTreeSet::new(),
             force_rerun: false,
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+            deadline: None,
         };
 
         let err = resolve_step_inputs::<mediapm_cas::InMemoryCas>(&request)

@@ -179,6 +179,13 @@ pub(crate) struct StepExecutionRequest {
     /// Digest mode resolved at boot and shared by every step of the run, so
     /// workers derive the same keyed or non-keyed keys the facade recorded.
     pub instance_key_mode: ResolvedSecretMode,
+    /// Instant this run must finish by, if its caller set one.
+    ///
+    /// Set from [`crate::RunWorkflowOptions::deadline`]. A step dispatched after
+    /// it fails before doing any work, and a child already running is killed
+    /// and reaped at it, so a run that outlived its budget drains instead of
+    /// executing more steps.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Result of one worker step execution.

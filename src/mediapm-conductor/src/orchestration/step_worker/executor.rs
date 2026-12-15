@@ -68,15 +68,29 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
         let args: BTreeMap<String, String> =
             resolved_inputs.iter().map(|ri| (ri.key.clone(), ri.value.clone())).collect();
         let builtin_id = tool_spec.builtin_id.as_deref().unwrap_or(&request.step.tool);
-        let result = run_builtin(
+        let builtin = run_builtin(
             cas,
             builtin_id,
             &args,
             &request.outermost_config_dir,
             sandbox_dir,
             &request.host_builtins,
-        )
-        .await?;
+        );
+        // A builtin runs in this process, so the run deadline is enforced
+        // here too: on expiry the builtin's future is dropped and the step
+        // answers the typed deadline error, the same answer an executable
+        // child gets when it is killed. Dropping is real cancellation at the
+        // builtin's await points; a builtin that never awaits cannot be
+        // interrupted, but none of the shipped ones holds the thread.
+        let result = match request.deadline {
+            Some(deadline) => tokio::select! {
+                result = builtin => result?,
+                () = tokio::time::sleep_until(deadline.into()) => {
+                    return Err(ConductorError::RunDeadlineExceeded);
+                }
+            },
+            None => builtin.await?,
+        };
         Ok(DispatchedExecution {
             result,
             command_args: key_material.to_vec(),
@@ -145,6 +159,7 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
             sandbox_dir,
             &tool_spec.execution_env_vars,
             cancellation,
+            request.deadline,
         )
         .await?;
         Ok(DispatchedExecution {
@@ -370,12 +385,26 @@ async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync>(
     .await
 }
 
+/// Fails a step that is dispatched after its run's deadline.
+///
+/// The process runner kills a child at the deadline, but a step that has not
+/// started yet would still resolve inputs, create a sandbox, and only then
+/// find out. Checking first makes the drain cheap and keeps a timed-out run
+/// from writing anything new.
+fn ensure_within_deadline(deadline: Option<std::time::Instant>) -> Result<(), ConductorError> {
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err(ConductorError::RunDeadlineExceeded);
+    }
+    Ok(())
+}
+
 /// Executes one step: resolves inputs, runs the tool, captures outputs.
 pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
     cas: &C,
     request: StepExecutionRequest,
     cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
+    ensure_within_deadline(request.deadline)?;
     let resolved_inputs = resolve_step_inputs::<C>(&request).await?;
     let prepared = prepare_step_execution(&request, &resolved_inputs)?;
 
@@ -421,6 +450,9 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
 ) -> Result<StepExecutionBundle, ConductorError> {
     let tool_call_id = &prepared.tool_call_id;
     let tool_spec = prepared.tool_spec;
+    // A step that reaches execution after the deadline spends nothing on a
+    // sandbox it is about to have killed.
+    ensure_within_deadline(request.deadline)?;
     let key_material = &prepared.key_material;
     let producible_outputs = &prepared.producible_outputs;
     let merged_outputs = &prepared.merged_outputs;
@@ -586,6 +618,7 @@ mod tests {
     use mediapm_cas::Hash;
 
     use super::{StepCancellation, build_env_vars, execute_step};
+    use crate::ConductorError;
     use crate::config::{OutputCaptureSpec, SaveMode, WorkflowStepSpec};
     use crate::derived_hash::DerivedHash;
     use crate::orchestration::protocol::{
@@ -745,8 +778,96 @@ mod tests {
             required_output_names: required,
             force_rerun: false,
             instance_key_mode: mode,
+            deadline: None,
         };
         execute_step(cas, request, &StepCancellation::new()).await.expect("the echo builtin runs")
+    }
+
+    /// A builtin step is stopped by its run deadline.
+    ///
+    /// Builtins run in this process, so unlike an executable child there is no
+    /// kill to rely on: the deadline must cancel the builtin's future and the
+    /// step must answer the typed deadline error. The `slow@v1` builtin holds
+    /// for a line that never appears, so only the deadline can end it.
+    #[tokio::test]
+    async fn a_builtin_step_is_stopped_by_its_run_deadline() {
+        let cas = mediapm_cas::new_in_memory_cas();
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let log = tmp.path().join("slow.log").to_string_lossy().into_owned();
+        let tool_id = "slow@v1";
+        let tool = UnifiedToolSpec {
+            name: "slow".to_string(),
+            version: None,
+            is_impure: true,
+            max_concurrent_calls: None,
+            max_retries: 0,
+            inputs: BTreeMap::new(),
+            default_inputs: BTreeMap::new(),
+            command_parts: Vec::new(),
+            success_codes: Vec::new(),
+            execution_env_vars: BTreeMap::new(),
+            literal_env_vars: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            tool_content_map: BTreeMap::new(),
+            payload_staging: crate::config::PayloadStaging::Copy,
+            builtin_id: Some(tool_id.to_string()),
+        };
+        let request = StepExecutionRequest {
+            unified: Arc::new(UnifiedNickelDocument {
+                tools: BTreeMap::from([(tool_id.to_string(), tool)]),
+                workflows: BTreeMap::new(),
+                tool_content_hashes: BTreeSet::new(),
+                external_data_policies: BTreeMap::new(),
+                runtime: crate::config::ConductorRuntimeConfig::default(),
+            }),
+            workflow_id: "test-workflow".to_string(),
+            step: WorkflowStepSpec {
+                id: "step-deadline".to_string(),
+                tool: tool_id.to_string(),
+                inputs: BTreeMap::from([
+                    ("log".to_string(), crate::config::InputBinding::String(log)),
+                    ("label".to_string(), crate::config::InputBinding::String("deadline".into())),
+                    (
+                        "hold_until".to_string(),
+                        crate::config::InputBinding::String("never-written".into()),
+                    ),
+                    (
+                        "hold_timeout_ms".to_string(),
+                        crate::config::InputBinding::String("60000".into()),
+                    ),
+                ]),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: Vec::new(),
+            },
+            impure_timestamp: None,
+            state_snapshot: Arc::new(ConductorState::new_empty()),
+            outermost_config_dir: tmp.path().to_path_buf(),
+            conductor_tmp_dir: tmp.path().join("runtime"),
+            conductor_tools_dir: tmp.path().join("tools"),
+            runtime_gate: Arc::new(mediapm_utils::dir_gate::DirGate::new()),
+            host_builtins: Arc::new(crate::tools::HostBuiltins::default()),
+            step_outputs: Arc::new(BTreeMap::new()),
+            required_output_names: BTreeSet::new(),
+            force_rerun: false,
+            instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_millis(150)),
+        };
+
+        let started = std::time::Instant::now();
+        let error = execute_step(&cas, request, &StepCancellation::new())
+            .await
+            .expect_err("the deadline ends the held builtin");
+
+        assert!(
+            matches!(error, ConductorError::RunDeadlineExceeded),
+            "the step reports the deadline, not a builtin failure: {error:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the deadline cancels the builtin instead of waiting out its hold: {:?}",
+            started.elapsed()
+        );
     }
 
     /// A keyed run keeps CAS output hashes unkeyed while every identity digest
@@ -1615,6 +1736,7 @@ mod tests {
             required_output_names: BTreeSet::from(["sidecar".to_string()]),
             force_rerun: false,
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+            deadline: None,
         };
         execute_step(cas, request, &StepCancellation::new()).await
     }
@@ -1752,6 +1874,7 @@ mod tests {
             required_output_names: BTreeSet::new(),
             force_rerun: false,
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
+            deadline: None,
         };
         let err = execute_step(&cas, request, &StepCancellation::new())
             .await

@@ -775,6 +775,14 @@ where
             // against missing outputs.
             let mut failed: BTreeSet<String> = BTreeSet::new();
             let mut retried_steps = 0usize;
+            // Whether the run's deadline stopped a step. A deadline is a bound
+            // the caller asked for, not a step failure, so the run reports it
+            // as such once the work has drained.
+            let mut deadline_stopped_a_step = false;
+            // Whether a step failed for a reason of its own. When both happened,
+            // the real failure is what the caller reads: the deadline explains
+            // only the steps it stopped.
+            let mut a_step_failed_for_real = false;
             // Retries waiting in `ready`, not attempts that have already
             // settled. A re-dispatch removes one from this count.
             #[cfg(feature = "progress")]
@@ -1023,6 +1031,7 @@ where
                         required_output_names,
                         force_rerun: options.force_rerun,
                         instance_key_mode: instance_key_mode.clone(),
+                        deadline: options.deadline,
                     };
 
                     // The retry is no longer queued on the slot that
@@ -1175,8 +1184,16 @@ where
                 // applies. `0` is a real answer, so the comparison is on the
                 // attempt count, not on a truthiness test.
                 let effective_max_retries = effective_max_retries_for_step(&step, &unified.tools)?;
-                let may_retry =
-                    (attempt as usize) <= effective_max_retries && effective_max_retries > 0;
+                // A step stopped by the run deadline is not retried: the bound
+                // the caller set does not get a second attempt, and the retry
+                // would only run into the same expired instant.
+                let deadline_stopped_this_step = matches!(
+                    &result,
+                    Err((_, error)) if matches!(error, ConductorError::RunDeadlineExceeded)
+                );
+                let may_retry = !deadline_stopped_this_step
+                    && (attempt as usize) <= effective_max_retries
+                    && effective_max_retries > 0;
 
                 // `settled` is false only for a retry: the step re-enters the
                 // ready queue without releasing its dependents and without
@@ -1373,6 +1390,11 @@ where
                         }
                     }
                     Err((kind, e)) => {
+                        if matches!(e, ConductorError::RunDeadlineExceeded) {
+                            deadline_stopped_a_step = true;
+                        } else {
+                            a_step_failed_for_real = true;
+                        }
                         let kind_label = match kind {
                             StepFailureKind::Step => "failed",
                             StepFailureKind::Rpc => "RPC failed",
@@ -1548,6 +1570,17 @@ where
                 } else {
                     bar.finish_success();
                 }
+            }
+
+            // A run stopped only by its deadline reports that, not the step
+            // failures the deadline caused: every one of them was stopped by
+            // the same instant, and the caller asked for a bound. When a step
+            // also failed for a reason of its own, the summary is returned
+            // instead, so that real failure is not replaced by the deadline.
+            // The in-flight steps were joined above and their children reaped,
+            // so nothing keeps running when the caller reads this.
+            if deadline_stopped_a_step && !a_step_failed_for_real {
+                return Err(ConductorError::RunDeadlineExceeded);
             }
 
             // Record this run as the workflow's live set: the instances it
