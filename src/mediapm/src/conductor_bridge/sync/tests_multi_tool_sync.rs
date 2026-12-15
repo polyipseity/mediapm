@@ -2,7 +2,8 @@
 
 use crate::config::ToolRequirement;
 use crate::example_isolation::lock_process_env;
-use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
+use mediapm_utils::progress::ProgressTerminal;
+use mediapm_utils::progress::recording::{BarId, ProgressOp, RecordingProgressTracker};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -309,24 +310,45 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
     .map(ToolSyncOutcome::into_report);
     assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
 
-    let ops = tracker.ops();
-    let phase_labels: Vec<&str> = ops
-        .iter()
-        .filter_map(|op| match op {
+    // The final prefix of every phase row, keyed by bar identity. The resolve
+    // row is created before its lookup, so its `AddBar` carries the tool id and
+    // the phase tag but no version; the resolved version arrives as a later
+    // prefix update on the same bar. Fetch and process rows are labelled at
+    // creation. A `[res]` row that never received a version is therefore a
+    // placeholder that outlived its resolve, which is what this test fails on.
+    let mut rows: BTreeMap<BarId, (String, String, String)> = BTreeMap::new();
+    for entry in tracker.recorded() {
+        match &entry.op {
             ProgressOp::AddBar { label, .. }
                 if label.ends_with(']')
                     && !label.starts_with("syncing")
                     && !label.starts_with("pruning") =>
             {
-                Some(label.as_str())
+                let (tool, rest) = label
+                    .split_once(' ')
+                    .unwrap_or_else(|| panic!("a phase bar reads tool id then phase: {label}"));
+                let tag = rest.rsplit_once(' ').map_or(rest, |(_, tag)| tag);
+                let version = rest.strip_suffix(tag).unwrap_or_default().trim();
+                let phase = tag
+                    .strip_prefix('[')
+                    .and_then(|tag| tag.strip_suffix(']'))
+                    .unwrap_or_else(|| panic!("the phase tag is bracketed: {label}"));
+                rows.insert(entry.bar, (tool.to_string(), version.to_string(), phase.to_string()));
             }
-            _ => None,
-        })
-        .collect();
+            ProgressOp::SetPrefixComponents { tool_name, version, phase, .. } => {
+                if let Some(row) = rows.get_mut(&entry.bar) {
+                    row.0.clone_from(tool_name);
+                    row.1.clone_from(version);
+                    row.2.clone_from(phase);
+                }
+            }
+            _ => {}
+        }
+    }
     assert_eq!(
-        phase_labels.len(),
+        rows.len(),
         3,
-        "yt-dlp draws three provider phase bars; the self-binary media-tagger emits none: {phase_labels:?}"
+        "yt-dlp draws three provider phase bars; the self-binary media-tagger emits none: {rows:?}"
     );
 
     // yt-dlp's provider resolves a tag from the seeded metadata, so its
@@ -341,26 +363,16 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
     // checked for being non-empty, which is the part the order-independent test
     // discarded.
     let mut seen: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for label in &phase_labels {
-        let (tool, rest) = label
-            .split_once(' ')
-            .unwrap_or_else(|| panic!("a phase bar reads tool id then version then tag: {label}"));
-        let (version, tag) = rest
-            .split_once(' ')
-            .unwrap_or_else(|| panic!("a phase bar carries a version segment: {label}"));
+    for (tool, version, phase) in rows.values() {
         assert!(
             !version.is_empty(),
-            "the version segment between the tool id and the phase must not be empty: {label}"
+            "the version segment between the tool id and the phase must not be empty: {tool} [{phase}]"
         );
-        let tag = tag
-            .strip_prefix('[')
-            .and_then(|t| t.strip_suffix(']'))
-            .unwrap_or_else(|| panic!("the phase tag is bracketed: {label}"));
         assert!(
-            matches!(tag, "res" | "fch" | "pro"),
-            "the tail is a phase tag, not a version: {label}"
+            matches!(phase.as_str(), "res" | "fch" | "pro"),
+            "the tail is a phase tag, not a version: {tool} {version} [{phase}]"
         );
-        seen.entry(tool).or_default().insert(tag);
+        seen.entry(tool.as_str()).or_default().insert(phase.as_str());
     }
 
     assert_eq!(
@@ -372,6 +384,116 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         let expected: BTreeSet<&str> = ["fch", "pro", "res"].into_iter().collect();
         assert_eq!(phases, &expected, "{tool} drew the bars its payload admits: {phases:?}");
     }
+}
+
+/// Every fetched-provider entry shows its `[res]` row before the resolve
+/// future can have completed.
+///
+/// The version is only known once the lookup returns, so a row registered with
+/// the tool id and the phase tag but no version is proof that the placeholder
+/// was created before the resolve finished. The self-binary tool draws no
+/// phase row at all.
+#[tokio::test]
+async fn every_fetched_tool_shows_its_resolve_row_before_the_version_exists() {
+    let _env = lock_process_env();
+    let tmp = mediapm_utils::temp::output_dir().unwrap();
+    let cache_root_tmp = mediapm_utils::temp::cache_dir().unwrap();
+    let paths = MediaPmPaths::from_root(tmp.path());
+    let tracker = RecordingProgressTracker::new();
+    let state = MediaPmState::default();
+
+    seed_two_tool_cache(cache_root_tmp.path()).await;
+    let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+
+    let mut desired_tools = BTreeMap::new();
+    for tool in ["yt-dlp", "media-tagger"] {
+        desired_tools.insert(
+            tool.to_string(),
+            serde_json::to_value(ToolRequirement {
+                version_spec: ConfigVersionSpec::Latest,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+    }
+
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        TEST_SECRET_POLICY,
+        &desired_tools,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &state,
+        Some(cache_root_tmp.path()),
+        None,
+        &tracker,
+        None,
+    )
+    .await
+    .map(ToolSyncOutcome::into_report);
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let mut placeholders: BTreeSet<BarId> = BTreeSet::new();
+    let mut filled: BTreeSet<BarId> = BTreeSet::new();
+    for entry in tracker.recorded() {
+        match &entry.op {
+            ProgressOp::AddBar { label, .. } if label.ends_with("[res]") => {
+                assert_eq!(
+                    label, "yt-dlp [res]",
+                    "only the fetch-provider entry draws a resolve row, and no version is known yet"
+                );
+                assert!(placeholders.insert(entry.bar), "one resolve row per entry");
+            }
+            ProgressOp::SetPrefixComponents { version, phase, .. } if phase == "res" => {
+                assert!(!version.is_empty(), "a resolved row carries its version");
+                filled.insert(entry.bar);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(placeholders.len(), 1, "the one fetch-provider entry draws a resolve row");
+    assert_eq!(filled, placeholders, "every resolve placeholder is filled by its own resolve");
+}
+
+/// At job start every fetched tool already owns a rendered `[res]` row.
+///
+/// The row is created before the resolve lookup, so a frame taken while the
+/// lookups are still in flight shows one child row per fetched tool, with no
+/// version yet and an indeterminate bar. This is the rendered half of
+/// [`every_fetched_tool_shows_its_resolve_row_before_the_version_exists`]; the
+/// self-binary tool draws no row because its payload needs no provider.
+#[test]
+fn every_fetched_tool_row_is_visible_at_job_start() {
+    let term = indicatif::InMemoryTerm::new(24, 100);
+    let terminal = ProgressTerminal::builder()
+        .with_term_like(Box::new(term.clone()))
+        .with_pre_roll_capture(Box::new(indicatif::InMemoryTerm::new(24, 100)))
+        .with_ticker_enabled(false)
+        .capacity(4)
+        .build();
+    let screen = terminal.screen().build();
+    let _overall = screen.add_bar(4, "syncing tools");
+    // The rows provision_entry creates before its first resolve future is
+    // polled, held unfilled to model the job-start frame.
+    let _rows: Vec<ResolveRow> = ["ffmpeg", "deno", "yt-dlp"]
+        .into_iter()
+        .map(|tool| ResolveRow::new(&screen, tool, true))
+        .collect();
+
+    screen.tick();
+    let contents = term.contents();
+    for tool in ["ffmpeg", "deno", "yt-dlp"] {
+        assert!(
+            contents.lines().any(|line| line.contains(&format!("{tool} [res]"))),
+            "{tool} must have a visible resolve row before its lookup completes:\n{contents}"
+        );
+    }
+    assert!(
+        contents.lines().all(|line| !line.contains("[fch]") && !line.contains("[pro]")),
+        "no fetch or process row exists before the resolve returns:\n{contents}"
+    );
 }
 
 /// Parallel source fetch must be deterministic: running
