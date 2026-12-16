@@ -327,7 +327,10 @@ mod tests {
         let reader = thread::spawn(move || {
             for _ in 0..100 {
                 let (_pos, total) = b_clone2.snap(1);
-                assert!(total == 1000 || total == 1500);
+                assert_eq!(
+                    total, 1000,
+                    "no writer changes a total, so the reader sees the seeded one"
+                );
             }
         });
         writer.join().unwrap();

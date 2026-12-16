@@ -98,6 +98,50 @@ impl Drop for CommitGuard<'_> {
     }
 }
 
+/// Removes a stream staging file unless the stream committed it.
+///
+/// `write_stream` stages under a name of its own, so the cleanup can only ever
+/// remove the file this stream created, never a concurrent put's. Removal is an
+/// unlink, which cannot create a directory entry, so the drop path takes no
+/// io-gate lease (see the crate's `io_gate` module).
+struct StreamStagingGuard {
+    /// The staging file to remove, or `None` once the stream committed it.
+    path: Option<PathBuf>,
+}
+
+impl StreamStagingGuard {
+    /// Guards `path` until the stream commits it.
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    /// Keeps the staging file: the stream renamed it into place.
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for StreamStagingGuard {
+    fn drop(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        let removed = FileSystemBlobStore::clear_staging_read_only(&path)
+            .and_then(|()| std::fs::remove_file(&path));
+        // A concurrent removal of the same name is not a failure.
+        let Err(error) = removed else {
+            return;
+        };
+        if error.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "failed to remove a stream staging file"
+            );
+        }
+    }
+}
+
 /// Filesystem-backed [`BlobStore`] with hash-derived directory layout.
 ///
 /// Blobs live at `<root>/v1/blake3/ab/cd/<remaining>` (full) or with a
@@ -819,21 +863,32 @@ impl BlobStore for FileSystemBlobStore {
             .await
             .map_err(CasError::Io)?;
         let mut tmp_file = fs::File::from_std(created);
+        // Declared after the file, so on unwind it drops first; the explicit
+        // `drop(tmp_file)` below closes the handle before any return instead of
+        // relying on that. Windows cannot remove an open file. The guard covers
+        // every error path from here on, including a rename that cannot commit.
+        let mut staging = StreamStagingGuard::new(tmp_path.clone());
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0u8; Self::stream_buffer_size()];
         let mut total: u64 = 0;
-        loop {
-            let n = reader.read(&mut buf).await.map_err(CasError::Io)?;
-            if n == 0 {
-                break;
+        let streamed = async {
+            loop {
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                tmp_file.write_all(&buf[..n]).await?;
+                total += n as u64;
             }
-            hasher.update(&buf[..n]);
-            tmp_file.write_all(&buf[..n]).await.map_err(CasError::Io)?;
-            total += n as u64;
+            tmp_file.flush().await?;
+            tmp_file.sync_all().await
         }
-        tmp_file.flush().await.map_err(CasError::Io)?;
-        tmp_file.sync_all().await.map_err(CasError::Io)?;
+        .await;
+        // Close the handle before returning a stream error: the guard's removal
+        // runs on the way out, and Windows cannot remove an open file.
         drop(tmp_file);
+        streamed.map_err(CasError::Io)?;
 
         let hash = Hash::from_bytes(*hasher.finalize().as_bytes());
 
@@ -849,6 +904,7 @@ impl BlobStore for FileSystemBlobStore {
         fs::set_permissions(&tmp_path, without_write_bits(staged)).await.map_err(CasError::Io)?;
         Self::clear_read_only(&final_path)?;
         fs::rename(&tmp_path, &final_path).await.map_err(CasError::Io)?;
+        staging.disarm();
         // Seed mtime for verify-on-read tracking.
         if let Ok(meta) = fs::metadata(&final_path).await {
             self.verify_evaluator.record_verification(&hash, meta.modified().ok());
@@ -1630,6 +1686,92 @@ mod tests {
             is_read_only(&hash_to_path(dir.path(), &known)),
             "an object written from a reader must be read-only"
         );
+    }
+
+    /// An `AsyncRead` that yields one chunk and then fails, standing in for a
+    /// network or decoder stream that breaks mid-object.
+    struct FailingReader {
+        chunk: Option<Vec<u8>>,
+        kind: io::ErrorKind,
+    }
+
+    impl AsyncRead for FailingReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            match self.chunk.take() {
+                Some(chunk) => {
+                    assert!(
+                        chunk.len() <= buf.remaining(),
+                        "the fixture chunk has to fit one read buffer"
+                    );
+                    buf.put_slice(&chunk);
+                    std::task::Poll::Ready(Ok(()))
+                }
+                None => std::task::Poll::Ready(Err(io::Error::new(self.kind, "stream failed"))),
+            }
+        }
+    }
+
+    /// A stream that fails mid-object removes its own staging file.
+    ///
+    /// The staging name carries a process counter, so the cleanup can only ever
+    /// remove the file this stream created, never a concurrent put's.
+    #[tokio::test]
+    async fn regression_a_failed_stream_removes_its_staging_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let store = FileSystemBlobStore::create(dir.path().to_path_buf(), Vec::new())
+            .await
+            .expect("create store");
+        let mut reader = FailingReader {
+            chunk: Some(b"partial object".to_vec()),
+            kind: io::ErrorKind::ConnectionReset,
+        };
+
+        let result = store.write_stream(ObjectEncoding::Full, &mut reader).await;
+
+        assert!(
+            matches!(&result, Err(CasError::Io(error)) if error.kind() == io::ErrorKind::ConnectionReset),
+            "expected the reader error, got {result:?}"
+        );
+        let tmp_dir = dir.path().join(".tmp");
+        let leftovers: Vec<_> = std::fs::read_dir(&tmp_dir)
+            .expect("stream temp dir")
+            .map(|entry| entry.expect("temp entry").file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "the failed stream left staging files behind: {leftovers:?}");
+    }
+
+    /// A stream that stages but cannot commit removes its staging file.
+    ///
+    /// The rename is the last step that can fail; here a directory already
+    /// occupies the object path. Cleanup has to cover this path the same way
+    /// it covers a broken reader.
+    #[tokio::test]
+    async fn regression_a_stream_that_cannot_commit_removes_its_staging_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let store = FileSystemBlobStore::create(dir.path().to_path_buf(), Vec::new())
+            .await
+            .expect("create store");
+        let content = b"object that cannot land";
+        let hash = Hash::from_content(&Bytes::from_static(content));
+        let object_path = hash_to_path(dir.path(), &hash);
+        std::fs::create_dir_all(&object_path).expect("occupy the object path with a directory");
+        let mut reader: &[u8] = content;
+
+        let result = store.write_stream(ObjectEncoding::Full, &mut reader).await;
+
+        assert!(
+            matches!(result, Err(CasError::Io(_))),
+            "expected a rename failure, got {result:?}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(".tmp"))
+            .expect("stream temp dir")
+            .map(|entry| entry.expect("temp entry").file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "the failed commit left staging files behind: {leftovers:?}");
     }
 
     /// A leftover read-only staging file must not wedge the next commit.

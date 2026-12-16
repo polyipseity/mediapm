@@ -2718,10 +2718,9 @@ fn read_tar_member<R: Read>(
 /// rejected. Only plain files are written: a directory is implied by its
 /// children, and a link or special entry is counted and skipped instead, since
 /// [`tar::Entry`] does not validate a link target. That skip applies at every
-/// strip value, including 0 (where the old extraction-to-disk path used to
-/// materialize links): resolving an in-archive link target needs random access
-/// the one-pass stream does not have, and following a link is the unsafe
-/// choice. The returned count is the number of skipped entries; the caller
+/// strip value, including 0: resolving an in-archive link target needs random
+/// access the one-pass stream does not have, and following a link is the
+/// unsafe choice. The returned count is the number of skipped entries; the caller
 /// reports it as a non-critical warning.
 #[expect(
     clippy::too_many_arguments,

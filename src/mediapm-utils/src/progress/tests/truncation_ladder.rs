@@ -321,8 +321,8 @@ fn a_bracket_group_over_two_segments_is_all_or_nothing() {
         Segment::elastic_head("v7.1"),
     ];
     assert_eq!(fit_segments(&segs, 20), "[wf] (ffmpeg v7.1)");
-    // Two columns short of the bracketed group, the version has given two
-    // of its four columns back and the pair goes with it.
+    // The version has given two of its four columns back and the pair goes
+    // with it.
     assert_eq!(fit_segments(&segs, 15), "[wf] ffmpeg v7");
     // A group that lost a member to the drop phase has lost it the same way:
     // at 13 the version is gone whole and the name keeps no parentheses.

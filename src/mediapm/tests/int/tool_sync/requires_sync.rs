@@ -230,7 +230,7 @@ async fn sync_no_pruning_for_configured_tools() -> Result<(), mediapm::MediaPmEr
 /// load.
 ///
 /// This tests the full version-dispatch path: JSON parsing → version field
-/// extraction → v2→v3 advance → v4 migration → `MediaPmState` with
+/// extraction → the v2→v3→v4→v5 migration ladder → `MediaPmState` with
 /// `Vec<ToolRegistryEntry>`.
 #[tokio::test]
 async fn state_v2_on_disk_bridges_to_current_version_on_load() -> Result<(), mediapm::MediaPmError>

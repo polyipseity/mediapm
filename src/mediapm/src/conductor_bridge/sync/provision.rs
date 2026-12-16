@@ -924,7 +924,7 @@ mod tests {
         );
         assert!(
             readme.contains(&format!("| {version} |")),
-            "every README row carries the recorded canonical version: {readme}"
+            "a README row carries the recorded canonical version: {readme}"
         );
     }
 
