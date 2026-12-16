@@ -889,6 +889,12 @@ async fn fetch_bytes_from_candidates(
                     failures.push((url.clone(), cause));
                     continue;
                 }
+                // The body is fully read; release the stream (and with it the
+                // per-host gate permit it holds) before probing the checksum.
+                // The probe is another gated request to the same host, so a
+                // stream kept alive across it deadlocks once enough sources are
+                // in flight to fill the host's slots.
+                drop(stream);
                 // Verify the serving endpoint's sibling .sha256 — the final
                 // URL's, so a redirected permalink checks the versioned
                 // download's checksum — when one is served; a mismatch fails
