@@ -1562,14 +1562,20 @@ impl MediaPmService<FileSystemCas> {
         // Build the conductor. Wire the mediapm-managed conductor documents
         // (user + generated) and the volatile state file so `run_workflow`
         // loads the merged config and persists state across syncs.
-        let runtime_storage = RuntimeStoragePaths::new(&effective_paths.runtime_root)
-            .with_config_paths(
+        let runtime_storage = RuntimeStoragePaths {
+            // The sandbox tmp root is the workspace's OS-temp runtime dir, not
+            // a `tmp/` under the runtime root: the janitor sweeps `mediapm-*`
+            // roots under the OS temp dir, and `MediaPmPaths` is the one
+            // source of that path.
+            conductor_tmp_dir: effective_paths.conductor_tmp_dir.clone(),
+            ..RuntimeStoragePaths::new(&effective_paths.runtime_root).with_config_paths(
                 vec![
                     effective_paths.conductor_user_ncl.clone(),
                     effective_paths.conductor_generated_ncl.clone(),
                 ],
                 effective_paths.conductor_state_config.clone(),
-            );
+            )
+        };
         // The conductor's own discovery skips missing optional user docs, so
         // the boot does the same here instead of failing a fresh workspace.
         let config_paths = [
@@ -2261,6 +2267,28 @@ mod tests {
         service.shutdown().await.expect("first shutdown");
         service.shutdown().await.expect("second shutdown");
         assert!(service.shutdown_state.is_complete());
+    }
+
+    /// The conductor's sandbox tmp root is the workspace's OS-temp runtime
+    /// dir that `MediaPmPaths` owns, not a `tmp/` inside the runtime root: the
+    /// janitor only sweeps `mediapm-*` roots under the OS temp dir.
+    #[tokio::test]
+    async fn service_hands_the_conductor_the_workspace_tmp_dir() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let service = MediaPmService::new_fs_at(dir.path()).await.expect("service opens");
+
+        let storage = service.conductor().storage_paths();
+        assert_eq!(
+            storage.conductor_tmp_dir,
+            mediapm_utils::temp::runtime_dir_for_workspace(dir.path())
+        );
+        assert_ne!(
+            storage.conductor_tmp_dir,
+            service.paths().runtime_root.join("tmp"),
+            "the runtime root's tmp/ is not the sandbox root the janitor sweeps"
+        );
+
+        service.shutdown().await.expect("shutdown");
     }
 
     /// A struct literal bypasses the validating deserializer, so the service

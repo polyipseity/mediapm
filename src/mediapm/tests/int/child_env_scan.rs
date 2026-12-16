@@ -206,14 +206,15 @@ fn early_env_command(root: &Path, extra_args: &[&str]) -> std::process::Command 
 /// Returns the part of a Rust source file that ships.
 ///
 /// A `#[cfg(test)]` on a helper does not end production code. Only a test
-/// module does: a `mod` declaration after the attribute and any attributes
+/// module does: a `mod` declaration after a `cfg` attribute that gates on
+/// `test` (also `#[cfg(all(test, feature = "..."))]`) and any attributes
 /// that follow it.
 fn production_source(source: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut production = Vec::new();
     let mut index = 0;
     while index < lines.len() {
-        if lines[index].trim() == "#[cfg(test)]" {
+        if is_test_cfg(lines[index].trim()) {
             let mut after = index + 1;
             while after < lines.len()
                 && (lines[after].trim().starts_with("#[") || lines[after].trim().is_empty())
@@ -228,6 +229,11 @@ fn production_source(source: &str) -> String {
         index += 1;
     }
     production.join("\n")
+}
+
+/// Whether `attr` is a `cfg` attribute gating on `test`.
+fn is_test_cfg(attr: &str) -> bool {
+    attr.starts_with("#[cfg(") && attr.ends_with(")]") && attr.contains("test")
 }
 
 /// Whether text carries a run of 64 hex digits, the length of a generated
@@ -311,6 +317,20 @@ fn source_scan_stops_at_a_test_module_declaration() {
     assert!(
         !has_secret_length_hex_run(&production_source(source)),
         "fixtures inside a test module must stay outside the gate"
+    );
+}
+
+#[test]
+fn source_scan_stops_at_a_feature_gated_test_module() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(all(test, feature = \"progress\"))]\n",
+        "mod progress_labels;\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    assert!(
+        !has_secret_length_hex_run(&production_source(source)),
+        "a feature-gated test module is still a test module"
     );
 }
 

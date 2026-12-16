@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 const COMBINED_BUDGET: usize = 100_000;
 /// The soft target: 95% of the hard limit, reported and never enforced.
-const SOFT_TARGET: usize = 95_000;
+const SOFT_TARGET: usize = COMBINED_BUDGET * 95 / 100;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

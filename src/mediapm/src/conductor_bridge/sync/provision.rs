@@ -910,7 +910,8 @@ mod tests {
             .expect("the README is UTF-8")
     }
 
-    /// Asserts the payload README prints `version` in every asset row.
+    /// Asserts the payload README's column header names `version` and the
+    /// recorded version appears in a row.
     async fn assert_readme_records_version(
         payload: &FetchedToolPayload,
         cas: &impl CasApi,

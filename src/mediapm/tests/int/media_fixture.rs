@@ -84,7 +84,8 @@ fn the_sample_av_fixture_carries_its_recipe_markers() {
     }
     // The library strings are the pins that a different ffmpeg cannot satisfy
     // silently: the muxer (`Lavf`) and the x264 encoder (`Lavc`, `x264 - core`)
-    // versions are the ones the pinned 8.1.1 build ships.
+    // versions are the ones the committed bytes carry, so regenerating with
+    // another ffmpeg build changes them.
     for marker in ["Lavf62.12.101", "Lavc62.28.101", "x264 - core"] {
         assert!(
             text.contains(marker),
