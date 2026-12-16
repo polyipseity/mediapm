@@ -290,9 +290,10 @@ pub struct RunWorkflowOptions {
     /// built), this bound travels with the run: a step dispatched after it fails
     /// before doing any work, in-process builtins are stopped at it, running
     /// step children are killed and reaped, the run drains, and it answers with
-    /// [`ConductorError::RunDeadlineExceeded`], so the caller is not left
-    /// waiting on a run it already abandoned. `None` leaves the run unbounded
-    /// by this field.
+    /// [`ConductorError::RunDeadlineExceeded`] when no step failed for a reason
+    /// of its own, so the caller is not left waiting on a run it already
+    /// abandoned; when a step also failed for a real reason, the summary carries
+    /// that failure instead. `None` leaves the run unbounded by this field.
     ///
     /// The run-level RPC budget is widened to the remaining deadline plus a
     /// drain grace while a run is draining, so the once-captured RPC timeout
