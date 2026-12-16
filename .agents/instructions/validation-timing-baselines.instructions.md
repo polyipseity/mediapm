@@ -16,14 +16,20 @@ Every field: `unknown`/`not captured` if missing, never guess. Record ID/date, c
 
 | Field | Value |
 | --- | --- |
-| Record | `ci-build-test-44900229817`, 2026-11-21T11:40:35Z-11:53:55Z |
-| Commit | `9188a9dcfbe17ebfefd40195a46cb6851ff9d504` (`main`, push, attempt 1, green) |
-| Environment | ubuntu-latest (3 jobs) + windows-latest (1 job) |
-| Result | success ~800 s (B&T 797, Matrix 102, Release 127, Windows 303) |
-| Cache | Four exact-key full matches; `Cache up-to-date` |
-| Counts | `[128.694s] 3061 run: 3061 passed (5 slow), 0 skipped`; matrix 58/58; release green |
-| Steps | cheap 329.5, ffprobe 14.0, tests 353.4, doctests+rustdoc 34.9, build 47.6 s |
-| Evidence | <https://github.com/polyipseity/mediapm/actions/runs/44900229817>, `/tmp/ci-evidence/44900229817/` |
+| Record | `ci-build-test-49824368429`, attempt 2 2026-12-16T16:29:48Z-16:55:55Z (run created 14:49:06Z; rerun requested 16:29:39Z) |
+| Commit | `1fb094953f4a9b60df5b0c4e2bb535f107f30667` (`main`, push, attempt 2, green; attempt 1 was red, see Anomalies) |
+| Commands | Build & Test ubuntu: `cargo --locked test-all` (= `test-runner test --all-features --locked`) then `cargo --locked test-doc-all`; other jobs' commands not captured |
+| Environment | GitHub Actions CI, GitHub-hosted runners: `ubuntu-latest` (linux x64, from the run's cache key `Linux-x64`) for Build & Test, Feature Matrix, Release Build, Windows-target lint; `windows-latest` (architecture not captured) for Build & Test; `macos-15` (macOS arm64, per the workflow's arm64 guard comment) for Platform bundle; sandbox not applicable |
+| Toolchain | `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)` on both Build & Test runners; `cc`/`cxx`/`ar`/`ld`, SDK, and cross target not captured |
+| `RUSTC_WRAPPER` | not captured |
+| Cache | `Swatinem/rust-cache` hit (`v0-rust-ci-build-Linux-x64-ce1e550c-d547898c`, ~586 MB restored); `Cache up-to-date` at post-job; target-dir state not captured |
+| Disk headroom | not captured |
+| Timing | Attempt 2 wall 1567 s; job wall times from the API (real only, user/sys not captured): Build & Test ubuntu 883, windows 1507, Platform bundle (macos-15) 1266, Feature Matrix 188, Release Build 146, Windows-target lint 25 s |
+| Counts | ubuntu `[231.449s] 4393 run: 4393 passed (6 slow), 0 skipped`, doctests 9 passed 0 failed; windows `[326.838s] 4362 run: 4362 passed (7 slow), 0 skipped`; all six jobs succeeded (exit 0, 0 failed); Feature Matrix and Release Build pass/skip counts not captured |
+| Anomalies | Attempt 1 on the same SHA failed: Build & Test windows-latest on `mediapm-conductor cache::tests::index_rewrite_never_hides_a_live_reference_from_the_prune_scan` and `mediapm conductor_bridge::sync::tests_generated_document::user_runtime_override_reaches_executable_spec` (both pass on macOS), and Platform bundle on a runner acquisition failure. Attempt 2 ran the unchanged code green; no fix was made. Separate commit-lint run 49824368459 is green. |
+| Evidence | <https://github.com/polyipseity/mediapm/actions/runs/49824368429>; job ids ubuntu 153594560039, windows 153594560211, matrix 153594559997, release 153594560014, windows-lint 153594559853, platform-bundle 153594559467; job log path not captured; artifact `mediapm-platforms` uploaded by Platform bundle |
+
+Earlier CI record (`ci-build-test-44900229817`, 2026-11-21): git history.
 
 ## Newest local baseline
 
