@@ -1,6 +1,6 @@
 # Conductor crate instructions
 
-`src/mediapm-conductor/`: orchestration from `conductor.ncl`; `conductor.generated.ncl` machine-managed; outputs CAS-backed. Root `AGENTS.md` + `.agents/instructions/*.instructions.md` are baseline.
+`src/mediapm-conductor/`: orchestration from `conductor.ncl`; `conductor.generated.ncl` machine-managed; outputs CAS-backed.
 
 ## Scope and entry points
 
@@ -25,7 +25,7 @@
 
 ## Environment model
 
-Scrub ambient env; pass only declared names from platform defaults (`runtime.environment.platform_inherited_env_vars`, host entry), `inherited_env_vars`, literal `env_vars`. Literal outranks inherited/platform key; empty value = host value. Non-empty literals inlined as key material; inherited/empty reads provenance only; `conductor tool run` uses same resolver. `mediapm_utils::child_env`; helpers `config/mod.rs` (`default_platform_inherited_env_var_names`, `default_runtime_inherited_env_vars`); resolution `orchestration/step_worker/`, `env_registry.rs`, `cli.rs`.
+Scrub ambient env; pass only declared names from platform defaults (`runtime.environment.platform_inherited_env_vars`, host entry), `inherited_env_vars`, literal `env_vars`. Literal outranks inherited/platform key; empty value = host value. Non-empty literals inlined as key material; inherited/empty reads provenance only; `conductor tool run` uses the same resolver. `mediapm_utils::child_env`; helpers `config/mod.rs`; resolution `orchestration/step_worker/`, `env_registry.rs`, `cli.rs`.
 
 ## Instance key v9 and the instance key secret
 
@@ -33,7 +33,6 @@ Scrub ambient env; pass only declared names from platform defaults (`runtime.env
 - Keyed mode reads the sibling `instance-key-secret.hex` beside the conductor state file. The file holds 64 lowercase hex characters plus one newline, is published through a sibling temporary and rename with Unix mode `0600`, and passes a byte-frequency sanity check under the strict generated format; relaxed loads accept uppercase hex without the newline. State stores only a `KeyedHash` verifier with the `blake3-keyed:` prefix. CAS hashes keep `blake3:`.
 - Force-generate replaces the file and verifier when state records no verifier. Force-disable permits unkeyed mode only with the file gone and overrides a stored verifier. A verifier mismatch is an error.
 - Keyed v9 misses older unkeyed records, which re-execute instead of being privatized. Output hashes, timestamps, persistence facts, and inherited host env values stay results, not key material.
-- Pointers: `instance_key.rs`, `instance_key_secret.rs`, `keyed_hash.rs`, `derived_hash.rs`, `orchestration/step_worker/cache.rs`, `state/`.
 
 ## Locking and workspace safety
 
@@ -48,7 +47,3 @@ Single-writer discipline, no stale lock takeover; facade state gate for read-mod
 ## Build, test, and change discipline
 
 `cargo test-pkg mediapm-conductor`, focused `cargo test -p mediapm-conductor <test_name>`, `cargo clippy-pkg mediapm-conductor`, `cargo build-pkg mediapm-conductor`; gates in `rust-workflow.instructions.md`.
-
-## Key references
-
-Instructions: `mediapm-architecture`, `tool-provisioning`, `state-and-versioning`, `workflow-runtime`, `temp-and-paths`, `sdd-tdd`, `rust-workflow`.

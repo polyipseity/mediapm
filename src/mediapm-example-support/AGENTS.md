@@ -4,7 +4,7 @@ Crate: `mediapm-example-support`
 
 ## Contract
 
-- `ExampleArgs` derives clap `Args`, so an example flattens it beside its own flags. It exposes `--workspace-root`, `--cache-root`, `--keep`, and `--auth-file`.
+- `ExampleArgs` (clap `Args`) exposes `--workspace-root`, `--cache-root`, `--keep`, and `--auth-file`; an example flattens it beside its own flags.
 - `ExampleRoots::resolve(&args, manifest_dir)` takes the caller's `env!("CARGO_MANIFEST_DIR")`. Explicit flags win over `MEDIAPM_EXAMPLE_OUTPUT_ROOT`, `MEDIAPM_EXAMPLE_CACHE_ROOT`, and `MEDIAPM_AUTH_FILE`; unset roots become prefixed temp dirs from `mediapm_utils::temp`.
 - The auth file defaults to `<repo>/.mediapm/auth.json` only when the resolved workspace root is inside the repo discovered from the example manifest dir. Otherwise the caller must pass `--auth-file` or set `MEDIAPM_AUTH_FILE`.
 - `Drop` removes only roots this struct created; caller-supplied roots survive untouched. `--keep` prints only the roots it created and leaves them for the caller.
@@ -14,8 +14,7 @@ Crate: `mediapm-example-support`
 
 ## Boundaries
 
-- Deps: `clap`, `mediapm-cli`, `mediapm-utils` (default features off on both).
-- Never depends on `mediapm`, `mediapm-cas`, `mediapm-conductor`, or `mediapm-test-support`.
+- Deps: `clap`, `mediapm-cli`, `mediapm-utils` (default features off on both). Never `mediapm`, `mediapm-cas`, `mediapm-conductor`, or `mediapm-test-support`.
 - Temp roots follow `temp-and-paths.instructions.md`: role helpers create `mediapm-output-*` and `mediapm-cache-*`; removal uses `ManagedTempDir`/`remove_dir_all_with_retry`.
 
 ## Tests

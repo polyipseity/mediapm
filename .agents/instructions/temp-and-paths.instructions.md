@@ -31,9 +31,9 @@ A `mediapm-output-*` root holding a CAS store may be removed once the last `File
 
 Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Default root `$TMPDIR` (`/tmp` unset) for sh, `[System.IO.Path]::GetTempPath()` for ps1. Sweep depth-1 `mediapm-*` only; never touch `<os-cache>/mediapm/cache/`.
 
-- `--dry-run`: `would remove:` lines + count, exit 0, no removal. Real run probes first; a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exits 1, no `removed:` lines. Otherwise clear readonly, retry 30 times at 100 ms intervals in `clean-mediapm-temp.ps1` (a 2 900 ms budget, no jitter: the retry policy of `src/mediapm-utils/src/temp.rs`, shared by `remove_dir_all_with_retry` and `ManagedTempDir` drop; `clean-mediapm-temp.sh` has no retry), print `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
+- `--dry-run`: `would remove:` lines + count, exit 0, no removal. Real run probes first; a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exits 1, no `removed:` lines. Otherwise clear readonly, retry 30 times at 100 ms intervals in `clean-mediapm-temp.ps1` (same policy as `remove_dir_all_with_retry` and `ManagedTempDir` drop in `src/mediapm-utils/src/temp.rs`; `clean-mediapm-temp.sh` has no retry), print `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
 - No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it. POSIX spelling `C:/...`.
-- Self-match: tests seed dirs in nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), because depth-1 `mediapm-*` matches the sandbox root. Root via `--root`, never env; twins identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
+- Self-match: tests seed dirs in nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), since depth-1 `mediapm-*` matches the sandbox root. Root via `--root`, never env; twins identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
 
 ## Gates and authoring
 
@@ -43,9 +43,9 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 
 ## Env overrides and isolation
 
-`MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and never cleaned.
+`MEDIAPM_EXAMPLE_OUTPUT_ROOT`/`MEDIAPM_EXAMPLE_CACHE_ROOT` are example-layer only; real OS user cache is not managed temp and is never cleaned.
 
-- `mediapm::example_isolation::IsolatedExampleRoots`: `with_cache()`/`output_only()` hold the process env lock for guard lifetime. The lock is a `parking_lot::ReentrantMutex`, so nested acquisition on one thread is safe; the real rules are that guards drop in reverse order and a guard is never held across a thread boundary. Direct env mutation needs `example_isolation::lock_process_env()`; so do tests assuming default env (reading a seam or assuming one absent).
+- `mediapm::example_isolation::IsolatedExampleRoots`: `with_cache()`/`output_only()` hold the process env lock for guard lifetime. The lock is a `parking_lot::ReentrantMutex`, so nested acquisition on one thread is safe; guards drop in reverse order and are never held across a thread boundary. Direct env mutation needs `example_isolation::lock_process_env()`; so do tests assuming default env (reading a seam or assuming one absent).
 - Integration: `output_dir() + cache_dir() + cache_root_override`; no real OS cache or canonical example output roots; bind locals, pass override for sync/provisioning/version resolution. Spawned binary: `--tool-cache-dir <cache_dir>` (CLI `cache_root_override`), strip ambient `MEDIAPM_*`. Env isolation cannot reach OS cache: `dirs::cache_dir()` reads `FOLDERID_LocalAppData` on Windows, not home/XDG vars.
 - Share-violation fallbacks use `isolated_output_dir()` kept alive; embedded tests always isolate. Explicit examples resolve roots through `ExampleRoots` (`examples-and-demos.instructions.md`).
 

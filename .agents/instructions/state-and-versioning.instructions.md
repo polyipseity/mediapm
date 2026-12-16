@@ -20,7 +20,7 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 - `state.json`: machine-managed pretty JSON, always written (audit, no byte-change detection), not Nickel.
 - `mediapm.ncl` user intent; `conductor.generated.ncl` machine runtime; legacy `state.ncl` auto-migrated on load then deleted; never write new `.ncl` state.
-- Missing version, unknown version, or unparseable body aborts load; never rebuild empty. Only missing file rebuilds.
+- Missing version, unknown version, or unparseable body aborts load; never rebuild empty. Only a missing file rebuilds.
 - `state.conductor.json` has independent integer ladder loaded separately.
 
 ## Credentials outside state
@@ -35,7 +35,7 @@ Versioned `auth.json` (default path in `temp-and-paths.instructions.md`; overrid
 
 ## Versioned struct protocol
 
-One unversioned source of truth per surface; each version in own `versions/` file with `pub(crate)` envelopes; `versions/mod.rs` sole bridge and one version-tag location (payload/envelope, document, or filename). Sequential `From`/`migrate_*` hops, no optics; migration keeps content, not provenance; unknown/unreadable version errors, old read paths stay.
+One unversioned source of truth per surface; each version in its own `versions/` file with `pub(crate)` envelopes; `versions/mod.rs` sole bridge and one version-tag location (payload/envelope, document, or filename). Sequential `From`/`migrate_*` hops, no optics; migration keeps content, not provenance; unknown/unreadable version errors, old read paths stay.
 
 ## Strict `versions/` boundary
 

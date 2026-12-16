@@ -1,6 +1,6 @@
 # `mediapm` crate
 
-Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materialization. Root `AGENTS.md` + `.agents/instructions/*.instructions.md` baseline.
+Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materialization.
 
 ## Module architecture
 
@@ -8,7 +8,7 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | --- | --- |
 | `config/` | `mediapm.ncl`, defaults, Nickel I/O, versions |
 | `state/` | `state.json` version dispatch |
-| `auth/` | `auth.json`, `mediapm auth` (`state-and-versioning.instructions.md`, `tool-provisioning.instructions.md`) |
+| `auth/` | `auth.json`, `mediapm auth` |
 | `service.rs` | `MediaPmService` orchestration |
 | `conductor_bridge/` | Integration, reconciliation, generated writes |
 | `tools/` | Preset/provider dispatch, workflows |
@@ -19,11 +19,11 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `metadata_cache.rs`, `source_metadata.rs` | Metadata cache, ffprobe |
 | `error.rs` | `MediaPmError` taxonomy |
 
-Pointers `src/mediapm/src/`, `.agents/instructions/mediapm-architecture.instructions.md`.
+Pointers: `src/mediapm/src/`.
 
 ## Key types
 
-`MediaPmService<Cas>` (`service.rs`) sync/add-remove/tool lifecycle; `MediaPmPaths` (`paths.rs`) canonical paths; `SyncRequest`/`SyncReport` (`sync_report.rs`) options/outcome; `MaterializeReport` (`materializer/mod.rs`) counts/notices/warnings.
+`MediaPmService<Cas>` (`service.rs`) sync/add-remove/tool lifecycle; `MediaPmPaths` (`paths.rs`); `SyncRequest`/`SyncReport` (`sync_report.rs`); `MaterializeReport` (`materializer/mod.rs`).
 
 ## Config documents
 
@@ -67,7 +67,3 @@ Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step ide
 ## Testing and validation
 
 Fast loop `cargo test-pkg mediapm`/`cargo build-pkg mediapm`; full gates `rust-workflow.instructions.md`. Demos `mediapm_demo`/`mediapm_demo_online` share `ExampleArgs`/`ExampleRoots` (`examples-and-demos.instructions.md`); offline default, `--online` manual. Features `cli,media-tagger` by default; `cli` adds clap, `media-tag-edit` tag deps, `media-tagger` implies it, `proptest` property tests.
-
-## References
-
-`Cargo.toml`; `mediapm-architecture.instructions.md`, `tool-provisioning.instructions.md`, `state-and-versioning.instructions.md`, `temp-and-paths.instructions.md`, `examples-and-demos.instructions.md`.

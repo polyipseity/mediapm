@@ -19,7 +19,7 @@ Applies to `AGENTS.md`, `.instructions.md`, `.prompt.md`, skills, mirrored OpenC
 
 ## TOML
 
-`Cargo.toml`: workspace inheritance (`version/edition/rust-version/license-file/publish.workspace = true`), `[lints] workspace = true` in every crate; dep order `name.workspace = true`; `name = { workspace = true, features = [...] }`; `name = { path = "...", default-features = false }`; `name = { workspace = true, optional = true }`; `dep:name` optional features. `prek.toml`: `[[repos]]`, hooks `{ id = "...", ... }`, `exclude` regex, `stages` arrays. `.cargo/config.toml`: `[alias]` (`build-all`, `clippy-all`, `fmt-check`, `test-all`), `[build]` `target-dir`; `rust-toolchain.toml`: `[toolchain]` `channel`/`profile`/`components`; `.rumdl.toml` root `[global]` `include`/`disable`, overrides `extends = "../.rumdl.toml"` + `extend-disable`.
+`Cargo.toml`: workspace inheritance (`version/edition/rust-version/license-file/publish.workspace = true`), `[lints] workspace = true` in every crate; dep order `name.workspace = true`; `name = { workspace = true, features = [...] }`; `name = { path = "...", default-features = false }`; `name = { workspace = true, optional = true }`; `dep:name` optional features. `prek.toml`: `[[repos]]` with hook tables. `.cargo/config.toml`: `[alias]` (`build-all`, `clippy-all`, `fmt-check`, `test-all`), `[build]` `target-dir`; `rust-toolchain.toml`: `[toolchain]` `channel`/`profile`/`components`; `.rumdl.toml` root `[global]` `include`/`disable`, overrides `extends = "../.rumdl.toml"` + `extend-disable`.
 
 ## Scripts and executable permissions
 

@@ -8,16 +8,16 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 ## Example execution policy
 
-Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]` (`#[tokio::test]` nests runtimes). Nextest runs embedded tests with `--all-targets`, never `main()` itself.
+Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]`. Nextest runs embedded tests with `--all-targets`, never `main()` itself.
 
 - Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, with no env route inside `main`.
-- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses offline stub before tool resolve, naming `--release`. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s), and an expired phase fails with `MediaPmError::PhaseTimeout`.
+- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses the offline stub before tool resolve, naming `--release`. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); an expired phase fails with `MediaPmError::PhaseTimeout`.
 - Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`, so gates need no credentials. `--online` keeps defaults; user data needs the logins below and stays owner/manual.
 - Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads the materialized file via `mediapm_test_support::read_matroska_facts`.
 
 ## Example invocation
 
-`cargo run -p <crate> --example <name> -- [flags]` runs an example. An example that needs the `mediapm` binary builds it when missing; tests never do. Names and extra flags are in each `Cargo.toml` and example docs; `ExampleArgs` is in `src/mediapm-example-support/src/args.rs`.
+`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. Names and extra flags are in each `Cargo.toml` and example docs; `ExampleArgs` in `src/mediapm-example-support/src/args.rs`.
 
 | Flag | Effect |
 | --- | --- |
@@ -61,16 +61,16 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
 - Ambiguity: arbitrary selection reports `warn` when it could produce a wrong tag, `info` when safe but non-obvious; silent discard is a bug.
 - D17 kept divergences (mediapm / Picard; rationale: store more, never drop):
 
-  | Setting | mediapm | Picard | Rationale |
-  |---|---|---|---|
-  | `embed_only_one_front_image` | false | true | keep all images |
-  | `write_images` | all (18 types) | front | keep more types |
-  | `caa_image_size` | full | 500 | full resolution |
-  | `write_tags` | all | selected | keep alias tags |
-  | ratings | enabled | gated off | keep ratings |
-  | `use_genres` | true | false | write genres by default |
-  | `max_genres` | 100 | 5 | keep more genres |
-  | `min_genre_usage` | 0 | 90 | do not drop by usage |
-  | `~`/user tags | emitted | private | keep data |
+  | Setting | mediapm | Picard |
+  |---|---|---|
+  | `embed_only_one_front_image` | false | true |
+  | `write_images` | all (18 types) | front |
+  | `caa_image_size` | full | 500 |
+  | `write_tags` | all | selected |
+  | ratings | enabled | gated off |
+  | `use_genres` | true | false |
+  | `max_genres` | 100 | 5 |
+  | `min_genre_usage` | 0 | 90 |
+  | `~`/user tags | emitted | private |
 
 - D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.

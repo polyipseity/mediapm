@@ -10,9 +10,7 @@ Never hand-write frames in docs; examples/tests are the rendered-output authorit
 
 ## Source of truth
 
-- `src/mediapm-utils/src/progress/inner/plan.rs`: `FramePlan`, `PlanRow`, `RenderStyle`, `RowAnimation`. `src/mediapm-utils/src/progress/inner/frame.rs`: `tick()` -> `run_frame()` (resize absorb, `build_plan`, debug snapshot, one `write_frame`).
-- `src/mediapm-utils/src/progress/inner/writer.rs`: `write_frame(term, previous, next, force)` sole writer (per-row diff repaint). `src/mediapm-utils/src/progress/inner/gate.rs`: `WriteGate`, `commit_frame`. `src/mediapm-utils/src/progress/inner/renderer.rs`: `build_plan`, `sync_slot`, retention, finalize, `SlotCache`/`StyleKey`.
-- `src/mediapm-utils/src/progress/inner/layout.rs`: `settle_layout`, budgeting, `keeps_timing`/`without_timing`. `src/mediapm-utils/src/progress/inner/components.rs`: truncation, colors, `StatusCount`, `format_status_list`, `PARKED_GLYPH`; `src/mediapm-utils/src/progress/truncation.rs`: `BarLabelTruncation`, `fit_segments`, segment/bracket types.
+- Source of truth: `src/mediapm-utils/src/progress/inner/` (`plan.rs` plans/styles, `frame.rs` `run_frame`, `writer.rs` `write_frame` sole writer, `gate.rs` `WriteGate`/`commit_frame`, `renderer.rs` retention/finalize, `layout.rs` `settle_layout`, `components.rs` truncation/colors) and `src/mediapm-utils/src/progress/truncation.rs`.
 - Tests `src/mediapm-utils/tests/progress_output/*.rs` use exact `assert_eq!(term.contents(), concat!(...))`; examples `src/mediapm/examples/mediapm_progress_*.rs` + transcripts are frame authority.
 
 ## Layout
@@ -25,7 +23,7 @@ Never hand-write frames in docs; examples/tests are the rendered-output authorit
 
 - Client rows implement `BarLabelTruncation`, `truncate_prefix`/`truncate_suffix`; renderer prepends `\x1b[0m` to client prefixes. Suffix uses merged `SuffixComponents`; timing may drop on no-fill unless row empties. Built-ins use `PrefixComponents`/`semantic_truncate_prefix`/`render_prefix_components`; marker overhead 13 for `Failed`/`Warning`, else 4.
 - `fit_segments`: segments in display order; shortens elastic segments by `Segment::yield_priority` (highest first, tail-first among ties), each from the end its `Shrink` mode names; then drops whole tail segments; brackets only when all members whole; no cut marker; order is contract.
-- `StepBarLabel` (`src/mediapm-conductor/src/orchestration/progress_labels.rs`): example step rows (prefix marker/workflow/step/version; suffix tally/timing/bare tool/status text), not installed by production coordinator. `WorkerBarLabel` (`progress_labels.rs`): worker slots, prefix marker/workflow/step/activity (workflow tail, step head, halves), suffix tally/timing then the bare tool identity then the status text; the tool is drawn before the status text but yields first, head-keeping and capped at 40 columns; rate/eta suppressed on Screen B; `suffix_reserved_width` reserves all but the tool. `MaterializationBarLabel` (`src/mediapm/src/materializer/progress_labels.rs`): status_marker/media_id/variant/entry_name + timing, no count/total. Ranking: `allocate_prefix`/`suffix_segments`/`suffix_reserved_width` in implementations.
+- `StepBarLabel` (`src/mediapm-conductor/src/orchestration/progress_labels.rs`): example step rows (prefix marker/workflow/step/version; suffix tally/timing/bare tool/status text), not installed by the production coordinator. `WorkerBarLabel` (`progress_labels.rs`): worker slots, prefix marker/workflow/step/activity (workflow tail, step head, halves), suffix tally/timing then the bare tool identity then the status text; the tool is drawn before the status text but yields first, head-keeping and capped at 40 columns; rate/eta suppressed on Screen B; `suffix_reserved_width` reserves all but the tool. `MaterializationBarLabel` (`src/mediapm/src/materializer/progress_labels.rs`): status_marker/media_id/variant/entry_name + timing, no count/total. Ranking: `allocate_prefix`/`suffix_segments`/`suffix_reserved_width` in implementations.
 
 ## Rendering
 
@@ -36,7 +34,7 @@ One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, rend
 - `MultiItemBudget` (`src/mediapm-utils/src/progress/multi_item_budget.rs`): thread-safe `Vec<ItemBudget>` of `(pos: AtomicU64, total: AtomicU64)`; `pos <= total` hard `assert!`; atomics `AcqRel`/`Acquire`/`Release`. `advance` = `compare_exchange_weak` loop; `set_pos` monotonic; `total == 0` indeterminate/0 bytes; `aggregate()` sums.
 - Extraction helpers take only `local_cb: Option<&dyn Fn(u64)>` (local compressed/read position); outer loop owns budget, maps via `set_pos`/`advance`.
 - Fetch fires after every `reqwest::Response::bytes_stream()` chunk, daemon ticker consolidates. Resolve/Fetch/Process use `ProviderPhase`, `ProviderProgressSnapshot { phase, items: (completed,total), bytes: (completed,total) }` (`src/mediapm-conductor/src/tools/provider/mod.rs`).
-- Process: 2 items for archives (decompress + compress), 1 binary/CAS import; `CountingReader` atomic counters shared by concurrent sources, `SUB_ENTRY_CHUNK=65536`; 64 KB sub-entry chunk for ZIP/tar.gz/tar.xz/pack. Monotone, `pos <= total`, eventual completion; ZIP proportional, tar.gz/xz compressed bytes; `ByteBudget` legacy outside provider pipeline.
+- Process: 2 items for archives (decompress + compress), 1 binary/CAS import; `CountingReader` atomic counters shared by concurrent sources, `SUB_ENTRY_CHUNK=65536` for every archive format. Monotone, `pos <= total`, eventual completion; ZIP proportional, tar.gz/xz compressed bytes; `ByteBudget` legacy outside provider pipeline.
 
 ## Failure semantics
 

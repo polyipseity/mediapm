@@ -11,7 +11,6 @@
 - Read code/config first; keep this file short, detail in narrow `applyTo` instructions.
 - Engineering: pure core/imperative shell, incremental, async I/O, `ractor`, strong types, deterministic serde. Baseline `ractor`, `blake3`, `futures`/`async-trait`, `tracing`, `serde`.
 - No `Option` in user config; serde defaults in `src/mediapm/src/config/defaults.rs`. NEVER `git reset`; use `git revert` or `git restore`.
-- Pointers in `.agents/instructions/`: `mediapm-architecture`, `rust-workflow`, `sdd-tdd`, `state-and-versioning`, `tool-provisioning`, `temp-and-paths`, `workflow-runtime`.
 
 ## Key Invariants
 
