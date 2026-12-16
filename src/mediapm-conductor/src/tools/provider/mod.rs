@@ -3247,26 +3247,35 @@ fn pack_archive_into(
     let file = std::fs::File::create(&payload_path)
         .map_err(|source| ConductorError::io("create payload file", &payload_path, source))?;
     let mut sink = PayloadSink::new(tool_id, compress_cb, file);
-    let skipped_entries = match format {
+    // The archive pipeline reports format failures without a path; name the
+    // temp tree so a failed pack is attributable and a leftover root is
+    // findable. I/O errors already carry their own path.
+    let name_temp_root = |error: ConductorError| match error {
+        ConductorError::Workflow(message) => ConductorError::Workflow(format!(
+            "{message} (payload temp dir: {})",
+            temp_root.display()
+        )),
+        other => other,
+    };
+    let packed = match format {
         Some(ARCHIVE_ZIP) => {
-            pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
+            pack_zip_entries(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)
         }
         Some(ARCHIVE_TAR_GZ) => {
-            pack_tar_gz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
+            pack_tar_gz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)
         }
         Some(ARCHIVE_TAR_XZ) => {
-            pack_tar_xz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)?
+            pack_tar_xz(bytes, &mut sink, layout.strip_components, tool_id, local_cb, pool)
         }
         Some(other) => {
-            return Err(ConductorError::Workflow(format!("unsupported archive format: {other}")));
+            Err(ConductorError::Workflow(format!("unsupported archive format: {other}")))
         }
-        None => {
-            return Err(ConductorError::Workflow(
-                "pack_archive called with None format (binary payload)".to_string(),
-            ));
-        }
+        None => Err(ConductorError::Workflow(
+            "pack_archive called with None format (binary payload)".to_string(),
+        )),
     };
-    let (content_bytes, exec_candidate) = sink.finish()?;
+    let skipped_entries = packed.map_err(&name_temp_root)?;
+    let (content_bytes, exec_candidate) = sink.finish().map_err(&name_temp_root)?;
     Ok(PayloadMeta { content_bytes, exec_candidate, skipped_entries })
 }
 
@@ -6811,6 +6820,10 @@ mod tests {
             error.to_string().contains("ZIP open error"),
             "today's format error is kept: {error}"
         );
+        assert!(
+            error.to_string().contains(&root.display().to_string()),
+            "the failing diagnostic names the actual temp subdirectory: {error}"
+        );
         drop(temp_root);
         assert!(!root.exists(), "a failed pack leaves no payload temp tree");
     }
@@ -6845,6 +6858,111 @@ mod tests {
             tee.finish_hex(),
             sha256_hex(&payload),
             "the tee hashes exactly the bytes the CAS received"
+        );
+    }
+
+    /// An `AsyncRead` that yields scripted chunks in order, then one scripted
+    /// error, then EOF. A chunk larger than the caller's buffer is handed out
+    /// in pieces, so a test can force partial reads without a real file.
+    struct ScriptedReader {
+        chunks: std::collections::VecDeque<Vec<u8>>,
+        error: Option<std::io::Error>,
+    }
+
+    impl ScriptedReader {
+        fn new(chunks: impl IntoIterator<Item = &'static [u8]>) -> Self {
+            Self { chunks: chunks.into_iter().map(<[u8]>::to_vec).collect(), error: None }
+        }
+
+        fn failing(
+            chunks: impl IntoIterator<Item = &'static [u8]>,
+            kind: std::io::ErrorKind,
+            message: &'static str,
+        ) -> Self {
+            Self {
+                chunks: chunks.into_iter().map(<[u8]>::to_vec).collect(),
+                error: Some(std::io::Error::new(kind, message)),
+            }
+        }
+    }
+
+    impl tokio::io::AsyncRead for ScriptedReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let this = self.as_mut().get_mut();
+            if let Some(chunk) = this.chunks.front_mut() {
+                let take = chunk.len().min(buf.remaining());
+                buf.put_slice(&chunk[..take]);
+                chunk.drain(..take);
+                if chunk.is_empty() {
+                    this.chunks.pop_front();
+                }
+                return std::task::Poll::Ready(Ok(()));
+            }
+            if let Some(error) = this.error.take() {
+                return std::task::Poll::Ready(Err(error));
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A multi-chunk stream read through a two-column buffer is hashed whole:
+    /// every partial read accumulates, and an empty read at EOF neither loses
+    /// nor adds bytes.
+    #[tokio::test]
+    async fn sha256_tee_hashes_multi_chunk_and_partial_reads() {
+        use tokio::io::AsyncReadExt as _;
+
+        let reader = ScriptedReader::new([&b"ab"[..], &b"cde"[..], &b""[..]]);
+        let mut tee = Sha256Tee::new(reader);
+        let mut collected = Vec::new();
+        let mut buf = [0u8; 2];
+        loop {
+            let read = tee.read(&mut buf).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            collected.extend_from_slice(&buf[..read]);
+        }
+        assert_eq!(collected, b"abcde", "every chunk and the leftover byte are read");
+        assert_eq!(tee.finish_hex(), sha256_hex(b"abcde"));
+    }
+
+    /// An empty stream hashes to the empty-input digest and reads EOF at once.
+    #[tokio::test]
+    async fn sha256_tee_hashes_an_empty_stream_to_the_empty_digest() {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut tee = Sha256Tee::new(ScriptedReader::new(std::iter::empty()));
+        let mut buf = [0u8; 4];
+        assert_eq!(tee.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(tee.finish_hex(), sha256_hex(b""));
+    }
+
+    /// A read error is propagated, and only the bytes the reader yielded
+    /// before it are hashed: the failed read contributes nothing.
+    #[tokio::test]
+    async fn sha256_tee_keeps_the_bytes_before_a_read_error_and_propagates_it() {
+        use tokio::io::AsyncReadExt as _;
+
+        let reader = ScriptedReader::failing(
+            [&b"abc"[..]],
+            std::io::ErrorKind::ConnectionReset,
+            "stream reset",
+        );
+        let mut tee = Sha256Tee::new(reader);
+        let mut buf = [0u8; 8];
+        assert_eq!(tee.read(&mut buf).await.unwrap(), 3);
+        let error = tee.read(&mut buf).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(error.to_string(), "stream reset");
+        assert_eq!(
+            tee.finish_hex(),
+            sha256_hex(b"abc"),
+            "only the bytes the reader yielded are hashed"
         );
     }
 

@@ -768,6 +768,29 @@ mod allocation_policy_tests {
         assert_eq!(label.truncate_suffix(21, &suffix), "1/4 2m 05s ab retry 1");
     }
 
+    /// The layout reserves the count and timing before the prefix grows, and
+    /// leaves the tool out of that reservation: the tool is the field that
+    /// yields. The status text is reserved too, unlike the tool.
+    #[test]
+    fn step_suffix_reserves_everything_but_the_tool() {
+        let label = StepBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: "mediapm.tools.yt-dlp@blake3:9a3bc8a61be9".into(),
+            version: String::new(),
+            completed: "3".into(),
+            total: "5".into(),
+        };
+        let timing = SuffixComponents { elapsed: "2m 05s".into(), ..Default::default() };
+        // `3/5 2m 05s` is 10 columns; the tool's 40 are not reserved.
+        assert_eq!(label.suffix_reserved_width(65, &timing), 10);
+        let with_status = SuffixComponents { custom: "retry 1".into(), ..timing };
+        // `3/5 2m 05s retry 1` is 18: `custom` is reserved even though the
+        // tool drawn beside it is not.
+        assert_eq!(label.suffix_reserved_width(65, &with_status), 18);
+    }
+
     /// A step row's terminal marker wears the same palette as a worker row's.
     /// A separate plain renderer could drift from the table while the worker
     /// stayed correct, which is the disagreement this pins.
@@ -1102,31 +1125,35 @@ mod worker_tally_tests {
     }
 
     /// The tool ladder: one row of the plan's progressive-shrink table per
-    /// suffix budget, with the demo's 92-column identity and its digest a
-    /// non-hex placeholder. The fixed suffix is 18 columns (`1000/2000 12m 05s`
-    /// plus the separator), so a budget of `18 + n` allots the tool `n` columns.
+    /// suffix budget, with the demo's 92-column identity and a varied non-hex
+    /// digest placeholder: repeated letters would let a tool that returned the
+    /// wrong slice still match. The fixed suffix is 18 columns
+    /// (`1000/2000 12m 05s` plus the separator), so a budget of `18 + n`
+    /// allots the tool `n` columns.
     ///
     /// Every row asserts the exact rendering, so a tool that disappears
     /// instead of shortening, or that loses its head instead of its tail,
     /// fails here rather than passing as "some prefix of the tool".
     #[test]
     fn worker_tool_ladder_shortens_one_column_at_a_time_keeping_its_head() {
+        let digest = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqpo";
+        let identity = format!("mediapm.tools.yt-dlp@blake3:{digest}");
         let label = WorkerBarLabel {
             status_marker: String::new(),
             workflow_id: String::new(),
             step_id: String::new(),
-            tool: "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".into(),
+            tool: identity.clone(),
             activity: String::new(),
             completed: "1000".into(),
             total: "2000".into(),
         };
         let suffix = SuffixComponents { elapsed: "12m 05s".into(), ..Default::default() };
         for (tool_columns, expected_tool) in [
-            (40, "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxx"),
-            (34, "mediapm.tools.yt-dlp@blake3:xxxxxx"),
-            (19, "mediapm.tools.yt-dl"),
-            (14, "mediapm.tools."),
-            (4, "medi"),
+            (40, format!("mediapm.tools.yt-dlp@blake3:{}", &digest[..12])),
+            (34, format!("mediapm.tools.yt-dlp@blake3:{}", &digest[..6])),
+            (19, "mediapm.tools.yt-dl".to_string()),
+            (14, "mediapm.tools.".to_string()),
+            (4, "medi".to_string()),
         ] {
             let budget = 18 + tool_columns;
             assert_eq!(
@@ -1137,7 +1164,7 @@ mod worker_tally_tests {
         }
         // The identity is never dropped while a column remains for it, and
         // it is dropped whole at zero: no separator is left behind.
-        let full_tool = "mediapm.tools.yt-dlp@blake3:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+        let full_tool = &identity;
         for budget in 19..=57 {
             let out = label.truncate_suffix(budget, &suffix);
             let tool = out
