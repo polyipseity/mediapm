@@ -67,7 +67,7 @@ const CONTENT_CACHE_IDENTITY_SEPARATOR: &str = "#identity=";
 
 pub(crate) use crate::tools::PAYLOAD_README_FILE_NAME;
 use crate::tools::payload_readme::{
-    PayloadReadmeProducer, PayloadReadmeRow, render_payload_readme,
+    PayloadReadmeProvenance, PayloadReadmeRow, render_payload_readme,
 };
 
 /// OS label order used by the payload README's asset table.
@@ -1383,7 +1383,6 @@ async fn process_tool_sources_inner(
         let readme = render_payload_readme(
             &downloaded.tool_id,
             &ordered_readme_rows(&assets, recorded_version),
-            PayloadReadmeProducer::Downloaded { recorded_version },
         );
         let hash = cas
             .put(bytes::Bytes::from(readme.into_bytes()))
@@ -1473,7 +1472,10 @@ fn ordered_readme_rows<'a>(
         .map(|(path, asset)| PayloadReadmeRow {
             path,
             sha256: asset.sha256.as_str(),
-            provenance: recorded_version.unwrap_or(asset.source.as_str()),
+            provenance: recorded_version.map_or(
+                PayloadReadmeProvenance::DeclaredSource(asset.source.as_str()),
+                PayloadReadmeProvenance::RecordedVersion,
+            ),
         })
         .collect()
 }
@@ -9452,11 +9454,7 @@ mod tests {
                 source: DeclaredSourceUrl("https://example.com/a|b".to_string()),
             },
         )]);
-        let readme = render_payload_readme(
-            "t",
-            &ordered_readme_rows(&assets, None),
-            PayloadReadmeProducer::Downloaded { recorded_version: None },
-        );
+        let readme = render_payload_readme("t", &ordered_readme_rows(&assets, None));
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"

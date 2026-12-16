@@ -4,9 +4,56 @@
 //! root, outside every OS slot. Two producers write it: the downloaded-tool
 //! pipeline and the mediapm self-binary release set. Both render it through
 //! [`render_payload_readme`], so the table shape and the hashing rule have one
-//! source of truth; [`PayloadReadmeProducer`] selects the provenance sentence
-//! that differs, because a recorded version, a URL candidate, and a release
-//! layout sibling are not the same kind of source.
+//! source of truth; each row's [`PayloadReadmeProvenance`] selects the
+//! provenance sentence, because a recorded version, a URL candidate, and a
+//! release layout sibling are not the same kind of source.
+
+/// Where one README row's entry came from.
+///
+/// A row carries the kind, not just its text, so the column header and the
+/// provenance sentence are derived from what the rows actually name. A
+/// version header cannot sit over a URL row because no caller supplies a
+/// header independently of the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadReadmeProvenance<'a> {
+    /// The sanitized declared URL of a downloaded asset.
+    DeclaredSource(&'a str),
+    /// The canonical version the sync records for the tool.
+    RecordedVersion(&'a str),
+    /// The release layout name a self-binary asset was staged from.
+    ReleaseLayout(&'a str),
+}
+
+impl<'a> PayloadReadmeProvenance<'a> {
+    /// The text the provenance cell shows.
+    fn value(self) -> &'a str {
+        match self {
+            Self::DeclaredSource(value)
+            | Self::RecordedVersion(value)
+            | Self::ReleaseLayout(value) => value,
+        }
+    }
+
+    /// The column header and the sentence that explains it.
+    fn column_and_sentence(self) -> (&'static str, &'static str) {
+        match self {
+            Self::RecordedVersion(_) => (
+                "version",
+                "version\ncolumn names the canonical version the sync records for this tool,\n\
+                 which is also what `state.json` carries. Each hash is the",
+            ),
+            Self::DeclaredSource(_) => (
+                "source",
+                "source\ncolumn names each source's first declared candidate, not necessarily the\n\
+                 candidate that served it. Each hash is the",
+            ),
+            Self::ReleaseLayout(_) => (
+                "source",
+                "source\ncolumn names the release layout each asset was staged from. Each hash is the",
+            ),
+        }
+    }
+}
 
 /// One asset row of the payload README.
 ///
@@ -23,9 +70,8 @@ pub struct PayloadReadmeRow<'a> {
     pub path: &'a str,
     /// Lowercase hex SHA-256 of the stored payload entry.
     pub sha256: &'a str,
-    /// Where the entry came from: a sanitized URL, a canonical version, or a
-    /// release layout name.
-    pub provenance: &'a str,
+    /// Where the entry came from, with the kind that names the column.
+    pub provenance: PayloadReadmeProvenance<'a>,
 }
 
 /// Escapes one Markdown table cell: `|` cannot start a column, a backslash is
@@ -44,38 +90,21 @@ fn escape_markdown_table_cell(value: &str) -> String {
     escaped
 }
 
-/// Which payload writer renders the README, selecting the provenance wording.
-///
-/// The table shape, hashing rule, and tail are shared, but the provenance
-/// column means different things: a downloaded asset names a URL candidate or,
-/// when the tool's version is already recorded, that version; a self-binary
-/// asset names a release layout sibling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayloadReadmeProducer<'a> {
-    /// A tool fetched from upstream sources by the download pipeline.
-    ///
-    /// `recorded_version` is the canonical version the sync records for the
-    /// tool; when given it labels the column `version` and replaces each
-    /// row's first declared candidate, which is not necessarily the candidate
-    /// that served the bytes.
-    Downloaded { recorded_version: Option<&'a str> },
-    /// mediapm's own binary, staged from the local release layout.
-    SelfBinary,
-}
-
 /// Renders the deterministic README written at the payload root.
 ///
-/// A pure function of the tool id, the rows, and the producer: no timestamp,
-/// no host path, and no run-specific text, so the same inputs always return
-/// the same bytes. The caller owns row order (each writer passes its assets in
-/// the order its payload addresses them), which keeps this module free of any
-/// platform matrix or payload-layout knowledge.
+/// A pure function of the tool id and the rows: no timestamp, no host path,
+/// and no run-specific text, so the same inputs always return the same bytes.
+/// The caller owns row order (each writer passes its assets in the order its
+/// payload addresses them), which keeps this module free of any platform
+/// matrix or payload-layout knowledge. Every row must share one provenance
+/// kind; an empty row set names no provenance and renders the source column.
+///
+/// # Panics
+///
+/// Panics when the rows mix provenance kinds, which no payload writer
+/// produces: one README has one provenance column.
 #[must_use]
-pub fn render_payload_readme(
-    tool_id: &str,
-    rows: &[PayloadReadmeRow<'_>],
-    producer: PayloadReadmeProducer<'_>,
-) -> String {
+pub fn render_payload_readme(tool_id: &str, rows: &[PayloadReadmeRow<'_>]) -> String {
     let table = rows
         .iter()
         .map(|row| {
@@ -83,25 +112,25 @@ pub fn render_payload_readme(
                 "| {} | {} | {} |",
                 escape_markdown_table_cell(row.path),
                 row.sha256,
-                escape_markdown_table_cell(row.provenance)
+                escape_markdown_table_cell(row.provenance.value())
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let (column, provenance) = match producer {
-        PayloadReadmeProducer::Downloaded { recorded_version: Some(_) } => (
-            "version",
-            "version\ncolumn names the canonical version the sync records for this tool,\n\
-             which is also what `state.json` carries. Each hash is the",
-        ),
-        PayloadReadmeProducer::Downloaded { recorded_version: None } => (
+    let (column, provenance) = match rows.first().map(|row| row.provenance) {
+        Some(first) => {
+            assert!(
+                rows.iter()
+                    .all(|row| std::mem::discriminant(&row.provenance)
+                        == std::mem::discriminant(&first)),
+                "a payload README's rows share one provenance kind"
+            );
+            first.column_and_sentence()
+        }
+        None => (
             "source",
             "source\ncolumn names each source's first declared candidate, not necessarily the\n\
              candidate that served it. Each hash is the",
-        ),
-        PayloadReadmeProducer::SelfBinary => (
-            "source",
-            "source\ncolumn names the release layout each asset was staged from. Each hash is the",
         ),
     };
     format!(
@@ -129,13 +158,9 @@ mod tests {
         let rows = [PayloadReadmeRow {
             path: "linux/a|b\nc",
             sha256: "00",
-            provenance: "https://example.com/a|b",
+            provenance: PayloadReadmeProvenance::DeclaredSource("https://example.com/a|b"),
         }];
-        let readme = render_payload_readme(
-            "t",
-            &rows,
-            PayloadReadmeProducer::Downloaded { recorded_version: None },
-        );
+        let readme = render_payload_readme("t", &rows);
         assert!(
             readme.contains("| linux/a\\|b c | 00 | https://example.com/a\\|b |"),
             "pipes and newlines cannot break the table: {readme}"
@@ -147,12 +172,59 @@ mod tests {
         let rows = [PayloadReadmeRow {
             path: "linux/mediapm",
             sha256: "ab",
-            provenance: "mediapm-linux-x86_64",
+            provenance: PayloadReadmeProvenance::ReleaseLayout("mediapm-linux-x86_64"),
         }];
-        let readme = render_payload_readme("mediapm", &rows, PayloadReadmeProducer::SelfBinary);
+        let readme = render_payload_readme("mediapm", &rows);
         assert!(readme.starts_with("# mediapm tool payload: mediapm\n\n## Assets\n\n"));
         assert!(readme.ends_with(
             "## Contents\n\nManaged by mediapm. Editing this file changes the payload content map.\n"
         ));
+    }
+
+    /// The row kind, not a caller-supplied switch, names the column: a
+    /// recorded version renders the version header and a declared source the
+    /// source one.
+    #[test]
+    fn payload_readme_names_the_column_from_the_row_provenance() {
+        let version = [PayloadReadmeRow {
+            path: "linux/ffmpeg",
+            sha256: "00",
+            provenance: PayloadReadmeProvenance::RecordedVersion("autobuild-1"),
+        }];
+        let readme = render_payload_readme("ffmpeg", &version);
+        assert!(readme.contains("| path | sha256 | version |"), "version header: {readme}");
+        assert!(readme.contains("| linux/ffmpeg | 00 | autobuild-1 |"), "version row: {readme}");
+
+        let source = [PayloadReadmeRow {
+            path: "linux/ffmpeg",
+            sha256: "00",
+            provenance: PayloadReadmeProvenance::DeclaredSource("https://example.com/f"),
+        }];
+        let readme = render_payload_readme("ffmpeg", &source);
+        assert!(readme.contains("| path | sha256 | source |"), "source header: {readme}");
+        assert!(
+            readme.contains("| linux/ffmpeg | 00 | https://example.com/f |"),
+            "source row: {readme}"
+        );
+    }
+
+    /// Rows of one README come from one writer, so a mixed set is a
+    /// programming error rather than a table with two meanings per column.
+    #[test]
+    #[should_panic(expected = "share one provenance kind")]
+    fn payload_readme_refuses_mixed_provenance() {
+        let rows = [
+            PayloadReadmeRow {
+                path: "linux/a",
+                sha256: "00",
+                provenance: PayloadReadmeProvenance::RecordedVersion("v1"),
+            },
+            PayloadReadmeRow {
+                path: "linux/b",
+                sha256: "01",
+                provenance: PayloadReadmeProvenance::DeclaredSource("https://example.com/b"),
+            },
+        ];
+        let _ = render_payload_readme("t", &rows);
     }
 }
