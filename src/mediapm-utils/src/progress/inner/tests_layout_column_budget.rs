@@ -54,10 +54,11 @@ fn settle_layout_uniform_widths() {
 /// Settle the layout for one bar whose built-in label is `label`, drawn on
 /// a terminal `cols` wide.
 ///
-/// Returns the settled prefix width and whether the frame kept its fill.
-/// Both are read out before the renderer drops, so the caller asserts on
-/// the two cells the budget writes rather than on a frame.
-fn settle_one_built_in_bar(label: &str, cols: u16) -> (usize, bool) {
+/// Returns the settled prefix width, read from the budget's own cell, and the
+/// fill width re-derived from the same width arithmetic the frame uses. Both
+/// are read before the renderer drops, so the caller asserts on the budget
+/// rather than on a rendered frame.
+fn settle_one_built_in_bar(label: &str, cols: u16) -> (usize, usize) {
     let dims = Arc::new(TestDimensionSource::new((10, cols)));
     let ts = Arc::new(TestTimeSource::new());
     let mut renderer =
@@ -66,7 +67,9 @@ fn settle_one_built_in_bar(label: &str, cols: u16) -> (usize, bool) {
         Arc::new(SharedState::with_time_source(100, label, Arc::clone(&renderer.time_source)));
     renderer.attach(&bar);
     renderer.settle_layout(renderer.frame_width());
-    (renderer.prefix_w.get(), renderer.draw_fill.get())
+    let fill = usize::from(renderer.frame_width())
+        .saturating_sub(FRAME_OVERHEAD_COLUMNS + renderer.prefix_w.get() + renderer.suffix_w.get());
+    (renderer.prefix_w.get(), fill)
 }
 
 /// The prefix ceiling caps a built-in label that outgrows it.
@@ -109,10 +112,10 @@ fn the_prefix_ceiling_caps_a_built_in_label_that_outgrows_it() {
 
     // The columns the ceiling gave back reach the fill, so a label this
     // long still leaves a bar beside it. Without the clamp the same label
-    // takes the columns the fill needs and the frame drops the bar.
-    let (_, drew_fill) = settle_one_built_in_bar(&"a".repeat(MAX_PREFIX_WIDTH + 30), 80);
+    // takes the columns the fill needs and the bar shrinks to its minimum.
+    let (_, fill) = settle_one_built_in_bar(&"a".repeat(MAX_PREFIX_WIDTH + 30), 80);
     assert!(
-        drew_fill,
+        fill > MIN_BAR_WIDTH,
         "at eighty columns the clamp is what leaves the long label a bar to sit next to"
     );
 }

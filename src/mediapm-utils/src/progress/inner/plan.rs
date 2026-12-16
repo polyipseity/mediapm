@@ -83,13 +83,10 @@ pub(crate) struct FramePlan {
     /// Settled suffix width, shared by every row.
     pub suffix_w: usize,
     /// The settled fill width for the frame: the cells between the prefix
-    /// and the message. Zero when `draw_fill` is false (a no-fill frame has
-    /// no fill column), and part of the width a `RenderStyle::Blank` row
-    /// pads across — a blank row always matches the live rows' width on the
-    /// same plan.
+    /// and the message, at least `MIN_BAR_WIDTH`. Part of the width a
+    /// `RenderStyle::Blank` row pads across — a blank row always matches the
+    /// live rows' width on the same plan.
     pub fill_w: usize,
-    /// Whether the frame is wide enough to draw fills at all.
-    pub draw_fill: bool,
     /// Which spinner glyph this frame shows for [`RowAnimation::Animate`].
     pub spinner_index: usize,
 }
@@ -107,28 +104,17 @@ impl FramePlan {
 
     /// Render one row into its final terminal line.
     ///
-    /// Columns are the four fields every frame spends: spinner, prefix,
-    /// optional fill, message, joined by single spaces. A `RenderStyle::Blank`
+    /// Columns are the four fields every frame spends: spinner, prefix, fill,
+    /// message, joined by single spaces. A `RenderStyle::Blank`
     /// row short-circuits to full-width spaces — neither glyph nor fill may
     /// appear on a row that must read as empty.
     fn render_row(&self, row: &PlanRow) -> String {
         if row.style == RenderStyle::Blank {
             // A blank row occupies exactly the width a live row draws on this
-            // plan. The no-fill template drops the fill column and the
-            // separator in front of it, so padding unconditionally across
-            // `FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w + fill_w` would
-            // make a blank row one column wider than every live row beside it
-            // on a no-fill frame — the mismatch
-            // `blank_row_matches_live_width_on_both_fill_modes` pins. The
-            // content is still full-width spaces and nothing else: no
-            // glyph, no fill.
-            let columns = if self.draw_fill {
-                FRAME_OVERHEAD_COLUMNS + self.prefix_w + self.suffix_w + self.fill_w
-            } else {
-                // `spinner` + two separator spaces, no fill and no separator:
-                // the `{spinner} {prefix} {msg}` template's width.
-                FRAME_OVERHEAD_COLUMNS - 1 + self.prefix_w + self.suffix_w
-            };
+            // plan: spinner, three separators, both label slots and the fill.
+            // The content is full-width spaces and nothing else: no glyph, no
+            // fill.
+            let columns = FRAME_OVERHEAD_COLUMNS + self.prefix_w + self.suffix_w + self.fill_w;
             return " ".repeat(columns);
         }
         let spinner = self.render_spinner(row);
@@ -140,12 +126,8 @@ impl FramePlan {
         // direction decides where they sit in the column.
         let prefix = pad_left(&row.prefix, self.prefix_w);
         let message = pad_right(&row.message, self.suffix_w);
-        if self.draw_fill {
-            let fill = self.render_fill(row);
-            format!("{spinner} {prefix} {fill} {message}")
-        } else {
-            format!("{spinner} {prefix} {message}")
-        }
+        let fill = self.render_fill(row);
+        format!("{spinner} {prefix} {fill} {message}")
     }
 
     /// Render the spinner column: a style-colored tick char cycled by
@@ -307,7 +289,6 @@ mod tests {
             prefix_w: 25,
             suffix_w: 12,
             fill_w: 6,
-            draw_fill: true,
             spinner_index: 0,
         };
         let line = &plan.render()[0];
@@ -362,7 +343,6 @@ mod tests {
             prefix_w: 4,
             suffix_w: 3,
             fill_w: 6,
-            draw_fill: true,
             spinner_index: 0,
         };
         assert_eq!(plan.render()[0], format!("· warn {} 1/4", style("██████").yellow()));
@@ -384,7 +364,6 @@ mod tests {
             prefix_w: 6,
             suffix_w: 4,
             fill_w: 4,
-            draw_fill: false,
             spinner_index: 3,
         };
         assert!(
@@ -421,7 +400,6 @@ mod tests {
             prefix_w: 13,
             suffix_w: 3,
             fill_w: 6,
-            draw_fill: true,
             spinner_index: 1,
         };
         let rendered = plan.render();
@@ -430,12 +408,10 @@ mod tests {
     }
 
     /// A blank row draws exactly as wide as the live rows on the same plan,
-    /// on both fill modes: the no-fill live template omits the fill column
-    /// and its separator, so a blank row padded across the fill's overhead
-    /// would be one column too wide (ruling B).
+    /// so it pads across the same spinner, separators, label slots and fill.
     #[test]
-    fn blank_row_matches_live_width_on_both_fill_modes() {
-        for draw_fill in [true, false] {
+    fn blank_row_matches_live_width() {
+        {
             let plan = FramePlan {
                 rows: vec![
                     PlanRow {
@@ -460,14 +436,13 @@ mod tests {
                 prefix_w: 4,
                 suffix_w: 3,
                 fill_w: 6,
-                draw_fill,
                 spinner_index: 0,
             };
             let rendered = plan.render();
             assert_eq!(
                 visible_width(&rendered[0]),
                 visible_width(&rendered[1]),
-                "blank row must match the live width (draw_fill={draw_fill}): {rendered:?}"
+                "blank row must match the live width: {rendered:?}"
             );
         }
     }
@@ -494,7 +469,6 @@ mod tests {
             prefix_w: 5,
             suffix_w: 3,
             fill_w: 6,
-            draw_fill: true,
             spinner_index: 0,
         };
         assert_eq!(

@@ -205,10 +205,9 @@ mod tests {
     /// scenario is where that has the most work, because its names and versions
     /// are wider than any committed transcript.
     ///
-    /// It asserts nothing about the bar. Below the fill crossing the row drops it
-    /// on purpose so the label can have the columns, so "carries a fill cell" is
-    /// false by design there. The sweep below asks what survives the crossing: that
-    /// a row still says something.
+    /// It asserts nothing about the bar: every live row keeps one cell, so a bar
+    /// cell is the invariant rather than an answer. The sweep below asks a
+    /// different question: whether a row still carries a label or a count.
     #[test]
     fn workflow_screen_never_wraps_a_row() {
         for scenario in SCENARIOS {
@@ -224,8 +223,8 @@ mod tests {
     ///
     /// The sweep beside this one only asks that a row fits. This asks that it has
     /// something on it, which is the property a fit can be satisfied by breaking.
-    /// Below the fill crossing the bar is dropped on purpose, so the row is
-    /// carried by its label and its tally, and by its timing when it has neither;
+    /// The bar keeps its one-cell minimum, so the row is carried by its label
+    /// and its tally, and by its timing when it has neither;
     /// a scenario whose rows go empty again after a readable width is losing
     /// information it had.
     #[test]

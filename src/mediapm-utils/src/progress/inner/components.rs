@@ -576,8 +576,9 @@ pub(crate) fn visible_width(s: &str) -> usize {
     strip_ansi(s).chars().count()
 }
 
-/// Minimum reserved prefix width (decreasable floor). The floor is 0 — under
-/// terminal pressure the prefix shrinks before the bar fill is dropped. The
+/// Minimum reserved prefix width (decreasable floor). The floor is 0: the
+/// bar's one-cell minimum is reserved first, so the fill's excess shrinks
+/// before the prefix does. The
 /// *effective* prefix floor is ~4 because the built-in prefix carries a
 /// leading `\x1b[0m` reset that `compute_ansi_overhead` reserves out of the
 /// slot.
@@ -585,8 +586,9 @@ pub(crate) const MIN_PREFIX_WIDTH: usize = 0;
 /// Maximum reserved prefix width (hard ceiling). Beyond this, prefixes are
 /// truncated by `semantic_truncate_prefix`.
 pub(crate) const MAX_PREFIX_WIDTH: usize = 40;
-/// Minimum reserved suffix width (decreasable floor). The floor is 0 — the
-/// suffix shrinks before the bar fill is dropped.
+/// Minimum reserved suffix width (decreasable floor). The floor is 0: the
+/// bar's one-cell minimum is reserved first, so the fill's excess shrinks
+/// before the suffix does.
 pub(crate) const MIN_SUFFIX_WIDTH: usize = 0;
 /// Maximum reserved suffix width (hard ceiling).
 pub(crate) const MAX_SUFFIX_WIDTH: usize = 65;
@@ -624,23 +626,14 @@ pub(crate) const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 /// glyph and the transcript matcher treats it as one.
 pub(crate) const PARKED_GLYPH: char = '·';
 
-/// Columns held back for the bar fill before the prefix slot grows past the
-/// measured label.
+/// Minimum bar width: the bar never disappears.
 ///
-/// Under that the prefix is clamped to [`MIN_PREFIX_WIDTH`] and the suffix
-/// truncates instead, so the fill keeps these cells for as long as the line
-/// has room for it. Narrower still and the fill is the field that gets
-/// nothing.
-///
-/// This is also the width at which a frame stops drawing its fill. Measured
-/// across the three example screens at every width from 8 to 120, a fill sits
-/// at exactly this width at every width below the point where the screen's
-/// labels stop overflowing the line, and grows by one cell per column above
-/// it. Four cells of `░░░░` carry a fixed quarter-resolution fraction that the
-/// count in the suffix already states, and they are paid for out of a label
-/// clipped down to its tail. `ProgressRenderer::settle_layout` drops the fill at
-/// that point and hands the columns to the label and the count instead.
-pub(crate) const MIN_BAR_FILL: usize = 4;
+/// The layout reserves these columns before it gives any to the prefix or the
+/// suffix, so labels and timing yield first and every live row keeps at least
+/// this many bar cells at every terminal width. One cell is the smallest bar
+/// that still reads as a bar; below it the frame has nothing left to report
+/// progress with.
+pub const MIN_BAR_WIDTH: usize = 1;
 
 /// Ceiling for the prefix slot on a terminal `cols` columns wide.
 ///

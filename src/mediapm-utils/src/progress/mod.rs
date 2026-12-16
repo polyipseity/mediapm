@@ -28,11 +28,11 @@ mod inner;
 
 #[cfg(feature = "progress")]
 pub use inner::{
-    DebugSlotState, DebugTickSnapshot, DimensionSource, HasOverall, NoOverall, PrefixComponents,
-    ProgressBarHandle, ProgressDebugSink, ProgressRenderer, ProgressScreen, ProgressTerminal,
-    ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle, RowStyle,
-    StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource, TrackSnapshot,
-    TrackStatus, render_status_marker, row_style,
+    DebugSlotState, DebugTickSnapshot, DimensionSource, HasOverall, MIN_BAR_WIDTH, NoOverall,
+    PrefixComponents, ProgressBarHandle, ProgressDebugSink, ProgressRenderer, ProgressScreen,
+    ProgressTerminal, ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle,
+    RowStyle, StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource,
+    TrackSnapshot, TrackStatus, render_status_marker, row_style,
 };
 
 // Shared API traits for dependency injection (feature-gated)

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::super::{
-    FRAME_OVERHEAD_COLUMNS, MIN_BAR_FILL, SuffixComponents, TimeSource, bar_color_code,
+    FRAME_OVERHEAD_COLUMNS, MIN_BAR_WIDTH, SuffixComponents, TimeSource, bar_color_code,
     close_sgr_state, format_count, format_elapsed, format_eta, format_rate, max_prefix_width,
     max_suffix_width, render_prefix_components, render_suffix_components, semantic_truncate_prefix,
     semantic_truncate_suffix, visible_width,
@@ -185,16 +185,13 @@ pub(super) fn client_truncated_prefix(
 
 /// Compose the full suffix component set from snapshot data and timing.
 ///
-/// `keep_timing` decides whether the row draws its timing columns. See
-/// [`keeps_timing`] for why a row that has dropped its fill sometimes keeps
-/// them anyway. The strip itself lives in [`without_timing`], so the draw path
-/// and the measurement pass in [`ProgressRenderer::settle_layout`] cannot
-/// disagree about what a row without its timing would hold.
+/// Shared by the draw path and the measurement pass in
+/// [`ProgressRenderer::settle_layout`], so the columns the budget reserves are
+/// the columns the row renders.
 fn compose_suffix(
     snap: &TrackSnapshot,
     rate_str: Option<&str>,
     eta_str: Option<&str>,
-    keep_timing: bool,
 ) -> SuffixComponents {
     let auto_suffix = SuffixComponents {
         count: format_count(snap.position),
@@ -204,42 +201,7 @@ fn compose_suffix(
         eta: eta_str.map(str::to_owned),
         custom: String::new(),
     };
-    let merged = SuffixComponents::merge(&auto_suffix, &snap.suffix_components);
-    if keep_timing { merged } else { without_timing(&merged) }
-}
-
-/// Drop the timing columns from a merged suffix, keeping the tally and any
-/// caller-set text.
-///
-/// `elapsed`, `rate` and `eta` answer "how long", and they are the first thing
-/// a frame that has given up its fill gives up too, because the columns they
-/// want are the ones the label and the tally want. `count`/`total` answer "how
-/// far along" and `custom` carries the caller's own status words, so both stay.
-fn without_timing(suffix: &SuffixComponents) -> SuffixComponents {
-    SuffixComponents { elapsed: String::new(), rate: None, eta: None, ..suffix.clone() }
-}
-
-/// Whether a row draws its timing columns on a frame that has dropped its fill.
-///
-/// A frame whose fill is at [`MIN_BAR_FILL`] draws no bar at all, so its
-/// columns go to the label and the tally, and the timing is what gives way
-/// first. That trade is only worth making while the row still says something
-/// without it, so the condition is about the row rather than about the frame:
-/// `prefix` and `timingless_suffix` are what this row would draw with the
-/// timing stripped, at the widths [`ProgressRenderer::settle_layout`]
-/// settled.
-///
-/// A row with nothing left keeps its timing instead. A worker slot on the
-/// workflow screen has no tally of its own and a label that does not fit a
-/// narrow line, so a stripped worker row renders `⠙` and nothing else, which
-/// is a worse frame than the four-cell bar the fill would have drawn. Reading
-/// this the other way round looks wrong until the bare-spinner case is on
-/// screen; the timing is what is left, not what is spent first.
-///
-/// A frame that draws its fill is never bare, since four cells of `░░░░` are
-/// the row's own report of how far along it is.
-fn keeps_timing(draw_fill: bool, prefix: &str, timingless_suffix: &str) -> bool {
-    draw_fill || (visible_width(prefix) == 0 && visible_width(timingless_suffix) == 0)
+    SuffixComponents::merge(&auto_suffix, &snap.suffix_components)
 }
 
 /// Render the suffix a slot draws into a `suffix_w`-column slot.
@@ -300,73 +262,39 @@ pub(super) struct SlotRowStrings {
 }
 
 impl ProgressRenderer {
-    /// Settle the uniform `prefix_w`/`suffix_w`/`draw_fill` every row of this
-    /// frame draws at.
+    /// Settle the uniform `prefix_w`/`suffix_w` every row of this frame draws
+    /// at.
     ///
     /// Measures the rendered prefix/suffix width of each bound slot (via
-    /// [`SharedState::snapshot`](super::tracked::SharedState::snapshot)), takes the max across all bound slots, and
-    /// spends the terminal's columns on them: what is left after the spinner,
-    /// the separators and [`MIN_BAR_FILL`] is split between the two. The
-    /// prefix takes its columns first, up to the width the suffix reserved
-    /// through
-    /// [`BarLabelTruncation::suffix_reserved_width`](crate::progress::BarLabelTruncation::suffix_reserved_width),
-    /// and the suffix gets the remainder. A suffix that reserves itself whole
-    /// therefore keeps its priority over the prefix, while a label whose
-    /// elastic trailing field yields reports only its non-yielding part and
-    /// lets the prefix grow.
+    /// [`SharedState::snapshot`](super::tracked::SharedState::snapshot)), takes
+    /// the max across all bound slots, and spends the terminal's columns on
+    /// them: after the spinner, the separators and [`MIN_BAR_WIDTH`], the
+    /// remainder is split between the two label fields, prefix first. The bar
+    /// is never the field that gives way, so labels and timing yield before it
+    /// and every live row keeps at least one bar cell at every terminal width.
     ///
-    /// The result is stored in the `prefix_w`/`suffix_w`/`draw_fill` cells,
-    /// and every consumer — the slot cache sync
-    /// ([`sync_snapshot_to_slot`](Self::sync_snapshot_to_slot)) and the frame's plan
-    /// ([`build_plan`](super::ProgressRenderer::build_plan)) — reads the same
-    /// cells, so all rows share the same alignment width — short labels no
+    /// The result is stored in the `prefix_w`/`suffix_w` cells, and every
+    /// consumer — the slot cache sync
+    /// ([`sync_snapshot_to_slot`](Self::sync_snapshot_to_slot)) and the frame's
+    /// plan ([`build_plan`](super::ProgressRenderer::build_plan)) — reads the
+    /// same cells, so all rows share the same alignment width: short labels no
     /// longer waste space and long labels no longer overflow the bar.
     ///
     /// This is the budget and nothing else: it says how many columns a label
     /// may use, not which of its fields survive. That is
-    /// [`semantic_truncate_prefix`] for the built-in components and the client's
-    /// own [`BarLabelTruncation`](crate::progress::BarLabelTruncation) for a
-    /// client label, and each ranks its own fields. Moving a ranking in here is
-    /// tempting and wrong: it puts one cut in two places, and the two disagree
-    /// the first time a screen gains a field.
+    /// [`semantic_truncate_prefix`] for the built-in components and the
+    /// client's own [`BarLabelTruncation`](crate::progress::BarLabelTruncation)
+    /// for a client label, and each ranks its own fields. Moving a ranking in
+    /// here is tempting and wrong: it puts one cut in two places, and the two
+    /// disagree the first time a screen gains a field.
     ///
-    /// # The fill threshold
+    /// # Minimum terminal width
     ///
-    /// A fill at [`MIN_BAR_FILL`] is worth nothing: four cells of `░░░░` show a
-    /// quarter-resolution fraction the count beside it already states. So this
-    /// function asks what the fill would actually be, and when the answer is
-    /// the floor it spends those columns on the label and the count instead and
-    /// draws the frame from the no-fill template.
-    ///
-    /// The question is asked against the budget that still reserves the floor,
-    /// so it cannot answer differently next frame and oscillate: reserving the
-    /// floor is what pins the fill at the floor. Only once the answer says no
-    /// fill does the line drop the reservation, which frees four columns for
-    /// the label.
-    ///
-    /// What that costs a screen is its own label widths, so the width at which
-    /// the fill comes back differs per screen rather than being one number the
-    /// renderer could hard-code. Measured over the three example screens at
-    /// every width from 8 to 120, the fill sits at the floor at every width up
-    /// to 58 on tool sync, 48 on the baseline materialization screen, 65 on the
-    /// dense and states materialization scenarios, and 65 on the workflow
-    /// screen, whose labels are seven columns wider than tool sync's.
-    ///
-    /// # The budget a row that kept its timing is drawn into
-    ///
-    /// A row with nothing left on it keeps its timing (see [`keeps_timing`]),
-    /// and that timing is rendered into the suffix slot this function settled,
-    /// truncated to that slot, rather than widening it. Reserving it here
-    /// would let one row's clock take columns from the next row's label,
-    /// which is the failure this budget exists to prevent, and it would make
-    /// the width depend on which rows happen to be bare this frame.
-    ///
-    /// The timing a bare row keeps is therefore not measured here, so nothing
-    /// this pass settles depends on which rows are bare this frame. The draw
-    /// path reads the same two cells, asks [`keeps_timing`] the same question
-    /// against them, and strips the timing through the same [`without_timing`]
-    /// the measurement below uses, so the budget and the message cannot answer
-    /// differently about the same row.
+    /// Five columns is the narrowest line this layout is defined for: the
+    /// spinner, the three separator spaces and one bar cell. Below that the
+    /// row still draws its one bar cell and occupies five columns, so a
+    /// narrower terminal wraps it; no width from five up wraps, because the
+    /// labels are settled out of the same remainder the bar is reserved from.
     ///
     /// Pure measurement: nothing is pushed and nothing is written, so
     /// [`build_plan`](super::ProgressRenderer::build_plan) can settle and
@@ -376,10 +304,9 @@ impl ProgressRenderer {
         let suffix_ceiling = max_suffix_width(cols);
         let mut max_prefix = 0usize;
         let mut max_suffix = 0usize;
-        // The composed suffix with the frame's timing stripped, and the
-        // client's truncation, for every bound slot in slot order. Filled on
-        // the first pass so the fill-threshold second pass can measure it
-        // without re-snapshotting.
+        // Each bound slot's suffix and client truncation, in slot order, so
+        // the reservation below is measured from the same strings the draw
+        // path composes.
         let mut measured: Vec<(
             SuffixComponents,
             Option<Arc<dyn crate::progress::BarLabelTruncation>>,
@@ -391,11 +318,11 @@ impl ProgressRenderer {
                     source.truncation.read().expect("shared_state truncation lock").clone();
                 let has_client_truncation = truncation.is_some();
                 let status_overhead = compute_ansi_overhead(snap.status, has_client_truncation);
-                // Measure what this bar will actually draw.  A bar with a
+                // Measure what this bar will actually draw. A bar with a
                 // client label draws that label, so measuring the seed it was
                 // constructed with would cap the slot at the placeholder text
                 // every screen seeds its slots with, and a client label can
-                // only ever be shortened.  Ask the client for its own output
+                // only ever be shortened. Ask the client for its own output
                 // at the ceiling, exactly as the suffix is measured below.
                 let prefix_width = if let Some(ref t) = truncation {
                     let rendered =
@@ -416,97 +343,40 @@ impl ProgressRenderer {
                 // same snapshot.
                 let timing = timing_strings(&snap, &self.slots_timing[i], &*self.time_source);
                 // Measure the MERGED suffix (auto fields + user-set
-                // overrides), not just the auto-derived fields.  A wider
-                // user-set `rate`/`eta`/`custom` must widen `suffix_w` or
-                // it would overflow at draw and get truncated away.
-                //
-                // On a frame that keeps its fill, that is the whole suffix.
-                // On a frame that drops the fill, what the budget reserves is
-                // the suffix with the timing stripped, because that is the
-                // narrower of the two and a row that keeps its timing renders
-                // it into the slot this reserves. The timingless suffix is
-                // kept so the no-fill pass below can measure it without
-                // timing on a frame that turns out to draw no fill, which
-                // saves re-snapshotting every slot.
-                let suffix_with_timing = compose_suffix(
-                    &snap,
-                    timing.rate_str.as_deref(),
-                    timing.eta_str.as_deref(),
-                    true,
-                );
-                let suffix_without_timing = compose_suffix(
-                    &snap,
-                    timing.rate_str.as_deref(),
-                    timing.eta_str.as_deref(),
-                    false,
-                );
-                measured.push((suffix_without_timing, truncation.clone()));
+                // overrides), not just the auto-derived fields. A wider
+                // user-set `rate`/`eta`/`custom` must widen `suffix_w` or it
+                // would overflow at draw and get truncated away.
+                let suffix =
+                    compose_suffix(&snap, timing.rate_str.as_deref(), timing.eta_str.as_deref());
                 let suffix_width =
-                    measure_suffix_width(suffix_ceiling, &suffix_with_timing, truncation.as_ref());
+                    measure_suffix_width(suffix_ceiling, &suffix, truncation.as_ref());
                 max_suffix = max_suffix.max(suffix_width);
+                measured.push((suffix, truncation));
             }
         }
-        // What is left of the line once the spinner, the separators and a
-        // floor under the fill are paid for. Both label fields come out of it.
-        // This pass only answers whether the fill survives; it applies no
-        // suffix reservation. A reservation that binds pins the fill at its
-        // floor: the prefix takes `label_columns - reserved`, and since
-        // `reserved <= max_suffix` the suffix takes exactly `reserved`, so the
-        // labels fill `label_columns` and `draw_fill` is false by arithmetic.
-        // The no-fill pass below recomputes both slots with the reservation
-        // applied, so applying it here would change no outcome.
-        //
-        // Settling a width is pure arithmetic over the measured maxima, so
-        // both passes share it rather than repeating the suffix and prefix
-        // caps by hand. The prefix cap carries the terminal term on purpose:
-        // without it the slot is the widest seed label on screen, and a bar
-        // seeded with a short placeholder never grows past it however much
-        // room the line has.
-        let settle = |label_columns: usize, max_suffix: usize, reserved: usize| {
-            let reserved = reserved.min(label_columns);
-            let prefix_w = max_prefix.min(prefix_ceiling).min(label_columns - reserved);
-            let suffix_w = max_suffix.min(label_columns - prefix_w);
-            (prefix_w, suffix_w)
-        };
-        let reserved_columns =
-            usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS + MIN_BAR_FILL);
-        let (prefix_w, suffix_w) = settle(reserved_columns, max_suffix, 0);
-        // A fill at the floor is four cells of `░░░░` or `████`, which says
-        // nothing the count beside it does not. Once the labels take the rest
-        // of the line the fill is pinned there at every narrower width, so this
-        // is the widest terminal at which the bar has still stopped growing.
-        // This subtraction is deliberately local: it is a threshold probe for
-        // the `draw_fill` decision below. `build_plan` re-derives the same
-        // arithmetic for the rows' render width (see the `fill_w` comment
-        // there) — one is the boolean, the other the columns, and neither
-        // function needs the other's result.
-        let fill = usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w);
-        let draw_fill = fill > MIN_BAR_FILL;
-        let (prefix_w, suffix_w) = if draw_fill {
-            (prefix_w, suffix_w)
-        } else {
-            // The bar is gone, so the floor it was holding is not: give those
-            // columns to the label, and re-measure the suffix without the
-            // timing the frame no longer draws, or the slot it reserves would
-            // be wider than the message that fills it. The measurement uses
-            // the same `compose_suffix` the draw path composes with, so the
-            // two are the same string rather than two rules that agree today.
-            max_suffix = 0;
-            let mut reserved = 0;
-            for (suffix, truncation) in &measured {
-                let width = measure_suffix_width(suffix_ceiling, suffix, truncation.as_ref());
-                max_suffix = max_suffix.max(width);
-                let reserved_width = match truncation {
-                    Some(t) => t.suffix_reserved_width(suffix_ceiling, suffix).min(suffix_ceiling),
-                    None => width,
-                };
-                reserved = reserved.max(reserved_width);
-            }
-            settle(usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS), max_suffix, reserved)
-        };
+        // What the suffix cannot give up: a client label declares it through
+        // [`BarLabelTruncation::suffix_reserved_width`](crate::progress::BarLabelTruncation::suffix_reserved_width),
+        // and a built-in suffix is reserved whole because the renderer owns
+        // its own ranking. The prefix takes what is left of the label columns
+        // after it, so the suffix's fixed fields survive a narrow line.
+        let mut reserved = 0usize;
+        for (suffix, truncation) in &measured {
+            let width = measure_suffix_width(suffix_ceiling, suffix, truncation.as_ref());
+            let reserved_width = match truncation {
+                Some(t) => t.suffix_reserved_width(suffix_ceiling, suffix).min(suffix_ceiling),
+                None => width,
+            };
+            reserved = reserved.max(reserved_width);
+        }
+        // The bar's floor is paid first; both label fields come out of the
+        // remainder.
+        let label_columns =
+            usize::from(cols).saturating_sub(FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH);
+        let reserved = reserved.min(label_columns);
+        let prefix_w = max_prefix.min(prefix_ceiling).min(label_columns - reserved);
+        let suffix_w = max_suffix.min(label_columns - prefix_w);
         self.prefix_w.set(prefix_w);
         self.suffix_w.set(suffix_w);
-        self.draw_fill.set(draw_fill);
     }
 
     /// Compute slot `i`'s row strings for one snapshot — the single producer
@@ -516,9 +386,8 @@ impl ProgressRenderer {
     /// run): the prefix through the client's
     /// [`BarLabelTruncation`](crate::progress::BarLabelTruncation) when
     /// installed or the built-in truncate-then-render pair otherwise, the
-    /// message through [`render_slot_suffix`] with the [`keeps_timing`]
-    /// decision, and the position/total after the `WorkerSpinner` zero-total
-    /// guard.
+    /// message through [`render_slot_suffix`], and the position/total after
+    /// the `WorkerSpinner` zero-total guard.
     pub(super) fn slot_row_strings(
         &self,
         i: usize,
@@ -562,25 +431,9 @@ impl ProgressRenderer {
             );
             render_prefix_components(&truncated_prefix, snap.status)
         };
-        // Whether this row draws its timing depends on what the row holds
-        // without it, which takes both of this frame's settled widths to
-        // render. The two are composed either way; the one that loses is
-        // the one the row draws.
-        let timingless_suffix = compose_suffix(snap, rate_str, eta_str, false);
-        let timingless_rendered = render_slot_suffix(
-            &timingless_suffix,
-            truncation.as_ref(),
-            self.suffix_w.get(),
-            color_code,
-        );
-        let fresh_suffix =
-            if keeps_timing(self.draw_fill.get(), prefix.as_str(), timingless_rendered.as_str()) {
-                compose_suffix(snap, rate_str, eta_str, true)
-            } else {
-                timingless_suffix
-            };
+        let suffix = compose_suffix(snap, rate_str, eta_str);
         let message =
-            render_slot_suffix(&fresh_suffix, truncation.as_ref(), self.suffix_w.get(), color_code);
+            render_slot_suffix(&suffix, truncation.as_ref(), self.suffix_w.get(), color_code);
         SlotRowStrings { prefix, message, position, total }
     }
 

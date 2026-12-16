@@ -24,8 +24,8 @@ use std::time::Instant;
 use super::plan::{FramePlan, PlanRow, RenderStyle, RowAnimation};
 use super::writer::write_frame;
 use super::{
-    DimensionSource, FRAME_OVERHEAD_COLUMNS, MAX_SLOTS, MIN_PREFIX_WIDTH, MIN_SUFFIX_WIDTH,
-    ProgressDebugSink, TimeSource, WriteGate,
+    DimensionSource, FRAME_OVERHEAD_COLUMNS, MAX_SLOTS, MIN_BAR_WIDTH, MIN_PREFIX_WIDTH,
+    MIN_SUFFIX_WIDTH, ProgressDebugSink, TimeSource, WriteGate,
 };
 use crate::progress::inner::row_style::row_style;
 use layout::timing_strings;
@@ -131,18 +131,6 @@ pub struct ProgressRenderer {
     /// See [`Self::prefix_w`] — same contract with [`MIN_SUFFIX_WIDTH`] /
     /// [`max_suffix_width`](super::max_suffix_width).
     suffix_w: Cell<usize>,
-    /// Whether this frame's bars draw their fill.
-    ///
-    /// `false` once the fill the budget affords is at
-    /// [`MIN_BAR_FILL`](super::MIN_BAR_FILL), which
-    /// is the width a frame's labels leave the bar at every terminal narrower
-    /// than the one where the labels stop overflowing the line. A fill that
-    /// size carries a fixed quarter-resolution fraction the count beside it
-    /// already states, and it is paid for out of a label clipped down to its
-    /// tail, so below that point the frame drops it and the columns go to the
-    /// label and the count. See [`Self::settle_layout`].
-    draw_fill: Cell<bool>,
-
     /// The last frame [`run_frame`](Self::run_frame) wrote, row by row.
     ///
     /// The single writer's diff base: `write_frame` repaints only when the
@@ -235,8 +223,6 @@ struct StyleKey {
     suffix_w: usize,
     /// Whether this slot is the screen's pinned overall row.
     is_overall: bool,
-    /// Whether the frame draws a fill this row.
-    draw_fill: bool,
     /// Status code the style colours by.
     status_code: u8,
 }
@@ -244,13 +230,7 @@ struct StyleKey {
 impl StyleKey {
     /// A key no settled frame produces, forcing the next `set_style`.
     fn unknown() -> Self {
-        Self {
-            prefix_w: usize::MAX,
-            suffix_w: usize::MAX,
-            is_overall: false,
-            draw_fill: false,
-            status_code: u8::MAX,
-        }
+        Self { prefix_w: usize::MAX, suffix_w: usize::MAX, is_overall: false, status_code: u8::MAX }
     }
 }
 
@@ -340,7 +320,6 @@ impl ProgressRenderer {
             debug_sink,
             prefix_w: Cell::new(MIN_PREFIX_WIDTH),
             suffix_w: Cell::new(MIN_SUFFIX_WIDTH),
-            draw_fill: Cell::new(true),
             last_frame: RefCell::new(None),
             frame_counter: Cell::new(0),
         }
@@ -400,7 +379,6 @@ impl ProgressRenderer {
             let is_overall = self.has_overall && i == self.slots.len() - 1;
             let prefix_w = self.prefix_w.get();
             let suffix_w = self.suffix_w.get();
-            let draw_fill = self.draw_fill.get();
 
             // Record the style inputs this sync derived. The record is what
             // [`retained_row`](Self::retained_row) re-styles a detached row
@@ -408,13 +386,8 @@ impl ProgressRenderer {
             // is active again after a terminal state. Every member of the
             // key is computed by this frame (see `StyleKey`), so there is
             // no event a caller must remember to declare.
-            let style_key = StyleKey {
-                prefix_w,
-                suffix_w,
-                is_overall,
-                draw_fill,
-                status_code: snap.status.code(),
-            };
+            let style_key =
+                StyleKey { prefix_w, suffix_w, is_overall, status_code: snap.status.code() };
             if style_key != slot.cache.style_key.get() {
                 let previous = slot.cache.style_key.get();
                 if !is_overall
@@ -587,20 +560,13 @@ impl ProgressRenderer {
         self.settle_layout(self.frame_width());
         let prefix_w = self.prefix_w.get();
         let suffix_w = self.suffix_w.get();
-        let draw_fill = self.draw_fill.get();
-        // Deliberately re-derived rather than read from a `settle_layout`
-        // cell: it is the rows' render width, computed from the settled
-        // labels and the same frame width `settle_layout` was given. The
-        // threshold probe in `settle_layout` (its local `fill`, which decides
-        // only the `draw_fill` boolean) is the same subtraction by
-        // construction — both sit beside the constants they use — and neither
-        // function needs the other's result.
-        let fill_w = if draw_fill {
-            usize::from(self.frame_width())
-                .saturating_sub(FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w)
-        } else {
-            0
-        };
+        // The bar keeps at least [`MIN_BAR_WIDTH`] cells: settle reserved them
+        // before giving either label a column, so the subtraction is normally
+        // exact and the floor only binds on a terminal narrower than
+        // `FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH`.
+        let fill_w = usize::from(self.frame_width())
+            .saturating_sub(FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w)
+            .max(MIN_BAR_WIDTH);
         let spinner_index = self.frame_counter.get();
         self.frame_counter.set(spinner_index.wrapping_add(1));
         let mut rows = Vec::with_capacity(self.slots.len());
@@ -691,7 +657,7 @@ impl ProgressRenderer {
                 animation,
             });
         }
-        FramePlan { rows, prefix_w, suffix_w, fill_w, draw_fill, spinner_index }
+        FramePlan { rows, prefix_w, suffix_w, fill_w, spinner_index }
     }
 
     /// A retained row for unbound slot `i`: the cached prefix/message the
@@ -748,10 +714,10 @@ impl ProgressRenderer {
     /// No template is selected by width. A frame's rows are built per frame
     /// from the live `prefix_w`/`suffix_w` cells, and those
     /// cells are already paid for out of the terminal width, so a narrower
-    /// terminal takes columns from the label first and only then from the
-    /// fill. The width at which a screen runs out of fill is therefore a
-    /// property of that screen's own labels and suffix, not a threshold in
-    /// this function: `MIN_BAR_FILL` is what every screen keeps in common.
+    /// terminal takes columns from the labels before it touches the bar's
+    /// one-cell floor. How much bar a screen gets is therefore a property of
+    /// that screen's own labels and suffix, not a threshold in this function:
+    /// `MIN_BAR_WIDTH` is what every screen keeps in common.
     ///
     /// Returns `true` if any dimension actually changed.
     /// The width a frame budgets from: the draw target's own width whenever

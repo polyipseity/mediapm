@@ -1,12 +1,12 @@
-·      [idle]
-·      [idle]
-·      [idle]
-·      [idle]
-·      [idle]
-·      [idle]
-·         [W]
-⠙     ault s8 media
-⠙     ault s9 impor
-⠙         s10 archi
-⠙         s11 ffmpe
-·              7/26
+·      █ 1m6s
+·      █ 1m7s
+·      █ 1m7s
+·      █ 1m6s
+·      █ 1m4s
+·      █ 1m1s
+·      █ 1m
+⠙      █ 55s media-t
+⠙      █ 47s import
+⠙      █ 38s archive
+⠙      █ 28s ffmpeg
+·      █  7/26 1m24s

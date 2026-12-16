@@ -56,18 +56,16 @@ fn dimension_source_columns_do_not_change_the_frame() {
     );
 }
 
-/// A narrow draw target gives up the bar before it gives up the label, and the
-/// row stays on one line.
+/// A narrow draw target keeps a one-cell bar and the suffix's fixed fields,
+/// and the row stays on one line.
 ///
-/// At 20 columns the spinner, the separators and the suffix leave so little of
-/// the line that the fill the budget affords is exactly its four-cell floor,
-/// and a floor-sized fill carries a fraction the count beside it already
-/// states. So the row drops it, keeps `tool-a`, keeps `0/7`, and drops the
-/// timing with the bar. This is the whole point of budgeting from the terminal
-/// width: before, the prefix held its measured width and the row came back
-/// wrapped, with `0s 0/d` on the line below where it read as a second bar.
+/// At 20 columns the spinner, the separators and the bar's one-cell minimum
+/// leave the labels fifteen columns. The suffix reserves its tally and timing
+/// first, so the prefix is what gives way: the label shrinks to nothing while
+/// `0/7 0s 0/d` survives beside the bar. The bar itself is never the field
+/// that is dropped.
 #[test]
-fn narrow_draw_target_drops_the_bar_not_the_label() {
+fn narrow_draw_target_keeps_the_bar_and_the_suffix() {
     let (wide_terminal, wide_term) = mk_with_capacity(4, 40, 3);
     let (wide_screen, overall) = wide_terminal.screen().with_overall("overall", 10).build();
     let child = wide_screen.add_bar(7, "tool-a");
@@ -85,11 +83,16 @@ fn narrow_draw_target_drops_the_bar_not_the_label() {
     let wide = wide_term.contents();
     let narrow = narrow_term.contents();
     assert!(bar_cells(&wide) > 0, "the 40-column frame has room for a bar: {wide:?}");
-    assert_eq!(
-        bar_cells(&narrow),
-        0,
-        "both 20-column rows drop a fill that would be at its floor: {narrow:?}",
+    assert!(
+        bar_cells(&narrow) >= 2,
+        "both 20-column rows keep at least a one-cell bar: {narrow:?}",
     );
+    for line in narrow.lines().filter(|line| !line.trim().is_empty()) {
+        assert!(
+            bar_cells(line) >= 1,
+            "each 20-column row keeps a one-cell bar of its own: {line:?}"
+        );
+    }
     for line in narrow.lines() {
         assert!(drawn_width(line) <= 20, "a 20-column row must not wrap: {line:?}");
     }
@@ -101,13 +104,54 @@ fn narrow_draw_target_drops_the_bar_not_the_label() {
             "⠋      tool-a ░░░░░░░░░  0/7 0s 0/d 7s\n",
             "⠋     overall ░░░░░░░░░  0/10 0s 0/d 10s",
         ),
-        "narrow_draw_target_drops_the_bar_not_the_label/wide"
+        "narrow_draw_target_keeps_the_bar_and_the_suffix/wide"
     );
     assert_eq!(
         &narrow,
-        concat!("\n", "\n", "⠋      tool-a  0/7\n", "⠋     overall  0/10"),
-        "narrow_draw_target_drops_the_bar_not_the_label/narrow"
+        concat!("\n", "\n", "⠋  ░  0/7 0s 0/d 7s\n", "⠋  ░  0/10 0s 0/d"),
+        "narrow_draw_target_keeps_the_bar_and_the_suffix/narrow"
     );
+}
+
+/// Five columns is the narrowest line the layout defines, and below it the row
+/// wraps.
+///
+/// The frame spends four columns on the spinner and the three separators and
+/// reserves one more for the bar, so five is the minimum defined width. At five
+/// the row fits exactly, though its last column is the separator before an
+/// empty message and the terminal trims it from what it reports. At four the
+/// row still occupies five columns; the column that wraps is that trailing
+/// separator, so the visible line stays whole. At three the bar itself no
+/// longer fits and lands on the next line: the row is still drawn, it is just
+/// no longer one line.
+#[test]
+fn five_columns_is_the_narrowest_unwrapped_row() {
+    let row = |cols: u16| {
+        let (terminal, term) = mk_with_capacity(2, cols, 2);
+        let screen = terminal.screen().build();
+        let bar = screen.add_bar(7, "tool-a");
+        bar.set_animating(true);
+        terminal.tick();
+        term.contents()
+    };
+
+    for cols in [4u16, 5] {
+        let contents = row(cols);
+        let lines: Vec<&str> = contents.lines().filter(|line| !line.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 1, "{cols} columns keep the row on one line: {contents:?}");
+        assert!(lines[0].contains('⠋'), "the spinner leads the row: {contents:?}");
+        assert!(bar_cells(lines[0]) >= 1, "the row keeps its bar: {contents:?}");
+        assert!(
+            drawn_width(lines[0]) <= usize::from(cols),
+            "the visible row fits {cols} columns: {contents:?}"
+        );
+    }
+
+    let at_three = row(3);
+    let lines: Vec<&str> = at_three.lines().filter(|line| !line.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 2, "three columns wrap the row: {at_three:?}");
+    assert!(lines[0].contains('⠋'), "the spinner keeps the first line: {at_three:?}");
+    assert!(bar_cells(lines[1]) >= 1, "the bar wraps onto the second: {at_three:?}");
 }
 
 /// A wider draw target renders a wider bar: the number of bar cells grows with
@@ -168,10 +212,10 @@ fn wider_draw_target_expands_the_bar() {
 /// wide frame in the same test renders the suffix in full, which is what makes
 /// the absence observable.
 ///
-/// This does not evidence truncation ordering: the narrow frame drops its bar
-/// outright and drops the timing with it, so the only field left to fit is the
-/// `custom` text, which is shortened from the front. The order suffix fields are
-/// removed in is pinned by the inline `semantic_truncate_suffix_*` unit tests.
+/// This does not evidence truncation ordering: the narrow frame's suffix slot
+/// is filled by the fixed tally and timing before the `custom` text, so the
+/// custom text is the first thing to go. The order suffix fields are removed in
+/// is pinned by the inline `semantic_truncate_suffix_*` unit tests.
 #[test]
 fn narrow_draw_target_does_not_render_an_oversize_custom_suffix() {
     let (narrow_terminal, narrow_term) = mk_with_capacity(4, 20, 3);
@@ -208,7 +252,7 @@ fn narrow_draw_target_does_not_render_an_oversize_custom_suffix() {
     }
     assert_eq!(
         &narrow,
-        concat!("\n", "\n", "⠋   0/10 already do\n", "⠋   0/10"),
+        concat!("\n", "\n", "⠋  ░  0/10 0s 0/d\n", "⠋  ░  0/10 0s 0/d"),
         "narrow_draw_target_does_not_render_an_oversize_custom_suffix/narrow"
     );
     assert_eq!(

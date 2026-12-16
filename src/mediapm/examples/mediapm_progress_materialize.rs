@@ -102,6 +102,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use mediapm_utils::progress::MIN_BAR_WIDTH;
 
     use super::materialization::{
         SCENARIOS, render_live_child_row, render_materialization_screen_for_folder,
@@ -182,10 +183,9 @@ mod tests {
     /// ranked field at a time, and the `dense` and `states` scenarios carry the
     /// longest paths on this screen, so they are where that has the most work.
     ///
-    /// It asserts nothing about the bar. Below the fill crossing the row drops
-    /// it on purpose so the label can have the columns, so "carries a fill
-    /// cell" is false by design there. The sweep below asks what survives the
-    /// crossing: that a row still says something.
+    /// It asserts nothing about the bar: every live row keeps one cell, so a
+    /// bar cell is the invariant rather than an answer. The sweep below asks a
+    /// different question: whether a row still carries a label or a count.
     #[test]
     fn materialization_screen_never_wraps_a_row() {
         for scenario in SCENARIOS {
@@ -201,10 +201,10 @@ mod tests {
     ///
     /// The sweep beside this one only asks that a row fits. This asks that it
     /// has something on it, which is the property a fit can be satisfied by
-    /// breaking. Below the fill crossing the bar is dropped on purpose, so the
-    /// row is carried by its label and its tally, and by its timing when it has
-    /// neither; a scenario whose rows go empty again after a readable width is
-    /// losing information it had.
+    /// breaking. The bar keeps its one-cell minimum, so the row is carried by
+    /// its label and its tally, and by its timing when it has neither; a
+    /// scenario whose rows go empty again after a readable width is losing
+    /// information it had.
     #[test]
     fn materialization_screen_rows_never_go_empty() {
         for scenario in SCENARIOS {
@@ -307,27 +307,26 @@ mod tests {
         );
     }
 
-    /// A live child row still draws a bar at 80 and 100 columns.
+    /// A live child row still draws a bar at every width, down to the
+    /// one-cell minimum.
     ///
     /// The row carries a media id, a variant, and a basename past the label's
     /// cap, which is the shape that used to sit at the fill floor until the
     /// terminal was about a hundred columns wide: the uncapped name took the
     /// whole suffix slot and the prefix took the rest, leaving the fill at its
-    /// minimum. Four cells is the floor the renderer refuses to draw, so more
-    /// than that is what "the bar exists" means here.
+    /// minimum. The bar never disappears now, so 20 columns is included to pin
+    /// the minimum rather than only the comfortable widths.
     #[test]
     fn a_live_child_row_draws_a_bar_at_narrow_widths() {
-        /// `MIN_BAR_FILL` in `mediapm-utils`: a fill this narrow is not drawn.
-        const MIN_BAR_FILL: usize = 4;
-        for width in [80u16, 100] {
+        for width in [20u16, 80, 100] {
             let grid =
                 strip_ansi_escapes(&render_live_child_row(ScreenConfig { width, height: 8 }));
-            let row = grid
-                .lines()
-                .find(|line| line.contains("[video]"))
-                .unwrap_or_else(|| panic!("no variant row at width {width}: {grid:?}"));
-            let bar_cells = row.chars().filter(|cell| matches!(cell, '█' | '░')).count();
-            assert!(bar_cells > MIN_BAR_FILL, "fill at its floor at width {width}: {row:?}");
+            let rows: Vec<&str> = grid.lines().filter(|line| !line.trim().is_empty()).collect();
+            assert!(!rows.is_empty(), "no rows at width {width}: {grid:?}");
+            for row in rows {
+                let bar_cells = row.chars().filter(|cell| matches!(cell, '█' | '░')).count();
+                assert!(bar_cells >= MIN_BAR_WIDTH, "row lost its bar at width {width}: {row:?}");
+            }
         }
     }
 

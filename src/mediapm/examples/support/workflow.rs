@@ -26,14 +26,14 @@
 //! worker's twenty-eight column tool name is never whole, and the step bar's
 //! forty-one column version has to share the prefix with two long names.
 //!
-//! Below the fill crossing the rows give up their timing to keep their label,
-//! and a row whose label does not fit either keeps the timing instead, so the
-//! active workers read `⠙  22s` on a line too narrow for `default s3 [active]`.
-//! Those are facts about the labels quoted above, not a contract, and they move
-//! when a label changes length. Nothing in the suite is named after them,
-//! because a fixture called for one of those widths would go on testing that
-//! width after the label it was measured against had moved, and its name would
-//! be the only thing left still claiming the number mattered.
+//! The bar never gives way: it keeps one cell at every width, and the labels
+//! and timing yield around it. The prefix gives up its columns before the
+//! suffix does, because the suffix's fixed fields are reserved out of the line
+//! first. Those are facts about the labels quoted above, not a contract, and
+//! they move when a label changes length. Nothing in the suite is named after
+//! them, because a fixture called for one of those widths would go on testing
+//! that width after the label it was measured against had moved, and its name
+//! would be the only thing left still claiming the number mattered.
 //!
 //! # Scenarios
 //!

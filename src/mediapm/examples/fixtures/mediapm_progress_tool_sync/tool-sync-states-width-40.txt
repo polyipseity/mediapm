@@ -1,10 +1,10 @@
-·     media-tagge  1/1
-·          ffmpeg  2/2 2 cached
-·          rsgain  1/1 skipped 1 cached
-·      deno [res]  0/1
-·      deno [fch]  31M/31M
-·      deno [pro]  2/2
-·              sd  1/1
-·              sd  0/1
-·         pruning  1/2
-·              sy  4/5
+·     media-t █  1/1 0s
+·      ffmpeg █  2/2 0s 2 cached
+·      rsgain █  1/1 0s skipped 1 cached
+·        deno █  0/1 5s
+·        deno █  31M/31M 3s
+·        deno █  2/2 2s
+·             █  1/1 0s
+·             ░  0/1 0s
+·     pruning █  1/2 0s
+·             █  4/5 9s

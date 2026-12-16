@@ -1,7 +1,7 @@
-⠇     fault s7 tran
-·          [W]
-·          [F]
-·       [idle]
-⠇      ault s7 2/5
-⠇      ault s8 1/3
-·               2/9
+⠇  █ 13s transcode-l
+·  █ 2s
+·  █ 2s
+·  █ 0s
+⠇  █ 2/5 4s 3/m 1m f
+⠇  █ 1/3 4s 2/m
+·  █  2/9 14s

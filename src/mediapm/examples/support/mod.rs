@@ -404,14 +404,10 @@ pub fn assert_every_transcript_matches(
 /// columns down, because the prefix slot was sized from the seed label and
 /// never shrank.
 ///
-/// It no longer asserts that a row carries a fill. Below the fill threshold a
-/// row draws no bar on purpose and the label is what a reader wants there
-/// instead, so "has a bar cell" is false by design at every width below 59 on
-/// tool sync, below 49 on the baseline materialization screen, below 66 on the
-/// dense and states materialization scenarios, and below 66 on the workflow
-/// screen. Which of those applies to
-/// a given width is a property of that screen's labels, not of the width, so
-/// pinning one number here would be wrong for two of the three screens.
+/// It does not assert the bar's width beyond the one-cell minimum every live
+/// row keeps: how many columns a screen's bar gets is a property of that
+/// screen's labels, not of the width, so pinning one number here would be
+/// wrong for two of the three screens.
 ///
 /// Whether a narrow row says anything is checked by
 /// [`assert_narrow_rows_carry_a_label_or_a_count`] instead, because that is a
@@ -440,29 +436,21 @@ pub fn assert_no_row_wraps_over_sweep_widths(
 /// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that a row
 /// never goes back to saying nothing.
 ///
-/// A row can satisfy "does not wrap" by being empty, which is how the old
-/// prefix bug hid: the label was pushed off the line, the fill shrank to its
-/// four-cell floor, and both properties looked fine. A fill alone does not
-/// settle it either, because below the fill threshold the bar is dropped on
-/// purpose and the label is what carries the row.
+/// A row can satisfy "does not wrap" by carrying nothing but its spinner and
+/// its bar, which is how the old prefix bug hid: the label was pushed off the
+/// line, the fill shrank to a sliver, and both properties looked fine. A bar
+/// alone does not settle it either, because every live row draws one now, so
+/// a one-cell bar beside an empty label would pass without a row carrying any
+/// information. [`says_anything`] therefore counts only label, tally, and
+/// timing text.
 ///
-/// A row does go empty at the very bottom of the range, and the test says so
-/// rather than pretending otherwise. Below the fill crossing the bar is gone,
-/// so what is left of the row is the label and the suffix, and a row that has
-/// neither keeps its timing rather than rendering a lone spinner. Measured
-/// over the three example screens on 2026-10-03, the widths at which at least
-/// one row is empty are 8 to 11 on tool sync, where the byte row's `31M/31M`
-/// tally is one column wider than the suffix slot it is given; 8 to 12 on
-/// materialization, where every row's suffix carries nothing but timing, so
-/// the suffix slot measures nothing and the five-column phase tag does not
-/// fit what the prefix is left; and 8 alone on the workflow screen, where the
-/// overall bar's tally renders as ` 4/12` and the slot at that width is four
-/// columns.
-///
-/// So the assertion is on the shape of that band and not on its absence: once a
-/// screen has a width at which every row says something, no wider width may
-/// have one that does not. A row going empty again at 40 after being readable
-/// at 20 would be the bug this catches.
+/// At the very bottom of the range a row can still be reduced to its bar: the
+/// fixed frame spends four columns and the bar one more, so a narrow terminal
+/// leaves little for both label slots, and a suffix that reserves its tally can
+/// take all of it. The assertion is on the shape of that band and not on its
+/// absence: once a screen has a width at which every row says something, no
+/// wider width may have one that does not. A row going empty again at 40 after
+/// being readable at 20 would be the bug this catches.
 #[cfg(test)]
 pub fn assert_narrow_rows_carry_a_label_or_a_count(
     screen: &str,
@@ -484,19 +472,22 @@ pub fn assert_narrow_rows_carry_a_label_or_a_count(
     }
 }
 
-/// Whether a rendered row says anything beyond its spinner.
+/// Whether a rendered row says anything beyond its spinner and its bar.
 ///
-/// A fill cell counts, because a bar is a row's own report of how far along it
-/// is. So does any text past the spinner glyph, which is the label, or the
-/// tally or the timing the row spends the columns it would have spent on a bar
-/// on. The spinner is skipped rather than trimmed so the glyph itself can never
-/// be the answer.
+/// Label, tally, and timing text all count. A bar cell does not: every live row
+/// draws at least one now, so a bar is the invariant rather than an answer. The
+/// spinner is skipped rather than trimmed so the glyph itself can never be the
+/// answer.
 #[cfg(test)]
 fn says_anything(row: &str) -> bool {
-    if BAR_CELLS.iter().any(|cell| row.contains(*cell)) {
-        return true;
-    }
-    row.chars().skip(1).collect::<String>().trim().chars().count() > 1
+    row.chars()
+        .skip(1)
+        .filter(|cell| !BAR_CELLS.contains(cell))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .count()
+        > 0
 }
 
 /// The two fill characters a bar draws.

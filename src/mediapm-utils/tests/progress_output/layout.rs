@@ -785,7 +785,9 @@ fn prefix_slot_is_not_pinned_to_the_seed_label() {
 /// for the code of its day. These frames are pinned from the renderer instead.
 /// The row carries a 92-column identity and a status text, so at each width it
 /// shows which field gives way: the tool gives columns back one at a time,
-/// keeping its head, and the status text survives it.
+/// keeping its head, and the status text survives it. The bar never disappears:
+/// from 85 columns down it holds its one-cell minimum while the labels take the
+/// rest.
 #[test]
 fn worker_row_ladder_at_the_tabulated_widths() {
     for (width, expected) in [
@@ -801,10 +803,10 @@ fn worker_row_ladder_at_the_tabulated_widths() {
             85u16,
             "⠋     default s3 [active] ███░░░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1",
         ),
-        (80u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1"),
-        (70u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3bc8a retry 1"),
-        (66u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:9a3 retry 1"),
-        (60u16, "⠋     default s3 [active] mediapm.tools.yt-dlp@blak retry 1"),
+        (80u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake3:9a3bc8a61be9 retry 1"),
+        (70u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake3:9a retry 1"),
+        (66u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp@blake retry 1"),
+        (60u16, "⠋     default s3 [active] ░ 10s mediapm.tools.yt-dlp retry 1"),
     ] {
         let (terminal, term) = mk_with_capacity(2, width, 1);
         let screen = terminal.screen().build();
@@ -828,21 +830,17 @@ fn worker_row_ladder_at_the_tabulated_widths() {
     }
 }
 
-/// A frame whose fill would be at its floor draws no bar, and the columns the
-/// bar held go to the label and the count.
+/// A narrow frame keeps a one-cell bar and gives up the label before the
+/// suffix.
 ///
-/// `MIN_BAR_FILL` is four cells, and below the point where a screen's labels
-/// stop overflowing the line, every width from 8 up draws exactly four at every
-/// width: the budget pays the label and the suffix first, so the fill cannot
-/// grow. Four cells say nothing the count beside them does not, and they are
-/// paid for out of a label clipped down to its tail. Measured across the three
-/// example screens, that point is width 59 for tool sync and materialization and
-/// width 66 for the workflow screen, whose labels are seven columns wider.
+/// At 20 columns the suffix reserves its tally and timing, leaving the prefix a
+/// single column: the bar holds its one-cell minimum and the label shrinks to
+/// nothing rather than the bar disappearing.
 ///
 /// The wide half is the rest of the contract: at 80 the fill has room to grow,
-/// so the row keeps its bar.
+/// so the row keeps its bar and its label.
 #[test]
-fn fill_at_its_floor_gives_its_columns_to_the_label_and_count() {
+fn a_narrow_row_keeps_a_one_cell_bar_and_its_suffix() {
     let (terminal, term) = mk_with_capacity(2, 20, 1);
     let screen = terminal.screen().build();
     let bar = screen.add_bar(3, "default s3 (ffmpeg)");
@@ -851,8 +849,8 @@ fn fill_at_its_floor_gives_its_columns_to_the_label_and_count() {
     screen.tick();
     assert_eq!(
         &term.contents(),
-        concat!("⠋     default", "   1/3"),
-        "narrow row must keep the label and the count and drop the fill"
+        concat!("⠋   ░", "  1/3 0s 0/d 2s"),
+        "narrow row keeps one bar cell and the suffix, dropping the label first"
     );
 
     let (terminal, term) = mk_with_capacity(2, 80, 1);
@@ -1048,9 +1046,8 @@ fn client_suffix_tally_and_fill_share_one_color() {
 /// has when its client truncation cannot fit any of its fields.
 ///
 /// The prefix is unconditionally empty and the suffix carries the timing and
-/// nothing else, so the row is bare the moment the timing goes too: strip the
-/// timing and there is no prefix and no tally left on it. This is the shape
-/// `keeps_timing` in the renderer exists for.
+/// nothing else, so the row is bare without its timing: no prefix and no
+/// tally. This is the shape the timing-survival assertion exists for.
 struct BareRowLabel;
 
 impl BarLabelTruncation for BareRowLabel {
@@ -1065,12 +1062,9 @@ impl BarLabelTruncation for BareRowLabel {
 
 /// A row with nothing left on it keeps its clock instead of a bare spinner.
 ///
-/// At this width the budget has run out below `MIN_BAR_FILL`, so no row on the
-/// screen draws a fill and the columns the fill would have taken go to the
-/// label and the count. That is the condition under which a client label's
-/// suffix loses its timing columns, and this screen carries the shape that
-/// makes losing them a regression: a second row reserves a suffix slot for its
-/// tally, and a bare row on the same screen is rendered into that same slot.
+/// This screen carries the shape that makes losing the timing a regression: a
+/// second row reserves a suffix slot for its tally, and a bare row on the same
+/// screen is rendered into that same slot.
 ///
 /// So the assertion is on content rather than on geometry. Both rows are the
 /// same drawn width whether the bare row keeps its timing or not, because the
@@ -1110,15 +1104,16 @@ fn a_row_with_nothing_left_keeps_its_timing() {
     let bare_text = bare_line.chars().skip(1).collect::<String>();
     assert_eq!(
         bare_text.trim(),
-        "0s",
-        "a row with no label and no tally must keep its timing rather than render nothing:\n{contents:?}"
+        "░ 0s",
+        "a row with no label and no tally must keep its bar and its timing rather than render nothing:\n{contents:?}"
     );
-    assert_eq!(
-        bar_cells(&contents),
-        0,
-        "this width is below the crossing, so the frame must have dropped its fill; \
-         the timing assertion below is only meaningful on the no-fill shape:\n{contents:?}"
-    );
+    assert!(bar_cells(&contents) >= 2, "every live row keeps a bar at this width:\n{contents:?}");
+    for line in &lines {
+        assert!(
+            bar_cells(line) >= 1,
+            "each live row keeps a bar of its own at this width:\n{contents:?}"
+        );
+    }
 }
 
 /// Every row on a screen is drawn into the same prefix slot.
@@ -1131,7 +1126,7 @@ fn a_row_with_nothing_left_keeps_its_timing() {
 /// out to the slot the long one set.
 #[test]
 fn every_row_shares_one_prefix_slot_whatever_its_label_is() {
-    let (terminal, term) = mk_with_capacity(3, 40, 3);
+    let (terminal, term) = mk_with_capacity(3, 80, 3);
     let screen = terminal.screen().build();
 
     let labels = ["a", "abcdefghijklmnopqrstuvwxyz", "mid"];
@@ -1149,7 +1144,7 @@ fn every_row_shares_one_prefix_slot_whatever_its_label_is() {
             let start = line
                 .find(label)
                 .unwrap_or_else(|| panic!("label {label:?} must be drawn in full:\n{contents:?}"));
-            assert!(drawn_width(line) <= 40, "a row longer than the terminal wrapped: {line:?}");
+            assert!(drawn_width(line) <= 80, "a row longer than the terminal wrapped: {line:?}");
             start + label.chars().count()
         })
         .collect();
@@ -1206,8 +1201,8 @@ fn workflow_row_keeps_the_tool_in_the_suffix_at_wide_and_narrow_widths() {
         render(55),
         concat!(
             "\n",
-            "⠋     default s3 [active] mediapm.tools.yt-dlp@blake3:\n",
-            "⠋                 overall  0/1",
+            "⠋     default s3 [active] ░ 0s mediapm.tools.yt-dlp@bla\n",
+            "⠋                 overall ░  0/1 0s 0/d 1s",
         ),
         "workflow row at 55 columns"
     );
