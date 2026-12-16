@@ -565,27 +565,47 @@ fn demo_timeouts(overall_override_secs: Option<u64>) -> DemoTimeouts {
     DemoTimeouts { tool_sync, workflow, materialize, overall }
 }
 
+/// Floor for one phase budget in a capped sync.
+///
+/// A phase given zero seconds is a budget that cannot run anything and that
+/// the demo prints as `0s`. [`timeouts_for_sync`] refuses a remainder too
+/// small to fund the floor for all three phases instead.
+const MIN_PHASE_BUDGET: Duration = Duration::from_secs(1);
+
+/// Smallest overall remainder the cap can split: one [`MIN_PHASE_BUDGET`] per
+/// phase (tool sync, workflow, materialize).
+const MIN_SYNC_REMAINDER: Duration = Duration::from_secs(3);
+
 /// Caps one sync's phase budgets at what is left of the overall deadline.
 ///
-/// The three budgets keep their relative shares and their sum stays within
-/// `remaining`. Scaling rather than giving each phase the whole remainder is
-/// what makes the overall cap a bound on the run: every phase starts its own
-/// clock, so with a shared remainder a phase could spend it again after an
-/// earlier phase finished early, and two syncs could reach twice the cap.
+/// Every phase keeps at least [`MIN_PHASE_BUDGET`]. When the nominal total
+/// exceeds `remaining`, the floor is reserved first and the rest is split by
+/// each phase's share of the nominal total, so the three sum to `remaining`
+/// exactly. When the total already fits, the phases keep their nominal budgets
+/// and the sum is the nominal total. Scaling rather than giving each phase the
+/// whole remainder is what makes the overall cap a bound on the run:
+/// every phase starts its own clock, so with a shared remainder a phase could
+/// spend it again after an earlier phase finished early, and two syncs could
+/// reach twice the cap.
 fn cap_timeouts_to_remaining(timeouts: DemoTimeouts, remaining: Duration) -> DemoTimeouts {
     let total = timeouts.tool_sync + timeouts.workflow + timeouts.materialize;
     if total <= remaining {
         return DemoTimeouts { overall: remaining, ..timeouts };
     }
-    let fraction = remaining.as_secs_f64() / total.as_secs_f64();
-    let mut left = remaining;
+    // Reserve the floor before scaling so no share can round down to zero.
+    // `timeouts_for_sync` guarantees `remaining >= MIN_SYNC_REMAINDER`; the
+    // saturating subtraction keeps a direct call with less remaining from
+    // underflowing (it then returns the three floors, which sum above it).
+    let distributable = remaining.saturating_sub(MIN_SYNC_REMAINDER);
+    let fraction = distributable.as_secs_f64() / total.as_secs_f64();
+    let mut left = distributable;
     let mut take = |phase: Duration| {
         // Round up so a sub-second share is not truncated to zero, and clamp to
-        // what earlier phases left so the sum can never pass `remaining`.
+        // what earlier phases left so the sum can never pass `distributable`.
         let share = Duration::from_secs_f64((phase.as_secs_f64() * fraction).ceil());
         let capped = share.min(left);
         left = left.saturating_sub(capped);
-        capped
+        MIN_PHASE_BUDGET + capped
     };
     let tool_sync = take(timeouts.tool_sync);
     let workflow = take(timeouts.workflow);
@@ -593,20 +613,41 @@ fn cap_timeouts_to_remaining(timeouts: DemoTimeouts, remaining: Duration) -> Dem
     DemoTimeouts { tool_sync, workflow, materialize, overall: remaining }
 }
 
+/// Rounds `duration` up to the next whole second.
+///
+/// The phase budgets are whole-second values and the demo prints them with
+/// `as_secs`, so a sub-second remainder would otherwise scale the nominal
+/// first sync down by a second in the display. The overshoot is under one
+/// second.
+fn ceil_seconds(duration: Duration) -> Duration {
+    let whole = duration.as_secs();
+    if duration.subsec_nanos() == 0 {
+        Duration::from_secs(whole)
+    } else {
+        Duration::from_secs(whole + 1)
+    }
+}
+
 /// One sync's budgets, capped by what is left of the run's overall deadline.
 ///
-/// `next_sync` names the sync in the error, so an expired cap says which one
-/// could not start instead of failing later inside a phase.
+/// The remainder is rounded up to whole seconds first ([`ceil_seconds`]), so
+/// the first sync, taken right after the deadline starts, still reports the
+/// nominal budgets. A remainder below [`MIN_SYNC_REMAINDER`] is refused rather
+/// than split into a zero phase budget: `next_sync` names the sync in the
+/// error, so an expired cap says which one could not start instead of failing
+/// later inside a phase.
 fn timeouts_for_sync(
     timeouts: DemoTimeouts,
     deadline: Instant,
     next_sync: &str,
 ) -> ExampleResult<DemoTimeouts> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
+    let remaining = ceil_seconds(deadline.saturating_duration_since(Instant::now()));
+    if remaining < MIN_SYNC_REMAINDER {
         return Err(format!(
-            "online demo overall timeout of {}s expired before the {next_sync} sync",
-            timeouts.overall.as_secs()
+            "online demo overall timeout of {}s left {remaining:?} before the {next_sync} sync, \
+             too little to give each phase its {}-second floor",
+            timeouts.overall.as_secs(),
+            MIN_PHASE_BUDGET.as_secs(),
         )
         .into());
     }
@@ -4284,13 +4325,6 @@ async fn run_online_demo(
          one decision rather than two that could disagree"
     );
 
-    // One deadline for the whole run, both syncs included. Each sync is capped
-    // by what is left of it, so a second sync cannot start with a full budget
-    // after the first consumed the cap.
-    let overall_deadline = Instant::now().checked_add(timeouts.overall).ok_or_else(|| {
-        format!("overall timeout {}s is too large to represent", timeouts.overall.as_secs())
-    })?;
-
     // Every early error leaves the demo body as this one result. The service
     // stays outside the body so shutdown runs once whether the result is Ok
     // or Err, and no return path can drop it unquieted.
@@ -4328,6 +4362,14 @@ async fn run_online_demo(
         service = Some(created);
         let sync_service = service.as_mut().expect("the service was just installed");
 
+        // One deadline for the whole run, both syncs included. It starts here,
+        // after the reset, auth, and service setup, so that setup time is not
+        // charged against the syncs: each sync is capped by what is left of
+        // it, and a second sync cannot start with a full budget after the
+        // first consumed the cap.
+        let overall_deadline = Instant::now().checked_add(timeouts.overall).ok_or_else(|| {
+            format!("overall timeout {}s is too large to represent", timeouts.overall.as_secs())
+        })?;
         let sync_timeouts = timeouts_for_sync(timeouts, overall_deadline, "first")?;
         eprintln!(
             "[demo_online] sync in '{}' (budgets: tools {}s, workflow {}s, materialize {}s, \
@@ -6669,29 +6711,102 @@ mod tests {
     }
 
     /// Both syncs draw from one overall deadline, so their phase budgets
-    /// together can never exceed the cap.
+    /// together can never exceed the cap, and no phase is ever handed zero.
     #[test]
     fn both_syncs_share_one_overall_cap() {
         let cap = std::time::Duration::from_secs(120);
         let timeouts = super::demo_timeouts(Some(cap.as_secs()));
         let total = |t: super::DemoTimeouts| t.tool_sync + t.workflow + t.materialize;
+        let every_phase_reachable = |t: super::DemoTimeouts| {
+            t.tool_sync >= std::time::Duration::from_secs(1)
+                && t.workflow >= std::time::Duration::from_secs(1)
+                && t.materialize >= std::time::Duration::from_secs(1)
+        };
 
         let first = super::cap_timeouts_to_remaining(timeouts, cap);
-        assert!(total(first) <= cap, "the first sync fits the cap: {first:?}");
-        assert!(
-            first.tool_sync > std::time::Duration::ZERO
-                && first.workflow > std::time::Duration::ZERO
-                && first.materialize > std::time::Duration::ZERO,
-            "scaling keeps every phase reachable: {first:?}"
-        );
+        assert_eq!(total(first), cap, "the first sync spends the whole cap: {first:?}");
+        assert!(every_phase_reachable(first), "scaling keeps every phase reachable: {first:?}");
 
-        for consumed in [0, 1, 30, 60, 119, 120, 500] {
+        // `cap` never sees less than `MIN_SYNC_REMAINDER` in production:
+        // `timeouts_for_sync` refuses that case (see the floor test), so the
+        // rows here start at the smallest remainder it can split.
+        for consumed in [0, 1, 30, 60, 117] {
             let remaining = cap.saturating_sub(std::time::Duration::from_secs(consumed));
             let second = super::cap_timeouts_to_remaining(timeouts, remaining);
             assert_eq!(second.overall, remaining, "the second sync sees only the remainder");
-            assert!(
-                total(second) <= remaining,
+            assert_eq!(
+                total(second),
+                remaining,
                 "after {consumed}s the second sync may spend at most the rest: {second:?}"
+            );
+            assert!(every_phase_reachable(second), "after {consumed}s: {second:?}");
+        }
+    }
+
+    /// The first sync, taken right after the deadline starts, reports the
+    /// nominal phase budgets and the overall cap: the sub-second sliver
+    /// between creating the deadline and reading it is rounded up, not
+    /// charged against the phases.
+    #[test]
+    fn the_first_sync_reports_the_nominal_budgets_and_overall_cap() {
+        let timeouts = super::demo_timeouts(None);
+        assert_eq!(
+            timeouts,
+            super::DemoTimeouts {
+                tool_sync: std::time::Duration::from_secs(600),
+                workflow: std::time::Duration::from_secs(300),
+                materialize: std::time::Duration::from_secs(30),
+                overall: std::time::Duration::from_secs(930),
+            }
+        );
+        // The sub-second sliver between starting the deadline and reading it
+        // exercises the rounding, and a stall under a second still rounds to
+        // the nominal 930 s.
+        let deadline = std::time::Instant::now() + timeouts.overall;
+        let first = super::timeouts_for_sync(timeouts, deadline, "first")
+            .expect("a fresh deadline funds the first sync");
+        assert_eq!(
+            first,
+            super::DemoTimeouts {
+                tool_sync: std::time::Duration::from_secs(600),
+                workflow: std::time::Duration::from_secs(300),
+                materialize: std::time::Duration::from_secs(30),
+                overall: std::time::Duration::from_secs(930),
+            },
+            "the first sync prints 600/300/30 with an overall cap of 930"
+        );
+    }
+
+    /// A remainder too small to fund every phase's floor is refused, never
+    /// split into a zero phase budget.
+    #[test]
+    fn a_remainder_below_the_phase_floor_stops_the_next_sync() {
+        let timeouts = super::demo_timeouts(None);
+        // Rounded up, one second is still under the three-phase floor.
+        let just_under = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let error = super::timeouts_for_sync(timeouts, just_under, "idempotency")
+            .expect_err("a remainder under the floor must stop the sync");
+        assert!(
+            error.to_string().contains("overall timeout of 930s"),
+            "the error must name the overall timeout: {error}"
+        );
+        assert!(error.to_string().contains("idempotency"), "and the sync: {error}");
+        assert!(error.to_string().contains("1-second floor"), "and why it cannot start: {error}");
+
+        // Every remainder the cap accepts yields a usable budget per phase.
+        for remaining_secs in 3..=40 {
+            let remaining = std::time::Duration::from_secs(remaining_secs);
+            let capped = super::cap_timeouts_to_remaining(timeouts, remaining);
+            assert!(
+                capped.tool_sync >= std::time::Duration::from_secs(1)
+                    && capped.workflow >= std::time::Duration::from_secs(1)
+                    && capped.materialize >= std::time::Duration::from_secs(1),
+                "{remaining_secs}s must not scale a phase to zero: {capped:?}"
+            );
+            assert_eq!(
+                capped.tool_sync + capped.workflow + capped.materialize,
+                remaining,
+                "{remaining_secs}s is split exactly: {capped:?}"
             );
         }
     }
