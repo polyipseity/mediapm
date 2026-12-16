@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use mediapm::{
     MediaPmError, MediaPmService, MediaRuntimeStorage, SyncLibraryOptions, SyncPhaseTimeouts,
-    SyncProgressOverrides, SyncStep,
+    SyncProgressOverrides, SyncStep, ToolRequirement,
 };
+use mediapm_test_support::MockUpstream;
 use url::Url;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::common::{service_with_cache, test_progress_terminal};
 use crate::int::sync_idempotency_double_run::{SOURCE_URI, seed_probe_workspace};
@@ -47,6 +50,48 @@ async fn the_tools_phase_reports_its_timeout() -> Result<(), MediaPmError> {
     assert!(
         matches!(error, MediaPmError::PhaseTimeout { phase: SyncStep::Tools, budget_secs: 0 }),
         "the timeout names the tools phase and its budget: {error:?}"
+    );
+    assert_eq!(error.code(), "MPM-E012", "the timeout carries its own code: {error}");
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// A tools phase that outlives a short-but-nonzero budget while a provider
+/// request is stalled reports the tools phase instead of panicking on the
+/// download cache the phase still holds.
+///
+/// The 2 s budget is what reaches the cache open and the provisioning pool
+/// before expiring -- it is far above the startup work a slow host adds, so the
+/// entry check alone cannot be what expires -- while the mock upstream, which
+/// accepts the request and answers only after 60 s, cannot finish inside it.
+/// The zero-budget case above expires before either exists and cannot tell the
+/// two paths apart.
+#[tokio::test]
+async fn the_tools_phase_reports_its_timeout_with_the_cache_open() -> Result<(), MediaPmError> {
+    let mock = MockUpstream::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/yt-dlp/yt-dlp/releases/latest"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .mount(mock.server())
+        .await;
+    let _seams = mock.all_seams(mediapm::example_isolation::env_lock());
+
+    let mut runtime = MediaRuntimeStorage::default();
+    runtime.tools.insert("yt-dlp".to_string(), ToolRequirement::default());
+    let (mut service, _root, _cache) = service_with_cache(runtime).await?;
+
+    let error = sync_with_timeouts(
+        &mut service,
+        SyncPhaseTimeouts { tools: Some(Duration::from_secs(2)), ..SyncPhaseTimeouts::default() },
+        vec![SyncStep::Tools],
+    )
+    .await
+    .expect_err("a stalled provider outlives a 2s tools budget");
+
+    assert!(
+        matches!(error, MediaPmError::PhaseTimeout { phase: SyncStep::Tools, budget_secs: 2 }),
+        "the timeout names the tools phase: {error:?}"
     );
     assert_eq!(error.code(), "MPM-E012", "the timeout carries its own code: {error}");
 

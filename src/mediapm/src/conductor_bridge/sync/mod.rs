@@ -64,6 +64,7 @@ use crate::error::MediaPmError;
 use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::paths::MediaPmPaths;
 use crate::source_metadata::resolve_conductor_cas_root;
+use crate::sync_report::PhaseDeadline;
 use crate::tools::downloader::ToolDownloadCache;
 use crate::tools::provider::{self, GitHubAuth};
 
@@ -2528,13 +2529,10 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
 /// decode: every requirement is decoded once at the top of the pass, naming
 /// the tool it cannot read. Non-critical failures are reported as warnings in
 /// [`ToolSyncReport`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
-)]
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 12 parameters are distinct required inputs"
+    reason = "test-only convenience mirroring the production entrypoint's parameter list"
 )]
 pub(crate) async fn reconcile_desired_tools(
     workspace_cas: Arc<FileSystemCas>,
@@ -2550,6 +2548,76 @@ pub(crate) async fn reconcile_desired_tools(
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
+    reconcile_desired_tools_until(
+        workspace_cas,
+        paths,
+        secret_policy,
+        desired_tools,
+        inherited_env_vars,
+        library_payload_staging,
+        recheck_override,
+        state,
+        cache_root_override,
+        self_binary_dir_override,
+        progress_group,
+        overall_bar,
+        None,
+    )
+    .await
+}
+
+/// The typed error a spent tools budget produces.
+fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
+    MediaPmError::PhaseTimeout { phase: crate::SyncStep::Tools, budget_secs: deadline.budget_secs }
+}
+
+/// Runs tool reconciliation under a phase deadline.
+///
+/// The caller's budget bounds the provisioning pool (resolve, fetch, and
+/// process): expiring there drops the pool future and returns
+/// [`MediaPmError::PhaseTimeout`] naming [`crate::SyncStep::Tools`]. The
+/// download cache is always shut down before the timeout is reported, so no
+/// expiry path drops an open cache. That shutdown is not deadline-bounded (a
+/// dispatched index write cannot be cancelled), so it can extend the overrun
+/// past the budget.
+///
+/// The deadline is checked once more after the shutdown and before any outcome
+/// is applied. Everything after that check -- the apply loop, document save,
+/// env write, state save, and prune -- runs without a deadline: a pool that
+/// succeeded within the budget finishes its writes, because a timeout reported
+/// after committed writes would call committed work a failure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reconciliation entrypoint; all 13 parameters are distinct required inputs"
+)]
+pub(crate) async fn reconcile_desired_tools_until(
+    workspace_cas: Arc<FileSystemCas>,
+    paths: &MediaPmPaths,
+    secret_policy: MediapmSecretPolicy,
+    desired_tools: &BTreeMap<String, serde_json::Value>,
+    inherited_env_vars: &BTreeMap<String, Vec<String>>,
+    library_payload_staging: PayloadStaging,
+    recheck_override: Option<ToolRecheck>,
+    state: &MediaPmState,
+    cache_root_override: Option<&Path>,
+    self_binary_dir_override: Option<&Path>,
+    progress_group: &dyn ProgressScreenApi,
+    overall_bar: Option<Arc<dyn ProgressBarApi>>,
+    deadline: Option<PhaseDeadline>,
+) -> Result<ToolSyncOutcome, MediaPmError> {
+    // A budget already spent before the phase starts is reported before any
+    // work: nothing is open yet to shut down, and the phase could only render
+    // a bar it would immediately abandon.
+    if let Some(deadline) = deadline
+        && deadline.expired()
+    {
+        return Err(tools_phase_timeout(deadline));
+    }
+
     let mut report = ToolSyncReport::default();
     let deployments = ToolDeployments::from_records(&state.managed_tools);
 
@@ -2777,7 +2845,7 @@ pub(crate) async fn reconcile_desired_tools(
     let dep_view: &BTreeMap<String, usize> = &dep_indices;
     let progress_view: &OverallProgress = &progress;
     let deployments_view: &ToolDeployments = &deployments;
-    let pool_result = pool::run_pool(jobs, &task_pool, |job, gates, mut publisher| async move {
+    let pool_provision = pool::run_pool(jobs, &task_pool, |job, gates, mut publisher| async move {
         let outcome = provision_entry(
             &job.input,
             gen_view,
@@ -2802,8 +2870,19 @@ pub(crate) async fn reconcile_desired_tools(
         // terminated.
         progress_view.advance_once(job.index);
         outcome
-    })
-    .await;
+    });
+
+    // The pool is the phase's long part -- resolve, fetch, and process all run
+    // inside it -- so the deadline wraps it here rather than the whole phase:
+    // the cache opened above is always shut down below, even when the budget
+    // expires mid-run. Dropping the pool future cancels every in-flight job at
+    // its next await point (jobs run inline, never on spawned tasks).
+    let pool_result = match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.at.into(), pool_provision)
+            .await
+            .map_err(|_| tools_phase_timeout(deadline)),
+        None => Ok(pool_provision.await),
+    };
 
     // The pool was the cache's last use. Stop its background prune task and
     // wait for it — the task owns a `FileSystemCas` clone of the store, and
@@ -2814,9 +2893,29 @@ pub(crate) async fn reconcile_desired_tools(
     cache.shutdown().await;
     drop(cache);
 
+    let pool_result = match pool_result {
+        Ok(pool_result) => pool_result,
+        Err(timeout) => {
+            pb.finish_error();
+            return Err(timeout);
+        }
+    };
+
     let mut resolved_keys: HashSet<String> = HashSet::new();
     match pool_result {
         Ok(outcomes) => {
+            // A pool that finished just under the deadline can still leave the
+            // phase past it once the cache is down. Stopping here keeps the
+            // overrun to the shutdown and skips the document, env, and state
+            // writes, exactly as expiring inside the pool does. A pool failure
+            // is reported instead: it is a real error that the deadline may
+            // only have closely followed.
+            if let Some(deadline) = deadline
+                && deadline.expired()
+            {
+                pb.finish_error();
+                return Err(tools_phase_timeout(deadline));
+            }
             // Apply outcomes sequentially in entry index order — equal to the
             // old dep-then-explicit order, because dedup keeps dep entries
             // first. The whole pool succeeded before anything is applied.

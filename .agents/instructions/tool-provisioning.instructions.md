@@ -15,7 +15,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Coordinator flow
 
-- `reconcile_desired_tools()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune; see `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
+- `reconcile_desired_tools_until()` (`sync/mod.rs`): load doc, apply builtin defaults, resolve, provision via dependency-aware bounded pool (per-edge waits), rewrite generated doc, write env/state, prune; see `sync/pool`, `sync/lifecycle.rs`, `documents.rs`.
 - First `ProvisionFailure` aborts, cancels, writes nothing (no apply, `state.json`, `conductor.generated.ncl`); warnings non-fatal; `finish_overall_bar()` reflects them. Skip: newest record + hash match + workspace map, full `ToolRegistryEntry` in `report.tool_records`, one Resolved/Skip entry per tool, `resolved_field_backfills` = provenance.
 - `recheck_seconds`: `always` resolve; `never` reuse a matching record without upstream (info notice if none); `N` until N s old; independent of metadata TTL, including payload-free builtins.
 - `find_active_tool_spec(doc, deployments, tool_name)` sole resolver; `ToolDeployments` from `state.json`: newest `deployed_at` wins, key from `content_map_hash`, non-empty-map preference fallback only without a deployment record. Updates clear superseded siblings' maps: one non-empty map per tool; no inline name-match loops.

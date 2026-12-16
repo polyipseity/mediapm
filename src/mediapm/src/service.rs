@@ -31,7 +31,7 @@ use crate::conductor_bridge::documents::{
 use crate::conductor_bridge::sync::{
     MediapmSecretPolicy, ToolDeployments, apply_resolved_field_backfills,
     mirror_secret_policy_into_generated_document, open_workspace_cas_store,
-    reconcile_desired_tools,
+    reconcile_desired_tools_until,
 };
 use crate::config::ToolRecheck;
 use crate::config::versions;
@@ -1233,9 +1233,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // This entry point runs the tool phase and nothing after it, so no step
         // ever executes from the payloads the phase materialized and the guards
         // end with it.
-        self.sync_tools_from_document(&effective_paths, &merged, recheck_override, &terminal, false)
-            .await
-            .map(|(summary, _payload_guards)| summary)
+        self.sync_tools_from_document(
+            &effective_paths,
+            &merged,
+            recheck_override,
+            &terminal,
+            false,
+            None,
+        )
+        .await
+        .map(|(summary, _payload_guards)| summary)
     }
 
     /// Internal tool-sync implementation that reconciles desired tools from
@@ -1263,6 +1270,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         recheck_override: Option<ToolRecheck>,
         terminal: &ProgressTerminal,
         repin_tools: bool,
+        deadline: Option<PhaseDeadline>,
     ) -> Result<(ToolsSyncSummary, Vec<ProvisionedTool>), MediaPmError> {
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // conductor load so ${env.*} step-input references resolve.
@@ -1304,7 +1312,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             use_secret: runtime_storage.instance_key_secret.use_secret,
             require_generated_format: runtime_storage.instance_key_secret.require_generated_format,
         };
-        let outcome = reconcile_desired_tools(
+        let outcome = reconcile_desired_tools_until(
             workspace_cas,
             effective_paths,
             secret_policy,
@@ -1317,6 +1325,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             runtime_storage.self_binary_dir_override.as_deref(),
             &tool_screen,
             Some(Arc::new(tool_overall)),
+            deadline,
         )
         .await?;
         let report = outcome.report;
@@ -1342,7 +1351,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
 
         // Synthesize managed media workflows into the conductor generated
-        // doc. Tool reconciliation (reconcile_desired_tools) loads, mutates,
+        // doc. Tool reconciliation (reconcile_desired_tools_until) loads, mutates,
         // and saves the generated doc internally, so reload both conductor
         // docs fresh here; the mediapm document is reloaded to stay aligned
         // with the persisted state.
@@ -1783,22 +1792,20 @@ impl MediaPmService<FileSystemCas> {
         let mut payload_guards = Vec::new();
         let tools_report = if run_tools {
             let tools_deadline = tools_timeout.map(phase_deadline).transpose()?;
-            let tools_phase = self.sync_tools_from_document(
-                &effective_paths,
-                &merged,
-                recheck_override,
-                &terminal,
-                repin_tools,
-            );
-            let (report, guards) = match tools_deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline.at.into(), tools_phase)
-                    .await
-                    .map_err(|_| MediaPmError::PhaseTimeout {
-                        phase: SyncStep::Tools,
-                        budget_secs: deadline.budget_secs,
-                    })?,
-                None => tools_phase.await,
-            }?;
+            // The deadline is enforced inside the phase, around the provisioning
+            // pool, so the download cache the phase opens is always shut down
+            // before a timeout returns. Cancelling the phase from outside would
+            // drop an open loop-starting cache, whose `Drop` panics.
+            let (report, guards) = self
+                .sync_tools_from_document(
+                    &effective_paths,
+                    &merged,
+                    recheck_override,
+                    &terminal,
+                    repin_tools,
+                    tools_deadline,
+                )
+                .await?;
             payload_guards = guards;
             Some(report)
         } else {
