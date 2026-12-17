@@ -855,6 +855,14 @@ impl BlobStore for FileSystemBlobStore {
         let tmp_name = format!("stream-{ts}-{}", STREAM_COUNTER.fetch_add(1, Ordering::Relaxed));
         let tmp_path = tmp_dir.join(tmp_name);
 
+        // Declared before the file, so on unwind the file handle drops first
+        // (locals drop in reverse declaration order) and the guard can remove
+        // the staging file; Windows cannot remove an open file. The explicit
+        // `drop(tmp_file)` below closes the handle before any return instead of
+        // relying on that. The guard covers every error path from here on,
+        // including a rename that cannot commit, and a failed create leaves it
+        // removing a name that never existed (a tolerated `NotFound`).
+        let mut staging = StreamStagingGuard::new(tmp_path.clone());
         let created = self
             .io_gate
             .run({
@@ -864,11 +872,6 @@ impl BlobStore for FileSystemBlobStore {
             .await
             .map_err(CasError::Io)?;
         let mut tmp_file = fs::File::from_std(created);
-        // Declared after the file, so on unwind it drops first; the explicit
-        // `drop(tmp_file)` below closes the handle before any return instead of
-        // relying on that. Windows cannot remove an open file. The guard covers
-        // every error path from here on, including a rename that cannot commit.
-        let mut staging = StreamStagingGuard::new(tmp_path.clone());
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0u8; Self::stream_buffer_size()];
         let mut total: u64 = 0;
@@ -1773,6 +1776,88 @@ mod tests {
             .map(|entry| entry.expect("temp entry").file_name())
             .collect();
         assert!(leftovers.is_empty(), "the failed commit left staging files behind: {leftovers:?}");
+    }
+
+    /// Concurrent streams stage under names of their own: a failing stream
+    /// removes only its own staging file while another lands its object.
+    ///
+    /// The failing reader holds its staging file open until the landing stream
+    /// finishes, so the two streams really overlap rather than running one
+    /// after the other.
+    #[tokio::test]
+    async fn regression_concurrent_streams_stage_under_their_own_names() {
+        use std::task::Poll;
+
+        /// Yields one chunk, then waits for `release` before failing.
+        struct HeldFailingReader {
+            chunk: Option<Vec<u8>>,
+            release: tokio::sync::oneshot::Receiver<()>,
+        }
+
+        impl AsyncRead for HeldFailingReader {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                match self.chunk.take() {
+                    Some(chunk) => {
+                        assert!(
+                            chunk.len() <= buf.remaining(),
+                            "the fixture chunk has to fit one read buffer"
+                        );
+                        buf.put_slice(&chunk);
+                        Poll::Ready(Ok(()))
+                    }
+                    None => {
+                        match std::future::Future::poll(std::pin::Pin::new(&mut self.release), cx) {
+                            Poll::Ready(_) => Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::ConnectionReset,
+                                "stream failed",
+                            ))),
+                            Poll::Pending => Poll::Pending,
+                        }
+                    }
+                }
+            }
+        }
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let store = FileSystemBlobStore::create(dir.path().to_path_buf(), Vec::new())
+            .await
+            .expect("create store");
+        let content = b"object that lands while another fails";
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let mut failing =
+            HeldFailingReader { chunk: Some(b"partial object".to_vec()), release: wait };
+        let mut landing: &[u8] = content;
+        let landing = async {
+            let result = store.write_stream(ObjectEncoding::Full, &mut landing).await;
+            // Releases the failing stream only after this one committed.
+            drop(release);
+            result
+        };
+        let (failed, landed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(store.write_stream(ObjectEncoding::Full, &mut failing), landing)
+        })
+        .await
+        .expect("both streams settle within the bound");
+
+        assert!(
+            matches!(&failed, Err(CasError::Io(error)) if error.kind() == io::ErrorKind::ConnectionReset),
+            "expected the reader error, got {failed:?}"
+        );
+        let (hash, length) = landed.expect("the other stream lands");
+        assert_eq!(length, content.len() as u64);
+        assert_eq!(
+            std::fs::read(hash_to_path(dir.path(), &hash)).expect("read landed object"),
+            content
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(".tmp"))
+            .expect("stream temp dir")
+            .map(|entry| entry.expect("temp entry").file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "staging files survived: {leftovers:?}");
     }
 
     /// A leftover read-only staging file must not wedge the next commit.

@@ -5993,6 +5993,10 @@ mod tests {
             );
             previous = snap.items.0;
         }
+        assert_eq!(
+            previous, 2,
+            "both budget items completed, so the final count is the item count"
+        );
     }
 
     // ── process position ≤ total ───────────────────────────────

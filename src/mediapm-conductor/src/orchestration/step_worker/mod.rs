@@ -60,6 +60,32 @@ fn executable_timeout() -> Duration {
     if secs > 0 { Duration::from_secs(secs) } else { DEFAULT_EXECUTABLE_TIMEOUT }
 }
 
+/// Which side of a deadline race settled first.
+enum DeadlineRace<T> {
+    /// The work finished; the value is its result.
+    Completed(T),
+    /// The deadline passed before the work finished.
+    Deadline,
+}
+
+/// Races `work` against `deadline`, preferring a completed result.
+///
+/// `tokio::select!` polls ready branches in random order unless it is
+/// `biased`, so an unbiased race can report the deadline for work that had
+/// already finished in the same poll. `biased` with `work` first makes a
+/// completed result win the tie.
+async fn race_deadline<F, T, D>(work: F, deadline: D) -> DeadlineRace<T>
+where
+    F: std::future::Future<Output = T>,
+    D: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        result = work => DeadlineRace::Completed(result),
+        () = deadline => DeadlineRace::Deadline,
+    }
+}
+
 /// Cooperative cancellation of the step work one conductor has in flight.
 ///
 /// The facade owns one handle per conductor and every step worker holds a
@@ -257,6 +283,28 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), cancellation.cancelled())
             .await
             .expect("a cancellation with no subscriber must still resolve `cancelled()`");
+    }
+
+    /// A result that is ready in the same poll as the deadline wins the race.
+    ///
+    /// `tokio::select!` is random without `biased`, so one assertion would pass
+    /// half the time under the bug; repeating makes the failure certain.
+    #[tokio::test]
+    async fn a_ready_result_wins_a_deadline_tie() {
+        for _ in 0..1000 {
+            let raced = race_deadline(std::future::ready(7u8), std::future::ready(())).await;
+            assert!(
+                matches!(raced, DeadlineRace::Completed(7)),
+                "the completed result must win the tie"
+            );
+        }
+    }
+
+    /// Pending work loses to a ready deadline.
+    #[tokio::test]
+    async fn pending_work_loses_to_the_deadline() {
+        let raced = race_deadline(std::future::pending::<u8>(), std::future::ready(())).await;
+        assert!(matches!(raced, DeadlineRace::Deadline), "the deadline must end pending work");
     }
 
     /// A subscriber created after the cancellation resolves immediately.

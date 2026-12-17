@@ -241,7 +241,7 @@ pub(crate) fn bar_color_code(status: TrackStatus, is_overall: bool) -> &'static 
 ///
 /// Fields are joined by single interior spaces and the render has no leading
 /// or trailing space: the frame template in
-/// [`FramePlan::render_row`](super::FramePlan) is the only place the separator
+/// [`FramePlan::render_row`](super::plan::FramePlan) is the only place the separator
 /// around the bar is added, so a suffix that carried its own would draw two.
 ///
 /// Normative truncation spec: see [`semantic_truncate_suffix`].

@@ -2,9 +2,10 @@
 
 use crate::SyncStep;
 use crate::config::hierarchy_types::HierarchyPath;
+use mediapm_utils::progress::PrefixComponents;
 use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 
-use super::tests_common::{open_hierarchy_cas, single_media_document};
+use super::tests_common::{open_hierarchy_cas, resolvable_media_document, single_media_document};
 use super::*;
 
 /// An expired deadline writes nothing and reports itself.
@@ -99,13 +100,151 @@ async fn an_expired_deadline_finishes_the_overall_row_red() {
     );
 }
 
-/// An overrun phase is a timeout even when no entry was skipped.
+/// An overrun that only finishes after its entries were dispatched still
+/// reports a timeout, and the caller returns before the stale sweep.
 ///
-/// Every worker may have started before the deadline and finished after it:
-/// the drain then reports no skip, and only the expiry check catches the
-/// overrun instead of returning success.
+/// [`SlowEntryRowScreen`] holds the entry row open past the budget, so the
+/// overrun is certain even on a fast machine and the recorded row is the
+/// witness that the entry was dispatched rather than skipped. The seeded
+/// managed path is not part of this document, so a run that reached the sweep
+/// would drop it; the timeout must leave it in place. The same run without a
+/// deadline then sweeps it, which is what makes the timeout assertion
+/// discriminating.
+#[tokio::test]
+async fn an_overrun_after_dispatch_reports_the_timeout_before_the_stale_sweep() {
+    let root = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let hash = cas
+        .put(bytes::Bytes::from_static(b"one dispatched entry"))
+        .await
+        .expect("seed the entry's content");
+    let document = resolvable_media_document(&hash.to_string());
+    let mut state = MediaPmState::default();
+    let unvisited_path = "a path this run never visits".to_string();
+    state.managed_files.insert(
+        unvisited_path.clone(),
+        ManagedFileRecord {
+            media_id: "gone".to_string(),
+            variant: "default".to_string(),
+            hash: hash.to_string(),
+        },
+    );
+    let Some(deadline) = PhaseDeadline::new(std::time::Duration::from_millis(5)) else {
+        panic!("5ms always fits an instant");
+    };
+    let recording = RecordingProgressTracker::new();
+    let screen = SlowEntryRowScreen {
+        recording: recording.clone(),
+        delay: std::time::Duration::from_millis(50),
+        delayed: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let result = sync_hierarchy_until(
+        &paths,
+        &document,
+        &mut state,
+        &cas,
+        false,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        Some(Arc::new(screen)),
+        None,
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+        Some(deadline),
+    )
+    .await;
+
+    let ops = recording.ops();
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, ProgressOp::AddBar { label, .. } if label != OVERALL_LABEL)),
+        "the entry row was opened, so the timeout cannot be a pre-dispatch skip: {ops:?}"
+    );
+    assert!(
+        matches!(
+            result,
+            Err(MediaPmError::PhaseTimeout { phase: SyncStep::Materialize, budget_secs: 1 })
+        ),
+        "an overrun reports the materialize phase timeout: {result:?}"
+    );
+    assert!(
+        state.managed_files.contains_key(&unvisited_path),
+        "a timed-out run must not drop a managed path its partial view did not visit"
+    );
+
+    let control = sync_hierarchy_until(
+        &paths,
+        &document,
+        &mut state,
+        &cas,
+        false,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        None,
+        None,
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+        None,
+    )
+    .await;
+    assert!(control.is_ok(), "the deadline-free control run succeeds: {control:?}");
+    assert!(
+        !state.managed_files.contains_key(&unvisited_path),
+        "the control run sweeps the unvisited path, so the timeout run's assertion discriminates"
+    );
+}
+
+/// A screen that holds the first entry row open past the phase deadline.
+///
+/// The deadline is checked before an entry is dispatched and again by its
+/// worker before the row opens, so with only fast work a run could not tell a
+/// pre-dispatch expiry from a post-drain overrun: on a fast machine the entry
+/// might even finish inside the budget. Delaying the row's creation past the
+/// budget makes the overrun certain and keeps the row's `AddBar` as the
+/// dispatch witness.
+struct SlowEntryRowScreen {
+    recording: RecordingProgressTracker,
+    delay: std::time::Duration,
+    delayed: std::sync::atomic::AtomicBool,
+}
+
+impl ProgressScreenApi for SlowEntryRowScreen {
+    fn add_bar(&self, total: u64, label: &str) -> Arc<dyn ProgressBarApi> {
+        // The overall bar is added first; only the first entry row is delayed.
+        if label != OVERALL_LABEL && !self.delayed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(self.delay);
+        }
+        Arc::new(self.recording.add_bar(total, label))
+    }
+
+    fn add_bar_with_prefix(
+        &self,
+        total: u64,
+        prefix: &PrefixComponents,
+    ) -> Arc<dyn ProgressBarApi> {
+        Arc::new(self.recording.add_bar_with_prefix(total, prefix))
+    }
+
+    fn join(&self) {
+        self.recording.join();
+    }
+}
+
+/// Every deadline signal stops the run; a live deadline with no signal does
+/// not.
+///
+/// The three branches are asserted directly because the integration test can
+/// only observe one of them at a time: a skipped dispatch and a worker that
+/// stood down are both incomplete runs even before the clock expires.
 #[test]
-fn an_expired_deadline_after_the_drain_is_a_timeout() {
+fn every_deadline_signal_stops_the_run() {
+    let Some(live) = PhaseDeadline::new(std::time::Duration::from_secs(60)) else {
+        panic!("a minute fits an instant");
+    };
     let Some(expired) = PhaseDeadline::new(std::time::Duration::ZERO) else {
         panic!("a zero budget always fits an instant");
     };
@@ -113,11 +252,10 @@ fn an_expired_deadline_after_the_drain_is_a_timeout() {
         deadline_stopped_the_run(expired, false, false),
         "an expired deadline is a timeout with no skipped entry"
     );
-
-    let Some(live) = PhaseDeadline::new(std::time::Duration::from_secs(60)) else {
-        panic!("a minute fits an instant");
-    };
-    assert!(!deadline_stopped_the_run(live, false, false), "a live deadline is not a timeout");
+    assert!(
+        !deadline_stopped_the_run(live, false, false),
+        "a live deadline with no stand-down is not a timeout"
+    );
     assert!(deadline_stopped_the_run(live, true, false), "a skipped dispatch is a timeout");
     assert!(deadline_stopped_the_run(live, false, true), "a worker that stood down is a timeout");
 }

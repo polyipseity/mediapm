@@ -9,7 +9,9 @@ use mediapm_cas::{CasApi, Hash};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use super::{EXECUTABLE_TIMEOUT_ENV_VAR, StepCancellation, executable_timeout};
+use super::{
+    DeadlineRace, EXECUTABLE_TIMEOUT_ENV_VAR, StepCancellation, executable_timeout, race_deadline,
+};
 use crate::error::ConductorError;
 use crate::tools::{HostBuiltinRequest, HostBuiltins};
 
@@ -392,17 +394,25 @@ async fn wait_for_child(
     };
     // The select is what lets cancellation reach a running child: when the
     // signal wins, the timed future is dropped (with its pipe handles) and the
-    // child is free to be killed and reaped by the caller.
+    // child is free to be killed and reaped by the caller. The deadline is
+    // raced through `race_deadline`, so a child that finished in the same poll
+    // as the deadline reports its exit instead of a timeout.
+    let work = timeout(timeout_duration, async {
+        drain_child_output(child, stdout, stderr, on_progress_frame).await?;
+        child
+            .wait()
+            .await
+            .map_err(|source| ConductorError::io("wait for child process", command, source))
+    });
+    let raced = race_deadline(work, deadline_wait);
+    tokio::pin!(raced);
     let outcome = tokio::select! {
-        outcome = timeout(timeout_duration, async {
-            drain_child_output(child, stdout, stderr, on_progress_frame).await?;
-            child
-                .wait()
-                .await
-                .map_err(|source| ConductorError::io("wait for child process", command, source))
-        }) => Some(outcome),
+        biased;
+        raced = &mut raced => match raced {
+            DeadlineRace::Completed(outcome) => Some(outcome),
+            DeadlineRace::Deadline => return ChildWaitOutcome::Deadline,
+        },
         () = cancellation.cancelled() => None,
-        () = deadline_wait => return ChildWaitOutcome::Deadline,
     };
     match outcome {
         Some(Ok(Ok(status))) => ChildWaitOutcome::Exited(status),

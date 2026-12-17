@@ -721,8 +721,9 @@ fn apply_demo_conductor_budgets(
 thread_local! {
     /// Phase reports the demo's observer saw, in order.
     ///
-    /// Thread local because each test runs on its own thread and the demo's
-    /// current-thread runtime keeps its sync on that same thread.
+    /// Thread local because each test runs on its own thread, and `main_is_exercised`
+    /// drives the demo's root future on that thread, so the observer records
+    /// there even though `#[tokio::main]` builds a multi-thread runtime.
     static OBSERVED_PHASES: std::cell::RefCell<Vec<mediapm::SyncPhaseReport>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -7759,7 +7760,8 @@ mod tests {
         let second = super::demo_sync_options(timeouts, true);
         assert_eq!(
             second.phase_timeouts, options.phase_timeouts,
-            "the idempotency re-run reuses the first call's phase budgets"
+            "the shared builder gives both calls the same nominal budgets; the run caps each \
+             sync at its remaining deadline"
         );
         assert!(second.no_progress, "the idempotency re-run suppresses progress");
     }

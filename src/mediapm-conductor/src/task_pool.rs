@@ -599,6 +599,13 @@ impl Default for TaskPool {
 }
 
 impl Drop for TaskPool {
+    /// Cancels the pool; it does not join it.
+    ///
+    /// Dropping is not a substitute for [`TaskPool::join`]: running CPU
+    /// closures keep running on the shared workers, and the temp dirs they own
+    /// through RAII are reaped only when `join` waits for them. A caller that
+    /// submitted such work must `cancel` and then `join` before dropping the
+    /// pool.
     fn drop(&mut self) {
         self.cancel();
         // The CPU workers are shared and process-wide, so they are not joined
@@ -804,14 +811,17 @@ mod tests {
         let parallelism = pool.cpu_parallelism();
         let running = Arc::new(AtomicUsize::new(0));
         let ran = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(std::sync::Barrier::new(parallelism + 1));
+        let gate = Arc::new(TimeoutBarrier::new(parallelism + 1));
         let mut blockers = Vec::new();
         for _ in 0..parallelism {
             let running = Arc::clone(&running);
             let gate = Arc::clone(&gate);
             blockers.push(pool.spawn_cpu(move || {
                 running.fetch_add(1, Ordering::AcqRel);
-                gate.wait();
+                assert!(
+                    gate.wait(Duration::from_secs(5)),
+                    "every worker arrives within the timeout"
+                );
             }));
         }
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -827,7 +837,7 @@ mod tests {
             }));
         }
         pool.cancel();
-        gate.wait();
+        assert!(gate.wait(Duration::from_secs(5)), "the blocked workers are released");
         for handle in blockers {
             assert_eq!(handle.wait().await, TaskOutcome::Completed(()));
         }

@@ -231,9 +231,80 @@ fn production_source(source: &str) -> String {
     production.join("\n")
 }
 
-/// Whether `attr` is a `cfg` attribute gating on `test`.
+/// Whether `attr` is a `cfg` attribute that requires `test` to be enabled.
+///
+/// Only `test` itself and an `all(...)` containing it qualify: `any(test,
+/// feature = "...")` can be enabled without `test`, and `not(test)` is its
+/// opposite, so neither gates a test-only item. String contents are stripped
+/// first, so `feature = "test"` is not mistaken for the predicate.
 fn is_test_cfg(attr: &str) -> bool {
-    attr.starts_with("#[cfg(") && attr.ends_with(")]") && attr.contains("test")
+    let Some(predicate) =
+        attr.trim().strip_prefix("#[cfg(").and_then(|rest| rest.strip_suffix(")]"))
+    else {
+        return false;
+    };
+    cfg_requires_test(predicate)
+}
+
+/// Whether the `cfg` predicate requires `test` to be enabled.
+fn cfg_requires_test(predicate: &str) -> bool {
+    let predicate = strip_cfg_strings(predicate);
+    let predicate = predicate.trim();
+    if predicate == "test" {
+        return true;
+    }
+    let Some(members) = predicate.strip_prefix("all(").and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    split_cfg_members(members).iter().any(|member| cfg_requires_test(member))
+}
+
+/// Removes string literals from a `cfg` predicate, escapes included.
+fn strip_cfg_strings(predicate: &str) -> String {
+    let mut stripped = String::with_capacity(predicate.len());
+    let mut chars = predicate.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '"' {
+            stripped.push(ch);
+            continue;
+        }
+        let mut escaped = false;
+        for inner in chars.by_ref() {
+            match inner {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => break,
+                _ => {}
+            }
+        }
+    }
+    stripped
+}
+
+/// Splits the members of `all(...)` at its top-level commas.
+fn split_cfg_members(members: &str) -> Vec<String> {
+    let mut split = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    for ch in members.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if depth == 0 => split.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        split.push(current);
+    }
+    split
 }
 
 /// Whether text carries a run of 64 hex digits, the length of a generated
@@ -331,6 +402,51 @@ fn source_scan_stops_at_a_feature_gated_test_module() {
     assert!(
         !has_secret_length_hex_run(&production_source(source)),
         "a feature-gated test module is still a test module"
+    );
+}
+
+/// `not(test)` is production code: it is compiled exactly when `test` is off.
+#[test]
+fn source_scan_keeps_a_negated_test_cfg_as_production() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(not(test))]\n",
+        "mod fixtures;\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    assert!(
+        has_secret_length_hex_run(&production_source(source)),
+        "not(test) ships, so what follows it must stay in the gate"
+    );
+}
+
+/// `any(test, ...)` can be enabled without `test`, so it is not a test gate.
+#[test]
+fn source_scan_keeps_an_any_test_cfg_as_production() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(any(test, feature = \"progress\"))]\n",
+        "mod shared;\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    assert!(
+        has_secret_length_hex_run(&production_source(source)),
+        "any(test, ...) also compiles outside tests"
+    );
+}
+
+/// A feature named `test` is not the `test` cfg.
+#[test]
+fn source_scan_keeps_a_feature_named_test_as_production() {
+    let source = concat!(
+        "fn production() {}\n",
+        "#[cfg(feature = \"test\")]\n",
+        "mod fixtures;\n",
+        "const KEY: &str = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\";\n",
+    );
+    assert!(
+        has_secret_length_hex_run(&production_source(source)),
+        "a string that spells test is not the test predicate"
     );
 }
 

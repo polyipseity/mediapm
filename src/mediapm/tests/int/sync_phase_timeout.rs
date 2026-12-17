@@ -130,3 +130,33 @@ async fn the_materialize_phase_reports_its_timeout() -> Result<(), MediaPmError>
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
+
+/// A workflow phase that outlives its budget reports the workflow phase.
+///
+/// The conductor answers an expired run deadline with
+/// [`mediapm_conductor::ConductorError::RunDeadlineExceeded`]; the service must
+/// map that to its own phase timeout naming the workflow phase and the budget
+/// the caller set, not surface the conductor error.
+#[tokio::test]
+async fn the_workflow_phase_reports_its_timeout() -> Result<(), MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+    let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+    seed_probe_workspace(&mut service, &uri).await?;
+
+    let error = sync_with_timeouts(
+        &mut service,
+        SyncPhaseTimeouts { workflow: Some(Duration::ZERO), ..SyncPhaseTimeouts::default() },
+        vec![SyncStep::Tools, SyncStep::Workflow],
+    )
+    .await
+    .expect_err("a zero workflow budget cannot outlast the first managed workflow");
+
+    assert!(
+        matches!(error, MediaPmError::PhaseTimeout { phase: SyncStep::Workflow, budget_secs: 0 }),
+        "the conductor's deadline error maps to the workflow phase timeout: {error:?}"
+    );
+    assert_eq!(error.code(), "MPM-E012", "the timeout carries its own code: {error:?}");
+
+    service.shutdown().await.expect("service shutdown");
+    Ok(())
+}

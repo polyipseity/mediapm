@@ -229,21 +229,21 @@ impl GatedResponse {
         self.response.bytes().await
     }
 
-    /// Streams the body, holding the host slot until the stream is dropped.
+    /// Streams the body, holding the host slot until the stream ends or is dropped.
     #[must_use]
     pub fn bytes_stream(self) -> GatedByteStream {
-        GatedByteStream { stream: Box::pin(self.response.bytes_stream()), _permit: self.permit }
+        GatedByteStream { stream: Box::pin(self.response.bytes_stream()), permit: self.permit }
     }
 }
 
-/// A byte stream that keeps its host slot until dropped.
+/// A byte stream that keeps its host slot until the body ends or it is dropped.
 ///
-/// The slot is held by a field rather than by the stream's producer, so abandoning the stream halfway through a body still releases it exactly once.
+/// The slot is held by a field rather than by the stream's producer, so abandoning the stream halfway through a body still releases it exactly once, and an exhausted body releases it before the stream value is dropped.
 pub struct GatedByteStream {
     /// The underlying response body stream.
     stream: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
-    /// The host slot, held for the stream's lifetime.
-    _permit: Option<HostPermit>,
+    /// The host slot, held for the stream's lifetime (or until the body ends).
+    permit: Option<HostPermit>,
 }
 
 impl std::fmt::Debug for GatedByteStream {
@@ -255,8 +255,15 @@ impl std::fmt::Debug for GatedByteStream {
 impl Stream for GatedByteStream {
     type Item = Result<Bytes, reqwest::Error>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.stream.as_mut().poll_next(cx)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let next = this.stream.as_mut().poll_next(cx);
+        if matches!(next, Poll::Ready(None)) {
+            // The body ended: release the slot now rather than at drop, so a
+            // caller that keeps the stream value around cannot starve the gate.
+            this.permit.take();
+        }
+        next
     }
 }
 
@@ -411,5 +418,33 @@ mod tests {
         );
         assert!(super::MEDIAPM_USER_AGENT.contains(env!("CARGO_PKG_REPOSITORY")));
         assert!(super::MEDIAPM_USER_AGENT.contains("https://github.com/polyipseity/mediapm"));
+    }
+
+    /// An exhausted body releases its host slot before the stream is dropped.
+    #[test]
+    fn an_exhausted_stream_releases_its_host_permit() {
+        use std::task::{Context, Poll, Waker};
+
+        use bytes::Bytes;
+        use futures_util::Stream;
+        use mediapm_utils::http_gate::HostGate;
+
+        use super::GatedByteStream;
+
+        let gate = HostGate::new(1);
+        let permit = gate.acquire_blocking("gate.test:80");
+        let body =
+            futures_util::stream::iter(vec![Ok::<_, reqwest::Error>(Bytes::from_static(b"body"))]);
+        let mut gated = Box::pin(GatedByteStream { stream: Box::pin(body), permit: Some(permit) });
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(gated.as_mut().poll_next(&mut cx).is_ready(), "the body yields its chunk");
+        assert_eq!(gate.in_flight("gate.test:80"), 1, "a live body keeps its slot");
+        assert!(matches!(gated.as_mut().poll_next(&mut cx), Poll::Ready(None)));
+        assert_eq!(
+            gate.in_flight("gate.test:80"),
+            0,
+            "an exhausted body releases its slot before the stream is dropped"
+        );
     }
 }

@@ -26,7 +26,6 @@ use crate::work_material::{
     warn_discarded_step_fields,
 };
 
-use super::StepCancellation;
 use super::cache::{CurrentMaterial, LookupResult, lookup_instance};
 use super::capture::capture_outputs;
 use super::inputs::resolve_step_inputs;
@@ -36,6 +35,7 @@ use super::sandbox::{
     resolve_executable_under_payload_root,
 };
 use super::template::{ResolvedCommandParts, StagedInputs, TemplateContext, resolve_command_parts};
+use super::{DeadlineRace, StepCancellation, race_deadline};
 
 /// One dispatched execution: what the tool produced, the argv it ran, and the
 /// inputs its command staged on the way.
@@ -83,12 +83,12 @@ async fn dispatch_tool_execution<C: CasApi + ConstraintApi + Send + Sync>(
         // builtin's await points; a builtin that never awaits cannot be
         // interrupted, but none of the shipped ones holds the thread.
         let result = match request.deadline {
-            Some(deadline) => tokio::select! {
-                result = builtin => result?,
-                () = tokio::time::sleep_until(deadline.into()) => {
-                    return Err(ConductorError::RunDeadlineExceeded);
+            Some(deadline) => {
+                match race_deadline(builtin, tokio::time::sleep_until(deadline.into())).await {
+                    DeadlineRace::Completed(result) => result?,
+                    DeadlineRace::Deadline => return Err(ConductorError::RunDeadlineExceeded),
                 }
-            },
+            }
             None => builtin.await?,
         };
         Ok(DispatchedExecution {

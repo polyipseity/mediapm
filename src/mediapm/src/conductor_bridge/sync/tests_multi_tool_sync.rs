@@ -3,7 +3,9 @@
 use crate::config::ToolRequirement;
 use crate::example_isolation::lock_process_env;
 use mediapm_utils::progress::ProgressTerminal;
-use mediapm_utils::progress::recording::{BarId, ProgressOp, RecordingProgressTracker};
+use mediapm_utils::progress::recording::{
+    BarId, ProgressOp, RecordedProgressOp, RecordingProgressTracker,
+};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -21,7 +23,10 @@ use super::*;
 /// sources: its `resolve_tool_fetch` arm returns no sources, so no metadata or
 /// payload seeding is required and the pass creates no fetch or process bar for
 /// it.
-async fn seed_two_tool_cache(cache_root: &std::path::Path) {
+///
+/// Returns the total number of payload bytes seeded, so a caller can assert the
+/// fetch row's final fill against the bytes actually served.
+async fn seed_two_tool_cache(cache_root: &std::path::Path) -> u64 {
     let cache = Cache::open(
         cache_root,
         &[
@@ -54,11 +59,13 @@ async fn seed_two_tool_cache(cache_root: &std::path::Path) {
     // these exact keys makes the run network-free. The keys are built from
     // the same base the provider builds its URLs from, so a seam-redirected
     // run seeds the URLs that run will look up.
+    let mut payload_bytes = 0u64;
     for (filename, payload) in &[
         ("yt-dlp.exe", &b"fake yt-dlp windows binary"[..]),
         ("yt-dlp_macos", &b"fake yt-dlp macos binary"[..]),
         ("yt-dlp_linux", &b"fake yt-dlp linux binary"[..]),
     ] {
+        payload_bytes += payload.len() as u64;
         let url = format!(
             "{}/yt-dlp/yt-dlp/releases/download/{tag}/{filename}",
             crate::tools::provider::github_download_base()
@@ -69,6 +76,7 @@ async fn seed_two_tool_cache(cache_root: &std::path::Path) {
     // only requests it, and the caller's TempDir outlives this call, so a
     // prune pass could write the index after that directory is removed.
     cache.shutdown().await;
+    payload_bytes
 }
 
 /// Asserts the overall `syncing tools` bar ended the run at its total (spec AC3).
@@ -113,6 +121,67 @@ fn assert_overall_position_reaches_total(
     );
 }
 
+/// Replays the ops recorded for `bar` and returns `(added_total, final_total, final_position)`.
+///
+/// The row's contract is one-way: its total never shrinks and its fill never
+/// recedes. `added_total` is the denominator the row was born with, and the
+/// two finals are what its last op left behind. Any op that moves the row
+/// backward fails here with the recorded values.
+fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64) {
+    let mut added_total = None;
+    let mut total = 0u64;
+    let mut position = 0u64;
+    for entry in ops.iter().filter(|entry| entry.bar == bar) {
+        match &entry.op {
+            ProgressOp::AddBar { total: added, .. } => {
+                added_total = Some(*added);
+                total = *added;
+            }
+            ProgressOp::SetTotal { total: next } => {
+                assert!(*next >= total, "the bar total moved backward: {next} < {total}");
+                total = *next;
+            }
+            ProgressOp::SetPosition { pos } => {
+                assert!(*pos >= position, "the bar fill receded: {pos} < {position}");
+                position = *pos;
+            }
+            _ => {}
+        }
+    }
+    (added_total.expect("the bar was added"), total, position)
+}
+
+/// Asserts the fetch row's one-way contract against the bytes the fixture served.
+///
+/// The row opens on the providers' soft size hints, so its `AddBar` total is a
+/// positive upper bound rather than the source count; a measured size can only
+/// undercut it. Replaying the row proves the total never shrank and the fill
+/// never receded, and the fill must end on the served bytes without passing the
+/// hint ceiling.
+fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64) {
+    let fetch_bar = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label.ends_with("[fch]") => Some(entry.bar),
+            _ => None,
+        })
+        .expect("the fetch row was added");
+    let (hint_total, final_total, final_position) = replay_monotone_bar(recorded, fetch_bar);
+    assert!(hint_total > 0, "the fetch row opens on the providers' size hints, got 0");
+    assert_eq!(
+        final_total, hint_total,
+        "the served size undercuts the hint, so the hint stays the total"
+    );
+    assert_eq!(
+        final_position, served_bytes,
+        "the fetch fill must land on the bytes the cache served"
+    );
+    assert!(
+        final_position <= final_total,
+        "the fetch fill cannot exceed its total: {final_position} > {final_total}"
+    );
+}
+
 /// Verifies that the parallel provisioning driver creates the correct
 /// per-tool bars regardless of completion order. The assertion is a
 /// **sorted multiset** of `(tool_id, phase)` pairs extracted from every
@@ -134,8 +203,9 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     let tracker = RecordingProgressTracker::new();
     let state = MediaPmState::default();
 
-    // Seed the cache with yt-dlp metadata + payloads.
-    seed_two_tool_cache(cache_root_tmp.path()).await;
+    // Seed the cache with yt-dlp metadata + payloads. The returned byte count
+    // is what the fetch row's fill must land on.
+    let served_bytes = seed_two_tool_cache(cache_root_tmp.path()).await;
     // Cache handle dropped inside the fixture — directory lock released.
 
     let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
@@ -235,22 +305,25 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         "sorted (tool_id, phase) multiset mismatch — order-independence violated"
     );
 
-    // --- bar totals: [fch] = 3, [pro] = 3 for the one fetched tool ---
+    // --- bar totals: [pro] opens on the item count, [fch] on the size hints ---
     // Only the provider-pipeline tool (yt-dlp) draws fetch/process bars.
     for op in &add_bars {
         if let ProgressOp::AddBar { label, total } = op
-            && (label.ends_with("[fch]") || label.ends_with("[pro]"))
+            && label.ends_with("[pro]")
         {
             assert!(
                 label.starts_with("yt-dlp"),
                 "only a fetching tool draws fetch and process bars, got {label}"
             );
-            assert_eq!(
-                *total, 3,
-                "{label}: expected total 3 for plain-binary sources, got {total}"
-            );
+            assert_eq!(*total, 3, "{label}: one process item per plain-binary source, got {total}");
         }
     }
+
+    // The fetch row's denominator is a soft upper bound (the providers' size
+    // hints), not the source count: a measured size may undercut it. What the
+    // contract guarantees is one-way motion, so replay the row instead of
+    // pinning the hint number.
+    assert_fetch_bar_contract(&tracker.recorded(), served_bytes);
 
     // --- overall position reaches total (spec AC3, fetched-only success) ---
     // Both entries took the `Resolved` path (seeded cache, no network): the
