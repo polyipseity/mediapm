@@ -2,6 +2,7 @@
 
 use crate::SyncStep;
 use crate::config::hierarchy_types::HierarchyPath;
+use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 
 use super::tests_common::{open_hierarchy_cas, single_media_document};
 use super::*;
@@ -47,6 +48,54 @@ async fn an_expired_deadline_writes_nothing() {
     assert!(
         !paths.hierarchy_root_dir.join("test_file").exists(),
         "a timed-out run writes no output"
+    );
+}
+
+/// An expired deadline finishes the caller's overall row red.
+///
+/// The abort returns before any entry is dispatched, but the row is already
+/// on screen, so it must not stay Active forever: the run ends with
+/// `FinishError` and never `FinishSuccess`.
+#[tokio::test]
+async fn an_expired_deadline_finishes_the_overall_row_red() {
+    let root = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(root.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let mut state = MediaPmState::default();
+    let Some(deadline) = PhaseDeadline::new(std::time::Duration::ZERO) else {
+        panic!("a zero budget always fits an instant");
+    };
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+
+    let result = sync_hierarchy_until(
+        &paths,
+        &single_media_document("src1", HierarchyPath::simple("test_file")),
+        &mut state,
+        &cas,
+        false,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        Some(Arc::new(recording.clone())),
+        Some(Arc::new(overall)),
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+        Some(deadline),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(MediaPmError::PhaseTimeout { phase: SyncStep::Materialize, .. })),
+        "an expired deadline reports the phase timeout: {result:?}"
+    );
+    let ops = recording.ops();
+    assert!(
+        ops.contains(&ProgressOp::FinishError),
+        "the aborted overall row finishes red: {ops:?}"
+    );
+    assert!(
+        !ops.contains(&ProgressOp::FinishSuccess),
+        "the aborted overall row is never green: {ops:?}"
     );
 }
 

@@ -2611,10 +2611,15 @@ pub(crate) async fn reconcile_desired_tools_until(
 ) -> Result<ToolSyncOutcome, MediaPmError> {
     // A budget already spent before the phase starts is reported before any
     // work: nothing is open yet to shut down, and the phase could only render
-    // a bar it would immediately abandon.
+    // a bar it would immediately abandon. The caller's overall row is already
+    // on screen, though, so this phase finishes it red before returning rather
+    // than leaving it active forever behind a joined screen.
     if let Some(deadline) = deadline
         && deadline.expired()
     {
+        if let Some(bar) = overall_bar.as_ref() {
+            bar.finish_error();
+        }
         return Err(tools_phase_timeout(deadline));
     }
 

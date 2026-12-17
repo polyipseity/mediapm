@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{TestConductor, doc_with_workflows, echo_tool};
+use crate::{TestConductor, doc_with_workflows, echo_tool, write_conductor_config};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::orchestration::progress_labels::WorkerBarLabel;
 use mediapm_conductor::{ToolKindSpec, ToolRuntime, WorkflowSpec, WorkflowStepSpec};
@@ -578,6 +578,8 @@ async fn single_step_success_progress_ops() {
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
+            // The coordinator only finalizes: the facade finishes after save.
+            ProgressOp::BeginFinalizing,
             ProgressOp::FinishSuccess,
         ],
     );
@@ -653,6 +655,8 @@ async fn two_step_same_level_success_progress_ops() {
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
+            // The coordinator only finalizes: the facade finishes after save.
+            ProgressOp::BeginFinalizing,
             ProgressOp::FinishSuccess,
         ],
     );
@@ -914,6 +918,8 @@ async fn two_step_sequential_levels_progress_ops() {
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
+            // The coordinator only finalizes: the facade finishes after save.
+            ProgressOp::BeginFinalizing,
             ProgressOp::FinishSuccess,
         ],
     );
@@ -1613,6 +1619,8 @@ async fn retry_tally_counts_the_attempt_in_total_only() {
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: String::new(), ..Default::default() },
             },
+            // The coordinator only finalizes: the facade finishes after save.
+            ProgressOp::BeginFinalizing,
             ProgressOp::FinishSuccess,
         ],
     );
@@ -1827,6 +1835,8 @@ async fn final_failure_tally_counts_the_terminal_outcome() {
             ProgressOp::SetSuffixComponents {
                 components: SuffixComponents { custom: "1 failed".into(), ..Default::default() },
             },
+            // The coordinator only finalizes: the facade finishes after save.
+            ProgressOp::BeginFinalizing,
             ProgressOp::FinishError,
         ],
     );
@@ -1898,4 +1908,138 @@ async fn worker_elapsed_accumulates_across_short_tasks() {
         );
     }
     tc.shutdown().await;
+}
+
+/// A failed state save finishes the overall row red, after finalizing.
+///
+/// The facade is the bar's owner: the coordinator only calls
+/// `BeginFinalizing`, and the save and the terminal finish happen after the
+/// actor returns. A save that cannot publish must therefore leave the row red,
+/// never green with the run's clean summary.
+///
+/// The failure is a real one: the state file lives in a directory the test
+/// makes read-only, so the load (a missing file) succeeds and the temp-file
+/// write the save publishes through cannot. Unix-only because the failure is
+/// a directory permission; Windows has no equivalent read-only directory bit.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_state_save_finishes_the_overall_row_red() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fix_worker_pool_size();
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let mut paths = mediapm_conductor::RuntimeStoragePaths::new(dir.path());
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    paths.state_file_path = state_dir.join("state.json");
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+            vec![WorkflowSpec {
+                name: "default".into(),
+                display_name: None,
+                description: None,
+                impure: false,
+                steps: vec![step("s1", "echo@v1", "save")],
+            }],
+        ),
+    );
+    let conductor = mediapm_conductor::Conductor::new(
+        paths,
+        mediapm_cas::InMemoryCas::new(),
+        mediapm_conductor::instance_key_secret::ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("lock the state directory");
+
+    let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
+    let result = conductor
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                progress_group: Some(Arc::new(tracker.clone())),
+                overall_bar: Some(Arc::new(overall)),
+                ..Default::default()
+            },
+        )
+        .await;
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("unlock the state directory");
+
+    assert!(result.is_err(), "a save into a read-only directory must fail: {result:?}");
+    let ops = ops_on_overall(&tracker.recorded());
+    assert!(
+        ops.contains(&ProgressOp::BeginFinalizing),
+        "the overall row must finalize before the save is attempted: {ops:?}"
+    );
+    assert!(
+        !ops.contains(&ProgressOp::FinishSuccess),
+        "a failed save must never leave the overall row green: {ops:?}"
+    );
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishError),
+        "the failed save is the row's terminal op: {ops:?}"
+    );
+    conductor.shutdown().await.expect("conductor shutdown");
+}
+
+/// A state-load failure before the run finishes the overall row red.
+///
+/// The facade clones the caller's row before it touches the actor or the
+/// config/state load, so every early return is red, not just the ones after
+/// the coordinator ran. The corrupt state file is a real load failure.
+#[tokio::test]
+async fn a_failed_state_load_finishes_the_overall_row_red() {
+    fix_worker_pool_size();
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = mediapm_conductor::RuntimeStoragePaths::new(dir.path());
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("echo@v1".into(), echo_tool("echo@v1"))]),
+            vec![WorkflowSpec {
+                name: "default".into(),
+                display_name: None,
+                description: None,
+                impure: false,
+                steps: vec![step("s1", "echo@v1", "load")],
+            }],
+        ),
+    );
+    let conductor = mediapm_conductor::Conductor::new(
+        paths.clone(),
+        mediapm_cas::InMemoryCas::new(),
+        mediapm_conductor::instance_key_secret::ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    std::fs::write(&paths.state_file_path, b"{ not a state file")
+        .expect("write a corrupt state file");
+
+    let (tracker, overall) = RecordingProgressTracker::with_overall("workflow", 1);
+    let result = conductor
+        .run_workflow(
+            "default",
+            RunWorkflowOptions {
+                progress_group: Some(Arc::new(tracker.clone())),
+                overall_bar: Some(Arc::new(overall)),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    assert!(result.is_err(), "a corrupt state file must fail the load: {result:?}");
+    let ops = ops_on_overall(&tracker.recorded());
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishError),
+        "the failed load is the row's terminal op: {ops:?}"
+    );
+    assert!(
+        !ops.contains(&ProgressOp::FinishSuccess),
+        "a failed load must never leave the row green: {ops:?}"
+    );
+    conductor.shutdown().await.expect("conductor shutdown");
 }

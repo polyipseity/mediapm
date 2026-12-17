@@ -313,6 +313,11 @@ pub(crate) async fn sync_hierarchy_until(
     if let Some(deadline) = deadline
         && deadline.expired()
     {
+        // The caller's overall row is already on screen: an aborted run is red,
+        // never left active forever.
+        if let Some(bar) = overall_bar.as_ref() {
+            bar.finish_error();
+        }
         return Err(phase_timeout(deadline));
     }
 
@@ -467,14 +472,15 @@ pub(crate) async fn sync_hierarchy_until(
     // one here would discard the report, and the caller still needs it to say
     // how many paths materialized. A run that materialized most of its entries
     // has a real result to report even when one entry did not land.
-    if materialize_error.is_some() || report.missing_paths > 0 {
+    if let Some(error) = materialize_error {
         pb.finish_error();
-    } else {
-        pb.finish_success();
+        return Err(error);
     }
-    if let Some(e) = materialize_error {
-        return Err(e);
-    }
+
+    // Nothing measured is left: the cache flush and the stale-path sweep are
+    // cleanup, so the bar only enters finalizing here and is finished after
+    // the sweep, never green while that work still runs.
+    pb.begin_finalizing();
 
     // The records are written once, here, rather than from the workers. A run
     // that dies inside the loop leaves the previous run's file whole, and a
@@ -494,9 +500,13 @@ pub(crate) async fn sync_hierarchy_until(
         state.managed_files.remove(&stale);
     }
 
-    let stale_result = remove_stale_paths(hierarchy_root, &validated, &desired_managed_paths)?;
-    report.removed_paths = stale_result.0;
-    report.removed_empty_dirs = stale_result.1;
+    let (removed_paths, removed_empty_dirs) = finish_overall_after_sweep(
+        pb.as_ref(),
+        remove_stale_paths(hierarchy_root, &validated, &desired_managed_paths),
+        report.missing_paths,
+    )?;
+    report.removed_paths = removed_paths;
+    report.removed_empty_dirs = removed_empty_dirs;
 
     info!(
         "materialization complete: {} materialized, {} already correct, {} missing, \
@@ -509,6 +519,43 @@ pub(crate) async fn sync_hierarchy_until(
     );
 
     Ok(report)
+}
+
+/// Ends the overall bar after the stale sweep, returning the sweep's counts.
+///
+/// A cleanup that failed is not a clean run: the bar is red and the error is
+/// returned, never green after a failed sweep. The success branch defers to
+/// [`finish_overall_after_cleanup`] so a missing path cannot read as clean.
+fn finish_overall_after_sweep(
+    bar: &dyn ProgressBarApi,
+    sweep: Result<(usize, usize), MediaPmError>,
+    missing_paths: usize,
+) -> Result<(usize, usize), MediaPmError> {
+    match sweep {
+        Ok(result) => {
+            finish_overall_after_cleanup(bar, missing_paths);
+            Ok(result)
+        }
+        Err(error) => {
+            bar.finish_error();
+            Err(error)
+        }
+    }
+}
+
+/// Ends the overall bar after the flush and the stale sweep.
+///
+/// A run that left a path unwritten is red even though it has a report to
+/// return: the library is not the shape the document asked for. Only a run
+/// with nothing missing is green. `missing_paths` is reserved and currently
+/// zero, so this split exists to keep an unwritten path from ever reading as a
+/// clean run.
+fn finish_overall_after_cleanup(bar: &dyn ProgressBarApi, missing_paths: usize) {
+    if missing_paths > 0 {
+        bar.finish_error();
+    } else {
+        bar.finish_success();
+    }
 }
 
 /// Collects every worker result before returning the first error.

@@ -281,6 +281,89 @@ fn phase_deadline(budget: std::time::Duration) -> Result<PhaseDeadline, MediaPmE
     })
 }
 
+/// One managed workflow's progress screen and overall bar.
+///
+/// Opened fresh for every workflow and joined after its run: a terminal allows
+/// exactly one live screen, and a bar reused across runs would carry the
+/// previous run's finished status and position into the next.
+struct WorkflowScreen {
+    /// The screen the conductor's workflow and worker rows draw into.
+    group: Option<Arc<dyn ProgressScreenApi + Send + Sync>>,
+    /// The overall aggregate row at the screen's bottom slot.
+    overall: Option<Arc<dyn ProgressBarApi>>,
+}
+
+impl WorkflowScreen {
+    /// Opens a workflow screen and its overall bar on `terminal`.
+    ///
+    /// The overall bar starts Active at zero with the placeholder total the
+    /// conductor replaces by the run's step count, so it shares nothing with
+    /// an earlier workflow's bar.
+    ///
+    /// # Panics
+    ///
+    /// Panics when another screen is already live on `terminal`; the previous
+    /// workflow's screen must be [closed](Self::close) first.
+    fn open(terminal: &ProgressTerminal) -> Self {
+        let (group, overall) = terminal.screen().with_overall("running workflows", 1).build();
+        Self { group: Some(Arc::new(group)), overall: Some(Arc::new(overall)) }
+    }
+
+    /// The screen, handed to the conductor's run options.
+    fn group(&self) -> Option<Arc<dyn ProgressScreenApi + Send + Sync>> {
+        self.group.clone()
+    }
+
+    /// The overall bar, handed to the conductor's run options.
+    fn overall(&self) -> Option<Arc<dyn ProgressBarApi>> {
+        self.overall.clone()
+    }
+
+    /// Finishes the overall bar red after a failed run, then joins the screen.
+    ///
+    /// The facade finishes the bar after its state save on a run that reached
+    /// it: green for a clean run, red when steps failed. This covers only a
+    /// failure before that point, and only when the bar is still unfinished, so
+    /// exactly one owner finishes it. Joining after the finish keeps a live
+    /// draw target from outliving the run.
+    fn close(&self, run_failed: bool) {
+        if run_failed
+            && let Some(ref bar) = self.overall
+            && !bar.is_finished()
+        {
+            bar.finish_error();
+        }
+        if let Some(ref group) = self.group {
+            group.join();
+        }
+    }
+}
+
+/// Joins a phase's progress screen and propagates its result.
+///
+/// A phase can return an error with its overall row still live (an error before
+/// the row's owner finished it). Finishing it red here first keeps the joined
+/// screen from showing an abandoned row, and the guard leaves a row the phase
+/// already finished with its own terminal status. The join runs before the `?`
+/// at every call site, so an error path releases the draw target instead of
+/// leaking a live screen.
+fn join_phase_screen<T, S: ProgressScreenApi + ?Sized>(
+    result: Result<T, MediaPmError>,
+    overall: Option<&dyn ProgressBarApi>,
+    screen: Option<&S>,
+) -> Result<T, MediaPmError> {
+    if result.is_err()
+        && let Some(bar) = overall
+        && !bar.is_finished()
+    {
+        bar.finish_error();
+    }
+    if let Some(screen) = screen {
+        screen.join();
+    }
+    result
+}
+
 #[expect(
     private_bounds,
     reason = "WorkspaceProvisioningCas is an internal workspace-provisioning seam and widening its visibility is outside this cleanup"
@@ -1312,7 +1395,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             use_secret: runtime_storage.instance_key_secret.use_secret,
             require_generated_format: runtime_storage.instance_key_secret.require_generated_format,
         };
-        let outcome = reconcile_desired_tools_until(
+        let tool_overall: Arc<dyn ProgressBarApi> = Arc::new(tool_overall);
+        let outcome_result = reconcile_desired_tools_until(
             workspace_cas,
             effective_paths,
             secret_policy,
@@ -1324,15 +1408,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             runtime_storage.cache_root_override.as_deref(),
             runtime_storage.self_binary_dir_override.as_deref(),
             &tool_screen,
-            Some(Arc::new(tool_overall)),
+            Some(Arc::clone(&tool_overall)),
             deadline,
         )
-        .await?;
-        let report = outcome.report;
+        .await;
         // The phase's screen is kept live through its `[prn]` prune bar, which
-        // it registers only after the provisioning loop — so the join belongs
-        // here, once the phase has returned and the bar has finished.
-        tool_screen.join();
+        // it registers only after the provisioning loop, so the join belongs
+        // here on the error path too, after the phase has returned.
+        let outcome =
+            join_phase_screen(outcome_result, Some(tool_overall.as_ref()), Some(&tool_screen))?;
+        let report = outcome.report;
 
         // Merge deployment records from the provisioning pipeline into the
         // persisted managed-tool registry and save.
@@ -1869,32 +1954,33 @@ impl MediaPmService<FileSystemCas> {
                 .collect();
 
             // Surface the conductor-owned workflow progress screen during sync.
-            // The screen is derived from the sync's terminal, so it shares the one
-            // draw target every other phase draws into. The coordinator receives
-            // the overall handle and sets its total to the actual step count; on an
-            // inert terminal that handle draws nothing.
+            // Each managed workflow gets a fresh workflow screen and overall
+            // bar, joined before the next one starts: a terminal allows exactly
+            // one live screen at a time, and a reused handle would carry the
+            // previous run's finished status and position into the next. The
+            // screen is derived from the sync's terminal, so it shares the one
+            // draw target every other phase draws into. On an inert terminal
+            // these handles are no-ops, which is how `--no-progress` reaches
+            // this phase without a flag of its own.
             //
-            // The workflow screen must be built only after the tool phase's screen
-            // has been joined: a terminal allows exactly one live screen at a time.
-            let (workflow_group, workflow_overall_handle) =
-                terminal.screen().with_overall("running workflows", 1).build();
-            let workflow_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
-                Some(Arc::new(workflow_group));
-            let workflow_overall: Option<Arc<dyn ProgressBarApi>> =
-                Some(Arc::new(workflow_overall_handle));
+            // With no managed workflow names the loop body never runs, so no
+            // screen is created or joined.
             let mut workflow_warnings = Vec::new();
             let mut workflow_errors = Vec::new();
             for workflow_name in workflow_names {
+                let workflow_screen = WorkflowScreen::open(&terminal);
                 let run_options = conductor_run_workflow_options(
-                    workflow_pg.clone(),
-                    workflow_overall.clone(),
+                    workflow_screen.group(),
+                    workflow_screen.overall(),
                     workflow_deadline.map(|deadline| deadline.at),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;
                 // it is not a blanket re-execution of every step. Per-step
                 // invalidation remains instance-level (R41).
-                let summary = match self.conductor.run_workflow(&workflow_name, run_options).await {
+                let run_result = self.conductor.run_workflow(&workflow_name, run_options).await;
+                workflow_screen.close(run_result.is_err());
+                let summary = match run_result {
                     Ok(summary) => summary,
                     Err(error) => {
                         return Err(match (error, workflow_deadline) {
@@ -1937,12 +2023,6 @@ impl MediaPmService<FileSystemCas> {
                         }
                     }
                 }
-            }
-            // Block until the conductor-owned workflow screen has flushed its
-            // final frame (indicatif has no blocking join; this drains the
-            // ticker and releases the draw target).
-            if let Some(ref group) = workflow_pg {
-                group.join();
             }
 
             // Notify observer: workflow phase complete.
@@ -2049,7 +2129,7 @@ impl MediaPmService<FileSystemCas> {
                 &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
-            let materialize_report = materializer::sync_hierarchy_until(
+            let materialize_result = materializer::sync_hierarchy_until(
                 &effective_paths,
                 &document,
                 &mut state,
@@ -2064,10 +2144,17 @@ impl MediaPmService<FileSystemCas> {
                 materialize_env_pairs,
                 materialize_deadline,
             )
-            .await?;
-            if let Some(ref group) = materialize_pg {
-                group.join();
-            }
+            .await;
+            // The overall bar finishes red on the error paths the materializer
+            // owns, but an error raised before it creates the bar (path
+            // resolution, validation) leaves it unfinished: the join helper
+            // finishes it red so the joined screen never shows a live bar, and
+            // joins before `?` releases the draw target.
+            let materialize_report = join_phase_screen(
+                materialize_result,
+                materialize_overall.as_deref(),
+                materialize_pg.as_deref(),
+            )?;
 
             // Notify observer: materialization phase complete.
             if let Some(ref obs) = observer {
@@ -2213,6 +2300,7 @@ mod tests {
     use indicatif::InMemoryTerm;
     use mediapm_conductor::decode_state_json;
     use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
+    use mediapm_utils::progress::{TestDimensionSource, TrackStatus};
 
     use super::*;
     #[cfg(feature = "media-tagger")]
@@ -2649,5 +2737,120 @@ mod tests {
                 "written runtime .gitignore must contain {required}\ncontent:\n{content}"
             );
         }
+    }
+
+    /// A terminal whose frames land in an in-memory grid, so the workflow
+    /// screen lifecycle can be driven without writing to the test log.
+    fn in_memory_terminal() -> ProgressTerminal {
+        ProgressTerminal::builder()
+            .with_term_like(Box::new(InMemoryTerm::new(24, 80)))
+            .with_dim_source(Arc::new(TestDimensionSource::new((24, 80))))
+            .with_pre_roll_capture(Box::new(InMemoryTerm::new(1, 1)))
+            .with_ticker_enabled(false)
+            .capacity(24)
+            .build()
+    }
+
+    /// The second workflow's overall bar starts Active at zero with its own
+    /// total: it never inherits the first run's Success or position.
+    ///
+    /// The second [`WorkflowScreen::open`] succeeding is itself the proof that
+    /// the first screen was joined: a terminal allows exactly one live screen.
+    #[test]
+    fn a_workflow_screen_is_fresh_after_the_previous_one_closes() {
+        let terminal = in_memory_terminal();
+
+        let first = WorkflowScreen::open(&terminal);
+        let first_bar = first.overall().expect("overall bar");
+        assert_eq!(first_bar.snapshot().position, 0);
+        assert_eq!(first_bar.snapshot().total, 1);
+        assert_eq!(first_bar.snapshot().status, TrackStatus::Active);
+        assert!(!first_bar.is_finished());
+        // What a run does to the first bar, then the facade's clean finish.
+        first_bar.advance(1);
+        first_bar.finish_success();
+        first.close(false);
+        assert_eq!(first_bar.snapshot().status, TrackStatus::Success);
+
+        let second = WorkflowScreen::open(&terminal);
+        let second_bar = second.overall().expect("overall bar");
+        assert_eq!(
+            second_bar.snapshot().position,
+            0,
+            "the second bar must not inherit the first run's position"
+        );
+        assert_eq!(second_bar.snapshot().total, 1, "the second bar must carry its own total");
+        assert_eq!(
+            second_bar.snapshot().status,
+            TrackStatus::Active,
+            "the second bar must not inherit the first run's Success"
+        );
+        assert!(!second_bar.is_finished());
+        second.close(false);
+    }
+
+    /// A failed workflow finishes its overall bar red and joins the screen, so
+    /// the terminal is free for the next workflow.
+    #[test]
+    fn a_failed_workflow_screen_finishes_red_and_joins() {
+        let terminal = in_memory_terminal();
+        let screen = WorkflowScreen::open(&terminal);
+        let bar = screen.overall().expect("overall bar");
+
+        screen.close(true);
+
+        assert_eq!(bar.snapshot().status, TrackStatus::Failed);
+        assert!(bar.is_finished());
+        // The screen was joined: the next workflow can open its own.
+        WorkflowScreen::open(&terminal).close(false);
+    }
+
+    /// A phase error finishes a live overall row red and joins the screen
+    /// before the error propagates.
+    ///
+    /// Both the tool and the materialization phase hand their result to
+    /// [`join_phase_screen`]. The joined screen is proved by opening the next
+    /// one: a terminal allows exactly one live screen, so the second open
+    /// succeeds only if the first was joined.
+    #[test]
+    fn a_phase_error_finishes_its_overall_row_red_and_joins_the_screen() {
+        for label in ["syncing tools", "materializing"] {
+            let terminal = in_memory_terminal();
+            let (screen, overall) = terminal.screen().with_overall(label, 1).build();
+
+            let error = join_phase_screen::<(), _>(
+                Err(MediaPmError::Workflow(format!("{label} failed"))),
+                Some(&overall),
+                Some(&screen),
+            )
+            .expect_err("the phase error is propagated");
+            assert!(error.to_string().contains(label), "the phase error survives, got {error}");
+            assert_eq!(
+                overall.snapshot().status,
+                TrackStatus::Failed,
+                "an abandoned overall row must be red, not left active: {label}"
+            );
+            assert!(overall.is_finished(), "the row must be finished before the screen joins");
+
+            terminal.screen().with_overall("next phase", 1).build().0.join();
+        }
+    }
+
+    /// A row the phase already finished keeps its own status: the helper is a
+    /// fallback finisher, not a second owner.
+    #[test]
+    fn a_finished_overall_row_is_not_finished_again() {
+        let terminal = in_memory_terminal();
+        let (screen, overall) = terminal.screen().with_overall("syncing tools", 1).build();
+        overall.finish_success();
+
+        join_phase_screen::<_, _>(Ok(()), Some(&overall), Some(&screen))
+            .expect("the result passes");
+
+        assert_eq!(
+            overall.snapshot().status,
+            TrackStatus::Success,
+            "a finished row keeps its status instead of being finished red again"
+        );
     }
 }

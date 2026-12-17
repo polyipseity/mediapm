@@ -11,14 +11,19 @@
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use indicatif::InMemoryTerm;
+    use bytes::Bytes;
+    use indicatif::{InMemoryTerm, TermLike};
     use mediapm::{
-        MediaRuntimeStorage, SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport,
-        SyncProgressOverrides,
+        HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmService, MediaRuntimeStorage,
+        PlaylistFormat, SanitizeNamesConfig, SyncLibraryOptions, SyncPhaseObserver,
+        SyncPhaseReport, SyncProgressOverrides, load_mediapm_document, media_id_from_uri,
+        save_mediapm_document,
     };
     use mediapm_utils::progress::{DimensionSource, ProgressTerminal, TestDimensionSource};
+    use url::Url;
 
-    use crate::common::service_with_cache;
+    use crate::common::{seed_cas, service_with_cache};
+    use crate::int::sync_idempotency_double_run::import_source_spec;
 
     /// Terminal height of the injected terminal, in rows.
     const ROWS: u16 = 24;
@@ -112,16 +117,20 @@ mod tests {
             "no progress bar reached the injected terminal during the tool phase:\n{tools_grid}"
         );
 
+        // This fixture declares no managed media workflow, so the workflow
+        // phase creates and joins no screen at all (a screen per workflow run,
+        // none when there is nothing to run). The phase tag check still holds:
+        // nothing may name `[wf]` even when the phase drew no row.
         let (_, workflow_grid) = &grids[1];
-        assert!(
-            workflow_grid.contains("workflow"),
-            "the workflow phase drew no overall bar into the injected terminal:\n{workflow_grid}"
-        );
         assert!(
             !workflow_grid.contains("[wf]"),
             "the workflow phase tag is back. It returns if the overall seed regains its \
              `[wf]`, or if a worker slot regains its `[wf]`, so neither half of the \
              screen may name the phase:\n{workflow_grid}"
+        );
+        assert!(
+            !workflow_grid.contains("running workflows"),
+            "the empty workflow phase must open no screen, so no overall row may appear:\n{workflow_grid}"
         );
 
         let (_, materialization_grid) = &grids[2];
@@ -134,6 +143,160 @@ mod tests {
             "the materialization phase tag is back on the overall row. It returns if that \
              row's `MaterializationBarLabel` sets `phase`, or if a per-entry row does; \
              only the per-entry rows may name a phase:\n{materialization_grid}"
+        );
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// A [`TermLike`] that keeps every line written to a wrapped
+    /// [`InMemoryTerm`] grid.
+    ///
+    /// The grid itself has no scrollback, so a later screen's frame can push an
+    /// earlier one out of view; recording the writes keeps every committed
+    /// frame readable, which is what lets the multi-workflow test count the
+    /// screens a phase opened instead of only the last one it drew.
+    #[derive(Clone, Debug)]
+    struct RecordingTerm {
+        /// The grid the writes land in.
+        grid: InMemoryTerm,
+        /// Every line written, in write order.
+        writes: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl RecordingTerm {
+        /// A `rows x cols` recorder.
+        fn new(rows: u16, cols: u16) -> Self {
+            Self { grid: InMemoryTerm::new(rows, cols), writes: Arc::new(Mutex::new(Vec::new())) }
+        }
+
+        /// The lines written so far.
+        fn writes(&self) -> Vec<String> {
+            self.writes.lock().expect("writes lock").clone()
+        }
+    }
+
+    impl TermLike for RecordingTerm {
+        fn width(&self) -> u16 {
+            self.grid.width()
+        }
+        fn height(&self) -> u16 {
+            self.grid.height()
+        }
+        fn move_cursor_up(&self, n: usize) -> std::io::Result<()> {
+            self.grid.move_cursor_up(n)
+        }
+        fn move_cursor_down(&self, n: usize) -> std::io::Result<()> {
+            self.grid.move_cursor_down(n)
+        }
+        fn move_cursor_right(&self, n: usize) -> std::io::Result<()> {
+            self.grid.move_cursor_right(n)
+        }
+        fn move_cursor_left(&self, n: usize) -> std::io::Result<()> {
+            self.grid.move_cursor_left(n)
+        }
+        fn write_line(&self, s: &str) -> std::io::Result<()> {
+            self.writes.lock().expect("writes lock").push(s.to_string());
+            self.grid.write_line(s)
+        }
+        fn write_str(&self, s: &str) -> std::io::Result<()> {
+            self.writes.lock().expect("writes lock").push(s.to_string());
+            self.grid.write_str(s)
+        }
+        fn clear_line(&self) -> std::io::Result<()> {
+            self.grid.clear_line()
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            self.grid.flush()
+        }
+    }
+
+    /// Adds two one-step import media, each bound to its own hierarchy path, so
+    /// the sync has two managed workflows to run.
+    async fn seed_two_import_media(service: &mut MediaPmService<mediapm_cas::FileSystemCas>) {
+        for (uri, hierarchy_path) in [
+            ("local:two-workflow-one", "two_workflow_one"),
+            ("local:two-workflow-two", "two_workflow_two"),
+        ] {
+            let uri = Url::parse(uri).expect("source URI must parse");
+            let hash = seed_cas(
+                service,
+                Bytes::copy_from_slice(b"two workflow probe payload"),
+                "two workflow payload",
+            )
+            .await
+            .expect("seed the import payload");
+            service
+                .add_media_source(
+                    &import_source_spec(&hash.to_string()),
+                    media_id_from_uri(&uri),
+                    &uri,
+                    None,
+                    None,
+                )
+                .expect("add the import source");
+
+            let paths = service.paths().clone();
+            let mut document = load_mediapm_document(&paths.mediapm_ncl).expect("load document");
+            document.hierarchy.push(HierarchyNode {
+                path: HierarchyPath::simple(hierarchy_path),
+                kind: HierarchyNodeKind::Media,
+                id: None,
+                media_id: Some(media_id_from_uri(&uri)),
+                variant: Some("primary".to_string()),
+                variants: Vec::new(),
+                rename_files: Vec::new(),
+                format: PlaylistFormat::M3u8,
+                ids: Vec::new(),
+                sanitize_names: Some(SanitizeNamesConfig::Inherit),
+                children: Vec::new(),
+            });
+            save_mediapm_document(&paths.mediapm_ncl, &document).expect("save document");
+        }
+    }
+
+    /// Two managed workflows in one sync each open and join their own workflow
+    /// screen.
+    ///
+    /// A screen commits exactly one overall row when it is joined, so two rows
+    /// naming the workflow phase prove two screens were opened in turn. A
+    /// single screen reused across both runs would commit one row, and its
+    /// second run would start from the first run's finished status and
+    /// position instead of a fresh Active bar at zero.
+    #[tokio::test]
+    async fn two_managed_workflows_each_get_their_own_screen() {
+        let (mut service, _root, _cache) =
+            service_with_cache(MediaRuntimeStorage::default()).await.expect("service");
+        seed_two_import_media(&mut service).await;
+
+        let recording = RecordingTerm::new(ROWS, COLS);
+        let terminal = ProgressTerminal::builder()
+            .with_term_like(Box::new(recording.clone()))
+            .with_dim_source(Arc::new(TestDimensionSource::new((ROWS, COLS))))
+            .with_pre_roll_capture(Box::new(InMemoryTerm::new(ROWS, COLS)))
+            .with_ticker_enabled(false)
+            .capacity(ROWS as usize)
+            .build();
+
+        service
+            .sync_library_with_progress_overrides(
+                SyncLibraryOptions::default(),
+                SyncProgressOverrides { terminal: Some(terminal), no_progress: false },
+            )
+            .await
+            .expect("library sync");
+
+        let writes = recording.writes();
+        let workflow_rows: Vec<&str> = writes
+            .iter()
+            .filter(|line| line.contains("running workflows"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            workflow_rows.len(),
+            2,
+            "each managed workflow must open and join its own screen, but the workflow overall \
+             row was committed {} time(s):\n{}",
+            workflow_rows.len(),
+            workflow_rows.join("\n")
         );
         service.shutdown().await.expect("service shutdown");
     }

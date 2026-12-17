@@ -1535,8 +1535,11 @@ where
                 }
             }
 
-            // Finish the overall workflow bar as an error when a step ran
-            // out of attempts, otherwise as a success. Failed steps are also
+            // The overall workflow bar is not finished here: recording the
+            // run's instances, removing the runtime tmp dir, and saving state
+            // all still follow, so the bar only enters finalizing. The facade
+            // that owns the bar (`Conductor::run_workflow`) finishes it after
+            // the state save, red on any failure. Failed steps are still
             // recorded in `RunSummary` and surfaced to the caller.
             //
             // The suffix reports only the counts a reader can act on: reused
@@ -1565,11 +1568,7 @@ where
                         },
                     ],
                 ));
-                if failed_steps > 0 {
-                    bar.finish_error();
-                } else {
-                    bar.finish_success();
-                }
+                bar.begin_finalizing();
             }
 
             // A run stopped only by its deadline reports that, not the step

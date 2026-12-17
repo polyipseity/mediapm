@@ -341,7 +341,8 @@ async fn strict_an_unregistered_host_builtin_fails_the_run_before_any_step() {
 /// and the whole sentence is asserted rather than a substring, because the
 /// sentence is the user-facing contract. The recording progress group is the
 /// second half: the refusal precedes the first step, so the group records no
-/// step bar — only the overall row the caller created before the run.
+/// step bar — only the overall row the caller created before the run, finished
+/// red because the run never started.
 #[cfg(feature = "progress")]
 #[tokio::test]
 async fn strict_a_document_naming_media_tagger_is_refused_at_run_start() {
@@ -381,8 +382,12 @@ async fn strict_a_document_naming_media_tagger_is_refused_at_run_start() {
     );
     assert_eq!(
         tracker.ops(),
-        vec![ProgressOp::AddBar { total: 1, label: "workflow".to_string() }],
-        "the refusal precedes every step, so the progress group saw no step bar",
+        vec![
+            ProgressOp::AddBar { total: 1, label: "workflow".to_string() },
+            ProgressOp::FinishError,
+        ],
+        "the refusal precedes every step, so the progress group saw no step bar, \
+         and the overall row is finished red",
     );
     tc.shutdown().await;
 }

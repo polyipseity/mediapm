@@ -274,7 +274,31 @@ where
         workflow_name: &str,
         options: RunWorkflowOptions,
     ) -> Result<RunSummary, ConductorError> {
-        let client = self.ensure_actor_client().await?;
+        // The caller's overall bar is finished by this facade, after the state
+        // save, never inside the coordinator: the bar stays finalizing through
+        // the actor's cleanup and the save, and turns red on any failure,
+        // including an actor, config, or state-load failure before the run.
+        #[cfg(feature = "progress")]
+        let overall_bar = options.overall_bar.clone();
+        #[cfg(feature = "progress")]
+        let finish_overall = |failed: bool| {
+            if let Some(bar) = overall_bar.as_ref() {
+                if failed {
+                    bar.finish_error();
+                } else {
+                    bar.finish_success();
+                }
+            }
+        };
+        #[cfg(not(feature = "progress"))]
+        let finish_overall = |_failed: bool| {};
+        let client = match self.ensure_actor_client().await {
+            Ok(client) => client,
+            Err(error) => {
+                finish_overall(true);
+                return Err(error);
+            }
+        };
         // One state-mutating operation at a time: the run replaces the recorded
         // instances wholesale, so a pass that snapshot the state underneath it
         // would write its snapshot back over the run's records.
@@ -283,13 +307,20 @@ where
         // run's outermost directory are derived from that one list, so the
         // directory cannot disagree with what was loaded.
         let config_paths = discover_config_paths(self.storage_paths());
-        let (unified, fresh_state) = load_unified_config_and_state_async(
+        let (unified, fresh_state) = match load_unified_config_and_state_async(
             &*self.cas,
             self.storage_paths(),
             &config_paths,
             &self.runtime_gate,
         )
-        .await?;
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                finish_overall(true);
+                return Err(error);
+            }
+        };
         // Apply conductor runtime config defaults to options.
         let options = options;
         // Seed the in-memory state from the freshly loaded file state when no
@@ -319,7 +350,7 @@ where
         // never loaded from.
         let outermost_dir =
             outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
-        let (summary, mut updated_state) = client
+        let (summary, mut updated_state) = match client
             .run_workflow(
                 workflow_name,
                 options,
@@ -328,7 +359,14 @@ where
                 outermost_dir,
                 self.instance_key_mode.clone(),
             )
-            .await?;
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                finish_overall(true);
+                return Err(error);
+            }
+        };
         // The run started from the state file, which may predate this boot's
         // secret and carry a null verifier. The boot's resolution is the one
         // that matches the mode used for this run's keys, so it is authoritative
@@ -336,7 +374,15 @@ where
         updated_state.instance_key_secret_verifier = self.boot_verifier;
         *self.state.lock().expect("state lock") = updated_state.clone();
         // Persist state after each run so later sessions resume from disk.
-        save_state_file_gated(self.storage_paths(), &updated_state, &self.runtime_gate).await?;
+        // The overall bar finishes exactly here: green only when the run had
+        // no failed step and the state save succeeded, red otherwise.
+        if let Err(error) =
+            save_state_file_gated(self.storage_paths(), &updated_state, &self.runtime_gate).await
+        {
+            finish_overall(true);
+            return Err(error);
+        }
+        finish_overall(summary.failed_steps > 0);
         Ok(summary)
     }
 

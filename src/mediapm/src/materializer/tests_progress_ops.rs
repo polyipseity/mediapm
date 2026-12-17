@@ -5,7 +5,14 @@ use crate::config::hierarchy_types::{
 };
 use crate::config::source_types::{MediaStep, MediaStepTool};
 use crate::config::{GenericOutputVariantConfig, OutputVariantValue};
-use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
+use mediapm_utils::progress::recording::{
+    ProgressOp, RecordingProgressTracker, RecordingTrackedHandle,
+};
+use mediapm_utils::progress::{
+    BarLabelTruncation, BarStyle, PrefixComponents, SuffixComponents, TrackSnapshot,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests_common::{
     open_hierarchy_cas, resolvable_media_document, run_sync, single_media_document,
@@ -327,4 +334,187 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
         }),
         "the label installed before the error finish must carry [F]; got {ops:?}",
     );
+}
+
+/// The overall bar finalizes before the cache flush and the stale-path sweep,
+/// and finishes only after them.
+///
+/// The flush and the sweep are cleanup, not measured work, so the bar must not
+/// claim success while they still run. The recorded ops show the order the
+/// phase itself controls: `BeginFinalizing` precedes the single terminal
+/// `FinishSuccess`, and no success is recorded before it. A
+/// [`FinalizingWitnessBar`] adds what the ops cannot say: the cleanup ran while
+/// the bar was finalizing rather than before it.
+#[tokio::test]
+async fn sync_hierarchy_finalizes_before_finishing_the_overall_bar() {
+    let workspace = mediapm_utils::temp::output_dir().unwrap();
+    let paths = MediaPmPaths::from_root(workspace.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let payload = b"an entry the finalization order test finds written";
+    let hash = cas.put(bytes::Bytes::from_static(payload)).await.unwrap();
+    let document = resolvable_media_document(&hash.to_string());
+    let mut state = MediaPmState::default();
+
+    let first = run_sync(&paths, &document, &mut state, &cas, None, None).await;
+    assert_eq!(first.materialized_paths, 1, "the first run writes the entry: {first:?}");
+
+    // The flush only writes when this run confirmed something, so the file the
+    // first run left would hide a flush that never ran: remove it and the
+    // second run has to write it again.
+    let cache_file = super::outputs::cache_file_path(&paths);
+    std::fs::remove_file(&cache_file).expect("the first run wrote the output cache");
+    // A path nothing declares: only the stale sweep removes it.
+    let stale_path = paths.hierarchy_root_dir.join("stale-witness.txt");
+    std::fs::write(&stale_path, b"stale").expect("stage the stale path");
+
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+    let witness = Arc::new(FinalizingWitnessBar {
+        inner: overall,
+        cache_file,
+        stale_path,
+        finalizing: AtomicBool::new(false),
+        finished: AtomicBool::new(false),
+    });
+    let second = run_sync(
+        &paths,
+        &document,
+        &mut state,
+        &cas,
+        Some(Arc::new(recording.clone())),
+        Some(witness.clone() as Arc<dyn ProgressBarApi>),
+    )
+    .await;
+    assert_eq!(second.skipped_paths, 1, "the second run finds the entry correct: {second:?}");
+
+    let ops = recording.ops();
+    let finalizing = ops
+        .iter()
+        .position(|op| matches!(op, ProgressOp::BeginFinalizing))
+        .unwrap_or_else(|| panic!("a clean run finalizes its overall bar, got {ops:?}"));
+    // The entry row finishes atomically, before finalizing; only the overall
+    // bar's terminal finish follows it.
+    assert_eq!(
+        &ops[finalizing..],
+        &[ProgressOp::BeginFinalizing, ProgressOp::FinishSuccess],
+        "the overall bar finalizes and only then finishes, got {ops:?}",
+    );
+    assert!(
+        ops[..finalizing].iter().any(|op| matches!(op, ProgressOp::FinishSuccess)),
+        "the entry row finishes before the overall bar finalizes, got {ops:?}",
+    );
+    // The op sequence alone would still pass if `begin_finalizing` moved after
+    // the flush and the sweep; the witness checks what the disk held at each
+    // status transition instead.
+    witness.finalizing_checks();
+}
+
+/// Overall handle that witnesses the post-loop cleanup running while the bar
+/// is finalizing.
+///
+/// [`RecordingTrackedHandle`] keeps no status, so an op sequence cannot say
+/// whether `begin_finalizing` ran before the flush and the stale sweep or
+/// after them. This handle checks the workspace at the two status transitions
+/// instead: finalizing starts while the output-cache file is still absent and
+/// the stale path still exists, and the finish sees both cleanup steps done. The
+/// bar is Finalizing for everything between the two, so the checks pin the
+/// cleanup inside that window.
+struct FinalizingWitnessBar {
+    /// Handle that records every operation for the op-sequence assertions.
+    inner: RecordingTrackedHandle,
+    /// The output-cache file the flush writes.
+    cache_file: PathBuf,
+    /// A file under the hierarchy root that only the stale sweep removes.
+    stale_path: PathBuf,
+    /// Whether `begin_finalizing` ran, which the finish asserts.
+    finalizing: AtomicBool,
+    /// Whether the finish asserted, read back by the test so a witness that was
+    /// never finished cannot pass silently.
+    finished: AtomicBool,
+}
+
+impl FinalizingWitnessBar {
+    /// Fails unless the finish ran and saw both cleanup steps behind it.
+    fn finalizing_checks(&self) {
+        assert!(
+            self.finished.load(Ordering::SeqCst),
+            "the overall bar never finished, so the witness checked nothing"
+        );
+    }
+}
+
+impl ProgressBarApi for FinalizingWitnessBar {
+    fn begin_finalizing(&self) {
+        assert!(
+            !self.cache_file.exists(),
+            "the output flush ran before the overall bar entered finalizing: {}",
+            self.cache_file.display()
+        );
+        assert!(
+            self.stale_path.exists(),
+            "the stale sweep ran before the overall bar entered finalizing: {}",
+            self.stale_path.display()
+        );
+        self.finalizing.store(true, Ordering::SeqCst);
+        self.inner.begin_finalizing();
+    }
+    fn finish_success(&self) {
+        assert!(
+            self.finalizing.load(Ordering::SeqCst),
+            "the overall bar finishes green without ever entering finalizing"
+        );
+        assert!(
+            self.cache_file.exists(),
+            "the output flush had not run when the overall bar finished: {}",
+            self.cache_file.display()
+        );
+        assert!(
+            !self.stale_path.exists(),
+            "the stale sweep had not run when the overall bar finished: {}",
+            self.stale_path.display()
+        );
+        self.finished.store(true, Ordering::SeqCst);
+        self.inner.finish_success();
+    }
+    fn finish_error(&self) {
+        self.inner.finish_error();
+    }
+    fn finish_warning(&self) {
+        self.inner.finish_warning();
+    }
+    fn advance(&self, delta: u64) {
+        self.inner.advance(delta);
+    }
+    fn snapshot(&self) -> TrackSnapshot {
+        self.inner.snapshot()
+    }
+    fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+    fn set_position(&self, pos: u64) {
+        self.inner.set_position(pos);
+    }
+    fn set_total(&self, total: u64) {
+        self.inner.set_total(total);
+    }
+    fn set_prefix_components(&self, components: PrefixComponents) {
+        self.inner.set_prefix_components(components);
+    }
+    fn set_suffix_components(&self, components: SuffixComponents) {
+        self.inner.set_suffix_components(components);
+    }
+    fn set_truncation(&self, truncation: Arc<dyn BarLabelTruncation>) {
+        ProgressBarApi::set_truncation(&self.inner, truncation);
+    }
+    fn restart(&self) {
+        self.inner.restart();
+    }
+    fn set_style(&self, style: BarStyle) {
+        self.inner.set_style(style);
+    }
+    fn set_animating(&self, animating: bool) {
+        self.inner.set_animating(animating);
+    }
+    fn set_suppress_rate_eta(&self, suppress: bool) {
+        self.inner.set_suppress_rate_eta(suppress);
+    }
 }

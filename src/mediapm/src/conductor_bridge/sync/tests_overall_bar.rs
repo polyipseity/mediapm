@@ -898,3 +898,58 @@ fn overall_bar_is_finalizing_while_the_tail_runs() {
         .expect("the overall bar ends successfully");
     assert!(finalize < finish, "the overall bar finishes only after finalizing: {overall_ops:?}");
 }
+
+/// An expired budget ends the caller's overall row red before the phase returns.
+///
+/// The service opens the bar before it calls the phase, and this return is the
+/// one path that does no work at all: leaving the bar active would keep a live
+/// row on a screen the service then joins. The phase owns the bar, so it
+/// finishes it red here, and never green.
+#[tokio::test]
+async fn an_expired_deadline_finishes_the_overall_bar_red() {
+    let tmp = mediapm_utils::temp::output_dir().unwrap();
+    let paths = MediaPmPaths::from_root(tmp.path());
+    let (tracker, overall) = RecordingProgressTracker::with_overall("syncing tools", 1);
+    let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let Some(deadline) = PhaseDeadline::new(std::time::Duration::ZERO) else {
+        panic!("a zero budget always fits an instant");
+    };
+
+    let error = reconcile_desired_tools_until(
+        workspace_cas,
+        &paths,
+        TEST_SECRET_POLICY,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        None,
+        None,
+        &tracker,
+        Some(Arc::new(overall.clone())),
+        Some(deadline),
+    )
+    .await;
+    let Err(error) = error else { panic!("an expired budget must stop the phase before any work") };
+
+    assert!(
+        error.to_string().contains("exceeded its 0s budget"),
+        "the expired-deadline error must be the phase timeout, got {error}"
+    );
+    let overall_ops: Vec<ProgressOp> = tracker
+        .recorded()
+        .into_iter()
+        .filter(|entry| entry.bar == overall.bar())
+        .map(|entry| entry.op)
+        .collect();
+    assert_eq!(
+        overall_ops.last(),
+        Some(&ProgressOp::FinishError),
+        "the abandoned overall row must finish red, got {overall_ops:?}",
+    );
+    assert!(
+        !overall_ops.contains(&ProgressOp::FinishSuccess),
+        "an abandoned overall row must never finish green, got {overall_ops:?}",
+    );
+}

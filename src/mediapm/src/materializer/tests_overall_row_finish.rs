@@ -539,3 +539,135 @@ fn entry_finishes(tracker: &RecordingProgressTracker) -> Vec<ProgressOp> {
         })
         .collect()
 }
+
+/// A path the run left unwritten keeps the overall row red, and only after
+/// finalizing.
+///
+/// `missing_paths` is reserved and currently zero, so a real run cannot reach
+/// the branch; this drives the helper the phase calls once the sweep is done,
+/// asserting the mapping that matters: a missing path never reads as success.
+#[test]
+fn a_missing_path_finishes_the_finalized_overall_row_red() {
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+
+    overall.begin_finalizing();
+    finish_overall_after_cleanup(&overall, 1);
+
+    let ops = recording.ops();
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishError),
+        "an unwritten path must end the overall row red, got {ops:?}",
+    );
+    assert!(
+        !ops.contains(&ProgressOp::FinishSuccess),
+        "a run with a missing path must never finish green, got {ops:?}",
+    );
+}
+
+/// A failed stale-path sweep ends the overall row red, never green.
+///
+/// The sweep runs after the entries drain, inside finalization, so a failure
+/// there has no entry row left to carry it: the overall row is the only place
+/// the run's outcome is visible. A real removal failure needs an undeletable
+/// path, which the removal helpers clear (parent write bit, immutable flags),
+/// so the error is injected into the helper the phase calls.
+#[test]
+fn a_failed_stale_sweep_finishes_the_overall_row_red() {
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+    let error = MediaPmError::Workflow("stale sweep failed".to_string());
+
+    overall.begin_finalizing();
+    let returned = finish_overall_after_sweep(&overall, Err(error), 0)
+        .expect_err("a failed sweep is returned to the caller");
+
+    assert!(
+        returned.to_string().contains("stale sweep failed"),
+        "the sweep's own error must be the one returned, got {returned}",
+    );
+    let ops = recording.ops();
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishError),
+        "a failed cleanup must end the overall row red, got {ops:?}",
+    );
+    assert!(
+        !ops.contains(&ProgressOp::FinishSuccess),
+        "a failed cleanup must never finish green, got {ops:?}",
+    );
+}
+
+/// A sweep that fails inside the phase ends the overall row red, never green.
+///
+/// The helper test above injects the error; this one makes the sweep itself
+/// fail. A stale directory the run cannot read makes the sweep's emptiness
+/// check return its I/O error, so the phase has a real `Err` to wire into the
+/// bar. The entry beside it writes cleanly, so a green overall row here would
+/// be the phase reporting success over a failed cleanup.
+///
+/// Unix only: the failure is staged with a directory mode, and Windows has no
+/// equivalent that blocks reading without also blocking removal.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_stale_sweep_at_phase_level_finishes_the_overall_row_red() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = mediapm_utils::temp::output_dir().unwrap();
+    let paths = MediaPmPaths::from_root(root.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let payload = b"an entry written beside an unreadable stale directory";
+    let hash = cas.put(bytes::Bytes::from_static(payload)).await.unwrap();
+    let document = resolvable_media_document(&hash.to_string());
+
+    let unreadable = paths.hierarchy_root_dir.join("unreadable");
+    std::fs::create_dir_all(&unreadable).unwrap();
+    std::fs::write(unreadable.join("stale.txt"), b"stale").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+    let result = sync_hierarchy(
+        &paths,
+        &document,
+        &mut MediaPmState::default(),
+        &cas,
+        false,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        Some(Arc::new(recording.clone())),
+        Some(Arc::new(overall.clone())),
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+    )
+    .await;
+
+    // Restore before any assertion can panic and leave the root undeletable.
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let error = result.expect_err("an unreadable stale directory fails the sweep");
+    assert!(
+        matches!(error, MediaPmError::Io { .. }),
+        "the sweep's I/O error must be the one returned, got {error:?}"
+    );
+
+    let overall_ops: Vec<ProgressOp> = recording
+        .recorded()
+        .into_iter()
+        .filter(|entry| entry.bar == overall.bar())
+        .map(|entry| entry.op)
+        .collect();
+    assert!(
+        overall_ops.contains(&ProgressOp::BeginFinalizing),
+        "the sweep runs inside finalization, so the overall row must have entered it; got \
+         {overall_ops:?}"
+    );
+    assert_eq!(
+        overall_ops.last(),
+        Some(&ProgressOp::FinishError),
+        "a failed cleanup must end the overall row red, got {overall_ops:?}",
+    );
+    assert!(
+        !overall_ops.contains(&ProgressOp::FinishSuccess),
+        "a failed cleanup must never finish green, got {overall_ops:?}",
+    );
+}
