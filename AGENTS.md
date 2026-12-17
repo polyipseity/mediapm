@@ -23,9 +23,9 @@
 
 - SDD/TDD spec-first/test-first; plans in gitignored `.pi/plans/`, never `docs/`; never commit `.superpowers/`, no `git add -f` (`sdd-tdd.instructions.md`).
 - Validation: fast inner loop, full/parity gates at checkpoints; source of truth `Cargo.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, `.github/workflows/ci.yml`, `prek.toml` (`rust-workflow.instructions.md`).
+- CLI/API parity: no capability gaps (`rust-workflow.instructions.md`).
 - Disk: if >=1% free, continue. If <1% free/out-of-space: `cargo clean` here only; if still <2%, run `scripts/clean-mediapm-temp` janitor (sh/ps1) on `mediapm-*` temp roots only, not general cleanup; if still <2%, clear `examples/outputs/` only; if still <2%, stop and report. Nothing else.
 - Dependencies: minimal explicit, no unused; optional behavior behind features; internal cross-crate deps `default-features = false` unless required (`rust-workflow.instructions.md`).
-- CLI/API parity: no capability gaps (`rust-workflow.instructions.md`).
 - Commits `type(scope): subject`, scope crate/tool, never `mediapm: ...` (`authoring.instructions.md`).
 - Persisted schema/wire/domain-separator/key versions are integers (`state-and-versioning.instructions.md`).
 - Newlines Markdown/shell LF, PowerShell/batch CRLF; no JS package-manager manifests/lockfiles (`authoring.instructions.md`).

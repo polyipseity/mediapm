@@ -8,7 +8,7 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 ## Example execution policy
 
-Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]`. Nextest runs embedded tests with `--all-targets`, never `main()` itself.
+Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]`.
 
 - Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, with no env route inside `main`.
 - `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses the offline stub before tool resolve, naming `--release`. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); an expired phase fails with `MediaPmError::PhaseTimeout`.

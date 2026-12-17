@@ -35,7 +35,7 @@ const MINIMAL_CONFIG: &str = "{ version = 2 }\n";
 /// end of the pipeline rather than failing before the phases that would have
 /// drawn.
 const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
-    ["tools        added=", "workflow     executed=", "materialize  paths="];
+    ["tools        added=", "workflow     executed=", "materialize  written="];
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
 ///

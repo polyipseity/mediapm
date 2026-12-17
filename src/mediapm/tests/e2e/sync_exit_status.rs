@@ -71,15 +71,19 @@ const UNRESOLVABLE_HASH: &str =
 /// stand in for a report line. All three appearing proves the run reached the
 /// report rather than stopping inside a phase.
 const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
-    ["tools        added=", "workflow     executed=", "materialize  paths="];
+    ["tools        added=", "workflow     executed=", "materialize  written="];
 
-/// Reads the integer printed after `name` in the report.
+/// Reads the integer printed after `name` on `step`'s report line.
 ///
-/// The report prints every counter even at zero, so a field's presence no
-/// longer says its count is nonzero; a caller that cares has to read the value.
-fn report_counter(stdout: &str, name: &str) -> Option<usize> {
-    let start = stdout.find(name)? + name.len();
-    stdout[start..].split_whitespace().next()?.parse().ok()
+/// The report prints every bucket even at zero, so a field's presence no
+/// longer says its count is nonzero; a caller that cares has to read the
+/// value. The step is named because a bucket such as `unchanged` appears on
+/// more than one line, and reading the first match would answer for another
+/// phase.
+fn report_counter(stdout: &str, step: &str, name: &str) -> Option<usize> {
+    let line = stdout.lines().find(|line| line.contains(step))?;
+    let start = line.find(name)? + name.len();
+    line[start..].split_whitespace().next()?.parse().ok()
 }
 
 /// Glyph `print_warning` leads every warning line with.
@@ -389,9 +393,9 @@ async fn sync_puts_the_tool_cache_under_the_named_root() {
 /// A scheme reading a declined entry as damage turns a good re-sync red, and only
 /// a real process over a real re-sync catches that.
 ///
-/// The nonzero `skipped=` counter keeps this from passing for the wrong
+/// The nonzero `unchanged=` counter keeps this from passing for the wrong
 /// reason. Exit zero over a workspace that still had work to do is the same
-/// number, and every counter is printed even at zero, so the test reads the
+/// number, and every bucket is printed even at zero, so the test reads the
 /// value instead of the field's presence.
 #[tokio::test]
 async fn sync_exits_zero_when_every_entry_was_already_correct() {
@@ -421,7 +425,7 @@ async fn sync_exits_zero_when_every_entry_was_already_correct() {
         "the second run must reach its three-line report; stdout:\n{stdout}"
     );
     assert!(
-        report_counter(&stdout, "skipped=").is_some_and(|skipped| skipped > 0),
+        report_counter(&stdout, "materialize", "unchanged=").is_some_and(|unchanged| unchanged > 0),
         "the second run must report at least one already-correct entry, so exit zero reads as a \
          skip and not as a run that never reached the library; stdout:\n{stdout}"
     );
@@ -536,7 +540,7 @@ fn sync_binary_prints_materialization_phase_notice() {
     );
 }
 
-/// Every counter the report carries is printed by one line per step.
+/// Every bucket the report carries is printed by one line per step.
 ///
 /// The phase observer used to render the same counters as the whole-run
 /// summary, so one sync showed each count twice. `--no-progress` keeps the
@@ -551,27 +555,34 @@ async fn sync_prints_each_counter_once() {
     let output = sync(workspace.path(), cache_home.path());
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    // `removed` is the one counter both the tools and the materialize line
-    // carry, so its expected line count is two; every other counter has one.
+    // `removed` and `unchanged` are the buckets both the tools and the
+    // materialize line carry, so their expected line count is two; every other
+    // bucket has one. The raw detail counters (`pruned`, `blocked`, `paths`,
+    // `skipped`, `missing`, `removed_empty`) are not on a line at all.
     for (counter, expected_lines) in [
         ("added=", 1),
         ("updated=", 1),
-        ("pruned=", 1),
         ("removed=", 2),
-        ("unchanged=", 1),
+        ("unchanged=", 2),
         ("executed=", 1),
         ("cached=", 1),
         ("failed=", 1),
-        ("blocked=", 1),
-        ("paths=", 1),
-        ("skipped=", 1),
-        ("missing=", 1),
-        ("removed_empty=", 1),
+        ("written=", 1),
     ] {
         let lines = stdout.lines().filter(|line| line.contains(counter)).count();
         assert_eq!(
             lines, expected_lines,
             "counter {counter:?} must be printed by the summary alone; stdout:\n{stdout}"
+        );
+    }
+
+    // The raw detail counters never reach a line. Counting the displayed
+    // buckets alone would not catch a leaked detail line, because a detail
+    // name is no bucket name: this is the other half of the claim.
+    for raw in ["pruned=", "blocked=", "paths=", "skipped=", "missing=", "removed_empty="] {
+        assert!(
+            !stdout.contains(raw),
+            "raw detail counter {raw:?} is not a display bucket; stdout:\n{stdout}"
         );
     }
 }

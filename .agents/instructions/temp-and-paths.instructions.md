@@ -18,10 +18,9 @@ All mediapm temp roots use `mediapm-{role}-{unique}`. `MEDIAPM_TEMP_PREFIX = "me
 | cache | `cache_dir()` | Hermetic user cache |
 | runtime | `runtime_dir_for_workspace(root)` | Conductor tmp root, stable 16-hex workspace hash |
 
-Roots are RAII `ManagedTempDir`, bound locally for full scope. Runtime roots are created lazily and removed on every `run_workflow` exit (completion/failure/early error); SIGKILL/crash leaves the tree for the janitor.
+Roots are RAII `ManagedTempDir`, bound locally for full scope; a helper creating a store under a lazy root returns the owning one. Runtime roots are created lazily and removed on every `run_workflow` exit (completion/failure/early error); SIGKILL/crash leaves the tree for the janitor.
 
 - Role helpers only: no bare `tempfile::tempdir()`/`TempDir::new()`, including tests; prefix-capable constructors are role helpers and `tempfile::Builder::new().prefix(...)` in `temp.rs`. No `OnceLock<ManagedTempDir>` for workspace dirs.
-- Bind every `ManagedTempDir` locally; helpers creating a store under a lazy root return the owning `ManagedTempDir`.
 
 ## CAS temp root removal
 

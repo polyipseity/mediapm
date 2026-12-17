@@ -6,8 +6,6 @@ applyTo: "src/mediapm-utils/src/progress/mod.rs, src/mediapm-utils/src/progress/
 
 # Workflow runtime progress
 
-Never hand-write frames; examples/tests are frame authority.
-
 ## Source of truth
 
 - `src/mediapm-utils/src/progress/inner/` (`plan.rs` plan/styles, `frame.rs` `run_frame`, `writer.rs` `write_frame` sole writer, `gate.rs` `WriteGate`/`commit_frame`, `renderer.rs` retention/finalize, `layout.rs` `settle_layout`, `components.rs` truncation/colors) and `src/mediapm-utils/src/progress/truncation.rs`.

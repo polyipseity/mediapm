@@ -9,8 +9,8 @@ mod tests {
     use mediapm::output::observer::{materialization_icon, workflow_icon};
     use mediapm::output::{
         SyncOutcome, ToolSyncOutcome, render_summary_diagnostics, render_sync_summary,
-        sync_outcome, sync_summary_icon, sync_summary_is_incomplete, tool_sync_icon,
-        tool_sync_outcome,
+        sync_outcome, sync_summary_icon, sync_summary_is_incomplete, tool_sync_counters,
+        tool_sync_icon, tool_sync_outcome,
     };
     use mediapm::{
         MaterializationSyncSummary, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
@@ -64,32 +64,29 @@ mod tests {
         assert_eq!(format_duration(d), "42s");
     }
 
-    /// `CliSyncObserver` renders the Tools phase line to stdout (capture via
-    /// `format_result_line`).
+    /// The Tools result line is the shared compact vocabulary.
+    ///
+    /// Built through `tool_sync_counters`, the mapping the CLI printer and the
+    /// sync report both read, so a drift between the two surfaces fails here.
+    /// `pruned_tools` is deliberately nonzero in the input and absent from the
+    /// line: pruning is the retirement half of an update.
     #[test]
     fn tools_phase_line_shape() {
         let s = ToolsSyncSummary {
             added_tools: 2,
             updated_tools: 1,
-            pruned_tools: 0,
+            pruned_tools: 4,
             removed_tools: 0,
             unchanged_tools: 3,
             github_account: None,
             warnings: vec![],
         };
-        let icon = if s.added_tools > 0 || s.updated_tools > 0 {
-            StatusIcon::Success
-        } else {
-            StatusIcon::NoChange
-        };
-        let line = format_result_line(
-            icon,
-            "tools synced",
-            &[("added", &s.added_tools as &dyn std::fmt::Display), ("updated", &s.updated_tools)],
-            None,
-        );
-        assert!(line.contains("added=2"));
-        assert!(line.contains("updated=1"));
+        let counters = tool_sync_counters(&s);
+        let fields: Vec<(&str, &dyn std::fmt::Display)> =
+            counters.iter().map(|(name, value)| (*name, value as &dyn std::fmt::Display)).collect();
+        let line = format_result_line(tool_sync_icon(&s), "tools synced", &fields, None);
+        assert_eq!(line, "\u{2713} tools synced    added=2  updated=1  unchanged=3  removed=0");
+        assert!(!line.contains("pruned"), "pruning folds into the update: {line}");
     }
 
     /// The workflow phase printer writes warnings and errors through the one

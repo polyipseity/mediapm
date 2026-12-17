@@ -202,10 +202,11 @@ pub struct MaterializeStep {
 /// Summary of one complete `mediapm sync` execution.
 ///
 /// One namespace per phase, each carrying the counters that phase produced,
-/// plus the run's warnings. Every counter is present and rendered even when it
-/// is zero, so a reader never has to guess whether an absent field was zero or
-/// not collected. [`version`](Self::version) is [`SYNC_REPORT_VERSION`] and
-/// fixes the shape a reader is looking at.
+/// plus the run's warnings. Every raw counter is present even when it is zero,
+/// so a reader never has to guess whether an absent field was zero or not
+/// collected; the display renders the outcome buckets [`crate::output`] maps
+/// them into. [`version`](Self::version) is [`SYNC_REPORT_VERSION`] and fixes
+/// the shape a reader is looking at.
 ///
 /// `materialize.skipped` counts a clean outcome: the run wrote nothing because
 /// a record already named the resolved hash and the target still holds it. A

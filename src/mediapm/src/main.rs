@@ -104,23 +104,35 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
     }
 }
 
-/// Prints the `mediapm tool sync` result line and its diagnostics.
+/// Renders the `mediapm tool sync` result line.
 ///
-/// The warnings go through the same renderer as the other summaries, so one
-/// notice has one line shape across every command.
-fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
-    let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![
-        ("added", &summary.added_tools as &dyn std::fmt::Display),
-        ("updated", &summary.updated_tools),
-        ("pruned", &summary.pruned_tools),
-        ("removed", &summary.removed_tools),
-    ];
+/// The counters come from [`mediapm::output::tool_sync_counters`], the same
+/// mapping the sync report's tools line uses, so both commands speak one
+/// vocabulary: `added`, `updated`, `unchanged`, `removed`. A pruned entry is
+/// part of the update that superseded it, not a column of its own.
+fn render_tool_sync_result_line(summary: &mediapm::ToolsSyncSummary) -> String {
+    let counters = mediapm::output::tool_sync_counters(summary);
+    let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
+        counters.iter().map(|(name, value)| (*name, value as &dyn std::fmt::Display)).collect();
     // The account rides the result line rather than a line of its own: one
     // sync reports it once, and it names who authenticated, not a count.
     if let Some(account) = &summary.github_account {
         fields.push(("github", account));
     }
-    print_result(mediapm::output::tool_sync_icon(summary), "tools synced", &fields, None);
+    mediapm::output::format_result_line(
+        mediapm::output::tool_sync_icon(summary),
+        "tools synced",
+        &fields,
+        None,
+    )
+}
+
+/// Prints the `mediapm tool sync` result line and its diagnostics.
+///
+/// The warnings go through the same renderer as the other summaries, so one
+/// notice has one line shape across every command.
+fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
+    println!("{}", render_tool_sync_result_line(summary));
     print_summary_diagnostics(&summary.warnings, &[]);
 }
 
@@ -1368,8 +1380,8 @@ mod tests {
     use super::{
         Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
         early_dotenv_paths_for_load, inject_cas_passthrough_defaults,
-        inject_conductor_passthrough_defaults, load_runtime_dotenv, secret_policy_from_cli,
-        sync_exit_status, tool_sync_exit_status,
+        inject_conductor_passthrough_defaults, load_runtime_dotenv, render_tool_sync_result_line,
+        secret_policy_from_cli, sync_exit_status, tool_sync_exit_status,
     };
 
     static SECRET_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -2269,6 +2281,32 @@ mod tests {
             "  Δ backfilled resolved fields for 3 tool(s)\n",
             "the shared renderer keeps the tool warning line shape"
         );
+    }
+
+    /// The tool-sync result line uses the shared compact vocabulary.
+    ///
+    /// `pruned` is the field that must not appear: a superseded entry is
+    /// pruned while its tool is updated, so the line shows the update once and
+    /// leaves the raw count to JSON and library consumers. The order matches
+    /// the sync report's tools line, so the two commands read alike.
+    #[test]
+    fn tool_sync_result_line_uses_the_compact_buckets() {
+        let summary = mediapm::ToolsSyncSummary {
+            added_tools: 8,
+            updated_tools: 2,
+            pruned_tools: 3,
+            removed_tools: 1,
+            unchanged_tools: 4,
+            ..tools_sync_summary()
+        };
+
+        let line = render_tool_sync_result_line(&summary);
+
+        assert_eq!(
+            line, "\u{2713} tools synced    added=8  updated=2  unchanged=4  removed=1",
+            "the line is the four buckets, in the sync report's order"
+        );
+        assert!(!line.contains("pruned"), "pruning is part of the update, not a column: {line}");
     }
 
     /// A run that registered every desired tool exits as it always did.
