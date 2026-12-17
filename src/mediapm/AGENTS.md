@@ -19,8 +19,6 @@ Facade over `mediapm-cas` + `mediapm-conductor`: sync, provisioning, materializa
 | `metadata_cache.rs`, `source_metadata.rs` | Metadata cache, ffprobe |
 | `error.rs` | `MediaPmError` taxonomy |
 
-Pointers: `src/mediapm/src/`.
-
 ## Key types
 
 `MediaPmService<Cas>` (`service.rs`) sync/add-remove/tool lifecycle; `MediaPmPaths` (`paths.rs`); `SyncRequest`/`SyncReport` (`sync_report.rs`); `MaterializeReport` (`materializer/mod.rs`).

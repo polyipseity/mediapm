@@ -25,7 +25,7 @@ Every field: `unknown`/`not captured` if missing, never guess; a field absent fr
 | Timing | Attempt 2 wall 1567 s; job wall times from the API: Build & Test ubuntu 883, windows 1507, Platform bundle (macos-15) 1266, Feature Matrix 188, Release Build 146, Windows-target lint 25 s |
 | Counts | ubuntu `[231.449s] 4393 run: 4393 passed (6 slow), 0 skipped`, doctests 9 passed 0 failed; windows `[326.838s] 4362 run: 4362 passed (7 slow), 0 skipped`; all six jobs succeeded (exit 0, 0 failed) |
 | Anomalies | Attempt 1 on the same SHA failed: Build & Test windows-latest on `mediapm-conductor cache::tests::index_rewrite_never_hides_a_live_reference_from_the_prune_scan` and `mediapm conductor_bridge::sync::tests_generated_document::user_runtime_override_reaches_executable_spec` (both pass on macOS), and Platform bundle on a runner acquisition failure. Attempt 2 ran the unchanged code green; no fix was made. Separate commit-lint run 49824368459 is green. |
-| Evidence | <https://github.com/polyipseity/mediapm/actions/runs/49824368429>; job ids ubuntu 153594560039, windows 153594560211, matrix 153594559997, release 153594560014, windows-lint 153594559853, platform-bundle 153594559467; artifact `mediapm-platforms` uploaded by Platform bundle |
+| Evidence | <https://github.com/polyipseity/mediapm/actions/runs/49824368429>; artifact `mediapm-platforms` uploaded by Platform bundle |
 
 ## Newest local baseline
 

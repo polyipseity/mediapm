@@ -234,6 +234,7 @@ mod tests {
                 removed_empty: 0,
             },
             github_account: None,
+            step_outputs_dir: None,
             warnings: vec![],
         }
     }

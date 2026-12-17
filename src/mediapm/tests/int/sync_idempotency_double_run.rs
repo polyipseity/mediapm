@@ -319,15 +319,29 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         StatusIcon::NoChange,
         "the re-run wrote nothing: {second:?}"
     );
+    // The step-output line is not a step line: the re-run executed nothing, so
+    // the three step lines are no-change, but the cached steps' captured
+    // outputs still exist and are exported once. Assert the directory is real
+    // first, so a field that silently became `None` cannot pass this.
+    let step_outputs_dir = second
+        .step_outputs_dir
+        .as_deref()
+        .expect("cached steps still export their captured outputs");
+    assert!(
+        step_outputs_dir.is_dir(),
+        "the printed step-output directory must exist: {}",
+        step_outputs_dir.display()
+    );
+    let step_outputs = format!("  \u{2192} Step outputs: {}\n", step_outputs_dir.display());
     assert_eq!(
         render_sync_report(second),
         format!(
             "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n\
              \u{2013} workflow     executed=0 cached={} failed=0\n\
-             \u{2013} materialize  written=0 unchanged={} removed=0\n",
+             \u{2013} materialize  written=0 unchanged={} removed=0\n{step_outputs}",
             first.workflow.executed, first.materialize.paths,
         ),
-        "the second sync is three no-change lines"
+        "the second sync is three no-change step lines"
     );
     assert_eq!(
         sync_outcome(second),

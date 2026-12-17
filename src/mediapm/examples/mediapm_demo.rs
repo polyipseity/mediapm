@@ -1496,16 +1496,32 @@ mod tests {
             second.tools.unchanged, 1,
             "second sync must count the re-registered import builtin as skipped"
         );
-        // The report's three lines all read as no-change on the re-run, the
-        // same glyph rule the sync summary unit tests pin.
+        // The report's three step lines all read as no-change on the re-run,
+        // the same glyph rule the sync summary unit tests pin. The step-output
+        // path line is not a step line: cached steps still have captured
+        // outputs, so exactly one `Step outputs:` line follows them.
+        let step_outputs_dir = second
+            .step_outputs_dir
+            .as_deref()
+            .expect("cached steps still export their captured outputs");
+        assert!(step_outputs_dir.is_dir(), "the printed directory must exist");
         let second_report = mediapm::output::render_sync_report(&second);
-        assert_eq!(second_report.lines().count(), 3, "one line per step: {second_report}");
-        for line in second_report.lines() {
+        let mut report_lines = second_report.lines();
+        let step_lines: Vec<&str> = report_lines.by_ref().take(3).collect();
+        assert_eq!(step_lines.len(), 3, "three step lines: {second_report}");
+        for line in step_lines {
             assert!(
                 line.starts_with('\u{2013}'),
                 "the second demo sync must be a no-change line: {line}"
             );
         }
+        let trailing: Vec<&str> = report_lines.collect();
+        assert_eq!(trailing.len(), 1, "one path line after the step lines: {second_report}");
+        assert_eq!(
+            trailing[0],
+            format!("  \u{2192} Step outputs: {}", step_outputs_dir.display()),
+            "the only trailing line is the one step-output path"
+        );
 
         let generated_after = std::fs::read(&generated_ncl).expect("re-read generated doc");
         assert_eq!(

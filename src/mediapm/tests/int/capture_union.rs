@@ -176,3 +176,83 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
     drop(service);
     Ok(())
 }
+
+/// The wiring, not the writer: a sync over two steps that captured stdout
+/// exports both files under the one directory the summary prints.
+///
+/// The unit tests cover the export itself; this drives the whole sync so a
+/// field that is never set (`step_outputs_dir` always `None`) or a line printed
+/// per step would fail here.
+#[tokio::test]
+async fn step_outputs_land_under_one_printed_directory() -> Result<(), MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+    let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+    seed_union_workspace(&mut service, &uri).await?;
+
+    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    let directory = summary
+        .step_outputs_dir
+        .as_deref()
+        .expect("both steps captured stdout, so the run exports a directory");
+    assert_eq!(
+        directory,
+        service.paths().step_output_dir(),
+        "the summary prints the run's own directory"
+    );
+    assert!(directory.is_dir(), "the printed directory must exist");
+    let report = mediapm::output::render_sync_report(&summary);
+    assert_eq!(
+        report.matches("Step outputs:").count(),
+        1,
+        "many steps mean many files but one path line:\n{report}"
+    );
+
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(directory.join("manifest.json")).expect("manifest"),
+    )
+    .expect("the manifest is JSON");
+    let rows = manifest["outputs"].as_array().expect("manifest rows");
+    let stdout_rows: Vec<_> = rows.iter().filter(|row| row["capture"] == "stdout").collect();
+    let steps: std::collections::BTreeSet<&str> =
+        stdout_rows.iter().filter_map(|row| row["step"].as_str()).collect();
+    assert_eq!(steps.len(), 2, "both steps captured stdout: {rows:?}");
+    for row in stdout_rows {
+        let file = row["file"].as_str().expect("a text stdout capture names its file");
+        assert!(directory.join(file).is_file(), "{file} must exist under the printed directory");
+    }
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}
+
+/// A failed step-output export becomes a warning; the sync still returns its
+/// summary and materializes the library.
+#[tokio::test]
+async fn a_step_output_export_failure_is_a_warning_not_a_sync_failure() -> Result<(), MediaPmError>
+{
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+    let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+    seed_union_workspace(&mut service, &uri).await?;
+    let directory = service.paths().step_output_dir();
+    std::fs::write(&directory, b"not a directory").expect("block the step-output path");
+
+    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    assert_eq!(
+        summary.step_outputs_dir, None,
+        "a failed export prints no directory line: {summary:?}"
+    );
+    assert!(
+        summary.warnings.iter().any(|warning| warning.contains("step outputs were not written")),
+        "the export failure is a warning, not a sync failure: {:?}",
+        summary.warnings
+    );
+    assert_eq!(
+        summary.materialize.missing, 0,
+        "the library still materializes after a step-output failure: {summary:?}"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}

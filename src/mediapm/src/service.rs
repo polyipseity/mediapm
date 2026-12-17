@@ -5,12 +5,12 @@
 //! methods to add/remove sources, sync tools, sync the library, and
 //! invalidate cached steps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
+use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, Hash, InMemoryCas};
 use mediapm_conductor::cache::{Cache, CacheDomainConfig, ENTRY_TTL_SECONDS};
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::conductor_impl::boot_secret_mode;
@@ -23,6 +23,7 @@ use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::{
     Conductor, ConductorState, RuntimeStoragePaths, StepRef, encode_state_json,
 };
+use serde::Serialize;
 use url::Url;
 
 use crate::conductor_bridge::documents::{
@@ -90,6 +91,7 @@ fn sync_progress_terminal(overrides: SyncProgressOverrides, no_progress: bool) -
 const MEDIAPM_EXTRA_GITIGNORE: &str = concat!(
     "/cache/\n",
     "/tools/\n",
+    "/step-output/\n",
     "/.env.example\n",
     "/auth.json\n",
     "/instance-key-secret.hex\n"
@@ -1930,6 +1932,10 @@ impl MediaPmService<FileSystemCas> {
         let mut workflow_blocked_steps: usize = 0;
         let mut workflow_failed_step_details = Vec::new();
         let mut workflow_blocked_step_details = Vec::new();
+        // Set when the workflow phase exported captured outputs; the final
+        // summary prints it once. `None` is both "no outputs captured" and
+        // "the export failed", which the warnings list disambiguates.
+        let mut step_outputs_dir: Option<PathBuf> = None;
         // Loaded *after* tool sync because that phase rewrites the managed-tool
         // registry and saves it. Loading earlier would leave this handle with a
         // `managed_tools` list that predates the run, and a later save would
@@ -1968,7 +1974,7 @@ impl MediaPmService<FileSystemCas> {
             // screen is created or joined.
             let mut workflow_warnings = Vec::new();
             let mut workflow_errors = Vec::new();
-            for workflow_name in workflow_names {
+            for workflow_name in &workflow_names {
                 let workflow_screen = WorkflowScreen::open(&terminal);
                 let run_options = conductor_run_workflow_options(
                     workflow_screen.group(),
@@ -1979,7 +1985,7 @@ impl MediaPmService<FileSystemCas> {
                 // reconciliation/pinning so repinned steps derive new instance keys;
                 // it is not a blanket re-execution of every step. Per-step
                 // invalidation remains instance-level (R41).
-                let run_result = self.conductor.run_workflow(&workflow_name, run_options).await;
+                let run_result = self.conductor.run_workflow(workflow_name, run_options).await;
                 workflow_screen.close(run_result.is_err());
                 let summary = match run_result {
                     Ok(summary) => summary,
@@ -2036,6 +2042,35 @@ impl MediaPmService<FileSystemCas> {
                     warnings: workflow_warnings.clone(),
                     errors: workflow_errors.clone(),
                 }));
+            }
+
+            // Export what the steps captured. The workflow screen is already
+            // joined, so nothing here can print over a live bar; the one
+            // directory line is the final summary's job. A failed export is a
+            // Δ note, never a failed sync: the directory is a reading aid, and
+            // the library is the product. The export code itself never panics;
+            // `get_state()` can still panic on a poisoned lock, which is why its
+            // failure is caught separately below.
+            match self.conductor.get_state() {
+                Ok(conductor_state) => {
+                    let directory = effective_paths.step_output_dir();
+                    match export_step_outputs(
+                        self.conductor.cas().as_ref(),
+                        &directory,
+                        &conductor_state,
+                        &workflow_names,
+                    )
+                    .await
+                    {
+                        Ok(exported) => step_outputs_dir = exported,
+                        Err(error) => {
+                            warnings.push(format!("step outputs were not written: {error}"));
+                        }
+                    }
+                }
+                Err(error) => warnings.push(format!(
+                    "step outputs were not written: failed to read conductor state: {error}"
+                )),
             }
         }
 
@@ -2217,8 +2252,347 @@ impl MediaPmService<FileSystemCas> {
             },
             materialize: materialize_step,
             github_account,
+            step_outputs_dir,
             warnings,
         })
+    }
+}
+
+/// Largest captured output copied into the step-output directory, in bytes.
+///
+/// The directory is for reading what a step said, not for duplicating its
+/// artifacts: a larger payload (a media file, an archive) stays in the CAS and
+/// the manifest names it by hash. The cap also bounds what the export reads
+/// into memory.
+const STEP_OUTPUT_TEXT_LIMIT_BYTES: u64 = 1024 * 1024;
+
+/// File name of the manifest that indexes an exported step-output directory.
+const STEP_OUTPUT_MANIFEST_FILE: &str = "manifest.json";
+
+/// Shape version of the step-output manifest.
+const STEP_OUTPUT_MANIFEST_VERSION: u32 = 1;
+
+/// Windows device names that cannot name a file or directory component.
+const WINDOWS_RESERVED_COMPONENT_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// One captured output to export, named by the step that produced it.
+struct CapturedStepOutput {
+    /// Managed workflow the step belongs to.
+    workflow: String,
+    /// Step id inside that workflow.
+    step: String,
+    /// Output name the step declared.
+    name: String,
+    /// Capture selector token (for example `stdout` or `file:output/report.json`).
+    capture: String,
+    /// CAS content hash, or `None` when an allowed-empty capture matched nothing.
+    hash: Option<Hash>,
+    /// Whether the bytes are retained as a saved fact.
+    saved: bool,
+}
+
+/// One manifest row: what was captured, where it came from, and where it landed.
+#[derive(Debug, Serialize)]
+struct StepOutputManifestEntry {
+    /// Managed workflow the step belongs to.
+    workflow: String,
+    /// Step id inside that workflow.
+    step: String,
+    /// Output name the step declared.
+    name: String,
+    /// Capture selector token.
+    capture: String,
+    /// CAS content hash in its canonical `blake3:<hex>` spelling, or `null`.
+    cas_hash: Option<String>,
+    /// Whether the bytes are retained as a saved fact.
+    saved: bool,
+    /// Exported file relative to the directory, or `null` when only the hash
+    /// is available (binary or oversized payload).
+    file: Option<String>,
+}
+
+/// The manifest written into every exported step-output directory.
+#[derive(Debug, Serialize)]
+struct StepOutputManifest {
+    /// Shape version of this manifest.
+    version: u32,
+    /// Every captured output the run exported, sorted by workflow, step, name.
+    outputs: Vec<StepOutputManifestEntry>,
+}
+
+/// Why a step-output export stopped.
+#[derive(Debug)]
+enum StepOutputError {
+    /// A filesystem operation failed.
+    Io {
+        /// What was being done.
+        operation: &'static str,
+        /// The path involved.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// A captured output could not be read back from the CAS.
+    Cas {
+        /// Content hash that was read.
+        hash: Hash,
+        /// The underlying CAS error.
+        source: mediapm_cas::CasError,
+    },
+}
+
+impl std::fmt::Display for StepOutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { operation, path, source } => {
+                write!(f, "{operation} at '{}': {source}", path.display())
+            }
+            Self::Cas { hash, source } => write!(f, "read captured output {hash}: {source}"),
+        }
+    }
+}
+
+/// Collects the current captured outputs of every step in `workflow_names`.
+///
+/// Reads the conductor state's step pointers, so a step served from the cache
+/// contributes the outputs its instance recorded, and a step with no instance
+/// contributes nothing. Entries come out sorted by workflow, step, and output
+/// name, which makes the manifest deterministic.
+fn collected_step_outputs(
+    state: &ConductorState,
+    workflow_names: &[String],
+) -> Vec<CapturedStepOutput> {
+    let mut collected = Vec::new();
+    for workflow in workflow_names {
+        let Some(steps) = state.step_instances.get(workflow) else {
+            continue;
+        };
+        for (step, instance_key) in steps {
+            let Some(instance) = state.tool_call_instances.get(instance_key) else {
+                continue;
+            };
+            for (name, output) in &instance.outputs {
+                collected.push(CapturedStepOutput {
+                    workflow: workflow.clone(),
+                    step: step.clone(),
+                    name: name.clone(),
+                    capture: output.capture.clone(),
+                    hash: output.hash_nk,
+                    saved: output.saved_nk,
+                });
+            }
+        }
+    }
+    collected.sort_by(|left, right| {
+        (&left.workflow, &left.step, &left.name).cmp(&(&right.workflow, &right.step, &right.name))
+    });
+    collected
+}
+
+/// Exports the captured outputs of `workflow_names`, if there are any.
+///
+/// Returns the directory it wrote when at least one output was captured. With
+/// nothing captured it clears whatever a previous run left there and returns
+/// `None`, so a rerun never mixes with stale files. This is the whole decision
+/// the sync makes: the summary prints the returned path, and an error becomes a
+/// warning instead of a failed sync.
+async fn export_step_outputs<Cas: CasApi + ?Sized>(
+    cas: &Cas,
+    directory: &Path,
+    conductor_state: &ConductorState,
+    workflow_names: &[String],
+) -> Result<Option<PathBuf>, StepOutputError> {
+    let captured = collected_step_outputs(conductor_state, workflow_names);
+    if captured.is_empty() {
+        if directory.exists() {
+            std::fs::remove_dir_all(directory).map_err(|source| StepOutputError::Io {
+                operation: "clear a stale step-output directory",
+                path: directory.to_path_buf(),
+                source,
+            })?;
+        }
+        return Ok(None);
+    }
+    write_step_outputs(cas, directory, &captured).await?;
+    Ok(Some(directory.to_path_buf()))
+}
+
+/// Writes `outputs` under `directory`, replacing what a previous run left.
+///
+/// Text outputs at or under [`STEP_OUTPUT_TEXT_LIMIT_BYTES`] become readable
+/// files at `<workflow>/<step>/<output><ext>`; binary or larger payloads are
+/// listed in the manifest by CAS hash only, so the directory never duplicates a
+/// media artifact. The manifest lists every captured output either way. The
+/// directory is removed and recreated first, so a rerun replaces instead of
+/// mixing with stale files.
+async fn write_step_outputs<Cas: CasApi + ?Sized>(
+    cas: &Cas,
+    directory: &Path,
+    outputs: &[CapturedStepOutput],
+) -> Result<(), StepOutputError> {
+    if directory.exists() {
+        std::fs::remove_dir_all(directory).map_err(|source| StepOutputError::Io {
+            operation: "clear the previous step-output directory",
+            path: directory.to_path_buf(),
+            source,
+        })?;
+    }
+    std::fs::create_dir_all(directory).map_err(|source| StepOutputError::Io {
+        operation: "create the step-output directory",
+        path: directory.to_path_buf(),
+        source,
+    })?;
+
+    let mut entries = Vec::with_capacity(outputs.len());
+    let mut used_paths = BTreeSet::new();
+    for output in outputs {
+        let mut file = None;
+        if let Some(hash) = output.hash {
+            let metadata =
+                cas.stat(hash).await.map_err(|source| StepOutputError::Cas { hash, source })?;
+            if metadata.len <= STEP_OUTPUT_TEXT_LIMIT_BYTES {
+                let bytes =
+                    cas.get(hash).await.map_err(|source| StepOutputError::Cas { hash, source })?;
+                // A payload that is not UTF-8 text is an artifact, not
+                // something a reader opens: the manifest keeps its hash.
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    let relative =
+                        unique_step_output_path(step_output_relative_path(output), &mut used_paths);
+                    let path = directory.join(&relative);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|source| StepOutputError::Io {
+                            operation: "create a step-output subdirectory",
+                            path: parent.to_path_buf(),
+                            source,
+                        })?;
+                    }
+                    std::fs::write(&path, text).map_err(|source| StepOutputError::Io {
+                        operation: "write a step output",
+                        path: path.clone(),
+                        source,
+                    })?;
+                    file = Some(path_to_manifest_name(&relative));
+                }
+            }
+        }
+        entries.push(StepOutputManifestEntry {
+            workflow: output.workflow.clone(),
+            step: output.step.clone(),
+            name: output.name.clone(),
+            capture: output.capture.clone(),
+            cas_hash: output.hash.map(|hash| hash.to_string()),
+            saved: output.saved,
+            file,
+        });
+    }
+
+    let manifest = StepOutputManifest { version: STEP_OUTPUT_MANIFEST_VERSION, outputs: entries };
+    let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
+    let mut encoded =
+        serde_json::to_vec_pretty(&manifest).map_err(|source| StepOutputError::Io {
+            operation: "encode the step-output manifest",
+            path: manifest_path.clone(),
+            source: std::io::Error::other(source),
+        })?;
+    encoded.push(b'\n');
+    std::fs::write(&manifest_path, encoded).map_err(|source| StepOutputError::Io {
+        operation: "write the step-output manifest",
+        path: manifest_path,
+        source,
+    })?;
+    Ok(())
+}
+
+/// Path of one exported output inside the step-output directory.
+fn step_output_relative_path(output: &CapturedStepOutput) -> PathBuf {
+    Path::new(&step_output_component(&output.workflow))
+        .join(step_output_component(&output.step))
+        .join(format!(
+            "{}{}",
+            step_output_component(&output.name),
+            step_output_extension(&output.capture)
+        ))
+}
+
+/// Slash-separated manifest spelling of a relative path, host-independent.
+fn path_to_manifest_name(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// One safe path component for an exported file name.
+///
+/// Workflow names, step ids, and output names come from documents; keeping
+/// only ASCII alphanumerics, `-`, `_`, and `.` makes a name a single component
+/// that no separator or `..` can escape. Trailing dots are dropped because
+/// Windows does not keep them, and a reserved device name is prefixed with `_`
+/// (with or without an extension) because Windows cannot create it. A name that
+/// cleans to nothing becomes `_`.
+fn step_output_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    let cleaned = cleaned.trim_end_matches('.');
+    if cleaned.is_empty() {
+        return "_".to_string();
+    }
+    let stem = cleaned.split_once('.').map_or(cleaned, |(stem, _)| stem);
+    if WINDOWS_RESERVED_COMPONENT_NAMES.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved)) {
+        format!("_{cleaned}")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// A relative path no earlier output in the same run already used.
+///
+/// Sanitizing can fold two distinct names onto one file (`a/b` and `a_b`), and a
+/// manifest listing two rows with the same `file` would lie about what was
+/// written. Outputs arrive sorted, so a numeric suffix in arrival order is
+/// deterministic.
+fn unique_step_output_path(relative: PathBuf, used: &mut BTreeSet<PathBuf>) -> PathBuf {
+    if used.insert(relative.clone()) {
+        return relative;
+    }
+    let parent = relative.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    let name =
+        relative.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let (stem, extension) = match name.split_once('.') {
+        Some((stem, extension)) => (stem.to_string(), format!(".{extension}")),
+        None => (name, String::new()),
+    };
+    let mut suffix = 2usize;
+    loop {
+        let candidate = parent.join(format!("{stem}-{suffix}{extension}"));
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// File-name extension for one capture, so a reader sees what kind of text it is.
+fn step_output_extension(capture: &str) -> String {
+    match capture {
+        "stdout" => ".stdout.txt".to_string(),
+        "stderr" => ".stderr.txt".to_string(),
+        "process_code" => ".code.txt".to_string(),
+        other => match other.strip_prefix("file:") {
+            Some(path) => match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+                Some(ext) if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    format!(".{ext}")
+                }
+                _ => ".out".to_string(),
+            },
+            None => ".list.txt".to_string(),
+        },
     }
 }
 
@@ -2307,6 +2681,290 @@ mod tests {
     use super::*;
     #[cfg(feature = "media-tagger")]
     use crate::config::ToolRegistryEntry;
+
+    /// A conductor state with one managed workflow whose one step produced
+    /// `outputs`.
+    ///
+    /// The instance key is content-derived from the workflow name, so two
+    /// calls with the same workflow name name the same instance.
+    fn conductor_state_with_step_outputs(
+        workflow: &str,
+        step: &str,
+        outputs: impl IntoIterator<Item = (&'static str, &'static str, Option<Hash>, bool)>,
+    ) -> ConductorState {
+        use mediapm_conductor::{CapturedOutput, DerivedHash, ToolCallInstance};
+
+        let instance_key = DerivedHash::from(Hash::from_content(workflow.as_bytes()));
+        let instance = ToolCallInstance {
+            key_version: 1,
+            attempted_key_version_nk: 1,
+            tool_call_id: "media-tag-edit".to_string(),
+            command_args: Vec::new(),
+            env_vars_ck: BTreeMap::new(),
+            materialized_inputs: BTreeMap::new(),
+            outputs: outputs
+                .into_iter()
+                .map(|(name, capture, hash, saved)| {
+                    (
+                        name.to_string(),
+                        CapturedOutput {
+                            capture: capture.to_string(),
+                            hash_nk: hash,
+                            saved_nk: saved,
+                        },
+                    )
+                })
+                .collect(),
+            impure_nk: false,
+            invalidated_at_nk: None,
+            executed_at_nk: mediapm_utils::Timestamp::default(),
+            last_referenced_at_nk: mediapm_utils::Timestamp::default(),
+            step_ids_nk: std::collections::BTreeSet::new(),
+        };
+        let mut state = ConductorState::new_empty();
+        state.tool_call_instances.insert(instance_key, instance);
+        state
+            .step_instances
+            .insert(workflow.to_string(), BTreeMap::from([(step.to_string(), instance_key)]));
+        state
+    }
+
+    /// A text output and a JSON content output are written as readable files,
+    /// while a binary payload is only named by hash in the manifest.
+    #[tokio::test]
+    async fn step_outputs_export_writes_text_and_hashes_the_rest() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let stdout = cas.put(bytes::Bytes::from_static(b"hello\n")).await.expect("store stdout");
+        let report =
+            cas.put(bytes::Bytes::from_static(br#"{"written":2}"#)).await.expect("store report");
+        let media =
+            cas.put(bytes::Bytes::from_static(&[0x00, 0x9f, 0x92])).await.expect("store media");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "tag-edit",
+            [
+                ("stdout", "stdout", Some(stdout), true),
+                ("stderr", "stderr", Some(stdout), true),
+                ("code", "process_code", Some(stdout), true),
+                ("regex", "file_regex:output/.*", Some(stdout), true),
+                ("folder", "folder:output/dir", Some(stdout), true),
+                ("flat", "folder_flat:output/dir", Some(stdout), true),
+                ("report", "file:output/report.json", Some(report), true),
+                ("content", "file:output/tagged", Some(media), true),
+                ("absent", "stderr", None, false),
+            ],
+        );
+
+        let exported =
+            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+                .await
+                .expect("the export writes");
+
+        assert_eq!(exported.as_deref(), Some(directory.as_path()), "the run reports its directory");
+        let base = directory.join("mediapm.media.demo").join("tag-edit");
+        assert_eq!(
+            std::fs::read_to_string(base.join("stdout.stdout.txt")).expect("stdout file"),
+            "hello\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("report.json")).expect("report file"),
+            r#"{"written":2}"#,
+            "a JSON content output is readable, not only hashed"
+        );
+        assert!(!base.join("content.out").exists(), "a binary payload is not copied");
+        for (name, extension) in [
+            ("stderr", "stderr.txt"),
+            ("code", "code.txt"),
+            ("regex", "list.txt"),
+            ("folder", "list.txt"),
+            ("flat", "list.txt"),
+        ] {
+            assert!(
+                base.join(format!("{name}.{extension}")).is_file(),
+                "{name} must be written as {name}.{extension}"
+            );
+        }
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.join("manifest.json")).expect("manifest"),
+        )
+        .expect("the manifest is JSON");
+        assert_eq!(manifest["version"], 1);
+        let rows = manifest["outputs"].as_array().expect("manifest rows");
+        assert_eq!(rows.len(), 9, "every captured output is listed, written or not");
+        let absent = rows.iter().find(|row| row["name"] == "absent").expect("absent row");
+        assert_eq!(absent["cas_hash"], serde_json::Value::Null);
+        assert_eq!(absent["file"], serde_json::Value::Null);
+        for (name, capture) in [
+            ("stdout", "stdout"),
+            ("stderr", "stderr"),
+            ("code", "process_code"),
+            ("regex", "file_regex:output/.*"),
+            ("folder", "folder:output/dir"),
+            ("flat", "folder_flat:output/dir"),
+            ("report", "file:output/report.json"),
+        ] {
+            let row = rows.iter().find(|row| row["name"] == name).expect("capture row");
+            assert_eq!(row["capture"], capture, "the manifest records the capture selector");
+            assert!(row["file"].is_string(), "{name} was written, so it names its file");
+        }
+        let content = rows.iter().find(|row| row["name"] == "content").expect("content row");
+        assert_eq!(content["cas_hash"], media.to_string());
+        assert_eq!(content["file"], serde_json::Value::Null, "only the hash is recorded");
+        assert_eq!(content["saved"], true);
+    }
+
+    /// A rerun replaces the previous export instead of mixing with it.
+    #[tokio::test]
+    async fn a_second_step_output_export_replaces_the_first() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let first = cas.put(bytes::Bytes::from_static(b"first")).await.expect("store first");
+        let second = cas.put(bytes::Bytes::from_static(b"second")).await.expect("store second");
+        let first_state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "old-step",
+            [("stdout", "stdout", Some(first), true)],
+        );
+        let second_state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "new-step",
+            [("stdout", "stdout", Some(second), true)],
+        );
+
+        export_step_outputs(&cas, &directory, &first_state, &["mediapm.media.demo".to_string()])
+            .await
+            .expect("first export");
+        export_step_outputs(&cas, &directory, &second_state, &["mediapm.media.demo".to_string()])
+            .await
+            .expect("second export");
+
+        let base = directory.join("mediapm.media.demo");
+        assert!(!base.join("old-step").exists(), "the previous run's files are gone");
+        assert_eq!(
+            std::fs::read_to_string(base.join("new-step").join("stdout.stdout.txt"))
+                .expect("second run's file"),
+            "second"
+        );
+    }
+
+    /// A run that captured nothing clears a previous export and prints no line.
+    #[tokio::test]
+    async fn a_run_without_captured_outputs_writes_nothing() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        std::fs::create_dir_all(directory.join("old-run"))
+            .expect("seed a previous run's directory");
+        let cas = InMemoryCas::new();
+
+        let exported = export_step_outputs(
+            &cas,
+            &directory,
+            &ConductorState::new_empty(),
+            &["mediapm.media.demo".to_string()],
+        )
+        .await
+        .expect("nothing to export is not a failure");
+
+        assert_eq!(exported, None, "no directory means no summary line");
+        assert!(!directory.exists(), "an empty run leaves no stale files behind");
+    }
+
+    /// A captured output whose bytes the CAS cannot read is reported by name.
+    #[tokio::test]
+    async fn an_unreadable_captured_output_is_reported() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let missing = Hash::from_content(b"never stored");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "step",
+            [("stdout", "stdout", Some(missing), true)],
+        );
+
+        let error =
+            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+                .await
+                .expect_err("a CAS read failure fails the export");
+
+        assert!(
+            error.to_string().contains("read captured output"),
+            "the failure names the CAS read: {error}"
+        );
+    }
+
+    /// Two names that sanitize to one file are written to distinct files, so
+    /// the manifest never lists the same `file` twice.
+    #[tokio::test]
+    async fn colliding_sanitized_names_get_distinct_files() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let hash = cas.put(bytes::Bytes::from_static(b"same")).await.expect("store");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "step",
+            [("a/b", "stdout", Some(hash), true), ("a_b", "stdout", Some(hash), true)],
+        );
+
+        export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+            .await
+            .expect("the export writes both");
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.join("manifest.json")).expect("manifest"),
+        )
+        .expect("the manifest is JSON");
+        let files: Vec<&str> = manifest["outputs"]
+            .as_array()
+            .expect("manifest rows")
+            .iter()
+            .filter_map(|row| row["file"].as_str())
+            .collect();
+        assert_eq!(files.len(), 2, "both outputs are written");
+        assert_ne!(files[0], files[1], "the two rows must not name one file: {files:?}");
+    }
+
+    /// Components stay inside one path segment and stay creatable on Windows.
+    #[test]
+    fn step_output_components_are_safe_and_windows_portable() {
+        assert_eq!(step_output_component("../a"), ".._a", "a separator becomes one character");
+        assert_eq!(step_output_component("a/b"), "a_b");
+        assert_eq!(step_output_component("..."), "_");
+        assert_eq!(step_output_component("name."), "name", "Windows drops a trailing dot");
+        assert_eq!(step_output_component("CON"), "_CON", "a device name is reserved");
+        assert_eq!(step_output_component("con.txt"), "_con.txt");
+    }
+
+    /// A path that cannot hold the directory is reported, not panicked on, so
+    /// the sync can turn it into a warning.
+    #[tokio::test]
+    async fn a_step_output_write_failure_is_reported() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"not a directory").expect("create the blocking file");
+        let cas = InMemoryCas::new();
+        let hash = cas.put(bytes::Bytes::from_static(b"text")).await.expect("store");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "step",
+            [("stdout", "stdout", Some(hash), true)],
+        );
+
+        let error =
+            export_step_outputs(&cas, &blocked, &state, &["mediapm.media.demo".to_string()])
+                .await
+                .expect_err("a file at the directory path fails the export");
+
+        assert!(
+            error.to_string().contains("clear the previous step-output directory"),
+            "the failure names the operation: {error}"
+        );
+    }
 
     /// A false on either side narrows the policy; force switches remain an
     /// operator decision and a config document cannot turn them on.
@@ -2709,9 +3367,14 @@ mod tests {
     /// files out of version control, including the auth token file.
     #[test]
     fn mediapm_runtime_gitignore_covers_env_and_auth_paths() {
-        for required in
-            ["/.env", "/.env.generated", "/.env.example", "/auth.json", "/instance-key-secret.hex"]
-        {
+        for required in [
+            "/.env",
+            "/.env.generated",
+            "/.env.example",
+            "/auth.json",
+            "/instance-key-secret.hex",
+            "/step-output/",
+        ] {
             assert!(
                 MEDIAPM_EXTRA_GITIGNORE.contains(required)
                     || mediapm_conductor::runtime_env::CONDUCTOR_GITIGNORE_CONTENT
@@ -2731,9 +3394,14 @@ mod tests {
 
         let content =
             std::fs::read_to_string(runtime_root.join(".gitignore")).expect("read .gitignore");
-        for required in
-            ["/.env", "/.env.generated", "/.env.example", "/auth.json", "/instance-key-secret.hex"]
-        {
+        for required in [
+            "/.env",
+            "/.env.generated",
+            "/.env.example",
+            "/auth.json",
+            "/instance-key-secret.hex",
+            "/step-output/",
+        ] {
             assert!(
                 content.contains(required),
                 "written runtime .gitignore must contain {required}\ncontent:\n{content}"

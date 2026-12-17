@@ -134,7 +134,7 @@ pub struct MediaPackage {
 /// beside its counters. Bumping this is how a reader tells a report with the
 /// current namespaces and counters from an older one; the version moves only
 /// when a namespace, a counter, or a field is added, removed, or renamed.
-pub const SYNC_REPORT_VERSION: u32 = 4;
+pub const SYNC_REPORT_VERSION: u32 = 5;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -251,6 +251,14 @@ pub struct SyncSummary {
     /// request needed one. A rejected credential leaves this `None` too (the
     /// request falls back to anonymous) and reports the cause as a warning.
     pub github_account: Option<String>,
+    /// Directory this run exported captured step outputs to, when the workflow
+    /// phase captured at least one output.
+    ///
+    /// The final summary prints it once as `Step outputs: <dir>`; `None`
+    /// prints nothing, so a run with no captured outputs adds no line. The
+    /// directory holds one readable file per text output plus a manifest that
+    /// names every captured output by CAS hash.
+    pub step_outputs_dir: Option<PathBuf>,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.
     pub warnings: Vec<String>,

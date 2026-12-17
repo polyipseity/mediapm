@@ -469,6 +469,13 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         writeln!(rendered, "  {} GitHub account: {account}", style("\u{2192}").cyan().bold())
             .expect("writing to a String cannot fail");
     }
+    // One line for the whole run, never one per step: the directory is where a
+    // reader looks, and the manifest inside indexes the rest. Printed only when
+    // the run exported something, so an empty run says nothing.
+    if let Some(dir) = &summary.step_outputs_dir {
+        writeln!(rendered, "  {} Step outputs: {}", style("\u{2192}").cyan().bold(), dir.display())
+            .expect("writing to a String cannot fail");
+    }
     rendered
 }
 
@@ -544,6 +551,39 @@ mod tests {
                 "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
             ),
             "an empty summary is three zero lines, not an empty report"
+        );
+    }
+
+    /// The exported step-output directory is one line, and only when it exists.
+    ///
+    /// Many steps still yield one line: the report names the directory, and the
+    /// manifest inside indexes every output. A run that captured nothing adds
+    /// no line at all, which is why the empty case is asserted on the whole
+    /// rendered report rather than on a substring.
+    #[test]
+    fn sync_report_prints_the_step_output_directory_once() {
+        let summary = SyncSummary {
+            step_outputs_dir: Some(std::path::PathBuf::from("/tmp/mediapm-step-output")),
+            ..SyncSummary::default()
+        };
+        assert_eq!(
+            render_sync_report(&summary),
+            concat!(
+                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+                "  \u{2192} Step outputs: /tmp/mediapm-step-output\n",
+            ),
+            "one directory line below the step lines"
+        );
+        assert_eq!(
+            render_sync_report(&SyncSummary::default()),
+            concat!(
+                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+            ),
+            "no exported directory, no line"
         );
     }
 

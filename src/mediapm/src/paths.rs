@@ -142,6 +142,17 @@ impl MediaPmPaths {
         self.workspace_cache_dir().join("mediapm")
     }
 
+    /// Returns the directory the workflow phase exports captured step outputs
+    /// to (`<runtime>/step-output`).
+    ///
+    /// It sits under the runtime root, so a `mediapm_dir` override moves it
+    /// with the rest of the state. Each export replaces the directory's
+    /// contents, so a rerun never mixes with a previous run's files.
+    #[must_use]
+    pub fn step_output_dir(&self) -> PathBuf {
+        self.runtime_root.join("step-output")
+    }
+
     /// Applies path overrides from `mediapm.ncl` runtime storage.
     ///
     /// Resolution rules:
