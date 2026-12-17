@@ -4,7 +4,7 @@
 
 - Rust workspace for mediapm; root `AGENTS.md` workspace-wide, no `.github/copilot-instructions.md`.
 - Rules in `.agents/instructions/*.instructions.md`, workflows in `.agents/prompts/*.prompt.md` + mirrored `.opencode/commands/`, skills in `.agents/skills/<skill>/`. Crate and builtin rules live in `src/<crate>/AGENTS.md` and `src/mediapm-conductor-builtins/<builtin>/AGENTS.md`; `mediapm-test-support` uses this file.
-- Crates are the `src/mediapm-*` workspace members plus `tests/` (`mediapm-tests`); integration tests are `tests/mod.rs` + `e2e|int|prop/`. Config: `opencode.jsonc`, `.vscode/settings.json`, `.github/workflows/`, `.commitlintrc.mjs`, `.editorconfig`, `.markdownlint*.jsonc`.
+- Product crates are the `src/mediapm-*` workspace members plus `tests/` (`mediapm-tests`); integration tests are `tests/mod.rs` + `e2e|int|prop/`. Config: `opencode.jsonc`, `.vscode/settings.json`, `.github/workflows/`, `.commitlintrc.mjs`, `.editorconfig`, `.markdownlint*.jsonc`.
 
 ## Core Contract
 

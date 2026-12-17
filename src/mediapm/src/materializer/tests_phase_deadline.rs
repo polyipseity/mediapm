@@ -130,13 +130,17 @@ async fn an_overrun_after_dispatch_reports_the_timeout_before_the_stale_sweep() 
             hash: hash.to_string(),
         },
     );
-    let Some(deadline) = PhaseDeadline::new(std::time::Duration::from_millis(5)) else {
-        panic!("5ms always fits an instant");
+    // A wide pair keeps the overrun certain on a loaded runner: the budget is
+    // long enough that dispatch always happens first, and the row's delay is
+    // far longer than the budget. The `budget_secs: 1` assertion below holds
+    // because the report rounds a sub-second budget up.
+    let Some(deadline) = PhaseDeadline::new(std::time::Duration::from_millis(200)) else {
+        panic!("200ms always fits an instant");
     };
     let recording = RecordingProgressTracker::new();
     let screen = SlowEntryRowScreen {
         recording: recording.clone(),
-        delay: std::time::Duration::from_millis(50),
+        delay: std::time::Duration::from_secs(1),
         delayed: std::sync::atomic::AtomicBool::new(false),
     };
 

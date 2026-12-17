@@ -1989,12 +1989,23 @@ fn finish_fetch_measured_work(
     let previous = measured_remaining.fetch_sub(1, Ordering::AcqRel);
     debug_assert!(previous > 0, "one fetch source finishes measured work exactly once");
     if let Some(cb) = progress_cb {
-        fire_fetch_chunk_progress(
+        // The state comes from this decrement's own result, never a later load:
+        // a preempted thread could otherwise deliver `Active` after another
+        // source already delivered `Finalizing`. A concurrent chunk report can
+        // still load an older value than it delivers, but the bar is one-way
+        // (`begin_finalizing` is a CAS and provision ignores Active), so the
+        // last decrement must never report anything but Finalizing.
+        let state = if previous == 1 {
+            ProviderProgressState::Finalizing
+        } else {
+            ProviderProgressState::Active
+        };
+        fire_progress(
             cb,
-            completed,
-            total_sources,
+            ProviderPhase::Fetch,
+            state,
+            (completed.load(Ordering::Acquire), total_sources),
             budget,
-            measured_progress_state(measured_remaining),
         );
     }
 }
@@ -2072,7 +2083,7 @@ fn report_process_progress(
 /// The last source to finish flips the phase to
 /// [`ProviderProgressState::Finalizing`]: the remaining CAS imports, the
 /// payload README put, and the result merge may still run, but no measured byte
-/// or item progress can arrive anymore. Every decrement reports, so the bar
+/// or item progress can arrive anymore. The last decrement reports, so the bar
 /// sees the count reached so far at the transition.
 fn finish_process_measured_work(
     measured_remaining: &AtomicU64,
@@ -6895,6 +6906,11 @@ mod tests {
     /// the panic, when the first member's reservation is still held, so only
     /// the first can appear. Without the writer's stop guard, the panic would
     /// leave the queued decoder waiting for bytes the writer never releases.
+    ///
+    /// A hang here is bounded by the test runner's per-test timeout. An
+    /// in-test watchdog thread cannot own the pack: [`PayloadSink`] holds a
+    /// `&dyn Fn(u64)` for its compress callback, and that trait object is not
+    /// `Sync`, so it is not `Send` across a thread spawn.
     #[test]
     fn zip_panicking_progress_callback_does_not_hang() {
         let first = vec![1u8; 100_000];

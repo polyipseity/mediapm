@@ -91,7 +91,8 @@ fn sync_exit_status(summary: &mediapm::SyncSummary) -> Option<i32> {
 /// same shortfall the sync report's tools line shows as `✗`, so it takes
 /// [`EXIT_INCOMPLETE_LIBRARY`]. A run whose report carries only warnings takes
 /// [`EXIT_WARNING`]: the warnings are non-fatal notices (resolved-field
-/// backfills, hints), so the library gained nothing missing. Under fail fast a
+/// backfills, hints), so the library gained nothing missing. A no-op pass
+/// changed nothing and takes no status, like a clean one. Under fail fast a
 /// provisioning failure aborts before a summary exists, so the error branch is
 /// reached only by a summary that carries a failed count.
 ///
@@ -101,7 +102,7 @@ fn sync_exit_status(summary: &mediapm::SyncSummary) -> Option<i32> {
 #[must_use]
 fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
     match mediapm::output::tool_sync_outcome(summary) {
-        mediapm::output::ToolSyncOutcome::Clean => None,
+        mediapm::output::ToolSyncOutcome::Clean | mediapm::output::ToolSyncOutcome::NoOp => None,
         mediapm::output::ToolSyncOutcome::Warning => Some(EXIT_WARNING),
         mediapm::output::ToolSyncOutcome::Error => Some(EXIT_INCOMPLETE_LIBRARY),
     }

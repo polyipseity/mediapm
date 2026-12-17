@@ -1384,12 +1384,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // phase's own progress bar; its total is the tool count the phase
         // computes, so the phase sets it rather than this call guessing. On an
         // inert terminal both handles are no-ops, which is how `--no-progress`
-        // reaches this phase without a flag of its own.
-        let (tool_screen, tool_overall) =
-            terminal.screen().with_overall("syncing tools", 1).build();
-
+        // reaches this phase without a flag of its own. The screen is built
+        // after the fallible workspace CAS open: a screen ends Active when it
+        // is joined by Drop, and an early error must not commit a live row.
         let workspace_cas =
             Cas::workspace_provisioning_cas(self.conductor(), effective_paths).await?;
+        let (tool_screen, tool_overall) =
+            terminal.screen().with_overall("syncing tools", 1).build();
 
         // The merged document is the single authority for these two booleans;
         // handing them in avoids rereading `mediapm.ncl` inside the phase.
@@ -2049,8 +2050,8 @@ impl MediaPmService<FileSystemCas> {
             // directory line is the final summary's job. A failed export is a
             // Δ note, never a failed sync: the directory is a reading aid, and
             // the library is the product. The export code itself never panics;
-            // `get_state()` can still panic on a poisoned lock, which is why its
-            // failure is caught separately below.
+            // `get_state()` panics on a poisoned lock rather than returning
+            // `Err`, so the `Err` arm below is defensive only.
             match self.conductor.get_state() {
                 Ok(conductor_state) => {
                     let directory = effective_paths.step_output_dir();
@@ -2059,6 +2060,7 @@ impl MediaPmService<FileSystemCas> {
                         &directory,
                         &conductor_state,
                         &workflow_names,
+                        workflow_failed_steps,
                     )
                     .await
                     {
@@ -2154,17 +2156,19 @@ impl MediaPmService<FileSystemCas> {
             //
             // The materialization screen is derived from the same sync terminal as
             // the workflow screen — the one-terminal rule, not one draw target per
-            // screen. It is built only after the workflow screen has been joined.
+            // screen. It is built only after the workflow screen has been joined,
+            // and after the fallible lookups below: a screen ends Active when it is
+            // joined by Drop, so an early error must not commit a live row.
+            let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
+                &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
+            );
+            let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let (materialize_group, materialize_overall_handle) =
                 terminal.screen().with_overall("materializing", 1).build();
             let materialize_pg: Option<Arc<dyn ProgressScreenApi + Send + Sync>> =
                 Some(Arc::new(materialize_group));
             let materialize_overall: Option<Arc<dyn ProgressBarApi>> =
                 Some(Arc::new(materialize_overall_handle));
-            let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
-                &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
-            );
-            let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let materialize_result = materializer::sync_hierarchy_until(
                 &effective_paths,
                 &document,
@@ -2396,15 +2400,22 @@ fn collected_step_outputs(
 ///
 /// Returns the directory it wrote when at least one output was captured. With
 /// nothing captured it clears whatever a previous run left there and returns
-/// `None`, so a rerun never mixes with stale files. This is the whole decision
-/// the sync makes: the summary prints the returned path, and an error becomes a
-/// warning instead of a failed sync.
+/// `None`, so a rerun never mixes with stale files. A run with
+/// `workflow_failed_steps > 0` exports nothing: the coordinator keeps the
+/// previous run's seed on a failed run while successful steps insert new
+/// entries, so the state mixes two runs and an export would write that mix.
+/// This is the whole decision the sync makes: the summary prints the returned
+/// path, and an error becomes a warning instead of a failed sync.
 async fn export_step_outputs<Cas: CasApi + ?Sized>(
     cas: &Cas,
     directory: &Path,
     conductor_state: &ConductorState,
     workflow_names: &[String],
+    workflow_failed_steps: usize,
 ) -> Result<Option<PathBuf>, StepOutputError> {
+    if workflow_failed_steps > 0 {
+        return Ok(None);
+    }
     let captured = collected_step_outputs(conductor_state, workflow_names);
     if captured.is_empty() {
         if directory.exists() {
@@ -2555,10 +2566,14 @@ fn step_output_component(raw: &str) -> String {
 ///
 /// Sanitizing can fold two distinct names onto one file (`a/b` and `a_b`), and a
 /// manifest listing two rows with the same `file` would lie about what was
-/// written. Outputs arrive sorted, so a numeric suffix in arrival order is
-/// deterministic.
-fn unique_step_output_path(relative: PathBuf, used: &mut BTreeSet<PathBuf>) -> PathBuf {
-    if used.insert(relative.clone()) {
+/// written. Case-only differences collide too: `Report.stdout.txt` and
+/// `report.stdout.txt` are one file on APFS and NTFS. `used` holds the
+/// case-folded keys ([`step_output_collision_key`]) while the returned path
+/// keeps its original spelling, and every component is ASCII, so the fold is
+/// exact on those filesystems. Outputs arrive sorted, so a numeric suffix in
+/// arrival order is deterministic.
+fn unique_step_output_path(relative: PathBuf, used: &mut BTreeSet<String>) -> PathBuf {
+    if used.insert(step_output_collision_key(&relative)) {
         return relative;
     }
     let parent = relative.parent().map_or_else(PathBuf::new, Path::to_path_buf);
@@ -2571,11 +2586,26 @@ fn unique_step_output_path(relative: PathBuf, used: &mut BTreeSet<PathBuf>) -> P
     let mut suffix = 2usize;
     loop {
         let candidate = parent.join(format!("{stem}-{suffix}{extension}"));
-        if used.insert(candidate.clone()) {
+        if used.insert(step_output_collision_key(&candidate)) {
             return candidate;
         }
         suffix += 1;
     }
+}
+
+/// Identity of an exported file for collision detection.
+///
+/// Case-insensitive filesystems treat names differing only in ASCII case as
+/// one file, so the key folds case and joins the components with `/`. The
+/// components [`step_output_component`] produces are ASCII, which makes the
+/// fold exact on APFS and NTFS; the manifest still records the original
+/// spelling of the path that was written.
+fn step_output_collision_key(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// File-name extension for one capture, so a reader sees what kind of text it is.
@@ -2758,7 +2788,7 @@ mod tests {
         );
 
         let exported =
-            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()], 0)
                 .await
                 .expect("the export writes");
 
@@ -2835,12 +2865,18 @@ mod tests {
             [("stdout", "stdout", Some(second), true)],
         );
 
-        export_step_outputs(&cas, &directory, &first_state, &["mediapm.media.demo".to_string()])
+        export_step_outputs(&cas, &directory, &first_state, &["mediapm.media.demo".to_string()], 0)
             .await
             .expect("first export");
-        export_step_outputs(&cas, &directory, &second_state, &["mediapm.media.demo".to_string()])
-            .await
-            .expect("second export");
+        export_step_outputs(
+            &cas,
+            &directory,
+            &second_state,
+            &["mediapm.media.demo".to_string()],
+            0,
+        )
+        .await
+        .expect("second export");
 
         let base = directory.join("mediapm.media.demo");
         assert!(!base.join("old-step").exists(), "the previous run's files are gone");
@@ -2865,12 +2901,39 @@ mod tests {
             &directory,
             &ConductorState::new_empty(),
             &["mediapm.media.demo".to_string()],
+            0,
         )
         .await
         .expect("nothing to export is not a failure");
 
         assert_eq!(exported, None, "no directory means no summary line");
         assert!(!directory.exists(), "an empty run leaves no stale files behind");
+    }
+
+    /// A failed workflow exports nothing.
+    ///
+    /// The coordinator keeps the previous run's seed when a workflow fails
+    /// while successful steps insert new entries, so the conductor state mixes
+    /// two runs; writing it would present that mix as one run's outputs.
+    #[tokio::test]
+    async fn a_failed_workflow_exports_no_step_outputs() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let hash = cas.put(bytes::Bytes::from_static(b"captured")).await.expect("store");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "step",
+            [("stdout", "stdout", Some(hash), true)],
+        );
+
+        let exported =
+            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()], 1)
+                .await
+                .expect("a failed workflow is not an export error");
+
+        assert_eq!(exported, None, "a failed run reports no directory");
+        assert!(!directory.exists(), "the mixed state is never written");
     }
 
     /// A captured output whose bytes the CAS cannot read is reported by name.
@@ -2887,7 +2950,7 @@ mod tests {
         );
 
         let error =
-            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+            export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()], 0)
                 .await
                 .expect_err("a CAS read failure fails the export");
 
@@ -2911,7 +2974,7 @@ mod tests {
             [("a/b", "stdout", Some(hash), true), ("a_b", "stdout", Some(hash), true)],
         );
 
-        export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()])
+        export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()], 0)
             .await
             .expect("the export writes both");
 
@@ -2927,6 +2990,57 @@ mod tests {
             .collect();
         assert_eq!(files.len(), 2, "both outputs are written");
         assert_ne!(files[0], files[1], "the two rows must not name one file: {files:?}");
+    }
+
+    /// Two names differing only in case are written to distinct files.
+    ///
+    /// `Report.stdout.txt` and `report.stdout.txt` are one file on APFS and
+    /// NTFS, so the manifest would list two rows for one written file and the
+    /// second write would silently replace the first. The case-folded key makes
+    /// the collision visible on every platform, and the first path keeps its
+    /// original spelling.
+    #[tokio::test]
+    async fn case_differing_names_get_distinct_files() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("step-output");
+        let cas = InMemoryCas::new();
+        let upper = cas.put(bytes::Bytes::from_static(b"upper")).await.expect("store");
+        let lower = cas.put(bytes::Bytes::from_static(b"lower")).await.expect("store");
+        let state = conductor_state_with_step_outputs(
+            "mediapm.media.demo",
+            "step",
+            [("Report", "stdout", Some(upper), true), ("report", "stdout", Some(lower), true)],
+        );
+
+        export_step_outputs(&cas, &directory, &state, &["mediapm.media.demo".to_string()], 0)
+            .await
+            .expect("the export writes both");
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.join("manifest.json")).expect("manifest"),
+        )
+        .expect("the manifest is JSON");
+        let files: Vec<&str> = manifest["outputs"]
+            .as_array()
+            .expect("manifest rows")
+            .iter()
+            .filter_map(|row| row["file"].as_str())
+            .collect();
+        assert_eq!(files.len(), 2, "both outputs are written");
+        assert_eq!(
+            files[0], "mediapm.media.demo/step/Report.stdout.txt",
+            "the first path keeps its spelling"
+        );
+        assert_ne!(
+            files[0].to_ascii_lowercase(),
+            files[1].to_ascii_lowercase(),
+            "the two rows must not name one case-insensitive file: {files:?}"
+        );
+        assert_eq!(std::fs::read_to_string(directory.join(files[0])).expect("first file"), "upper");
+        assert_eq!(
+            std::fs::read_to_string(directory.join(files[1])).expect("second file"),
+            "lower"
+        );
     }
 
     /// Components stay inside one path segment and stay creatable on Windows.
@@ -2956,7 +3070,7 @@ mod tests {
         );
 
         let error =
-            export_step_outputs(&cas, &blocked, &state, &["mediapm.media.demo".to_string()])
+            export_step_outputs(&cas, &blocked, &state, &["mediapm.media.demo".to_string()], 0)
                 .await
                 .expect_err("a file at the directory path fails the export");
 

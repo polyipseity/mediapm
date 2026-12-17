@@ -121,16 +121,21 @@ fn assert_overall_position_reaches_total(
     );
 }
 
-/// Replays the ops recorded for `bar` and returns `(added_total, final_total, final_position)`.
+/// Replays the ops recorded for `bar` and returns
+/// `(added_total, final_total, final_position, set_total_count)`.
 ///
 /// The row's contract is one-way: its total never shrinks and its fill never
 /// recedes. `added_total` is the denominator the row was born with, and the
 /// two finals are what its last op left behind. Any op that moves the row
-/// backward fails here with the recorded values.
-fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64) {
+/// backward fails here with the recorded values. `set_total_count` lets a
+/// caller require that the total was actually re-set: the recording handle
+/// records every call, unchanged values included, so a zero count means the
+/// monotonicity half of the check judged nothing.
+fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64, u64) {
     let mut added_total = None;
     let mut total = 0u64;
     let mut position = 0u64;
+    let mut set_total_count = 0u64;
     for entry in ops.iter().filter(|entry| entry.bar == bar) {
         match &entry.op {
             ProgressOp::AddBar { total: added, .. } => {
@@ -138,6 +143,7 @@ fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64
                 total = *added;
             }
             ProgressOp::SetTotal { total: next } => {
+                set_total_count += 1;
                 assert!(*next >= total, "the bar total moved backward: {next} < {total}");
                 total = *next;
             }
@@ -148,7 +154,7 @@ fn replay_monotone_bar(ops: &[RecordedProgressOp], bar: BarId) -> (u64, u64, u64
             _ => {}
         }
     }
-    (added_total.expect("the bar was added"), total, position)
+    (added_total.expect("the bar was added"), total, position, set_total_count)
 }
 
 /// Asserts the fetch row's one-way contract against the bytes the fixture served.
@@ -166,7 +172,12 @@ fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64)
             _ => None,
         })
         .expect("the fetch row was added");
-    let (hint_total, final_total, final_position) = replay_monotone_bar(recorded, fetch_bar);
+    let (hint_total, final_total, final_position, set_total_count) =
+        replay_monotone_bar(recorded, fetch_bar);
+    assert!(
+        set_total_count > 0,
+        "the fetch row never re-set its total, so the replay proves no monotonicity"
+    );
     assert!(hint_total > 0, "the fetch row opens on the providers' size hints, got 0");
     assert_eq!(
         final_total, hint_total,

@@ -334,8 +334,9 @@ impl ProgressRenderer {
     /// the handle reaches the next frame. The row's total and prefix are read
     /// from `state`, which stays the single source of truth for the overall
     /// row — this method never fabricates a second state of its own. The
-    /// row's style is the plan's [`RenderStyle::Overall`], decided per frame
-    /// in [`build_plan`](Self::build_plan).
+    /// row's style is the plan's [`RenderStyle::Overall`], except while the
+    /// row is finalizing, when it is [`RenderStyle::Finalizing`] like any other
+    /// finalizing row; decided per frame in [`build_plan`](Self::build_plan).
     pub(crate) fn add_overall(&mut self, state: Arc<SharedState>) {
         self.slots
             .push(RenderedSlot { source: RefCell::new(Some(state)), cache: SlotCache::new() });
@@ -810,9 +811,10 @@ impl ProgressRenderer {
     ///
     /// The final frame is built from the same plan `run_frame` writes, so
     /// the screen's last image is what the plan describes: blank slots are
-    /// gone before the plan is built, live rows draw at full fill, and the
-    /// write is forced so a byte-identical final frame still lands after
-    /// the removals.
+    /// gone before the plan is built, live `Overall`/`Active` rows draw at full
+    /// fill (a finalizing row keeps its measured ratio, since its work is done
+    /// but its outcome is not), and the write is forced so a byte-identical
+    /// final frame still lands after the removals.
     ///
     /// The commit is completed by advancing the cursor past the frame
     /// ([`WriteGate::commit_frame`]): the writer alone leaves the cursor on
@@ -858,14 +860,14 @@ impl ProgressRenderer {
         // One final frame from the plan — the same path `run_frame` takes,
         // so the screen's last image is what the plan describes.
         let plan = self.build_plan();
-        // A committed frame draws its live rows full: the join/finalize
-        // fixtures pin `0/5` text beside a full bar
+        // A committed frame draws its live `Overall`/`Active` rows full: the
+        // join/finalize fixtures pin `0/5` text beside a full bar
         // (`active_bar_survives_join_and_its_line_is_frozen`,
         // `finalized_overall_bar_persists`,
-        // `join_and_clear_collapses_blank_slots_only`). Failed rows keep
-        // their position fill (the progress they made is the point of
-        // `error_bar_keeps_progress_and_visibility`), and Done rows are full
-        // already.
+        // `join_and_clear_collapses_blank_slots_only`). A finalizing row keeps
+        // its position fill, like a failed row (the progress they made is the
+        // point of `error_bar_keeps_progress_and_visibility`), and Done rows
+        // are full already.
         let mut frame_plan = plan;
         for row in &mut frame_plan.rows {
             if matches!(row.style, RenderStyle::Overall | RenderStyle::Active) {

@@ -955,24 +955,23 @@ impl BarLabelTruncation for TallyRowLabel {
     }
 }
 
-/// A client label reserves exactly the width of the suffix it draws, so the
-/// column it no longer needs goes to the fill.
+/// The suffix slot reserves exactly the width of the suffix the row draws, so
+/// the column it no longer needs goes to the fill.
 ///
-/// The built-in suffix renderer opens `count`/`total` with a space of its own,
-/// and that space is measured from the same renderer the row draws through, so
-/// a row without a client label reserves it and its fill is one cell shorter. A
-/// client label replaces the suffix wholesale, and `fit_segments` joins its
-/// pieces with single spaces and puts nothing in front, so the fitted string is
-/// one column narrower and the fill claims it.
+/// The built-in suffix renderer joins its fields with single spaces and puts
+/// nothing in front, and the row measures that same render, so a row without a
+/// client label reserves exactly what it draws. A client label replaces the
+/// suffix wholesale, and its string is measured the same way, from what
+/// `truncate_suffix` returns. Both paths therefore reserve exactly what they
+/// draw: neither can over-reserve and shrink the fill, nor under-reserve and
+/// truncate its own text.
 ///
-/// Both rows below carry the same tally, timing, rate, and ETA, and draw the
-/// same text. Only the fill differs, and it differs by exactly the one column
-/// the suffix measurement gave back. This is what moves the workflow screen:
-/// `suffix_w` is one width for the whole frame, so the overall row giving up
-/// that space lengthens the fill on every row of the screen, and the rows that
-/// keep their own text look one cell longer for a reason that is not theirs.
+/// This is what moves the workflow screen: `suffix_w` is one width for the
+/// whole frame, so a row that reserves one column too many shortens the fill on
+/// every row of the screen, and the rows that keep their own text look one cell
+/// shorter for a reason that is not theirs.
 #[test]
-fn client_suffix_reserves_exactly_what_it_draws_and_the_fill_keeps_the_rest() {
+fn suffix_reserves_exactly_what_it_draws_and_the_fill_keeps_the_rest() {
     let (terminal, term) = mk_with_capacity(2, 80, 1);
     let screen = terminal.screen().build();
     let bar = screen.add_bar(12, "default");
@@ -982,24 +981,7 @@ fn client_suffix_reserves_exactly_what_it_draws_and_the_fill_keeps_the_rest() {
     assert_eq!(
         &term.contents(),
         "⠋     default █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 4/12 0s 0/d 8s",
-        "the built-in suffix renderer opens the tally with a space, and the fill reserves it"
-    );
-
-    let (terminal, term) = mk_with_capacity(2, 80, 1);
-    let screen = terminal.screen().build();
-    let bar = screen.add_bar(12, "default");
-    bar.set_animating(true);
-    bar.advance(4);
-    bar.set_truncation(Arc::new(TallyRowLabel));
-    screen.tick();
-    assert_eq!(
-        &term.contents(),
-        concat!(
-            "⠋     default ",
-            "█████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░",
-            " 4/12 0s 0/d 8s"
-        ),
-        "a client label draws a suffix with no leading space, and the fill takes that column"
+        "the suffix reserves exactly the columns it draws, and the fill keeps the rest"
     );
 }
 

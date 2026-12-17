@@ -509,11 +509,16 @@ fn assert_one_space_around_every_bar(contents: &str, context: &str) {
             !has_label || (bar_start >= 2 && chars[bar_start - 2] != ' '),
             "{context}: the label and the bar must be separated by exactly one space: {line:?}"
         );
-        assert!(
-            bar_end + 2 < chars.len() && chars[bar_end + 1] == ' ' && chars[bar_end + 2] != ' ',
-            "{context}: the bar and the right-hand text must be separated by exactly one \
-             space: {line:?}"
-        );
+        // A suffix field can settle to zero columns too, so a row may end at
+        // its bar. Only when something follows the bar is there a separator
+        // to check.
+        if bar_end + 1 < chars.len() {
+            assert!(
+                chars[bar_end + 1] == ' ' && bar_end + 2 < chars.len() && chars[bar_end + 2] != ' ',
+                "{context}: the bar and the right-hand text must be separated by exactly one \
+                 space: {line:?}"
+            );
+        }
     }
 }
 

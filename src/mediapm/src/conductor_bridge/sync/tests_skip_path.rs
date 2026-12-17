@@ -600,6 +600,117 @@ async fn regression_a_post_resolve_skip_reads_the_newest_deployment() {
     assert_document_and_record_agree(&paths, &report);
 }
 
+/// The post-resolve skip parks its `[res]` row with the shared skipped suffix.
+///
+/// The first skip check is defeated by a pin whose `vcs_hash` the record's
+/// resolved fields do not carry, while the composite check after resolve still
+/// matches: the record's canonical version is the one the provider resolves and
+/// its content map is the document's. Reading the recorded row proves the second
+/// arm, not the first, finished it.
+#[tokio::test]
+async fn a_post_resolve_skip_parks_its_resolve_row_with_the_skipped_suffix() {
+    use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
+
+    let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    let tag = "2025.07.15";
+    let commit_hash = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+    let cache = Cache::open(
+        cache_root.path(),
+        &[CacheDomainConfig {
+            domain: "tool_metadata".to_string(),
+            index_file_name: "tool_metadata.json".to_string(),
+            entry_ttl_seconds: 24 * 60 * 60,
+        }],
+    )
+    .await
+    .expect("seed cache opens");
+    let api_key = format!(
+        "{}/repos/yt-dlp/yt-dlp/releases/latest",
+        crate::tools::provider::github_api_base()
+    );
+    cache.store_bytes("tool_metadata", &api_key, format!("{tag}\n{commit_hash}").as_bytes()).await;
+    cache.shutdown().await;
+    drop(cache);
+
+    let spec = ToolSpec {
+        name: "yt-dlp".to_string(),
+        kind: ToolKindSpec::default(),
+        runtime: ToolRuntime::default(),
+        ..Default::default()
+    };
+    let doc = NickelDocument {
+        tools: BTreeMap::from([("yt-dlp".to_string(), spec)]),
+        ..Default::default()
+    };
+    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+
+    let mut state = MediaPmState::default();
+    state.managed_tools.push(ToolRegistryEntry {
+        tool_id: "yt-dlp".to_string(),
+        version: tag.to_string(),
+        canonical_version: commit_hash.to_string(),
+        content_map_hash: content_map_hash(&BTreeMap::new()),
+        deployed_at: mediapm_utils::Timestamp::default(),
+        resolved_tag: None,
+        // Not the pin: this is what keeps the first skip check from firing.
+        resolved_version: Some("not-the-pin".to_string()),
+        resolved_vcs_hash: None,
+    });
+    let mut desired_tools = BTreeMap::new();
+    let req = ToolRequirement {
+        version_spec: mediapm_conductor::tools::provider::ConfigVersionSpec::Exact(
+            VersionSpecFields { version: None, vcs_hash: Some(commit_hash.to_string()), tag: None },
+        ),
+        recheck_seconds: ToolRecheck::Never,
+        ..Default::default()
+    };
+    desired_tools.insert("yt-dlp".to_string(), serde_json::to_value(req).unwrap());
+
+    let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let tracker = RecordingProgressTracker::new();
+    let report = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        TEST_SECRET_POLICY,
+        &desired_tools,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &state,
+        Some(cache_root.path()),
+        None,
+        &tracker,
+        None,
+    )
+    .await
+    .map(ToolSyncOutcome::into_report)
+    .expect("reconcile");
+
+    assert_eq!(report.tools_skipped, 1, "the post-resolve arm licenses the skip");
+    let recorded = tracker.recorded();
+    let resolve_bar = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label.ends_with("[res]") => Some(entry.bar),
+            _ => None,
+        })
+        .expect("the fetch-provider entry draws a resolve row");
+    let suffix = recorded
+        .iter()
+        .filter(|entry| entry.bar == resolve_bar)
+        .find_map(|entry| match &entry.op {
+            ProgressOp::SetSuffixComponents { components } => Some(components.custom.clone()),
+            _ => None,
+        })
+        .expect("the skipped resolve row carries a suffix");
+    assert_eq!(
+        suffix, "skipped 1 cached",
+        "the post-resolve skip words its row like the pre-resolve one"
+    );
+}
+
 /// Fixture for recheck-behavior tests. Extends the skip-path helper pattern
 /// so the same seeded state can exercise different recheck policies without a
 /// parallel setup.

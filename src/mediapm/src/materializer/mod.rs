@@ -324,6 +324,13 @@ pub(crate) async fn sync_hierarchy_until(
     let mut flattened = flatten_hierarchy_nodes_for_runtime(&document.hierarchy)?;
     if flattened.is_empty() {
         info!("hierarchy is empty, nothing to materialize");
+        // No phase bar is ever created on this path, but the caller's overall
+        // row is already on screen: a successful empty run finishes it green
+        // instead of leaving it Active forever. This matches the tool and
+        // workflow overalls, which finish in the same situation.
+        if let Some(bar) = overall_bar.as_ref() {
+            bar.finish_success();
+        }
         return Ok(MaterializeReport::default());
     }
 

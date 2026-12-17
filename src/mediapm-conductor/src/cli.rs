@@ -258,7 +258,20 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     let summary = conductor.run_workflow(workflow_name, options).await?;
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
+    if let Some(code) = workflow_run_exit_code(&summary) {
+        std::process::exit(code);
+    }
     Ok(())
+}
+
+/// Exit status for a finished `conductor run`, or `None` when it went clean.
+///
+/// The printed line's `✗` and the process status must agree: a run with a
+/// failed or blocked step is shortfall, so exiting 0 under a `✗` line would
+/// report success for a run that lost work. Blocked steps fold in for the same
+/// reason the line folds them: they never ran because an ancestor failed.
+fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
+    (summary.failed_steps + summary.blocked_steps > 0).then_some(1)
 }
 
 /// Renders the one line `conductor run` prints for a finished workflow run.
@@ -629,7 +642,7 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, change_instance_invalidation, gc_summary_line, marker_change_message,
-        set_instance_invalidation, workflow_run_line,
+        set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1265,5 +1278,19 @@ mod tests {
         for (case, summary, expected) in cases {
             assert_eq!(workflow_run_line("default", &summary), expected, "{case}");
         }
+    }
+
+    /// The process status agrees with the printed `✗`: a run with failed or
+    /// blocked steps exits non-zero instead of reporting success.
+    #[test]
+    fn a_run_line_with_shortfall_exits_non_zero() {
+        let failed = RunSummary { executed_steps: 1, failed_steps: 2, ..RunSummary::default() };
+        assert_eq!(workflow_run_exit_code(&failed), Some(1), "a failed run must not exit 0");
+        let blocked = RunSummary { blocked_steps: 3, ..RunSummary::default() };
+        assert_eq!(workflow_run_exit_code(&blocked), Some(1), "blocked steps fold into failed");
+        let work = RunSummary { executed_steps: 4, cached_steps: 1, ..RunSummary::default() };
+        assert_eq!(workflow_run_exit_code(&work), None, "a successful run exits 0");
+        let cached = RunSummary { cached_steps: 5, ..RunSummary::default() };
+        assert_eq!(workflow_run_exit_code(&cached), None, "a cache-only run exits 0");
     }
 }

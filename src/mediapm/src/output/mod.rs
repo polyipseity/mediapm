@@ -233,10 +233,11 @@ pub fn materialize_step_icon(step: &MaterializeStep) -> StatusIcon {
 
 /// How a finished tool sync amounts to something for a caller.
 ///
-/// Three states, read in one order: a counted tool failure is
+/// Four states, read in one order: a counted tool failure is
 /// [`Error`](ToolSyncOutcome::Error) because the library is short that tool, a
-/// warning is [`Warning`](ToolSyncOutcome::Warning) because it is a notice, and
-/// nothing is [`Clean`](ToolSyncOutcome::Clean). Fail-fast aborts on the first
+/// warning is [`Warning`](ToolSyncOutcome::Warning) because it is a notice, a
+/// pass that changed nothing is [`NoOp`](ToolSyncOutcome::NoOp), and anything
+/// else is [`Clean`](ToolSyncOutcome::Clean). Fail-fast aborts on the first
 /// provisioning failure, so `Error` is only reachable once a summary can carry
 /// a failed count; the branch exists so a failure is never read as a notice if
 /// that changes.
@@ -244,6 +245,10 @@ pub fn materialize_step_icon(step: &MaterializeStep) -> StatusIcon {
 pub enum ToolSyncOutcome {
     /// Every desired tool resolved and provisioned, with nothing to report.
     Clean,
+    /// No tool changed and nothing failed: the pass found the library already
+    /// right. The `mediapm tool sync` line shows the no-change glyph, as the
+    /// sync report's tools line does for the same buckets.
+    NoOp,
     /// No tool failed, but the pass reported notices. The rest are registered.
     Warning,
     /// At least one tool failed to provision. The rest are registered, but the
@@ -255,30 +260,41 @@ pub enum ToolSyncOutcome {
 ///
 /// It sits beside [`sync_outcome`] so the answers stay in one place, and it
 /// reads the failed count before the warnings: a warning is a note, a failed
-/// tool is shortfall, and the worse one wins. The CLI's tool-sync exit status
+/// tool is shortfall, and the worse one wins. The no-op test is the same work
+/// sum [`tools_step_outcome`] uses: a deployment, update, removal, or prune is
+/// work, while an unchanged bucket is not. The CLI's tool-sync exit status
 /// reads this function rather than `summary.warnings`, so the line's icon and
 /// the process status cannot come to different answers about the same run.
 #[must_use]
 pub fn tool_sync_outcome(summary: &ToolsSyncSummary) -> ToolSyncOutcome {
     if summary.failed_tools > 0 {
         ToolSyncOutcome::Error
-    } else if summary.warnings.is_empty() {
-        ToolSyncOutcome::Clean
-    } else {
+    } else if !summary.warnings.is_empty() {
         ToolSyncOutcome::Warning
+    } else if summary.added_tools
+        + summary.updated_tools
+        + summary.removed_tools
+        + summary.pruned_tools
+        == 0
+    {
+        ToolSyncOutcome::NoOp
+    } else {
+        ToolSyncOutcome::Clean
     }
 }
 
 /// Icon for the `mediapm tool sync` summary line.
 ///
 /// A counted tool failure is `✗`, the same shortfall glyph the sync report's
-/// tools line shows. Warnings stay the yellow `Δ` state they had: this is the
-/// command's own result line, not one of the sync report's step lines, and its
-/// warnings are what the exit status reports.
+/// tools line shows. A pass with no change is `–`, matching that line's no-op
+/// glyph. Warnings stay the yellow `Δ` state they had: this is the command's
+/// own result line, not one of the sync report's step lines, and its warnings
+/// are what the exit status reports.
 #[must_use]
 pub fn tool_sync_icon(summary: &ToolsSyncSummary) -> StatusIcon {
     match tool_sync_outcome(summary) {
         ToolSyncOutcome::Clean => StatusIcon::Success,
+        ToolSyncOutcome::NoOp => StatusIcon::NoChange,
         ToolSyncOutcome::Warning => StatusIcon::Warning,
         ToolSyncOutcome::Error => StatusIcon::Error,
     }
@@ -834,5 +850,48 @@ mod tests {
             ),
             "only the selected step carries counters"
         );
+    }
+
+    /// The tool-sync result line uses the same three step meanings as the
+    /// report: shortfall `✗`, work `✓`, and a pass that changed nothing `–`.
+    ///
+    /// The no-op case is the one that used to print `✓`: an all-unchanged pass
+    /// did no work, and the sync report's tools line already says so with the
+    /// dash.
+    #[test]
+    fn tool_sync_icon_uses_the_shared_step_meanings() {
+        use crate::ToolsSyncSummary;
+        use crate::output::{ToolSyncOutcome, tool_sync_icon, tool_sync_outcome};
+
+        let unchanged = ToolsSyncSummary {
+            added_tools: 0,
+            updated_tools: 0,
+            pruned_tools: 0,
+            removed_tools: 0,
+            unchanged_tools: 7,
+            failed_tools: 0,
+            github_account: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            tool_sync_outcome(&unchanged),
+            ToolSyncOutcome::NoOp,
+            "a pass that changed nothing is a no-op, not clean work"
+        );
+        assert_eq!(
+            tool_sync_icon(&unchanged),
+            StatusIcon::NoChange,
+            "the no-op glyph matches the report's tools line"
+        );
+        let changed = ToolsSyncSummary { added_tools: 1, ..unchanged.clone() };
+        assert_eq!(tool_sync_outcome(&changed), ToolSyncOutcome::Clean);
+        assert_eq!(tool_sync_icon(&changed), StatusIcon::Success);
+        let warned =
+            ToolsSyncSummary { warnings: vec!["a notice".to_string()], ..unchanged.clone() };
+        assert_eq!(tool_sync_outcome(&warned), ToolSyncOutcome::Warning);
+        assert_eq!(tool_sync_icon(&warned), StatusIcon::Warning);
+        let failed = ToolsSyncSummary { failed_tools: 1, ..unchanged };
+        assert_eq!(tool_sync_outcome(&failed), ToolSyncOutcome::Error);
+        assert_eq!(tool_sync_icon(&failed), StatusIcon::Error);
     }
 }

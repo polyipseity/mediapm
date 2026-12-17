@@ -20,8 +20,8 @@ use super::tests_common::{
 
 use super::*;
 
-/// Injected [`RecordingProgressTracker`] with overall bar produces no ops
-/// beyond the overall `AddBar` when hierarchy is empty (early return
+/// Injected [`RecordingProgressTracker`] with overall bar produces only the
+/// overall `AddBar` and its green finish when hierarchy is empty (early return
 /// before any per-entry progress bar work).
 #[tokio::test]
 async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
@@ -58,12 +58,16 @@ async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
 
     assert!(result.is_ok());
     let ops = recording.ops();
-    // Only the overall bar AddBar from with_overall(); the early return
-    // prevents set_total/set_prefix_components from running.
+    // Only the overall bar AddBar from with_overall() and its finish: the
+    // early return prevents set_total/set_prefix_components from running, but
+    // the caller's overall row must not stay Active on a successful run.
     assert_eq!(
         ops,
-        vec![ProgressOp::AddBar { total: 1, label: "materializing".into() }],
-        "empty hierarchy should only produce the overall AddBar, got {ops:?}",
+        vec![
+            ProgressOp::AddBar { total: 1, label: "materializing".into() },
+            ProgressOp::FinishSuccess,
+        ],
+        "empty hierarchy should produce only the overall AddBar and its finish, got {ops:?}",
     );
 }
 

@@ -234,13 +234,14 @@ pub(crate) fn bar_color_code(status: TrackStatus, is_overall: bool) -> &'static 
 /// Render [`SuffixComponents`] into the `{msg}` display string.
 ///
 /// Format: `\x1b[{color_code}m{count}/{total}\x1b[0m` + ` {elapsed}` +
-/// ` {rate}` (when `Some`) + ` {eta}` (when `rate` AND `eta` are both
-/// `Some` — eta-only-when-rate guard) + ` \x1b[36mfinalizing\x1b[0m` (when
-/// [`SuffixComponents::finalizing`]) + ` {custom}` (when non-empty).
+/// ` {rate}` (when `Some` and non-empty) + ` {eta}` (when `rate` and `eta`
+/// are both non-empty — eta-only-when-rate guard) + ` \x1b[36mfinalizing\x1b[0m`
+/// (when [`SuffixComponents::finalizing`]) + ` {custom}` (when non-empty).
 /// The count/total segment is omitted when both fields are empty.
 ///
 /// Fields are joined by single interior spaces and the render has no leading
-/// or trailing space: the frame template in
+/// or trailing space: an empty optional field renders nothing, exactly as if
+/// it were `None`. The frame template in
 /// [`FramePlan::render_row`](super::plan::FramePlan) is the only place the separator
 /// around the bar is added, so a suffix that carried its own would draw two.
 ///
@@ -253,10 +254,10 @@ pub(crate) fn render_suffix_components(parts: &SuffixComponents, color_code: &st
     if !parts.elapsed.is_empty() {
         fields.push(parts.elapsed.clone());
     }
-    if let Some(rate) = &parts.rate {
-        fields.push(rate.clone());
-        if let Some(eta) = &parts.eta {
-            fields.push(eta.clone());
+    if let Some(rate) = parts.rate.as_deref().filter(|rate| !rate.is_empty()) {
+        fields.push(rate.to_string());
+        if let Some(eta) = parts.eta.as_deref().filter(|eta| !eta.is_empty()) {
+            fields.push(eta.to_string());
         }
     }
     if parts.finalizing {
@@ -942,6 +943,42 @@ mod tests {
         assert_eq!(s.elapsed.len(), 0, "a status-list suffix renders no elapsed time");
         assert!(s.rate.is_none());
         assert!(s.eta.is_none());
+    }
+
+    /// An empty optional field is not a field: it renders nothing and leaves
+    /// no separator behind, exactly as if it were `None`.
+    #[test]
+    fn render_suffix_components_skips_empty_rate_and_eta() {
+        let base = SuffixComponents { elapsed: "0s".into(), ..Default::default() };
+        let render = |parts: &SuffixComponents| render_suffix_components(parts, "");
+        assert_eq!(
+            render(&SuffixComponents { rate: Some(String::new()), ..base.clone() }),
+            "0s",
+            "an empty rate draws nothing"
+        );
+        assert_eq!(
+            render(&SuffixComponents {
+                rate: Some(String::new()),
+                eta: Some("x".into()),
+                ..base.clone()
+            }),
+            "0s",
+            "an ETA without a non-empty rate draws nothing"
+        );
+        assert_eq!(
+            render(&SuffixComponents {
+                rate: Some("1/s".into()),
+                eta: Some(String::new()),
+                ..base.clone()
+            }),
+            "0s 1/s",
+            "an empty ETA draws nothing"
+        );
+        assert_eq!(
+            render(&SuffixComponents { custom: "c".into(), ..base }),
+            "0s c",
+            "an empty optional field leaves no leading separator before custom"
+        );
     }
 
     /// The suffix component renderer may only emit the intended count/total

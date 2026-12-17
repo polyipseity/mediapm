@@ -39,8 +39,6 @@ pub(crate) use gate::WriteGate;
 // `super::inner::...` path (the `components` submodule is private). Keep this
 // as a narrow internal seam.
 pub use components::MIN_BAR_WIDTH;
-// Clients that render their own labels need the same width measure the
-// renderer uses, so these two are part of the public progress surface.
 #[cfg_attr(
     not(test),
     expect(unused_imports, reason = "test-only seam constants used by progress tests")
@@ -52,5 +50,7 @@ pub(crate) use components::{
     prefix_components_from_str, render_prefix_components, render_suffix_components,
     semantic_truncate_prefix, semantic_truncate_suffix,
 };
+// Clients that render their own labels need the same width measure the
+// renderer uses, so these two are part of the public progress surface.
 pub use components::{strip_ansi, visible_width};
 pub(crate) use renderer::SharedState;
