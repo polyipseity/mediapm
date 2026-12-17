@@ -19,7 +19,7 @@ mod writer;
 
 pub use components::{
     DebugSlotState, DebugTickSnapshot, PrefixComponents, ProgressDebugSink, StatusCount,
-    SuffixComponents,
+    SuffixComponents, render_finalizing_word,
 };
 pub use debug::{
     DimensionSource, RealTerminalSource, RealTimeSource, TestDimensionSource, TestTimeSource,

@@ -34,11 +34,15 @@ pub enum TrackStatus {
     Failed,
     /// Bar finished with a non-fatal warning (kept visible).
     Warning,
+    /// Measured work is complete but cleanup, save, persist or other
+    /// finalization remains. Still unfinished: the row keeps counting time
+    /// and may animate, and it is never green.
+    Finalizing,
 }
 
 impl TrackStatus {
     /// Compact numeric encoding of the status (Active=0, Success=1, Failed=2,
-    /// Warning=3).
+    /// Warning=3, Finalizing=4; `5` is the cleared marker outside this enum).
     ///
     /// Feeds the renderer's per-slot style key: the row's style is a
     /// function of the status, so two frames with the same key wear the same
@@ -50,6 +54,7 @@ impl TrackStatus {
             Self::Success => 1,
             Self::Failed => 2,
             Self::Warning => 3,
+            Self::Finalizing => 4,
         }
     }
 
@@ -61,6 +66,7 @@ impl TrackStatus {
             0 => Self::Active,
             2 => Self::Failed,
             3 => Self::Warning,
+            4 => Self::Finalizing,
             _ => Self::Success,
         }
     }
@@ -205,6 +211,7 @@ impl SharedState {
             // (see snapshot_status_code_round_trip).
             2 => TrackStatus::Failed,
             3 => TrackStatus::Warning,
+            4 => TrackStatus::Finalizing,
             _ => TrackStatus::Success,
         };
         // Fold the status marker into the prefix components so the marker
@@ -267,11 +274,13 @@ impl SharedState {
     }
 
     /// Whether this handle has reached a terminal state (`Success`,
-    /// `Warning`, `Failed`). Read by the renderer's grid bookkeeping, which
-    /// recycles finished slots and keeps active ones; not part of the public
-    /// handle API, whose `is_finished` lives on `ProgressBarHandle`.
+    /// `Warning`, `Failed`, or cleared). Read by the renderer's grid
+    /// bookkeeping, which recycles finished slots and keeps active ones; not
+    /// part of the public handle API, whose `is_finished` lives on
+    /// `ProgressBarHandle`. `Active` and `Finalizing` are both unfinished: a
+    /// finalizing row still has work to do and may still animate.
     pub(super) fn is_finished(&self) -> bool {
-        self.status.load(Ordering::Relaxed) != 0
+        !matches!(self.status.load(Ordering::Relaxed), 0 | 4)
     }
 
     pub(super) fn is_cleared(&self) -> bool {
@@ -521,8 +530,9 @@ impl ProgressBarHandle {
     /// animates.
     ///
     /// Rows default to parked (a static `·`): a row nobody declares live
-    /// stays still even while [`Active`](TrackStatus::Active), which is the
-    /// safe failure when a new state is forgotten (spec R3/AC2). Terminal
+    /// stays still even while [`Active`](TrackStatus::Active) or
+    /// [`Finalizing`](TrackStatus::Finalizing), which is the safe failure when
+    /// a new state is forgotten (spec R3/AC2). Terminal
     /// status parks a row regardless of this flag, so an explicit
     /// `set_animating(false)` only matters for a row that returns to
     /// [`Active`](TrackStatus::Active) without new work — between a
@@ -547,6 +557,24 @@ impl ProgressBarHandle {
             return; // disabled handle
         }
         self.state.set_suppress_rate_eta(suppress);
+    }
+
+    /// Declare that the measured work is done and only finalization remains.
+    ///
+    /// Transitions [`Active`](TrackStatus::Active) to
+    /// [`Finalizing`](TrackStatus::Finalizing), and is idempotent while
+    /// already finalizing. A terminal or cleared bar is unchanged: finalizing
+    /// is a phase on the way to an outcome, never a way back from one. The row
+    /// keeps counting elapsed time and may keep animating, but it renders cyan
+    /// and is never green; only [`finish_success`](Self::finish_success) turns
+    /// a row green. Position, total, prefix, suffix and truncation mutations
+    /// are still accepted during finalizing and never move the status back to
+    /// active.
+    pub fn begin_finalizing(&self) {
+        // Compare-and-set keeps the transition one-way: only an Active row
+        // becomes Finalizing, and a repeated call (or a race with a finish)
+        // leaves the observed status alone.
+        let _ = self.state.status.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// Mark the bar as finished successfully (keeps it visible).
@@ -585,6 +613,10 @@ impl ProgressBarHandle {
     }
 
     /// Returns `true` if the handle has been finished/abandoned.
+    ///
+    /// [`Active`](TrackStatus::Active) and
+    /// [`Finalizing`](TrackStatus::Finalizing) are not finished: finalizing
+    /// still has work to do.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.state.is_finished()
@@ -593,6 +625,11 @@ impl ProgressBarHandle {
     /// Re-activate a finished bar. Clears the terminal state marker and
     /// resets elapsed tracking; the next frame redraws the row as active
     /// because it re-syncs every slot from this shared state.
+    ///
+    /// Position and total are caller-managed and deliberately untouched: a
+    /// restarted bar keeps the counts it reached, and the caller resets them
+    /// through [`set_position`](Self::set_position)/
+    /// [`set_total`](Self::set_total) when its next run starts from zero.
     pub fn restart(&self) {
         self.state.restart();
     }

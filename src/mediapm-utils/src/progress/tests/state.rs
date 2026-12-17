@@ -880,9 +880,13 @@ fn bar_color_code_success() {
 fn row_style_palette_matches_bar_color_code() {
     use super::super::{TrackStatus, row_style};
 
-    for status in
-        [TrackStatus::Active, TrackStatus::Success, TrackStatus::Failed, TrackStatus::Warning]
-    {
+    for status in [
+        TrackStatus::Active,
+        TrackStatus::Success,
+        TrackStatus::Failed,
+        TrackStatus::Warning,
+        TrackStatus::Finalizing,
+    ] {
         assert_eq!(
             row_style(status).color_code(),
             super::super::inner::bar_color_code(status, false),
@@ -1061,5 +1065,125 @@ fn sync_slot_resets_finished_bar_on_restart() {
         snap.elapsed
     );
 
+    group.join_and_clear();
+}
+
+// ---- finalizing status ----------------------------------------------
+
+/// The one-way transition table: Active -> Finalizing, Finalizing ->
+/// Finalizing, terminal or cleared -> unchanged.
+#[test]
+fn begin_finalizing_transitions_once_and_never_back() {
+    let h = ProgressBarHandle::new(10);
+    assert_eq!(h.snapshot().status, TrackStatus::Active);
+    h.begin_finalizing();
+    assert_eq!(h.snapshot().status, TrackStatus::Finalizing);
+    h.begin_finalizing();
+    assert_eq!(h.snapshot().status, TrackStatus::Finalizing, "finalizing is idempotent");
+    assert!(!h.is_finished(), "a finalizing row is not finished");
+
+    h.finish_success();
+    assert_eq!(h.snapshot().status, TrackStatus::Success);
+    assert!(h.is_finished());
+    h.begin_finalizing();
+    assert_eq!(h.snapshot().status, TrackStatus::Success, "a terminal row stays terminal");
+}
+
+#[test]
+fn begin_finalizing_leaves_a_warned_or_cleared_row_alone() {
+    let warned = ProgressBarHandle::new(1);
+    warned.finish_warning();
+    warned.begin_finalizing();
+    assert_eq!(warned.snapshot().status, TrackStatus::Warning);
+
+    let cleared = ProgressBarHandle::new(1);
+    cleared.finish_and_clear();
+    cleared.begin_finalizing();
+    assert!(cleared.is_finished(), "a cleared row stays finished");
+}
+
+/// Every finish method lands from Finalizing, and only success is the green
+/// done status.
+#[test]
+fn finishing_from_finalizing_lands_on_each_terminal_status() {
+    for (finish, expected) in [
+        (ProgressBarHandle::finish_success as fn(&ProgressBarHandle), TrackStatus::Success),
+        (ProgressBarHandle::finish_warning as fn(&ProgressBarHandle), TrackStatus::Warning),
+        (ProgressBarHandle::finish_error as fn(&ProgressBarHandle), TrackStatus::Failed),
+    ] {
+        let h = ProgressBarHandle::new(4);
+        h.begin_finalizing();
+        finish(&h);
+        assert_eq!(h.snapshot().status, expected);
+        assert!(h.is_finished());
+    }
+}
+
+/// Progress mutations during finalizing update the data but never move the
+/// status back to active.
+#[test]
+fn progress_mutations_during_finalizing_keep_the_status() {
+    let h = ProgressBarHandle::new(10);
+    h.begin_finalizing();
+    h.advance(3);
+    h.set_position(7);
+    h.set_total(20);
+    h.set_animating(true);
+    h.set_suffix_components(SuffixComponents { custom: "saving".into(), ..Default::default() });
+    let snap = h.snapshot();
+    assert_eq!(snap.status, TrackStatus::Finalizing);
+    assert_eq!(snap.position, 7);
+    assert_eq!(snap.total, 20);
+    assert_eq!(snap.suffix, "saving");
+}
+
+/// `restart` returns a finalizing row to Active and leaves the
+/// caller-managed position and total alone.
+#[test]
+fn restart_reactivates_a_finalizing_row_without_resetting_counts() {
+    let h = ProgressBarHandle::new(10);
+    h.set_position(6);
+    h.begin_finalizing();
+    h.restart();
+    let snap = h.snapshot();
+    assert_eq!(snap.status, TrackStatus::Active);
+    assert_eq!(snap.position, 6, "restart leaves the caller-managed position");
+    assert_eq!(snap.total, 10, "restart leaves the caller-managed total");
+}
+
+/// Finalizing is unfinished: the clock keeps running until a finish method
+/// freezes it, so a long save or persist is still measured.
+#[test]
+fn finalizing_keeps_counting_elapsed() {
+    use std::sync::Arc;
+
+    let ts = Arc::new(super::super::TestTimeSource::new());
+    let term = indicatif::InMemoryTerm::new(10, 80);
+    let dims = Arc::new(super::super::inner::TestDimensionSource::new((10, 80)));
+    let terminal = ProgressTerminal::builder()
+        .with_term_like(Box::new(term))
+        .with_pre_roll_capture(super::pre_roll_capture())
+        .with_dim_source(dims as Arc<dyn super::super::inner::DimensionSource>)
+        .with_time_source(ts.clone() as Arc<dyn super::super::TimeSource>)
+        .with_ticker_enabled(false)
+        .build();
+    let group = terminal.screen().build();
+    let h = group.add_bar(10, "tool");
+
+    ts.advance(std::time::Duration::from_secs(3));
+    h.begin_finalizing();
+    let at_finalize = h.snapshot().elapsed;
+    ts.advance(std::time::Duration::from_secs(2));
+    let later = h.snapshot().elapsed;
+    assert_eq!(h.snapshot().status, TrackStatus::Finalizing);
+    assert!(
+        later >= at_finalize + std::time::Duration::from_secs(2),
+        "elapsed keeps running during finalizing: {at_finalize:?} -> {later:?}"
+    );
+
+    h.finish_success();
+    let frozen = h.snapshot().elapsed;
+    ts.advance(std::time::Duration::from_secs(5));
+    assert_eq!(h.snapshot().elapsed, frozen, "a finish freezes the clock again");
     group.join_and_clear();
 }

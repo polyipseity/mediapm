@@ -46,6 +46,9 @@ pub const fn row_style(status: TrackStatus) -> RowStyle {
         TrackStatus::Warning => {
             RowStyle { glyph: RenderStyle::Warning, fill: RenderStyle::Warning, marker: "W" }
         }
+        TrackStatus::Finalizing => {
+            RowStyle { glyph: RenderStyle::Finalizing, fill: RenderStyle::Finalizing, marker: "" }
+        }
     }
 }
 

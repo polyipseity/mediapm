@@ -58,6 +58,14 @@ pub enum BarStyle {
 pub trait ProgressBarApi: Send + Sync {
     /// Advance the bar by `delta` work units.
     fn advance(&self, delta: u64);
+    /// Declare that measured work is done and only finalization remains.
+    ///
+    /// The row stays unfinished (it keeps counting time and may animate) but
+    /// renders cyan with a `finalizing` status word, never the success green.
+    /// Idempotent while finalizing; a terminal or cleared bar is unchanged.
+    /// Producers with any post-progress work (cleanup, save, persist) call
+    /// this before it and a `finish_*` method only after it.
+    fn begin_finalizing(&self);
     /// Mark the bar as finished successfully.
     fn finish_success(&self);
     /// Mark the bar as finished with an error.
@@ -99,10 +107,10 @@ pub trait ProgressBarApi: Send + Sync {
     /// animates.
     ///
     /// Rows default to parked (a static `·`): a state nobody declares stays
-    /// still even while [`Active`](crate::progress::TrackStatus::Active),
-    /// which is the safe failure (spec R3). Terminal status parks a row
-    /// regardless of this flag; see
-    /// [`ProgressBarHandle::set_animating`] for the full contract.
+    /// still even while [`Active`](crate::progress::TrackStatus::Active) or
+    /// [`Finalizing`](crate::progress::TrackStatus::Finalizing), which is the
+    /// safe failure (spec R3). Terminal status parks a row regardless of this
+    /// flag; see [`ProgressBarHandle::set_animating`] for the full contract.
     fn set_animating(&self, animating: bool);
     /// Drop the auto-derived rate and eta segments on this row.
     ///
@@ -117,6 +125,9 @@ pub trait ProgressBarApi: Send + Sync {
 impl ProgressBarApi for ProgressBarHandle {
     fn advance(&self, delta: u64) {
         ProgressBarHandle::advance(self, delta);
+    }
+    fn begin_finalizing(&self) {
+        ProgressBarHandle::begin_finalizing(self);
     }
     fn finish_success(&self) {
         ProgressBarHandle::finish_success(self);

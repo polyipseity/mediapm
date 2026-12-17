@@ -28,7 +28,9 @@ Never hand-write frames in docs; examples/tests are the rendered-output authorit
 
 ## Rendering
 
-One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, render, `write_frame` (row diff, skip equal, resize repaint). Slots sync each frame; `StyleKey` = retention/restart; transitions once, blank one-shot. `RenderStyle`/`RowAnimation` drive spinner/fill; animate only Active + `set_animating(true)`, else `PARKED_GLYPH`; `StatusCount`/`format_status_list` use `{n} word`. `MEDIAPM_PROGRESS_DEBUG=1` -> JSONL stderr, pre-roll once, finalize full-fill and drop blank slots; suppressed by `no_progress`, `ProgressScreen::disabled()`, non-TTY stderr, quiet flags.
+One writer/frame; `run_frame`: resize absorb, `build_plan`, debug snapshot, render, `write_frame` (row diff, skip equal, resize repaint). Slots sync each frame; `StyleKey` = retention/restart; transitions once, blank one-shot. `RenderStyle`/`RowAnimation` drive spinner/fill; animate only Active or Finalizing with `set_animating(true)`, else `PARKED_GLYPH`; `StatusCount`/`format_status_list` use `{n} word`. `MEDIAPM_PROGRESS_DEBUG=1` -> JSONL stderr, pre-roll once, finalize full-fill and drop blank slots; suppressed by `no_progress`, `ProgressScreen::disabled()`, non-TTY stderr, quiet flags.
+
+Status reflects completion, never fill: Active/Overall in progress; Finalizing = measured work done but cleanup/save/persist remains (cyan `finalizing`, may animate, never green, still unfinished and still counting time); Success = all work including finalization done (green); Warning = done with notices (yellow); Failed (red). A producer with post-progress work calls `begin_finalizing()` before it and `finish_*` only after. Suffix truncation drops `custom`, then eta/rate, then elapsed, then count/total; the `finalizing` word survives until the fallback.
 
 ## MultiItemBudget and provider progress
 

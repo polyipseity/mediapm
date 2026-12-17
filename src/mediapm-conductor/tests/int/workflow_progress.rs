@@ -333,6 +333,9 @@ impl ProgressBarApi for FixedElapsedBar {
     fn advance(&self, delta: u64) {
         self.inner.advance(delta);
     }
+    fn begin_finalizing(&self) {
+        self.inner.begin_finalizing();
+    }
     fn finish_success(&self) {
         self.inner.finish_success();
     }

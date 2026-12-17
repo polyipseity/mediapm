@@ -22,6 +22,9 @@ pub enum RenderStyle {
     Warning,
     /// A failed row (fill and spinner in red).
     Failed,
+    /// A row whose measured work is done but finalization remains: cyan,
+    /// never the done green, because the outcome is not decided yet.
+    Finalizing,
     /// A blank row: full-width spaces, no spinner, no fill.
     Blank,
 }
@@ -36,6 +39,7 @@ impl RenderStyle {
             Self::Active | Self::Warning => "33",
             Self::Done => "32",
             Self::Failed => "31",
+            Self::Finalizing => "36",
             Self::Blank => "",
         }
     }
@@ -147,6 +151,9 @@ impl FramePlan {
             RenderStyle::Done => style(glyph).white().dim().to_string(),
             RenderStyle::Warning => style(glyph).yellow().to_string(),
             RenderStyle::Failed => style(glyph).red().to_string(),
+            // Finalizing is in-flight, not done: cyan keeps it moving and
+            // keeps it away from the success green.
+            RenderStyle::Finalizing => style(glyph).cyan().to_string(),
             // Unreachable: `render_row` returns full-width spaces for `Blank`.
             RenderStyle::Blank => String::new(),
             // Overall and Active share the green spinner.
@@ -196,7 +203,8 @@ impl FramePlan {
 
 /// Style the done run of a fill in its palette color: `magenta` for
 /// `RenderStyle::Overall`, `yellow` for `Active` and `Warning`, `green` for
-/// `Done`, `red` for `Failed`.
+/// `Done`, `red` for `Failed`, and `cyan` for `Finalizing` (in flight, never
+/// the done green).
 ///
 /// `RenderStyle::Blank` is unreachable here: `render_row` short-circuits it
 /// to full-width spaces before any fill is built, so its arm returns the run
@@ -207,6 +215,7 @@ fn done_fill_color(run: &str, render_style: RenderStyle) -> String {
         RenderStyle::Active | RenderStyle::Warning => style(run).yellow().to_string(),
         RenderStyle::Done => style(run).green().to_string(),
         RenderStyle::Failed => style(run).red().to_string(),
+        RenderStyle::Finalizing => style(run).cyan().to_string(),
         RenderStyle::Blank => run.to_string(),
     }
 }
@@ -445,6 +454,56 @@ mod tests {
                 "blank row must match the live width: {rendered:?}"
             );
         }
+    }
+
+    /// A finalizing row wears cyan on its spinner and fill, never the success
+    /// green, and its fill follows the ratio instead of forcing full. At the
+    /// total the bar is full cyan, still not green.
+    #[test]
+    fn finalizing_row_renders_cyan_and_never_green() {
+        use console::style;
+        console::set_colors_enabled(true);
+
+        let first = super::TICK_CHARS.chars().next().expect("tick chars");
+        let plan = FramePlan {
+            rows: vec![PlanRow {
+                prefix: "p".to_string(),
+                message: "4/10 finalizing".to_string(),
+                position: 4,
+                total: 10,
+                style: RenderStyle::Finalizing,
+                fill: RenderStyle::Finalizing,
+                animation: RowAnimation::Animate,
+            }],
+            prefix_w: 1,
+            suffix_w: 15,
+            fill_w: 6,
+            spinner_index: 0,
+        };
+        let line = &plan.render()[0];
+        assert!(
+            line.starts_with(&format!("{} ", style(first).cyan())),
+            "finalizing spinner must be cyan; got {line:?}"
+        );
+        // 4/10 of six cells is two done cells: the ratio scales, it is not
+        // forced full the way Done and Warning are.
+        assert!(
+            line.contains(&format!("{}{}", style("██").cyan(), style("░░░░").dim())),
+            "partial finalizing fill must scale in cyan; got {line:?}"
+        );
+        assert!(!line.contains("\x1b[32m"), "a finalizing row must never be green; got {line:?}");
+
+        let mut full = plan.clone();
+        full.rows[0].position = 10;
+        let full_line = &full.render()[0];
+        assert!(
+            full_line.contains(&style("██████").cyan().to_string()),
+            "a finalizing bar at its total is full cyan; got {full_line:?}"
+        );
+        assert!(
+            !full_line.contains("\x1b[32m"),
+            "a full finalizing bar must not turn green; got {full_line:?}"
+        );
     }
 
     /// The bar is drawn from `fill`, not from the glyph style. With a dim

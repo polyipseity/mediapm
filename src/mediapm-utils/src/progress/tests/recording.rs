@@ -119,6 +119,7 @@ fn recording_handle_set_suffix_components_ops() {
         rate: Some("10/s".into()),
         eta: Some("[0:00:07]".into()),
         custom: "cached (1)".into(),
+        finalizing: false,
     };
     h.set_suffix_components(components.clone());
 
@@ -363,4 +364,19 @@ fn bar_style_worker_spinner_populates_no_version_or_phase() {
     assert_eq!(snap.prefix_components.count, "2");
     assert_eq!(snap.prefix_components.total, "3");
     assert_eq!(snap.suffix_components.custom, "running");
+}
+
+// ---- finalizing op ---------------------------------------------------
+
+/// `begin_finalizing` is recorded in sequence, and it does not count as a
+/// finish: only the `finish_*`/clear ops end the bar.
+#[test]
+fn recording_handle_records_begin_finalizing_without_finishing() {
+    let h = RecordingTrackedHandle::new(10);
+    h.begin_finalizing();
+    assert_eq!(h.ops(), vec![ProgressOp::BeginFinalizing]);
+    assert!(!crate::progress::ProgressBarApi::is_finished(&h), "finalizing is not a terminal op");
+    h.finish_success();
+    assert_eq!(h.ops(), vec![ProgressOp::BeginFinalizing, ProgressOp::FinishSuccess]);
+    assert!(crate::progress::ProgressBarApi::is_finished(&h));
 }

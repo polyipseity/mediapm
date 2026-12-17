@@ -241,6 +241,9 @@ fn regression_bar_color_code_status_codes() {
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Failed, false), "31");
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Warning, false), "33");
     assert_eq!(super::super::inner::bar_color_code(TrackStatus::Success, false), "32");
+    // Finalizing is cyan on both row shapes: the overall row included.
+    assert_eq!(super::super::inner::bar_color_code(TrackStatus::Finalizing, false), "36");
+    assert_eq!(super::super::inner::bar_color_code(TrackStatus::Finalizing, true), "36");
 }
 
 #[test]
@@ -262,6 +265,12 @@ fn regression_snapshot_status_code_round_trip() {
     let warning = ProgressBarHandle::new(10);
     warning.finish_warning();
     assert_eq!(warning.snapshot().status, TrackStatus::Warning);
+
+    // Finalizing stores code 4 and reads back as itself (not the Success
+    // fallback), so the style key sees a distinct status.
+    let finalizing = ProgressBarHandle::new(10);
+    finalizing.begin_finalizing();
+    assert_eq!(finalizing.snapshot().status, TrackStatus::Finalizing);
 
     // finish_and_clear stores code 5, which the snapshot decoder maps to
     // Success (the `_ => Success` fallback arm).
@@ -610,6 +619,7 @@ fn suffix_parts_full() -> SuffixComponents {
         count: "2".into(),
         total: "5".into(),
         elapsed: "0:00:05".into(),
+        finalizing: false,
         rate: Some("12.3 MiB/s".into()),
         eta: Some("[0:00:02]".into()),
         custom: "cached (1)".into(),
@@ -717,6 +727,7 @@ fn semantic_truncate_suffix_count_total_atomic_no_partial() {
         rate: None,
         eta: None,
         custom: String::new(),
+        finalizing: false,
     };
     let result = super::super::inner::semantic_truncate_suffix(&parts, 2);
     assert_eq!(render_suffix(&result), "", "no partial count/total at width 2");
@@ -732,6 +743,7 @@ fn semantic_truncate_suffix_auto_components_removed_without_custom() {
         rate: None,
         eta: None,
         custom: String::new(),
+        finalizing: false,
     };
     let result = super::super::inner::semantic_truncate_suffix(&parts, 10);
     assert_eq!(render_suffix(&result), "\u{1b}[33m2/5\u{1b}[0m", "elapsed removed at 10");
@@ -786,6 +798,7 @@ fn render_suffix_components_with_rate() {
         rate: Some("0/d".into()),
         eta: None,
         custom: String::new(),
+        finalizing: false,
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
     assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d");
@@ -802,6 +815,7 @@ fn render_suffix_components_with_rate_and_eta() {
         rate: Some("0/d".into()),
         eta: Some("5s".into()),
         custom: String::new(),
+        finalizing: false,
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
     assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d 5s");
@@ -818,6 +832,7 @@ fn render_suffix_components_different_color_codes() {
             rate: Some("0/d".into()),
             eta: None,
             custom: String::new(),
+            finalizing: false,
         };
         let result = super::super::inner::render_suffix_components(&parts, code);
         assert!(
@@ -838,6 +853,7 @@ fn render_suffix_components_eta_suppressed_without_rate() {
         rate: None,
         eta: Some("5s".into()),
         custom: String::new(),
+        finalizing: false,
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
     assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s", "eta suppressed without rate");
@@ -852,6 +868,7 @@ fn render_suffix_components_custom_appended() {
         rate: Some("0/d".into()),
         eta: None,
         custom: "cached (1)".into(),
+        finalizing: false,
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
     assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d cached (1)", "custom appended");

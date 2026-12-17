@@ -20,7 +20,7 @@
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, render_colored_tally,
-    render_status_marker,
+    render_finalizing_word, render_status_marker,
 };
 
 /// Name of the overall bar, pinned by `sync_hierarchy` when it opens the bar.
@@ -167,6 +167,9 @@ impl MaterializationBarLabel {
                     color_code,
                 )));
             }
+            if suffix.finalizing {
+                segs.push(Segment::keep(render_finalizing_word()));
+            }
             if let Some(ref rate) = suffix.rate {
                 segs.push(Segment::keep(rate.clone()));
             }
@@ -174,6 +177,9 @@ impl MaterializationBarLabel {
                 segs.push(Segment::keep(eta.clone()));
             }
             return segs;
+        }
+        if suffix.finalizing {
+            segs.push(Segment::keep(render_finalizing_word()));
         }
         if !self.entry_name.is_empty() {
             segs.push(Segment::elastic(elide_start(&self.entry_name, ENTRY_NAME_MAX_WIDTH)));
@@ -620,8 +626,41 @@ mod tests {
             rate: Some("1.2 MiB/s".into()),
             eta: Some("[0m03s]".into()),
             custom: String::new(),
+            finalizing: false,
         };
         assert_eq!(label.truncate_suffix(80, &suffix), "song.mkv");
         assert_eq!(label.truncate_suffix(6, &suffix), "ng.mkv");
+    }
+}
+
+#[cfg(test)]
+mod finalizing_tests {
+    use super::*;
+
+    /// A finalizing suffix reaches both label shapes: the overall row after
+    /// its tally, the child row before its entry name so width pressure
+    /// cannot drop the status first.
+    #[test]
+    fn finalizing_word_reaches_overall_and_child_labels() {
+        let overall =
+            MaterializationBarLabel { entry_name: OVERALL_LABEL.into(), ..Default::default() };
+        let suffix = SuffixComponents {
+            count: "2".into(),
+            total: "5".into(),
+            finalizing: true,
+            ..Default::default()
+        };
+        let out = overall.truncate_suffix(80, &suffix);
+        assert!(out.contains("finalizing"), "overall row lost the word: {out:?}");
+        assert!(out.contains("2/5"), "overall row lost the tally: {out:?}");
+
+        let child = MaterializationBarLabel {
+            media_id: "media-001".into(),
+            entry_name: "song.mkv".into(),
+            ..Default::default()
+        };
+        let out = child.truncate_suffix(80, &suffix);
+        assert!(out.contains("finalizing"), "child row lost the word: {out:?}");
+        assert!(out.contains("song.mkv"), "child row lost its entry name: {out:?}");
     }
 }

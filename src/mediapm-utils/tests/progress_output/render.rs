@@ -568,3 +568,88 @@ fn one_space_separates_every_field_around_the_bar() {
         assert_one_space_around_every_bar(&term.contents(), &format!("width {width}"));
     }
 }
+
+/// A finalizing row keeps its dedicated status word and drops rate and eta,
+/// at every width. Colour is asserted at the plan level
+/// (`finalizing_row_renders_cyan_and_never_green`): a captured frame is plain
+/// text.
+#[test]
+fn finalizing_rows_keep_the_word_and_drop_rate_and_eta_at_every_width() {
+    for width in [20u16, 30, 40, 60, 80, 120] {
+        let ts = Arc::new(TestTimeSource::new());
+        let (terminal, term) = mk_with_capacity_and_ts(5, width, 4, &ts);
+        let (screen, overall) = terminal.screen().with_overall("overall", 10).build();
+        let child = screen.add_bar(10, "child");
+        child.set_animating(true);
+        overall.set_animating(true);
+        child.set_position(4);
+        overall.set_position(5);
+        child.begin_finalizing();
+        overall.begin_finalizing();
+        ts.advance(Duration::from_secs(2));
+        screen.tick();
+        let contents = term.contents();
+        let mut rows = 0;
+        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+            rows += 1;
+            assert!(
+                line.contains("finalizing"),
+                "finalizing word missing at width {width}: {line:?}"
+            );
+            assert!(
+                !line.contains("/s") && !line.contains("/d"),
+                "a finalizing row draws no rate at width {width}: {line:?}"
+            );
+            assert!(
+                line.contains("4/10") || line.contains("5/10"),
+                "count/total kept at width {width}: {line:?}"
+            );
+        }
+        assert_eq!(rows, 2, "both the child and the overall row draw at width {width}");
+        assert_one_space_around_every_bar(&contents, &format!("finalizing width {width}"));
+    }
+}
+
+/// A finalizing bar whose position reached its total draws a full bar, and
+/// the frame is still plain `finalizing` text rather than a success row.
+#[test]
+fn a_finalizing_bar_at_its_total_is_full() {
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+    let screen = terminal.screen().build();
+    let child = screen.add_bar(10, "child");
+    child.set_animating(true);
+    child.set_position(10);
+    child.begin_finalizing();
+    ts.advance(Duration::from_secs(1));
+    screen.tick();
+    let contents = term.contents();
+    let line = contents.lines().find(|line| !line.trim().is_empty()).expect("one row");
+    assert!(!line.contains('░'), "the bar is full at its total: {line:?}");
+    assert!(line.contains("████"), "the full run draws: {line:?}");
+    assert!(line.contains("finalizing"), "still finalizing, not success: {line:?}");
+}
+
+/// A finalizing row keeps animating: the spinner advances between ticks.
+#[test]
+fn a_finalizing_row_keeps_its_spinner_moving() {
+    let ts = Arc::new(TestTimeSource::new());
+    let (terminal, term) = mk_with_capacity_and_ts(3, 80, 2, &ts);
+    let screen = terminal.screen().build();
+    let child = screen.add_bar(10, "child");
+    child.set_animating(true);
+    child.set_position(3);
+    child.begin_finalizing();
+    let spinner = |contents: String| {
+        contents
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .and_then(|line| line.chars().next())
+            .expect("a spinner glyph")
+    };
+    screen.tick();
+    let first = spinner(term.contents());
+    screen.tick();
+    let second = spinner(term.contents());
+    assert_ne!(first, second, "a finalizing row is in flight and its spinner must advance");
+}

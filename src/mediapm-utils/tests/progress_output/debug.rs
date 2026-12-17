@@ -89,6 +89,26 @@ fn progress_debug_emits_one_line_per_draw() {
     assert!(shared.lines().len() > 1, "every further drawn frame appends a line");
 }
 
+/// A finalizing slot reports its status by name in the JSONL snapshot: the
+/// debug seam spells the enum's `Debug`, so a new status is visible without
+/// a second mapping.
+#[test]
+fn progress_debug_reports_the_finalizing_status() {
+    let (shared, debug) = sink();
+    let (terminal, _term) = mk_with_debug_sink(3, 80, 2, debug);
+    let screen = terminal.screen().build();
+    let bar = screen.add_bar(4, "test-label");
+    bar.begin_finalizing();
+
+    screen.tick();
+    let lines = shared.lines();
+    let line = lines.last().expect("a tick emits a snapshot");
+    assert!(
+        line.contains(r#""status":"Finalizing""#),
+        "the snapshot names the finalizing status: {line}"
+    );
+}
+
 /// A screen with no bars still emits snapshots, and every slot reports itself
 /// unbound — the invariant the previous version only appeared to test, by
 /// matching the `"bars":` prefix that an array of bound bars also satisfies.

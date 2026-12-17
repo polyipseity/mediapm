@@ -32,7 +32,7 @@ pub use inner::{
     PrefixComponents, ProgressBarHandle, ProgressDebugSink, ProgressRenderer, ProgressScreen,
     ProgressTerminal, ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle,
     RowStyle, StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource,
-    TrackSnapshot, TrackStatus, render_status_marker, row_style,
+    TrackSnapshot, TrackStatus, render_finalizing_word, render_status_marker, row_style,
 };
 
 // Shared API traits for dependency injection (feature-gated)
@@ -80,6 +80,9 @@ pub use recording::{
 impl ProgressBarApi for recording::RecordingTrackedHandle {
     fn advance(&self, delta: u64) {
         recording::RecordingTrackedHandle::advance(self, delta);
+    }
+    fn begin_finalizing(&self) {
+        recording::RecordingTrackedHandle::begin_finalizing(self);
     }
     fn finish_success(&self) {
         recording::RecordingTrackedHandle::finish_success(self);

@@ -200,6 +200,8 @@ fn compose_suffix(
         rate: rate_str.map(str::to_owned),
         eta: eta_str.map(str::to_owned),
         custom: String::new(),
+        // Status-derived: the word is the row's state, not caller data.
+        finalizing: snap.status == TrackStatus::Finalizing,
     };
     SuffixComponents::merge(&auto_suffix, &snap.suffix_components)
 }
@@ -682,6 +684,7 @@ mod tests {
             rate: Some("2.2/s".into()),
             eta: Some("9s".into()),
             custom: String::new(),
+            finalizing: false,
         };
         let builtin = render_slot_suffix(&parts, None, 4, "35");
         assert!(

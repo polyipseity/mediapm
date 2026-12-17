@@ -31,7 +31,7 @@
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Segment, SuffixComponents, fit_segments, render_colored_tally,
-    render_status_marker,
+    render_finalizing_word, render_status_marker,
 };
 
 /// Columns a name is held at before the version gives any of its own back.
@@ -216,6 +216,9 @@ impl StepBarLabel {
         if !suffix.elapsed.is_empty() {
             segs.push(Segment::keep(suffix.elapsed.clone()));
         }
+        if suffix.finalizing {
+            segs.push(Segment::keep(render_finalizing_word()));
+        }
         if let Some(ref rate) = suffix.rate {
             segs.push(Segment::keep(rate.clone()));
         }
@@ -251,11 +254,15 @@ impl BarLabelTruncation for StepBarLabel {
         suffix: &SuffixComponents,
         color_code: &str,
     ) -> String {
-        fit_segments(&self.suffix_segments(suffix, color_code), max_width)
+        fit_suffix_segments(&self.suffix_segments(suffix, color_code), max_width, suffix)
     }
 
     fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
-        visible_chars(&fit_segments(&self.reserved_suffix_segments(suffix, ""), max_width))
+        visible_chars(&fit_suffix_segments(
+            &self.reserved_suffix_segments(suffix, ""),
+            max_width,
+            suffix,
+        ))
     }
 }
 
@@ -373,6 +380,9 @@ impl WorkerBarLabel {
         if !suffix.elapsed.is_empty() {
             segs.push(Segment::keep(suffix.elapsed.clone()));
         }
+        if suffix.finalizing {
+            segs.push(Segment::keep(render_finalizing_word()));
+        }
         if let Some(ref rate) = suffix.rate {
             segs.push(Segment::keep(rate.clone()));
         }
@@ -408,11 +418,15 @@ impl BarLabelTruncation for WorkerBarLabel {
         suffix: &SuffixComponents,
         color_code: &str,
     ) -> String {
-        fit_segments(&self.suffix_segments(suffix, color_code), max_width)
+        fit_suffix_segments(&self.suffix_segments(suffix, color_code), max_width, suffix)
     }
 
     fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
-        visible_chars(&fit_segments(&self.reserved_suffix_segments(suffix, ""), max_width))
+        visible_chars(&fit_suffix_segments(
+            &self.reserved_suffix_segments(suffix, ""),
+            max_width,
+            suffix,
+        ))
     }
 }
 
@@ -505,6 +519,50 @@ fn tool_suffix_segment(tool: &str) -> Option<Segment> {
 #[cfg(feature = "progress")]
 fn custom_suffix_segment(suffix: &SuffixComponents) -> Option<Segment> {
     (!suffix.custom.is_empty()).then(|| Segment::elastic(suffix.custom.clone()))
+}
+
+/// Fit suffix segments to `max_width`, reserving the cyan `finalizing` word
+/// for as long as the width can hold it.
+///
+/// [`fit_segments`] reclaims width from the tail of the display order, so the
+/// word (a middle `Keep` segment) would be dropped before `elapsed` and the
+/// tally. The built-in suffix keeps it through every removal step, so it is
+/// reserved first here: the segments before it take what they can from the
+/// remainder, and the segments after it get only what is left, so they yield
+/// ahead of the timing exactly as the built-in ladder drops them.
+#[cfg(feature = "progress")]
+fn fit_suffix_segments(
+    segments: &[Segment],
+    max_width: usize,
+    suffix: &SuffixComponents,
+) -> String {
+    let word = render_finalizing_word();
+    let word_idx = if suffix.finalizing {
+        segments.iter().position(|segment| segment.text == word)
+    } else {
+        None
+    };
+    let Some(word_idx) = word_idx else {
+        return fit_segments(segments, max_width);
+    };
+    let word_width = visible_chars(&word);
+    if max_width < word_width {
+        return fit_segments(segments, max_width);
+    }
+    let before = fit_segments(&segments[..word_idx], max_width.saturating_sub(word_width + 1));
+    let used = visible_chars(&before) + usize::from(!before.is_empty()) + word_width;
+    let after = fit_segments(&segments[word_idx + 1..], max_width.saturating_sub(used + 1));
+
+    let mut out = before;
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(&word);
+    if !after.is_empty() {
+        out.push(' ');
+        out.push_str(&after);
+    }
+    out
 }
 
 /// Split `budget` columns between the workflow and step names.
@@ -651,7 +709,7 @@ fn allocate_prefix(
 #[cfg(all(test, feature = "progress"))]
 mod allocation_policy_tests {
     use super::{StepBarLabel, WorkerBarLabel};
-    use mediapm_utils::progress::{BarLabelTruncation, SuffixComponents};
+    use mediapm_utils::progress::{BarLabelTruncation, SuffixComponents, render_finalizing_word};
 
     /// A step label whose workflow and step both overflow their half of the
     /// row splits the remainder down the middle — the user-facing guarantee
@@ -947,6 +1005,66 @@ mod allocation_policy_tests {
             total: String::new(),
         };
         assert_eq!(label.truncate_prefix(usize::MAX), "default s1 v9.9.9");
+    }
+
+    /// The word reaches a client label's suffix directly: both the step and
+    /// the worker label surface it, not only the materializer's path.
+    #[test]
+    fn step_and_worker_labels_surface_the_finalizing_word() {
+        let step = StepBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: String::new(),
+            version: String::new(),
+            completed: String::new(),
+            total: String::new(),
+        };
+        let worker = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: String::new(),
+            activity: String::new(),
+            completed: String::new(),
+            total: String::new(),
+        };
+        let suffix =
+            SuffixComponents { elapsed: "2s".into(), finalizing: true, ..Default::default() };
+        let expected = format!("2s {}", render_finalizing_word());
+        assert_eq!(step.truncate_suffix(80, &suffix), expected);
+        assert_eq!(worker.truncate_suffix(80, &suffix), expected);
+    }
+
+    /// The word survives at least as long as the built-in suffix keeps it.
+    /// `2/5 5s finalizing` is 17 columns; at 14 a tail-first fit would drop
+    /// the word to keep `5s`, while the built-in ladder keeps
+    /// `2/5 finalizing` and removes elapsed first.
+    #[test]
+    fn step_and_worker_labels_keep_the_word_when_timing_yields() {
+        let step = StepBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: String::new(),
+            version: String::new(),
+            completed: "2".into(),
+            total: "5".into(),
+        };
+        let worker = WorkerBarLabel {
+            status_marker: String::new(),
+            workflow_id: String::new(),
+            step_id: String::new(),
+            tool: String::new(),
+            activity: String::new(),
+            completed: "2".into(),
+            total: "5".into(),
+        };
+        let suffix =
+            SuffixComponents { elapsed: "5s".into(), finalizing: true, ..Default::default() };
+        let expected = format!("2/5 {}", render_finalizing_word());
+        assert_eq!(step.truncate_suffix(14, &suffix), expected);
+        assert_eq!(worker.truncate_suffix(14, &suffix), expected);
     }
 }
 

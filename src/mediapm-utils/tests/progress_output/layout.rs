@@ -1034,6 +1034,50 @@ fn client_suffix_tally_and_fill_share_one_color() {
     );
 }
 
+/// A finalizing overall row is cyan on its spinner, fill, tally and word,
+/// and green nowhere. `contents` strips the SGR bytes, so this reads the
+/// encoded frame through `contents_formatted`; a plain-text assertion could
+/// not tell cyan from green.
+#[test]
+fn finalizing_overall_row_is_cyan_never_green() {
+    let was_enabled = console::colors_enabled();
+    console::set_colors_enabled(true);
+    let (terminal, term) = mk_with_capacity(3, 60, 2);
+    let (screen, overall) = terminal.screen().with_overall("overall", 10).build();
+    let child = screen.add_bar(10, "child");
+    child.set_animating(true);
+    overall.set_animating(true);
+    child.set_position(4);
+    overall.set_position(5);
+    child.begin_finalizing();
+    overall.begin_finalizing();
+    screen.tick();
+    let grid = String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+    console::set_colors_enabled(was_enabled);
+
+    let overall_line = line_with(&grid, "overall");
+    assert!(
+        !overall_line.contains("\x1b[32m"),
+        "a finalizing overall row must never be green: {overall_line:?}"
+    );
+    assert!(overall_line.contains("\x1b[36m5/10"), "the overall tally is cyan: {overall_line:?}");
+    assert!(
+        overall_line.contains("\x1b[36mfinalizing"),
+        "the overall row carries the cyan word: {overall_line:?}"
+    );
+    assert!(
+        overall_line.matches("\x1b[36m").count() >= 4,
+        "spinner, fill, tally and word are all cyan: {overall_line:?}"
+    );
+
+    let child_line = line_with(&grid, "child");
+    assert!(
+        child_line.contains("\x1b[36m4/10"),
+        "a finalizing child's tally is cyan too: {child_line:?}"
+    );
+    assert!(!child_line.contains("\x1b[32m"), "child is never green: {child_line:?}");
+}
+
 /// A label with nothing of its own to say, the shape a conductor worker slot
 /// has when its client truncation cannot fit any of its fields.
 ///

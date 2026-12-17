@@ -141,6 +141,8 @@ pub enum ProgressOp {
     FinishWarning,
     /// `finish_and_clear()` was called.
     FinishAndClear,
+    /// `begin_finalizing()` was called.
+    BeginFinalizing,
     /// `restart()` was called.
     Restart,
 }
@@ -407,6 +409,14 @@ impl RecordingTrackedHandle {
     /// [`ops()`](RecordingTrackedHandle::ops) rather than a snapshot.
     pub fn set_suppress_rate_eta(&self, suppress: bool) {
         self.push(ProgressOp::SetSuppressRateEta { suppress });
+    }
+
+    /// Declare that measured work is done and only finalization remains.
+    ///
+    /// Recorded like the other mutators; the harness keeps no status of its
+    /// own, so the op sequence is what a test asserts.
+    pub fn begin_finalizing(&self) {
+        self.push(ProgressOp::BeginFinalizing);
     }
 
     /// Mark as finished with success.

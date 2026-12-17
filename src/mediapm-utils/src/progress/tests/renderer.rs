@@ -439,6 +439,7 @@ fn suffix_stored_state_is_structured() {
         rate: Some("10/s".into()),
         eta: Some("[0:00:07]".into()),
         custom: "cached".into(),
+        finalizing: false,
     });
     let snap = h.snapshot();
     assert_eq!(snap.suffix_components.count, "9");
@@ -531,6 +532,7 @@ fn suffix_truncation_order_unchanged_after_merge() {
         rate: Some("12.3 MiB/s".into()),
         eta: Some("[0:00:02]".into()),
         custom: "cached (1)".into(),
+        finalizing: false,
     };
     // Fits: all fields present.
     let fits = super::super::inner::semantic_truncate_suffix(&merged, 100);

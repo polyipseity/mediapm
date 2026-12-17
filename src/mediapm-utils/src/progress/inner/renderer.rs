@@ -620,31 +620,41 @@ impl ProgressRenderer {
                 timing.eta_str.as_deref(),
             );
             let (style, fill, animation) = if is_overall {
-                // The pinned aggregate row wears `Overall` at every status,
-                // exactly as the plan's fill palette paints it; only a
+                // The pinned aggregate row wears `Overall` while it is live,
+                // but a finalizing aggregate is not done either: it takes the
+                // finalizing cyan like any other row, so the overall row can
+                // never read as finished (magenta) before its outcome. Only a
                 // live one cycles, and only while its owner declared the run
                 // active through `set_animating(true)` (Task 6).
-                let animation = if snap.status == TrackStatus::Active && snap.animating {
-                    RowAnimation::Animate
-                } else if snap.status == TrackStatus::Active {
-                    RowAnimation::Static("idle")
+                let animation =
+                    if matches!(snap.status, TrackStatus::Active | TrackStatus::Finalizing)
+                        && snap.animating
+                    {
+                        RowAnimation::Animate
+                    } else if matches!(snap.status, TrackStatus::Active | TrackStatus::Finalizing) {
+                        RowAnimation::Static("idle")
+                    } else {
+                        RowAnimation::Static("terminal")
+                    };
+                if snap.status == TrackStatus::Finalizing {
+                    (RenderStyle::Finalizing, RenderStyle::Finalizing, animation)
                 } else {
-                    RowAnimation::Static("terminal")
-                };
-                (RenderStyle::Overall, RenderStyle::Overall, animation)
+                    (RenderStyle::Overall, RenderStyle::Overall, animation)
+                }
             } else {
                 // The table owns the status-to-style choice. The renderer only
-                // decides whether an active row cycles: `Active` alone does
-                // not animate (Task 6, spec R3/AC2), so a forgotten
+                // decides whether a live row cycles: `Active` or `Finalizing`
+                // alone does not animate (Task 6, spec R3/AC2), so a forgotten
                 // `set_animating(true)` parks the row instead of spinning it.
                 let styles = row_style(snap.status);
-                let animation = if snap.status != TrackStatus::Active {
-                    RowAnimation::Static("terminal")
-                } else if snap.animating {
-                    RowAnimation::Animate
-                } else {
-                    RowAnimation::Static("idle")
-                };
+                let animation =
+                    if !matches!(snap.status, TrackStatus::Active | TrackStatus::Finalizing) {
+                        RowAnimation::Static("terminal")
+                    } else if snap.animating {
+                        RowAnimation::Animate
+                    } else {
+                        RowAnimation::Static("idle")
+                    };
                 (styles.glyph, styles.fill, animation)
             };
             rows.push(PlanRow {
@@ -666,14 +676,17 @@ impl ProgressRenderer {
     /// The style comes from the `StyleKey` the last sync recorded (the slot's
     /// status code and overall flag), so a retained row keeps the colour it
     /// was drawn with while its geometry is re-derived here — it cannot carry
-    /// an older frame's widths.
+    /// an older frame's widths. The overall row's lookup mirrors the live one:
+    /// it wears `Overall` except while finalizing, when the recorded code
+    /// makes it cyan like any other finalizing row.
     fn retained_row(&self, i: usize) -> PlanRow {
         let slot = &self.slots[i];
         let key = slot.cache.style_key.get();
-        let (style, fill) = if key.is_overall {
+        let status = TrackStatus::from_code(key.status_code);
+        let (style, fill) = if key.is_overall && status != TrackStatus::Finalizing {
             (RenderStyle::Overall, RenderStyle::Overall)
         } else {
-            let styles = row_style(TrackStatus::from_code(key.status_code));
+            let styles = row_style(status);
             (styles.glyph, styles.fill)
         };
         PlanRow {
