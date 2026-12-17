@@ -84,8 +84,9 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
     });
     assert_eq!(
         prune_total,
-        Some(1),
-        "prune bar total must be the candidate count (the seeded manual entry)"
+        Some(2),
+        "prune bar total must be the candidate count plus one filesystem-sweep unit \
+         (the seeded manual entry)"
     );
 }
 
@@ -175,13 +176,15 @@ async fn prune_bar_reaches_the_display() {
     // rather than a `"/1"` substring: that substring also matches a bar
     // whose total is 100 (`1/100`), which would hide a wrong candidate
     // count. The position is 2 because the sync advances the prune bar once
-    // per pruned document entry and once more for the filesystem prune.
+    // per pruned document entry and once more for the filesystem sweep, and
+    // the total is the same 2, so the bar never overruns.
     let counts: Vec<&str> =
         prune_line.split_whitespace().filter(|token| token.contains('/')).collect();
     assert_eq!(
         counts,
-        vec!["2/1"],
-        "the drawn prune bar must carry the candidate count as its total: {prune_line:?}"
+        vec!["2/2"],
+        "the drawn prune bar must carry the candidate count plus the sweep unit as its total: \
+         {prune_line:?}"
     );
 }
 
@@ -313,4 +316,86 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
         Some(0),
         "the overall bar must be inert on a disabled screen too"
     );
+}
+
+/// The `[prn]` bar is Finalizing while the filesystem sweep runs, and its
+/// position never exceeds its total.
+///
+/// [`BlockedTailSync`] parks the sync at the sweep's entry, the nearest
+/// injectable seam: the sweep is a `spawn_blocking` over filesystem calls with
+/// nothing to park on, while the bar's `begin_finalizing` runs immediately
+/// before it. The bar counts the pruned document entries plus one sweep unit,
+/// so exactly the sweep unit is outstanding at the seam.
+#[test]
+fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
+    use super::tests_overall_bar::BlockedTailSync;
+
+    let mut sync = BlockedTailSync::start();
+    let prune_ops = |sync: &BlockedTailSync| -> Vec<ProgressOp> {
+        let recorded = sync.recorded();
+        let prune = recorded
+            .iter()
+            .find_map(|entry| match &entry.op {
+                ProgressOp::AddBar { label, .. } if label == "pruning [prn]" => Some(entry.bar),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `[prn]` bar is registered: {recorded:?}"));
+        recorded.iter().filter(|entry| entry.bar == prune).map(|entry| entry.op.clone()).collect()
+    };
+
+    let ops = prune_ops(&sync);
+    assert!(
+        ops.contains(&ProgressOp::BeginFinalizing),
+        "the sweep runs under a finalizing bar: {ops:?}"
+    );
+    assert!(
+        !ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::FinishSuccess
+                | ProgressOp::FinishWarning
+                | ProgressOp::FinishError
+                | ProgressOp::FinishAndClear
+        )),
+        "the bar does not finish before the sweep returns: {ops:?}"
+    );
+    let (total, position) = walk_prune_ops(&ops);
+    assert!(
+        position < total,
+        "the sweep unit is still outstanding at the sweep's entry: {position}/{total}"
+    );
+
+    sync.release_and_join();
+
+    let ops = prune_ops(&sync);
+    let (total, position) = walk_prune_ops(&ops);
+    assert_eq!(position, total, "the bar is full once the sweep returns: {ops:?}");
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishSuccess),
+        "the bar finishes successfully after the sweep: {ops:?}"
+    );
+}
+
+/// Replays a bar's ops, asserting the position never exceeds the total, and
+/// returns the final `(total, position)`.
+fn walk_prune_ops(ops: &[ProgressOp]) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut position = 0u64;
+    for op in ops {
+        match op {
+            ProgressOp::AddBar { total: added, .. } | ProgressOp::SetTotal { total: added } => {
+                total = *added;
+            }
+            ProgressOp::Advance { delta } => {
+                position += delta;
+                assert!(position <= total, "the prune bar overran its total: {position}/{total}");
+            }
+            ProgressOp::SetPosition { pos } => {
+                position = *pos;
+                assert!(position <= total, "the prune bar overran its total: {position}/{total}");
+            }
+            _ => {}
+        }
+    }
+    (total, position)
 }

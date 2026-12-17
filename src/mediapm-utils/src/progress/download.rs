@@ -25,11 +25,28 @@ pub enum ProviderPhase {
     Process,
 }
 
+/// Whether a provider phase can still produce measured progress.
+///
+/// The state is one-way: `Active` may become `Finalizing`, never the reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProviderProgressState {
+    /// Measured work (download, extraction, packing, hashing) is still running,
+    /// so item and byte counts may still grow.
+    #[default]
+    Active,
+    /// No further measured byte or item progress will be emitted before the
+    /// provider call returns; only finalization remains (verification, CAS
+    /// import, cache store, payload README, result collection).
+    Finalizing,
+}
+
 /// Snapshot of provider progress at one point in time across all three phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderProgressSnapshot {
     /// Current phase.
     pub phase: ProviderPhase,
+    /// Whether the phase is still producing measured progress.
+    pub state: ProviderProgressState,
     /// Items completed vs total `(completed, total)`.
     /// Phase 1: sources resolved; Phase 2: files fetched; Phase 3: entries processed.
     pub items: (u64, u64),

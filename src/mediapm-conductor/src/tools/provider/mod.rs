@@ -43,6 +43,7 @@ use futures_util::stream::{self, StreamExt};
 use crate::task_pool::TaskPool;
 use mediapm_utils::progress::{
     MultiItemBudget, ProviderPhase, ProviderProgressCallback, ProviderProgressSnapshot,
+    ProviderProgressState,
 };
 
 // ---------------------------------------------------------------------------
@@ -567,6 +568,10 @@ pub async fn fetch_tool_sources(
     // parallel future increments this exactly once, so the reported
     // `{completed}/{total}` prefix never moves backwards.
     let completed_sources = Arc::new(AtomicU64::new(0));
+    // Sources whose measured byte stream (download) or cache lookup has not
+    // ended yet. The last one to end flips the phase to Finalizing while
+    // checksum verification, cache stores, and result collection still run.
+    let measured_remaining = Arc::new(AtomicU64::new(total));
 
     // ── Parallel fetch phase ──────────────────────────────────────────
     //
@@ -579,7 +584,13 @@ pub async fn fetch_tool_sources(
     // immediately (matching the sequential contract where the first snapshot
     // fires before any source completes).
     if let Some(cb) = progress_cb.as_ref() {
-        fire_progress(cb, ProviderPhase::Fetch, (0, total), &budget);
+        fire_progress(
+            cb,
+            ProviderPhase::Fetch,
+            measured_progress_state(&measured_remaining),
+            (0, total),
+            &budget,
+        );
     }
 
     // Build futures for every source, each carrying its index and
@@ -597,6 +608,7 @@ pub async fn fetch_tool_sources(
             let cb = progress_cb.clone();
             let budget = budget.clone();
             let completed_sources = Arc::clone(&completed_sources);
+            let measured_remaining = Arc::clone(&measured_remaining);
             async move {
                 // A cancelled pool stops the work at the source checkpoint:
                 // the future is a joined future, polled inline, so this is the
@@ -629,9 +641,15 @@ pub async fn fetch_tool_sources(
                     budget.set_total(idx, size);
                     budget.advance(idx, size);
                     completed_sources.fetch_add(1, Ordering::AcqRel);
-                    if let Some(ref cb) = cb {
-                        fire_fetch_chunk_progress(cb, &completed_sources, total, &budget);
-                    }
+                    // The cached bytes are usable the moment the lookup
+                    // returns, so this source's measured work ends here.
+                    finish_fetch_measured_work(
+                        &measured_remaining,
+                        &completed_sources,
+                        total,
+                        &budget,
+                        cb.as_ref(),
+                    );
                     // A cache hit reports the candidate URL it was
                     // looked up under; the bytes' original redirect
                     // provenance is not retained, so the candidate is
@@ -660,6 +678,7 @@ pub async fn fetch_tool_sources(
                         idx,
                         &completed_sources,
                         total_sources,
+                        &measured_remaining,
                         cb.as_ref(),
                     )
                     .await;
@@ -667,9 +686,27 @@ pub async fn fetch_tool_sources(
                         Ok(fetched) => {
                             cache.store_bytes(domain, &fetched.cache_key, &fetched.bytes).await;
                             completed_sources.fetch_add(1, Ordering::AcqRel);
+                            if let Some(ref cb) = cb {
+                                fire_fetch_chunk_progress(
+                                    cb,
+                                    &completed_sources,
+                                    total_sources,
+                                    &budget,
+                                    measured_progress_state(&measured_remaining),
+                                );
+                            }
                             (idx, Ok(fetched), false)
                         }
-                        Err(e) => (idx, Err(e), false),
+                        Err(e) => {
+                            finish_fetch_measured_work(
+                                &measured_remaining,
+                                &completed_sources,
+                                total_sources,
+                                &budget,
+                                cb.as_ref(),
+                            );
+                            (idx, Err(e), false)
+                        }
                     }
                 }
             }
@@ -737,8 +774,27 @@ pub async fn fetch_tool_sources(
             layout: source.layout,
         });
         if let Some(cb) = progress_cb.as_ref() {
-            fire_fetch_chunk_progress(cb, &completed_sources, total, &budget);
+            fire_fetch_chunk_progress(
+                cb,
+                &completed_sources,
+                total,
+                &budget,
+                measured_progress_state(&measured_remaining),
+            );
         }
+    }
+
+    // Final fetch snapshot: every source's measured work ended and the last
+    // cache store has run, so no byte progress can arrive anymore. The
+    // counts are the final ones; collection and sorting above changed nothing.
+    if let Some(cb) = progress_cb.as_ref() {
+        fire_progress(
+            cb,
+            ProviderPhase::Fetch,
+            ProviderProgressState::Finalizing,
+            (completed_sources.load(Ordering::Acquire), total),
+            &budget,
+        );
     }
 
     Ok(DownloadedSources {
@@ -826,6 +882,7 @@ async fn fetch_bytes_from_candidates(
     item_idx: usize,
     completed_sources: &AtomicU64,
     total_sources: u64,
+    measured_remaining: &AtomicU64,
     progress_cb: Option<&ProviderProgressCallback>,
 ) -> Result<FetchedBytes, crate::error::ConductorError> {
     use crate::error::ConductorError;
@@ -870,6 +927,7 @@ async fn fetch_bytes_from_candidates(
                                     completed_sources,
                                     total_sources,
                                     budget,
+                                    ProviderProgressState::Active,
                                 );
                             }
                         }
@@ -905,6 +963,17 @@ async fn fetch_bytes_from_candidates(
                     failures.push((url.clone(), cause));
                     continue;
                 }
+                // The stream ended and the checksum passed: this source's
+                // measured byte work is over. The last source to end flips the
+                // phase to Finalizing for the cache store and collection that
+                // follow.
+                finish_fetch_measured_work(
+                    measured_remaining,
+                    completed_sources,
+                    total_sources,
+                    budget,
+                    progress_cb,
+                );
                 return Ok(FetchedBytes {
                     bytes: buffer,
                     cache_key: content_cache_key(url, identity),
@@ -1216,11 +1285,21 @@ async fn process_tool_sources_inner(
     // instead of a per-source scalar, and a slower source cannot deliver an
     // older count after a faster one.
     let completed_items = Arc::new(Mutex::new(0u64));
+    // Sources that still do measured work (pack, hash, read). Each source
+    // decrements it when its measured work ends; the last one flips the phase
+    // to Finalizing while CAS imports and the payload README still run.
+    let measured_remaining = Arc::new(AtomicU64::new(downloaded.entries.len() as u64));
 
     // Fire initial progress snapshot so the bar shows the byte aggregate
     // immediately, not just the item count from bar construction.
     if let Some(cb) = progress_cb.as_ref() {
-        fire_progress(cb, ProviderPhase::Process, (0, total_items_u64), &budget);
+        fire_progress(
+            cb,
+            ProviderPhase::Process,
+            measured_progress_state(&measured_remaining),
+            (0, total_items_u64),
+            &budget,
+        );
     }
 
     // Per-source plan in source order: the budget item offset, the item count,
@@ -1265,6 +1344,7 @@ async fn process_tool_sources_inner(
     let mut process_futures = Vec::with_capacity(downloaded.entries.len());
     for (index, (source, plan)) in downloaded.entries.iter().zip(&plans).enumerate() {
         let completed_items = Arc::clone(&completed_items);
+        let measured_remaining = Arc::clone(&measured_remaining);
         // Bind shared views before the `async move` so the future captures
         // references instead of moving the budget and callback out of this
         // loop.
@@ -1297,6 +1377,7 @@ async fn process_tool_sources_inner(
                 progress_cb,
                 &completed_items,
                 total_items_u64,
+                &measured_remaining,
             )
             .await;
             (index, result)
@@ -1371,14 +1452,6 @@ async fn process_tool_sources_inner(
         }
     }
 
-    // Final snapshot: every source item completed during the merge. No source
-    // runs anymore, so the lock is uncontended here.
-    if let Some(cb) = progress_cb.as_ref() {
-        let items = *completed_items.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        debug_assert_eq!(items, total_items_u64, "every budget item completes on success");
-        fire_progress(cb, ProviderPhase::Process, (items, total_items_u64), &budget);
-    }
-
     // The README is written here, once, because this is the first point where
     // the complete content map is known: a source is processed on its own, so
     // building it per source could not list the other OS assets. It is written
@@ -1400,6 +1473,21 @@ async fn process_tool_sources_inner(
                 downloaded.tool_id
             )));
         }
+    }
+
+    // Final snapshot: every source item and the payload README are durable, and
+    // no measured work is left, so this snapshot is Finalizing by definition. No
+    // source runs anymore, so the lock is uncontended here.
+    if let Some(cb) = progress_cb.as_ref() {
+        let items = *completed_items.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        debug_assert_eq!(items, total_items_u64, "every budget item completes on success");
+        fire_progress(
+            cb,
+            ProviderPhase::Process,
+            ProviderProgressState::Finalizing,
+            (items, total_items_u64),
+            &budget,
+        );
     }
 
     let mut warnings = Vec::new();
@@ -1858,13 +1946,57 @@ fn fire_fetch_chunk_progress(
     completed: &AtomicU64,
     total_sources: u64,
     budget: &MultiItemBudget,
+    state: ProviderProgressState,
 ) {
     fire_progress(
         cb,
         ProviderPhase::Fetch,
+        state,
         (completed.load(Ordering::Acquire), total_sources),
         budget,
     );
+}
+
+/// The phase state implied by how many sources still do measured work.
+///
+/// Zero remaining means no further measured byte or item progress can arrive,
+/// so the phase has entered finalization; anything else is still active.
+#[cfg(feature = "tool-presets")]
+fn measured_progress_state(measured_remaining: &AtomicU64) -> ProviderProgressState {
+    if measured_remaining.load(Ordering::Acquire) == 0 {
+        ProviderProgressState::Finalizing
+    } else {
+        ProviderProgressState::Active
+    }
+}
+
+/// Marks one fetch source's measured work (download stream or cache lookup)
+/// finished and reports the resulting state.
+///
+/// The last source to finish flips the phase to
+/// [`ProviderProgressState::Finalizing`]: checksum verification, cache stores,
+/// result collection, and sorting may still run, but no downloaded byte can
+/// arrive anymore. Every decrement reports, so the bar also sees the final
+/// item/byte counts.
+#[cfg(feature = "tool-presets")]
+fn finish_fetch_measured_work(
+    measured_remaining: &AtomicU64,
+    completed: &AtomicU64,
+    total_sources: u64,
+    budget: &MultiItemBudget,
+    progress_cb: Option<&ProviderProgressCallback>,
+) {
+    let previous = measured_remaining.fetch_sub(1, Ordering::AcqRel);
+    debug_assert!(previous > 0, "one fetch source finishes measured work exactly once");
+    if let Some(cb) = progress_cb {
+        fire_fetch_chunk_progress(
+            cb,
+            completed,
+            total_sources,
+            budget,
+            measured_progress_state(measured_remaining),
+        );
+    }
 }
 
 ///
@@ -1876,11 +2008,12 @@ fn fire_fetch_chunk_progress(
 fn fire_progress(
     cb: &ProviderProgressCallback,
     phase: ProviderPhase,
+    state: ProviderProgressState,
     items: (u64, u64),
     budget: &MultiItemBudget,
 ) {
     let bytes = budget.aggregate();
-    cb(ProviderProgressSnapshot { phase, items, bytes });
+    cb(ProviderProgressSnapshot { phase, state, items, bytes });
 }
 
 /// Streams a packed payload file into CAS, hashing the same bytes on the way.
@@ -1909,17 +2042,58 @@ async fn stream_payload_into_cas(
 /// out of order, and incrementing outside the lock would let a slower source
 /// deliver a lower count after a faster one. Every Process snapshot goes
 /// through this function for that reason; byte-only updates pass `items = 0`.
+///
+/// An item is only ever counted here after its artifact landed (CAS import for
+/// process items), never while it is still being produced: the tally is a
+/// statement about durable work, not about estimated progress.
 fn report_process_progress(
     completed: &Mutex<u64>,
     items: u64,
     progress_cb: Option<&ProviderProgressCallback>,
     total_items: u64,
     budget: &MultiItemBudget,
+    measured_remaining: &AtomicU64,
 ) {
     let mut done = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *done += items;
     if let Some(cb) = progress_cb {
-        fire_progress(cb, ProviderPhase::Process, (*done, total_items), budget);
+        fire_progress(
+            cb,
+            ProviderPhase::Process,
+            measured_progress_state(measured_remaining),
+            (*done, total_items),
+            budget,
+        );
+    }
+}
+
+/// Marks one source's measured work (pack, hash, read) finished.
+///
+/// The last source to finish flips the phase to
+/// [`ProviderProgressState::Finalizing`]: the remaining CAS imports, the
+/// payload README put, and the result merge may still run, but no measured byte
+/// or item progress can arrive anymore. Every decrement reports, so the bar
+/// sees the count reached so far at the transition.
+fn finish_process_measured_work(
+    measured_remaining: &AtomicU64,
+    completed: &Mutex<u64>,
+    progress_cb: Option<&ProviderProgressCallback>,
+    total_items: u64,
+    budget: &MultiItemBudget,
+) {
+    let previous = measured_remaining.fetch_sub(1, Ordering::AcqRel);
+    debug_assert!(previous > 0, "one process source finishes measured work exactly once");
+    if previous == 1
+        && let Some(cb) = progress_cb
+    {
+        let done = *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        fire_progress(
+            cb,
+            ProviderPhase::Process,
+            ProviderProgressState::Finalizing,
+            (done, total_items),
+            budget,
+        );
     }
 }
 
@@ -1975,6 +2149,7 @@ async fn process_single_source(
     progress_cb: Option<&ProviderProgressCallback>,
     completed_items: &Arc<Mutex<u64>>,
     total_items: u64,
+    measured_remaining: &Arc<AtomicU64>,
 ) -> Result<ProcessedSource, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -1988,11 +2163,6 @@ async fn process_single_source(
         // via local_cb.
         budget.set_total(item_idx, total_compressed);
 
-        // The first compress callback proves the decompress item is done; it
-        // and the final pack completion each advance the shared item counter
-        // exactly once. Concurrent sources share that counter, so every
-        // callback reports the same monotone aggregate.
-        let decompress_counted = Arc::new(AtomicBool::new(false));
         // The pack runs on the CPU pool so several archive sources can pack at
         // once: `buffer_unordered` polls their futures inline, so a
         // synchronous pack would let one poll run a whole archive before any
@@ -2008,9 +2178,11 @@ async fn process_single_source(
         let compress_items = Arc::clone(completed_items);
         let decompress_progress = progress_cb.cloned();
         let compress_progress = progress_cb.cloned();
-        let counted_in_pack = Arc::clone(&decompress_counted);
+        let pack_measured = Arc::clone(measured_remaining);
         let packed = pool
             .spawn_cpu(move || {
+                let decompress_measured = Arc::clone(&pack_measured);
+                let compress_measured = Arc::clone(&pack_measured);
                 let decompress_wrapper = move |pos: u64| {
                     decompress_budget.set_pos(item_idx, pos);
                     report_process_progress(
@@ -2019,6 +2191,7 @@ async fn process_single_source(
                         decompress_progress.as_ref(),
                         total_items,
                         &decompress_budget,
+                        &decompress_measured,
                     );
                 };
                 let local_cb: Option<&dyn Fn(u64)> = Some(&decompress_wrapper);
@@ -2032,13 +2205,15 @@ async fn process_single_source(
                         compress_budget.set_total(compress_idx, pos);
                     }
                     compress_budget.set_pos(compress_idx, pos);
-                    let items = u64::from(!counted_in_pack.swap(true, Ordering::AcqRel));
+                    // Bytes only: the archive's items are counted once its payload
+                    // is in CAS (see below), never while it is still packing.
                     report_process_progress(
                         &compress_items,
-                        items,
+                        0,
                         compress_progress.as_ref(),
                         total_items,
                         &compress_budget,
+                        &compress_measured,
                     );
                 };
                 let compress_cb: Option<&dyn Fn(u64)> = Some(&compress_wrapper);
@@ -2073,11 +2248,15 @@ async fn process_single_source(
         // Item 1: compress — refine total to the bytes actually written.
         budget.set_total(compress_idx, packed.content_bytes);
         budget.set_pos(compress_idx, packed.content_bytes);
-        // An archive that wrote nothing never fired a compress callback, so
-        // the decompress item is counted here; the compress item is complete
-        // now either way.
-        let items = if decompress_counted.swap(true, Ordering::AcqRel) { 1 } else { 2 };
-        report_process_progress(completed_items, items, progress_cb, total_items, budget);
+        // The pack is this source's measured work; the last source to reach
+        // here flips the phase to Finalizing while CAS imports still run.
+        finish_process_measured_work(
+            measured_remaining,
+            completed_items,
+            progress_cb,
+            total_items,
+            budget,
+        );
 
         let exec_path = match packed.exec_candidate.clone() {
             Some(found) => found,
@@ -2096,6 +2275,15 @@ async fn process_single_source(
         let exec_path = canonical_exec_path(exec_path, tool_id, layout.executable);
 
         let (hash, sha256) = stream_payload_into_cas(&packed, cas).await?;
+        // Both archive items are durable now that the payload is in CAS.
+        report_process_progress(
+            completed_items,
+            2,
+            progress_cb,
+            total_items,
+            budget,
+            measured_remaining,
+        );
         let key = format!("{key_prefix}/");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -2138,8 +2326,25 @@ async fn process_single_source(
                     )));
                 }
             };
-        report_process_progress(completed_items, 1, progress_cb, total_items, budget);
+        // The hash is this source's measured work; the last source to reach
+        // here flips the phase to Finalizing while CAS imports still run.
+        finish_process_measured_work(
+            measured_remaining,
+            completed_items,
+            progress_cb,
+            total_items,
+            budget,
+        );
         let hash = cas.put(owned).await.map_err(ConductorError::Cas)?;
+        // The binary item is durable now that its bytes are in CAS.
+        report_process_progress(
+            completed_items,
+            1,
+            progress_cb,
+            total_items,
+            budget,
+            measured_remaining,
+        );
         let key = format!("{key_prefix}/{filename}");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -4929,6 +5134,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             2u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -4959,6 +5165,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             2u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -4989,6 +5196,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             2u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -5018,6 +5226,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             1u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -5052,6 +5261,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             1u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .expect("process_single_source should succeed for binary");
@@ -5268,6 +5478,178 @@ mod tests {
         cache.shutdown().await;
     }
 
+    // ── Finalizing during the cache-store tail ───────────────────────
+
+    /// The fetch phase reads Finalizing, with the source still uncounted,
+    /// once the download stream ends and before its cache store has run; the
+    /// source is counted complete only after the store returns.
+    ///
+    /// The cache's store is the tail of a source future, and the concrete
+    /// user-level cache offers no injectable blocking store, so the test parks
+    /// the source future from the progress callback: the callback runs
+    /// synchronously on that future, immediately after the last measured
+    /// chunk and before `cache.store_bytes`, and it does not return until the
+    /// test releases it. The cache entry count captured with each snapshot
+    /// proves the ordering: zero while parked, one only at the snapshot that
+    /// counts the source.
+    ///
+    /// The parked callback blocks its thread, so the fetch future runs on a
+    /// dedicated thread with its own runtime; the test thread stays free to
+    /// observe the park, assert, and release it. Every cross-thread wait is
+    /// bounded, so a regression fails the test instead of hanging it.
+    #[tokio::test]
+    async fn fetch_is_finalizing_before_the_cache_store_and_counts_after_it() {
+        use std::sync::Mutex as StdMutex;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let payload = vec![7u8; 64 * 1024];
+        Mock::given(method("GET"))
+            .and(path("/tool.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
+            .mount(&server)
+            .await;
+
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = crate::cache::Cache::open(
+            cache_root.path(),
+            &[crate::cache::CacheDomainConfig {
+                domain: "download".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("open Cache with download domain");
+        let cache = crate::cache_user_level::UserLevelCache::from_cache(cache);
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "finalizing-test".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/tool.bin", server.uri())],
+                },
+                expected_size: Some(payload.len() as u64),
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        // Each snapshot with the cache's entry count at the moment it was
+        // delivered.
+        let recorded: Arc<StdMutex<Vec<(ProviderProgressSnapshot, usize)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let recorded_cb = Arc::clone(&recorded);
+        let cache_cb = cache.clone();
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        // The callback is `Sync`, and a std receiver is not, so the mutex is
+        // what makes the parked wait shareable rather than a data race.
+        let release_rx = StdMutex::new(release_rx);
+        let parked = std::sync::atomic::AtomicBool::new(false);
+        let cb: ProviderProgressCallback = Arc::new(move |snap| {
+            recorded_cb.lock().unwrap().push((snap, cache_cb.entry_count("download")));
+            if snap.state == ProviderProgressState::Finalizing
+                && snap.items == (0, 1)
+                && !parked.swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                entered_tx.send(()).expect("the test still waits for the park");
+                release_rx.lock().unwrap().recv().expect("the test releases the park");
+            }
+        });
+
+        // The callback parks synchronously inside the fetch future, so that
+        // future must not be polled by the test thread: a dedicated thread
+        // with its own current-thread runtime can block without stopping the
+        // test from observing and releasing it.
+        let (done_tx, done_rx) = mpsc::channel::<Result<usize, String>>();
+        let cache_fetch = cache.clone();
+        let fetch_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the fetch thread runtime");
+            let pool = TaskPool::new();
+            let result =
+                rt.block_on(fetch_tool_sources(&fetch, &cache_fetch, "download", Some(cb), &pool));
+            done_tx
+                .send(result.map(|downloaded| downloaded.entries.len()).map_err(|e| e.to_string()))
+                .expect("the test still waits for the fetch result");
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the callback parks at the finalizing snapshot");
+        {
+            // While parked the store cannot have run: the callback runs before
+            // it, so a completed count here would mean the tally moved first.
+            let all = recorded.lock().unwrap();
+            let (snap, entries) = all.last().expect("the parking snapshot is recorded");
+            assert_eq!(
+                snap.state,
+                ProviderProgressState::Finalizing,
+                "the parked snapshot is finalizing: {snap:?}"
+            );
+            assert_eq!(snap.items, (0, 1), "no source is counted before its store: {snap:?}");
+            assert_eq!(
+                *entries, 0,
+                "the cache store has not run while the source future is parked before it"
+            );
+        }
+        release_tx.send(()).expect("release the parked callback");
+        let entry_count = done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the fetch finishes once the park is released")
+            .expect("the fetch completes once the store runs");
+        fetch_thread.join().expect("the fetch thread does not panic");
+        assert_eq!(entry_count, 1, "one source, one entry");
+
+        {
+            let all = recorded.lock().unwrap();
+            assert_fetch_snapshots_are_finalizing(&all);
+        }
+        cache.shutdown().await;
+    }
+
+    /// Asserts one fetch run's snapshot log is one-way Finalizing, counts a
+    /// source only after its store, and ends Finalizing with the final count
+    /// matching the cache's entries.
+    fn assert_fetch_snapshots_are_finalizing(all: &[(ProviderProgressSnapshot, usize)]) {
+        let first_finalizing = all
+            .iter()
+            .position(|(snap, _)| snap.state == ProviderProgressState::Finalizing)
+            .expect("the fetch reports finalizing");
+        assert!(
+            all[first_finalizing..]
+                .iter()
+                .all(|(snap, _)| snap.state == ProviderProgressState::Finalizing),
+            "finalizing is one-way: no later snapshot returns to active: {all:?}"
+        );
+        assert!(
+            all.iter().all(|(snap, _)| snap.state == ProviderProgressState::Finalizing
+                || snap.items.0 < snap.items.1),
+            "no source is counted complete while the phase is still active: {all:?}"
+        );
+        let (last, entries) = all.last().expect("a final snapshot is emitted");
+        assert_eq!(
+            last.state,
+            ProviderProgressState::Finalizing,
+            "the last snapshot is finalizing"
+        );
+        assert_eq!(last.items, (1, 1), "the source is counted by the final snapshot");
+        assert_eq!(
+            *entries, 1,
+            "the cache entry exists at the snapshot that counts the source, so the count follows the store"
+        );
+    }
+
     // ── Identity-keyed content cache ─────────────────────────────────
 
     /// Path of the versioned download the permalink of
@@ -5428,6 +5810,7 @@ mod tests {
             None,
             &completed,
             1u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -5468,6 +5851,7 @@ mod tests {
             None,
             &completed,
             2u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -5533,6 +5917,7 @@ mod tests {
             Some(&cb),
             &Arc::new(Mutex::new(0)),
             2u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -5592,6 +5977,7 @@ mod tests {
             Some(&cb),
             &Arc::new(Mutex::new(0)),
             2,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .unwrap();
@@ -6784,11 +7170,357 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             2,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .expect_err("a cancelled source fails");
         assert!(error.to_string().contains("cancelled"), "the error names cancellation: {error}");
         assert_eq!(cas.puts(), 0, "no CAS object was written after cancellation");
+    }
+
+    /// A CAS whose payload import blocks until the test releases it, so the
+    /// progress state during finalization can be observed from outside.
+    struct BlockingCas {
+        inner: InMemoryCas,
+        entered: tokio::sync::Semaphore,
+        release: tokio::sync::Semaphore,
+    }
+
+    impl BlockingCas {
+        fn new() -> Self {
+            Self {
+                inner: InMemoryCas::default(),
+                entered: tokio::sync::Semaphore::new(0),
+                release: tokio::sync::Semaphore::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for BlockingCas {
+        async fn put(&self, data: bytes::Bytes) -> Result<Hash, mediapm_cas::CasError> {
+            self.inner.put(data).await
+        }
+
+        async fn put_stream<R: tokio::io::AsyncRead + Send + Unpin>(
+            &self,
+            mut reader: R,
+        ) -> Result<Hash, mediapm_cas::CasError> {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).await?;
+            // Announce the import, then block: the item tally must still be
+            // short of its total here, and the phase already Finalizing.
+            self.entered.add_permits(1);
+            self.release.acquire().await.expect("release semaphore").forget();
+            self.inner.put(bytes::Bytes::from(buf)).await
+        }
+
+        async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            self.inner.stat(hash).await
+        }
+
+        async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+            self.inner.delete(hash).await
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: Hash,
+            writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.inner.get_to_writer(hash, writer).await
+        }
+    }
+
+    /// A CAS that counts its `put` calls and parks on the Nth one until the
+    /// test releases it, so the item tally around a binary import or the
+    /// payload README can be observed from outside.
+    struct BlockingPutCas {
+        inner: InMemoryCas,
+        /// Zero-based `put` call index that parks.
+        blocked_call: usize,
+        /// `put` calls started so far.
+        calls: AtomicUsize,
+        /// `put` calls that have returned, shared with the snapshots a test
+        /// records so each snapshot carries the count at delivery.
+        completed: Arc<AtomicUsize>,
+        entered: tokio::sync::Semaphore,
+        release: tokio::sync::Semaphore,
+    }
+
+    impl BlockingPutCas {
+        fn new(blocked_call: usize) -> Self {
+            Self {
+                inner: InMemoryCas::default(),
+                blocked_call,
+                calls: AtomicUsize::new(0),
+                completed: Arc::new(AtomicUsize::new(0)),
+                entered: tokio::sync::Semaphore::new(0),
+                release: tokio::sync::Semaphore::new(0),
+            }
+        }
+
+        fn completed(&self) -> Arc<AtomicUsize> {
+            Arc::clone(&self.completed)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for BlockingPutCas {
+        async fn put(&self, data: bytes::Bytes) -> Result<Hash, mediapm_cas::CasError> {
+            let call = self.calls.fetch_add(1, Ordering::AcqRel);
+            if call == self.blocked_call {
+                // Announce the import, then block: whatever the caller counts
+                // after this returns must not be visible yet.
+                self.entered.add_permits(1);
+                self.release.acquire().await.expect("release semaphore").forget();
+            }
+            let hash = self.inner.put(data).await;
+            self.completed.fetch_add(1, Ordering::AcqRel);
+            hash
+        }
+
+        async fn put_stream<R: tokio::io::AsyncRead + Send + Unpin>(
+            &self,
+            mut reader: R,
+        ) -> Result<Hash, mediapm_cas::CasError> {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).await?;
+            self.inner.put(bytes::Bytes::from(buf)).await
+        }
+
+        async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            self.inner.stat(hash).await
+        }
+
+        async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+            self.inner.delete(hash).await
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: Hash,
+            writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.inner.get_to_writer(hash, writer).await
+        }
+    }
+
+    /// One downloaded binary source, the simplest fixture whose CAS imports
+    /// are the plain `put` path (the archive path imports through `put_stream`).
+    fn binary_downloaded_sources() -> DownloadedSources {
+        DownloadedSources {
+            tool_id: "tool".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec!["https://example.com/tool".to_string()],
+                },
+                bytes: bytes::Bytes::from_static(b"binary payload"),
+                expected_size: Some(14),
+                actual_url: None,
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// The process phase is Finalizing, not done, while its CAS import blocks.
+    ///
+    /// The item tally may only reach its total after the artifact is in CAS,
+    /// so the blocked import is exactly the window where the bar must read
+    /// Finalizing (cyan, unfinished) rather than a completed count.
+    #[tokio::test]
+    async fn process_is_finalizing_while_a_cas_import_blocks() {
+        let zip = synthetic_zip(&[("tool", EXEC_BYTES)]);
+        let cas = BlockingCas::new();
+        let downloaded = DownloadedSources {
+            tool_id: "tool".to_string(),
+            entries: vec![DownloadedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec!["https://example.com/tool.zip".to_string()],
+                },
+                bytes: zip.clone().into(),
+                expected_size: Some(zip.len() as u64),
+                actual_url: None,
+                layout: ArchiveLayout::none(),
+            }],
+            cached_count: 0,
+            warnings: Vec::new(),
+        };
+        let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap_clone = Arc::clone(&snapshots);
+        let cb: ProviderProgressCallback = Arc::new(move |snap| {
+            snap_clone.lock().unwrap().push(snap);
+        });
+
+        let pool = TaskPool::new();
+        let mut process = Box::pin(process_tool_sources(&downloaded, &cas, Some(cb), &pool));
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::select! {
+                result = &mut process => {
+                    panic!("process finished before the CAS import was released: {result:?}")
+                }
+                _ = cas.entered.acquire() => {}
+            }
+        })
+        .await
+        .expect("the CAS import parks");
+        {
+            let all = snapshots.lock().unwrap();
+            assert!(
+                all.iter().any(|snap| snap.state == ProviderProgressState::Finalizing
+                    && snap.items.0 < snap.items.1),
+                "a blocked CAS import must be reported as Finalizing with items short of the total: {all:?}"
+            );
+            assert!(
+                !all.iter().any(|snap| snap.items.0 == snap.items.1
+                    && snap.state != ProviderProgressState::Finalizing),
+                "no item may be reported complete before finalization: {all:?}"
+            );
+        }
+        cas.release.add_permits(1);
+        process.await.expect("process succeeds once the CAS import lands");
+
+        let all = snapshots.lock().unwrap();
+        let last = all.last().expect("a final snapshot is emitted");
+        assert_eq!(
+            last.state,
+            ProviderProgressState::Finalizing,
+            "the last snapshot is finalizing"
+        );
+        assert_eq!(last.items, (2, 2), "every item is durable by the final snapshot");
+    }
+
+    /// A binary source's item is counted only after its CAS `put` returns.
+    ///
+    /// The measured work (the hash) ends before the import, so the phase is
+    /// already Finalizing while the import is parked; the tally must stay
+    /// short of its total until the bytes are durable.
+    #[tokio::test]
+    async fn binary_item_is_counted_only_after_its_cas_put_lands() {
+        let cas = BlockingPutCas::new(0);
+        let downloaded = binary_downloaded_sources();
+        let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap_clone = Arc::clone(&snapshots);
+        let cb: ProviderProgressCallback = Arc::new(move |snap| {
+            snap_clone.lock().unwrap().push(snap);
+        });
+
+        let pool = TaskPool::new();
+        let mut process = Box::pin(process_tool_sources(&downloaded, &cas, Some(cb), &pool));
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::select! {
+                result = &mut process => {
+                    panic!("process finished before the CAS put was released: {result:?}")
+                }
+                _ = cas.entered.acquire() => {}
+            }
+        })
+        .await
+        .expect("the CAS put parks");
+        {
+            let all = snapshots.lock().unwrap();
+            let last = all.last().expect("a snapshot precedes the blocked import");
+            assert_eq!(
+                last.state,
+                ProviderProgressState::Finalizing,
+                "the blocked import is finalizing: {last:?}"
+            );
+            assert_eq!(
+                last.items,
+                (0, 1),
+                "the binary item is not counted before its bytes land: {last:?}"
+            );
+            assert!(
+                !all.iter().any(|snap| snap.items.0 == snap.items.1),
+                "no item is counted complete while the import is parked: {all:?}"
+            );
+        }
+        assert_eq!(
+            cas.completed().load(Ordering::Acquire),
+            0,
+            "the payload is not in CAS while the put is parked"
+        );
+        cas.release.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(60), process)
+            .await
+            .expect("process returns once released")
+            .expect("process succeeds once the import lands");
+        let all = snapshots.lock().unwrap();
+        let last = all.last().expect("a final snapshot is emitted");
+        assert_eq!(
+            last.state,
+            ProviderProgressState::Finalizing,
+            "the last snapshot is finalizing"
+        );
+        assert_eq!(last.items, (1, 1), "the binary item is counted once its bytes are in CAS");
+    }
+
+    /// The payload README is in CAS before the final Finalizing snapshot.
+    ///
+    /// Each recorded snapshot carries the number of CAS `put` calls that had
+    /// returned when it was delivered. The README is the second put, so a
+    /// snapshot claiming both while the README's own put is parked would mean
+    /// the final snapshot ran first.
+    #[tokio::test]
+    async fn payload_readme_lands_before_the_final_finalizing_snapshot() {
+        let cas = BlockingPutCas::new(1);
+        let downloaded = binary_downloaded_sources();
+        let completed = cas.completed();
+        let snapshots: Arc<std::sync::Mutex<Vec<(ProviderProgressSnapshot, usize)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap_clone = Arc::clone(&snapshots);
+        let cb: ProviderProgressCallback = Arc::new(move |snap| {
+            let puts = completed.load(Ordering::Acquire);
+            snap_clone.lock().unwrap().push((snap, puts));
+        });
+
+        let pool = TaskPool::new();
+        let mut process = Box::pin(process_tool_sources(&downloaded, &cas, Some(cb), &pool));
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::select! {
+                result = &mut process => {
+                    panic!("process finished before the README put was released: {result:?}")
+                }
+                _ = cas.entered.acquire() => {}
+            }
+        })
+        .await
+        .expect("the README put parks");
+        {
+            let all = snapshots.lock().unwrap();
+            let (last, puts) = all.last().expect("a snapshot precedes the blocked README put");
+            assert_eq!(*puts, 1, "the README is not in CAS while its put is parked: {last:?}");
+            assert_eq!(last.state, ProviderProgressState::Finalizing, "{last:?}");
+            assert_eq!(last.items, (1, 1), "the binary item is already counted: {last:?}");
+            assert!(
+                !all.iter().any(|(_, puts)| *puts == 2),
+                "no snapshot follows the README put yet: {all:?}"
+            );
+        }
+        cas.release.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(60), process)
+            .await
+            .expect("process returns once released")
+            .expect("process succeeds once the README lands");
+        let all = snapshots.lock().unwrap();
+        let (last, puts) = all.last().expect("a final snapshot is emitted");
+        assert_eq!(*puts, 2, "the final snapshot is emitted only after the README put returned");
+        assert_eq!(
+            last.state,
+            ProviderProgressState::Finalizing,
+            "the last snapshot is finalizing"
+        );
+        assert_eq!(last.items, (1, 1), "the final counts are unchanged by the README put");
     }
 
     #[test]
@@ -7277,6 +8009,11 @@ mod tests {
             prev_items = snap.items.0;
         }
         assert_eq!(prev_items, 3, "three sources must all be counted as completed");
+        assert_eq!(
+            all.last().map(|snap| snap.state),
+            Some(ProviderProgressState::Finalizing),
+            "the final fetch snapshot declares finalization"
+        );
         cache.shutdown().await;
     }
 
@@ -7330,10 +8067,22 @@ mod tests {
             let cb = Arc::clone(&cb);
             handles.push(std::thread::spawn(move || {
                 for _ in 0..200 {
-                    fire_fetch_chunk_progress(&cb, &completed, total_sources, &budget);
+                    fire_fetch_chunk_progress(
+                        &cb,
+                        &completed,
+                        total_sources,
+                        &budget,
+                        ProviderProgressState::Active,
+                    );
                 }
                 completed.fetch_add(1, Ordering::AcqRel);
-                fire_fetch_chunk_progress(&cb, &completed, total_sources, &budget);
+                fire_fetch_chunk_progress(
+                    &cb,
+                    &completed,
+                    total_sources,
+                    &budget,
+                    ProviderProgressState::Active,
+                );
             }));
         }
         for h in handles {
@@ -7389,7 +8138,13 @@ mod tests {
         });
 
         for expected in 0..=total_sources {
-            fire_fetch_chunk_progress(&cb, &completed, total_sources, &budget);
+            fire_fetch_chunk_progress(
+                &cb,
+                &completed,
+                total_sources,
+                &budget,
+                ProviderProgressState::Active,
+            );
             assert_eq!(
                 *seen.lock().unwrap().last().expect("snapshot emitted"),
                 (expected, total_sources),
@@ -8761,6 +9516,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             item_count as u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await;
         (result, cas)
@@ -9141,6 +9897,7 @@ mod tests {
             None,
             &Arc::new(Mutex::new(0)),
             1u64,
+            &Arc::new(AtomicU64::new(1)),
         )
         .await
         .expect("binary processes");

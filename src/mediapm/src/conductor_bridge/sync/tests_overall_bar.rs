@@ -71,6 +71,24 @@ async fn reconcile_desired_tools_records_progress_ops() {
         "every registered bar must finish successfully, got {finish_successes} finishes for {} bars",
         add_bars.len(),
     );
+
+    // Finalization is declared before every successful or warning finish:
+    // the pool's measured work is over, and the writes, prune sweep, and
+    // warnings capture that follow run while the bar is finalizing, never
+    // green. Asserted per bar, because one bar's finalizing says nothing
+    // about another's.
+    let recorded = tracker.recorded();
+    for (index, entry) in recorded.iter().enumerate() {
+        if matches!(entry.op, ProgressOp::FinishSuccess | ProgressOp::FinishWarning) {
+            assert!(
+                recorded[..index]
+                    .iter()
+                    .any(|prior| prior.bar == entry.bar && prior.op == ProgressOp::BeginFinalizing),
+                "bar {:?} finished at {index} without a preceding BeginFinalizing: {recorded:?}",
+                entry.bar,
+            );
+        }
+    }
 }
 
 // Provisioning failures are now fatal (fail fast): an unresolvable tool aborts
@@ -328,6 +346,20 @@ async fn reconcile_desired_tools_finish_overall_bar_red_when_tail_fails() {
         !ops.iter().any(|op| matches!(op, ProgressOp::FinishSuccess | ProgressOp::FinishWarning)),
         "a failed pass must not end green or yellow; got {ops:?}"
     );
+    // The pool succeeded, so the bar was already Finalizing when the tail
+    // failed: the failure must end it red from that state, never as a success.
+    let finalize_index = ops
+        .iter()
+        .position(|op| matches!(op, ProgressOp::BeginFinalizing))
+        .expect("the successful pool declares finalization before the tail runs");
+    let error_index = ops
+        .iter()
+        .position(|op| matches!(op, ProgressOp::FinishError))
+        .expect("the tail failure ends the bar");
+    assert!(
+        finalize_index < error_index,
+        "a failure after finalizing must produce FinishError, never FinishSuccess: {ops:?}"
+    );
 }
 
 /// A run whose tail failed ends the `[prn]` prune bar red as well.
@@ -500,4 +532,369 @@ fn apply_pass_reasserting_a_counted_entry_does_not_double_advance() {
         report.tools_skipped, 1,
         "the `Skipped` arm must have run for the re-assert to mean anything; got {report:?}"
     );
+}
+
+// ── The tail seam: both bars are Finalizing while the tail runs ───────────
+
+use mediapm_utils::progress::recording::RecordedProgressOp;
+use mediapm_utils::progress::{BarLabelTruncation, BarStyle, SuffixComponents, TrackSnapshot};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, mpsc};
+
+/// How long a seam wait may take before the test fails instead of hanging.
+const SEAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The handoff between the sync thread and the test thread at the prune
+/// sweep's entry.
+#[derive(Default)]
+struct SeamState {
+    /// The sync thread reached the seam.
+    entered: bool,
+    /// The test thread released the sync thread.
+    released: bool,
+}
+
+/// One park point in the sync's post-pool tail.
+///
+/// The sweep itself has no injectable seam: `retain_only_tool_dirs` is a
+/// `spawn_blocking` over filesystem calls, and no filesystem call there can be
+/// parked deterministically. The `[prn]` bar's `begin_finalizing` is the
+/// nearest seam the code allows: it runs after the document rewrite and
+/// immediately before the sweep, so a thread parked there sees exactly the
+/// state the sweep runs under.
+struct PruneSeam {
+    state: Mutex<SeamState>,
+    condvar: Condvar,
+}
+
+impl PruneSeam {
+    fn new() -> Self {
+        Self { state: Mutex::new(SeamState::default()), condvar: Condvar::new() }
+    }
+
+    /// Parks the calling (sync) thread until the test releases it, bounded so
+    /// a regression fails instead of hanging.
+    fn park(&self) {
+        let deadline = std::time::Instant::now() + SEAM_TIMEOUT * 2;
+        let mut state = self.state.lock().expect("seam lock");
+        state.entered = true;
+        self.condvar.notify_all();
+        while !state.released {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "the test never released the prune finalizing seam");
+            state = self.condvar.wait_timeout(state, remaining).expect("seam wait").0;
+        }
+    }
+
+    /// Waits until the sync thread is parked, bounded so a sync that fails
+    /// before the seam fails the test instead of hanging it.
+    fn wait_until_entered(&self) {
+        let deadline = std::time::Instant::now() + SEAM_TIMEOUT;
+        let mut state = self.state.lock().expect("seam lock");
+        while !state.entered {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "the sync never reached the prune finalizing seam");
+            state = self.condvar.wait_timeout(state, remaining).expect("seam wait").0;
+        }
+    }
+
+    fn release(&self) {
+        self.state.lock().expect("seam lock").released = true;
+        self.condvar.notify_all();
+    }
+}
+
+/// The `[prn]` handle the seam screen hands out.
+///
+/// It records through the real recording handle, tracks its own position
+/// against its total, and parks inside `begin_finalizing`.
+struct BlockingPruneHandle {
+    inner: RecordingTrackedHandle,
+    seam: Arc<PruneSeam>,
+    total: AtomicU64,
+    position: AtomicU64,
+}
+
+impl ProgressBarApi for BlockingPruneHandle {
+    fn advance(&self, delta: u64) {
+        let position = self.position.fetch_add(delta, Ordering::AcqRel) + delta;
+        let total = self.total.load(Ordering::Acquire);
+        assert!(position <= total, "the prune bar overran its total: {position}/{total}");
+        self.inner.advance(delta);
+    }
+    fn begin_finalizing(&self) {
+        let position = self.position.load(Ordering::Acquire);
+        let total = self.total.load(Ordering::Acquire);
+        // The bar exists only when the rewrite found candidates, and it counts
+        // exactly those plus the sweep unit, so the sweep unit is the one still
+        // outstanding here.
+        assert!(
+            position < total,
+            "the sweep unit is still outstanding when the sweep begins: {position}/{total}"
+        );
+        self.inner.begin_finalizing();
+        self.seam.park();
+    }
+    fn finish_success(&self) {
+        self.inner.finish_success();
+    }
+    fn finish_error(&self) {
+        self.inner.finish_error();
+    }
+    fn finish_warning(&self) {
+        self.inner.finish_warning();
+    }
+    fn snapshot(&self) -> TrackSnapshot {
+        self.inner.snapshot()
+    }
+    fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+    fn set_position(&self, pos: u64) {
+        self.position.store(pos, Ordering::Release);
+        self.inner.set_position(pos);
+    }
+    fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Release);
+        self.inner.set_total(total);
+    }
+    fn set_prefix_components(&self, components: PrefixComponents) {
+        self.inner.set_prefix_components(components);
+    }
+    fn set_suffix_components(&self, components: SuffixComponents) {
+        self.inner.set_suffix_components(components);
+    }
+    fn set_truncation(&self, truncation: Arc<dyn BarLabelTruncation>) {
+        ProgressBarApi::set_truncation(&self.inner, truncation);
+    }
+    fn restart(&self) {
+        self.inner.restart();
+    }
+    fn set_style(&self, style: BarStyle) {
+        self.inner.set_style(style);
+    }
+    fn set_animating(&self, animating: bool) {
+        self.inner.set_animating(animating);
+    }
+    fn set_suppress_rate_eta(&self, suppress: bool) {
+        self.inner.set_suppress_rate_eta(suppress);
+    }
+}
+
+/// The screen the seam run draws on: the real recording tracker, with the
+/// `[prn]` bar wrapped so it parks at the sweep's entry.
+struct BlockingPruneScreen {
+    inner: RecordingProgressTracker,
+    seam: Arc<PruneSeam>,
+}
+
+impl ProgressScreenApi for BlockingPruneScreen {
+    fn add_bar(&self, total: u64, label: &str) -> Arc<dyn ProgressBarApi> {
+        let inner = self.inner.add_bar(total, label);
+        if label == "pruning [prn]" {
+            Arc::new(BlockingPruneHandle {
+                inner,
+                seam: Arc::clone(&self.seam),
+                total: AtomicU64::new(total),
+                position: AtomicU64::new(0),
+            })
+        } else {
+            Arc::new(inner)
+        }
+    }
+
+    fn add_bar_with_prefix(
+        &self,
+        total: u64,
+        prefix: &PrefixComponents,
+    ) -> Arc<dyn ProgressBarApi> {
+        self.add_bar(total, &prefix.display_label())
+    }
+
+    fn join(&self) {
+        self.inner.join();
+    }
+}
+
+/// Runs one tool sync on a dedicated thread and hands the test thread a view
+/// of its recorded progress while it is parked at the prune seam.
+///
+/// The sync future blocks its thread inside the seam, so it cannot share the
+/// test's thread or runtime; a dedicated thread with its own current-thread
+/// runtime keeps the test free to observe and release it. Every cross-thread
+/// wait is bounded, so a regression fails the test instead of hanging it.
+pub(super) struct BlockedTailSync {
+    tracker: RecordingProgressTracker,
+    seam: Arc<PruneSeam>,
+    done: mpsc::Receiver<Result<(), String>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    // Kept alive for the sync thread's whole run; the thread only holds paths.
+    _workspace: mediapm_utils::temp::ManagedTempDir,
+    _cache_root: mediapm_utils::temp::ManagedTempDir,
+}
+
+impl BlockedTailSync {
+    /// Seeds one prune candidate, starts the sync, and returns once the sync
+    /// thread is parked at the `[prn]` finalizing seam.
+    pub(super) fn start() -> Self {
+        let workspace = mediapm_utils::temp::output_dir().expect("workspace temp dir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache temp dir");
+        let paths = MediaPmPaths::from_root(workspace.path());
+
+        // A manual tool in the generated document is a prune candidate: it
+        // registers the `[prn]` bar whose finalizing begins the sweep.
+        let mut content_map = BTreeMap::new();
+        content_map.insert("linux/user_script".to_string(), "blake3:manual".to_string());
+        let tool_spec = ToolSpec {
+            name: "user_script".to_string(),
+            runtime: ToolRuntime {
+                content_map,
+                payload_staging: ConfigPayloadStaging::Copy,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let doc = NickelDocument {
+            tools: BTreeMap::from([("user_script@somehash".to_string(), tool_spec)]),
+            ..Default::default()
+        };
+        save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+
+        let tracker = RecordingProgressTracker::new();
+        let seam = Arc::new(PruneSeam::new());
+        let screen = BlockingPruneScreen { inner: tracker.clone(), seam: Arc::clone(&seam) };
+        let cache_root_path = cache_root.path().to_path_buf();
+        let (done_tx, done) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the sync thread runtime");
+            let result = runtime.block_on(async {
+                let workspace_cas =
+                    super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+                reconcile_desired_tools(
+                    workspace_cas,
+                    &paths,
+                    TEST_SECRET_POLICY,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    PayloadStaging::InPlace,
+                    None,
+                    &MediaPmState::default(),
+                    Some(cache_root_path.as_path()),
+                    None,
+                    &screen,
+                    None,
+                )
+                .await
+                .map(ToolSyncOutcome::into_report)
+                .map(|_| ())
+            });
+            done_tx
+                .send(result.map_err(|error| error.to_string()))
+                .expect("the test still waits for the sync");
+        });
+        seam.wait_until_entered();
+        Self {
+            tracker,
+            seam,
+            done,
+            thread: Some(thread),
+            _workspace: workspace,
+            _cache_root: cache_root,
+        }
+    }
+
+    /// The recorded operations so far, with their bar identity.
+    pub(super) fn recorded(&self) -> Vec<RecordedProgressOp> {
+        self.tracker.recorded()
+    }
+
+    /// Releases the seam and asserts the sync finished successfully.
+    pub(super) fn release_and_join(&mut self) {
+        self.seam.release();
+        let result = self
+            .done
+            .recv_timeout(SEAM_TIMEOUT)
+            .expect("the sync returns once the seam is released");
+        self.thread
+            .take()
+            .expect("the sync thread is joined once")
+            .join()
+            .expect("the sync thread does not panic");
+        result.expect("the sync succeeds once the seam is released");
+    }
+}
+
+impl Drop for BlockedTailSync {
+    fn drop(&mut self) {
+        // A failing assertion must not leave the sync thread parked forever.
+        // The join is bounded too: `JoinHandle::join` has no timeout, so it
+        // runs on a helper thread and is awaited through a channel. A sync that
+        // never returns leaves a detached thread instead of hanging the test
+        // process.
+        self.seam.release();
+        let Some(thread) = self.thread.take() else { return };
+        let (joined_tx, joined) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = joined_tx.send(thread.join());
+        });
+        let _ = self.done.recv_timeout(SEAM_TIMEOUT);
+        if joined.recv_timeout(SEAM_TIMEOUT).is_err() {
+            eprintln!(
+                "the sync thread is still running {SEAM_TIMEOUT:?} after the seam release; leaving it detached"
+            );
+        }
+    }
+}
+
+/// The overall bar is Finalizing (not Success, not green) through the tail.
+///
+/// The tail seam parks the sync after the provisioning pool, while the prune
+/// sweep is pending; at that point the overall bar has declared finalization
+/// and no terminal op has run for it yet. Only after the tail returns does
+/// `finish_overall_bar` end it.
+#[test]
+fn overall_bar_is_finalizing_while_the_tail_runs() {
+    let mut sync = BlockedTailSync::start();
+    let recorded = sync.recorded();
+    let bar_of = |label: &str| {
+        recorded
+            .iter()
+            .find_map(|entry| match &entry.op {
+                ProgressOp::AddBar { label: added, .. } if added == label => Some(entry.bar),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the `{label}` bar is registered: {recorded:?}"))
+    };
+    let overall = bar_of("syncing tools");
+    let overall_ops: Vec<&ProgressOp> =
+        recorded.iter().filter(|entry| entry.bar == overall).map(|entry| &entry.op).collect();
+    assert!(
+        overall_ops.contains(&&ProgressOp::BeginFinalizing),
+        "the overall bar declares finalization once the pool succeeds: {overall_ops:?}"
+    );
+    assert!(
+        !overall_ops.iter().any(|op| matches!(
+            op,
+            ProgressOp::FinishSuccess | ProgressOp::FinishWarning | ProgressOp::FinishError
+        )),
+        "the tail runs under a finalizing bar, never a finished one: {overall_ops:?}"
+    );
+
+    sync.release_and_join();
+
+    let recorded = sync.recorded();
+    let overall_ops: Vec<&ProgressOp> =
+        recorded.iter().filter(|entry| entry.bar == overall).map(|entry| &entry.op).collect();
+    let finalize = overall_ops
+        .iter()
+        .position(|op| **op == ProgressOp::BeginFinalizing)
+        .expect("the overall bar finalized");
+    let finish = overall_ops
+        .iter()
+        .position(|op| **op == ProgressOp::FinishSuccess)
+        .expect("the overall bar ends successfully");
+    assert!(finalize < finish, "the overall bar finishes only after finalizing: {overall_ops:?}");
 }

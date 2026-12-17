@@ -13,7 +13,7 @@ mod multi_item_budget;
 pub use byte_budget::ByteBudget;
 pub use download::{
     DownloadProgressSnapshot, ProgressCallback, ProviderPhase, ProviderProgressCallback,
-    ProviderProgressSnapshot,
+    ProviderProgressSnapshot, ProviderProgressState,
 };
 pub use frame::{MEDIAPM_PROGRESS_PREFIX, frame_progress_json, parse_progress_frame};
 pub use multi_item_budget::MultiItemBudget;

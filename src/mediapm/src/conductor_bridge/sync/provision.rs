@@ -17,7 +17,8 @@ use mediapm_conductor::tools::provider::{
     process_tool_sources_with_recorded_version,
 };
 use mediapm_utils::progress::{
-    PrefixComponents, ProviderProgressCallback, StatusCount, SuffixComponents,
+    PrefixComponents, ProviderProgressCallback, ProviderProgressState, StatusCount,
+    SuffixComponents,
 };
 use tokio::sync::Semaphore;
 
@@ -369,6 +370,12 @@ pub(super) async fn fetch_and_import_tool_payload(
     let fetch_tool_id = tool_id.to_string();
     let fetch_version_suffix = version_suffix.clone();
     let fetch_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
+        // Finalizing is one-way on the bar: once the provider's measured work is
+        // over, later relayed updates (final counts, cache-store tails) keep the
+        // row cyan instead of clearing it back to active.
+        if snap.state == ProviderProgressState::Finalizing {
+            fetch_bar_cb.begin_finalizing();
+        }
         fetch_bar_cb.set_prefix_components(PrefixComponents {
             marker: String::new(),
             tool_name: fetch_tool_id.clone(),
@@ -430,6 +437,9 @@ pub(super) async fn fetch_and_import_tool_payload(
     let pp_tool_id = tool_id.to_string();
     let pp_version_suffix = version_suffix.clone();
     let pp_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
+        if snap.state == ProviderProgressState::Finalizing {
+            process_bar_cb.begin_finalizing();
+        }
         process_bar_cb.set_prefix_components(PrefixComponents {
             marker: String::new(),
             tool_name: pp_tool_id.clone(),
@@ -583,7 +593,7 @@ async fn prefetch_expected_sizes(sources: &mut [ResolvedSource]) {
 /// workspace gate builds in debug.
 #[cfg(test)]
 mod tests {
-    use mediapm_cas::storage::in_memory::new_in_memory_cas;
+    use mediapm_cas::storage::in_memory::{InMemoryCas, new_in_memory_cas};
     use mediapm_conductor::cache::Cache;
     use mediapm_conductor::cache::CacheDomainConfig;
     use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
@@ -894,6 +904,215 @@ mod tests {
             Ok(None) => panic!("yt-dlp should return Ok(Some(...)), got Ok(None)"),
             Err(e) => panic!("yt-dlp should succeed, got Err({e:?})"),
         }
+        cache.shutdown().await;
+    }
+
+    /// Restores the process-wide `console` colour switch on drop.
+    ///
+    /// `console` turns colour off when stdout is not a TTY, as under a test
+    /// harness, so a test that asserts SGR bytes has to turn it on and put it
+    /// back afterwards.
+    struct RestoreColours(bool);
+
+    impl Drop for RestoreColours {
+        fn drop(&mut self) {
+            console::set_colors_enabled(self.0);
+        }
+    }
+
+    /// A CAS whose streamed payload import blocks until the test releases it,
+    /// so the `[pro]` row can be read while finalization is still running.
+    struct BlockingCas {
+        inner: InMemoryCas,
+        entered: Semaphore,
+        release: Semaphore,
+    }
+
+    impl BlockingCas {
+        fn new() -> Self {
+            Self {
+                inner: new_in_memory_cas(),
+                entered: Semaphore::new(0),
+                release: Semaphore::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for BlockingCas {
+        async fn put(
+            &self,
+            data: bytes::Bytes,
+        ) -> Result<mediapm_cas::Hash, mediapm_cas::CasError> {
+            self.inner.put(data).await
+        }
+
+        async fn put_stream<R: tokio::io::AsyncRead + Send + Unpin>(
+            &self,
+            mut reader: R,
+        ) -> Result<mediapm_cas::Hash, mediapm_cas::CasError> {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).await?;
+            // Announce the import, then block: the `[pro]` row must read
+            // finalizing, not success, while this runs.
+            self.entered.add_permits(1);
+            self.release.acquire().await.expect("release semaphore").forget();
+            self.inner.put(bytes::Bytes::from(buf)).await
+        }
+
+        async fn stat(
+            &self,
+            hash: mediapm_cas::Hash,
+        ) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            self.inner.stat(hash).await
+        }
+
+        async fn delete(&self, hash: mediapm_cas::Hash) -> Result<(), mediapm_cas::CasError> {
+            self.inner.delete(hash).await
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: mediapm_cas::Hash,
+            writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.inner.get_to_writer(hash, writer).await
+        }
+    }
+
+    /// Waits until the blocking CAS import is entered, bounded so a regression
+    /// that never reaches it fails instead of hanging the test.
+    async fn wait_for_cas_import<F>(future: &mut F, cas: &BlockingCas, what: &str)
+    where
+        F: std::future::Future + Unpin,
+        F::Output: std::fmt::Debug,
+    {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::select! {
+                result = future => {
+                    panic!("{what} finished before the CAS import was released: {result:?}")
+                }
+                _ = cas.entered.acquire() => {}
+            }
+        })
+        .await
+        .expect("the CAS import parks");
+    }
+
+    /// The `[pro]` row is finalizing (cyan, never green) while its CAS import
+    /// is blocked, and turns green only after provisioning finishes it.
+    #[tokio::test]
+    async fn process_row_is_finalizing_while_its_cas_import_blocks() {
+        let _env = lock_process_env();
+        let mock_server = MockServer::start().await;
+        let zip = test_zip(&[("tool", b"fake executable bytes")]);
+        Mock::given(method("GET"))
+            .and(path("/tool.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip.clone()))
+            .mount(&mock_server)
+            .await;
+
+        let cas = BlockingCas::new();
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache = Cache::open(
+            tmp.path(),
+            &[
+                CacheDomainConfig {
+                    domain: "tools".to_string(),
+                    index_file_name: "tools.json".to_string(),
+                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                },
+                CacheDomainConfig {
+                    domain: "tool_metadata".to_string(),
+                    index_file_name: "tool_metadata.json".to_string(),
+                    entry_ttl_seconds: 24 * 60 * 60,
+                },
+            ],
+        )
+        .await
+        .expect("cache open");
+        let cache = UserLevelCache::from_cache(cache);
+
+        let term = indicatif::InMemoryTerm::new(24, 100);
+        let terminal = ProgressTerminal::builder()
+            .with_term_like(Box::new(term.clone()))
+            .with_pre_roll_capture(Box::new(indicatif::InMemoryTerm::new(24, 100)))
+            .with_ticker_enabled(false)
+            .capacity(4)
+            .build();
+        let screen = terminal.screen().build();
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "test-tool".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/tool.zip", mock_server.uri())],
+                },
+                expected_size: Some(zip.len() as u64),
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("1.0.0", "abc", true, 1));
+
+        let mut provisioning = Box::pin(fetch_and_import_with_resolve_row(
+            &cas,
+            "test-tool",
+            &cache,
+            &screen,
+            outcome,
+        ));
+        wait_for_cas_import(&mut provisioning, &cas, "provisioning").await;
+
+        let process_row = |contents: &str| {
+            contents
+                .lines()
+                .find(|line| line.contains("[pro]"))
+                .unwrap_or_else(|| panic!("no [pro] row in:\n{contents}"))
+                .to_string()
+        };
+        // `console` turns colour off when stdout is not a TTY, as under a test
+        // harness, so the coloured status word is only rendered with the
+        // process-wide switch on. The guard restores the previous value.
+        let _colours = RestoreColours(console::colors_enabled());
+        console::set_colors_enabled(true);
+        screen.tick();
+        // `contents` drops the SGR bytes, so the colour is only visible in the
+        // formatted frame; the text itself is unchanged.
+        let blocked_grid =
+            String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+        let blocked = process_row(&blocked_grid);
+        assert!(
+            blocked.contains("\x1b[36mfinalizing"),
+            "a blocked CAS import renders the cyan finalizing word: {blocked:?}"
+        );
+        assert!(!blocked.contains("\x1b[32m"), "a finalizing row is never green: {blocked:?}");
+        assert!(
+            blocked.contains("0/2"),
+            "no archive item is counted before its payload lands in CAS: {blocked:?}"
+        );
+
+        cas.release.add_permits(1);
+        provisioning.await.expect("provisioning succeeds once the import lands");
+
+        // Success is the only thing that turns the row green, and it can only
+        // run after the import returned.
+        screen.tick();
+        let finished_grid =
+            String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+        let finished = process_row(&finished_grid);
+        assert!(
+            !finished.contains("finalizing"),
+            "a finished row drops the finalizing word: {finished:?}"
+        );
+        assert!(
+            finished.contains("2/2"),
+            "both archive items are counted once the import landed: {finished:?}"
+        );
         cache.shutdown().await;
     }
 
