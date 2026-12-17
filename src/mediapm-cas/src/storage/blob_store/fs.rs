@@ -842,7 +842,8 @@ impl BlobStore for FileSystemBlobStore {
         reader: &mut (dyn AsyncRead + Send + Unpin),
     ) -> Result<(Hash, u64), CasError> {
         // We don't know the hash yet — write to a temp file while hashing.
-        // Use a dedicated temp dir to avoid partial-file collisions.
+        // Stage under the store's shared `.tmp` directory under a
+        // process-unique name, so concurrent streams never share a file.
         static STREAM_COUNTER: AtomicU64 = AtomicU64::new(0);
         let tmp_dir = self.root.join(".tmp");
         let tmp_dir_for_create = tmp_dir.clone();

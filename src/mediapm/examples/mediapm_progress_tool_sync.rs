@@ -106,12 +106,13 @@ fn main() {
     } else {
         scenario.render_at(config.width)
     };
-    println!("{}", support::strip_ansi_escapes(&grid));
+    println!("{}", mediapm_utils::progress::strip_ansi(&grid));
 }
 
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use mediapm_utils::progress::strip_ansi;
 
     use super::main;
     use super::scenarios::ScenarioName;
@@ -122,7 +123,6 @@ mod tests {
         DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
         assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
         assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
-        strip_ansi_escapes,
     };
     use super::tool_sync::{SCENARIOS, render_states_formatted, scenario};
 
@@ -186,7 +186,7 @@ mod tests {
             let height = scenario.height();
             let name = format!("tool sync {}", scenario.name());
             let render = |config: ScreenConfig| {
-                strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
+                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
             };
             assert_no_row_wraps_over_sweep_widths(&name, &render);
             assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
@@ -207,7 +207,7 @@ mod tests {
             let height = scenario.height();
             let name = format!("tool sync {}", scenario.name());
             assert_narrow_rows_carry_a_label_or_a_count(&name, |config| {
-                strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
+                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
             });
         }
     }

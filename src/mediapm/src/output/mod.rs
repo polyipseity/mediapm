@@ -106,13 +106,20 @@ pub fn sync_summary_is_incomplete(summary: &SyncSummary) -> bool {
 /// even when every entry the run did handle was written. A warning-only run is
 /// [`StatusIcon::Warning`]. A clean run is [`StatusIcon::Success`] when it did
 /// some work and [`StatusIcon::NoChange`] when it did not, which is the
-/// normal skip: the library was already right and still is.
+/// normal skip: the library was already right and still is. Work is any step's:
+/// a tool bucket that changed (a prune is one), a workflow step that executed,
+/// or a path that materialized, so a prune-only pass is `✓` here as it is on
+/// the tools line.
 #[must_use]
 pub fn sync_summary_icon(summary: &SyncSummary) -> StatusIcon {
     match sync_outcome(summary) {
         SyncOutcome::Error => StatusIcon::Error,
         SyncOutcome::Warning => StatusIcon::Warning,
-        SyncOutcome::Clean if summary.workflow.executed > 0 || summary.materialize.paths > 0 => {
+        SyncOutcome::Clean
+            if tools_step_outcome(&summary.tools) == StepOutcome::Done
+                || summary.workflow.executed > 0
+                || summary.materialize.paths > 0 =>
+        {
             StatusIcon::Success
         }
         SyncOutcome::Clean => StatusIcon::NoChange,
@@ -311,8 +318,10 @@ pub fn render_sync_summary(summary: &SyncSummary) -> String {
 ///
 /// `pruned` is deliberately absent. A superseded entry is pruned as part of
 /// updating its tool, so it is the same event as that update, not a fifth
-/// outcome; showing it again would count one tool twice. The raw fields stay on
-/// [`ToolsStep`] and [`ToolsSyncSummary`] for JSON and library consumers.
+/// outcome; showing it again would count one tool twice. `failed` is absent
+/// too: it drives the tools glyph through [`tools_step_outcome`] and is never
+/// printed as a bucket. The raw fields stay on [`ToolsStep`] and
+/// [`ToolsSyncSummary`] for JSON and library consumers.
 fn tool_buckets(
     added: usize,
     updated: usize,
@@ -324,8 +333,10 @@ fn tool_buckets(
 
 /// The tools counters as the sync report displays them.
 ///
-/// Display mapping for [`ToolsStep`]: `added`, `updated` (which absorbs
-/// `pruned`), `unchanged`, `removed`.
+/// Display mapping for [`ToolsStep`]: `added`, `updated`, `unchanged`,
+/// `removed`. The `updated` value is the field itself; `pruned` is not a
+/// bucket of its own because a prune is the update that retired the entry, and
+/// it still counts as work for the glyph ([`tools_step_outcome`]).
 #[must_use]
 pub(crate) fn tools_step_counters(step: &ToolsStep) -> [SummaryCounter; 4] {
     tool_buckets(step.added, step.updated, step.unchanged, step.removed)
@@ -334,8 +345,8 @@ pub(crate) fn tools_step_counters(step: &ToolsStep) -> [SummaryCounter; 4] {
 /// The tool counters as the `mediapm tool sync` result line displays them.
 ///
 /// The same vocabulary as `tools_step_counters`, so one command's summary
-/// reads like the other's: `added`, `updated` (absorbing `pruned_tools`),
-/// `unchanged`, `removed`.
+/// reads like the other's: `added`, `updated`, `unchanged`, `removed`.
+/// `pruned_tools` is not printed, for the same reason it is not there.
 #[must_use]
 pub fn tool_sync_counters(summary: &ToolsSyncSummary) -> [SummaryCounter; 4] {
     tool_buckets(
@@ -634,9 +645,10 @@ mod tests {
 
     /// Counters that are detail in the raw fields appear as one outcome each.
     ///
-    /// `pruned` folds into the update that superseded the entry, `blocked`
-    /// folds into the failure that stranded it, and `removed_empty` folds into
-    /// the removal that emptied the directory. The icons agree with the folded
+    /// `pruned` is hidden rather than folded into the printed `updated`: it is
+    /// the retirement half of an update and still counts as work for the glyph.
+    /// `blocked` folds into the failure that stranded it, and `removed_empty`
+    /// into the removal that emptied the directory. The icons agree with the
     /// buckets: an update is done, a failure is an error, a removal is done.
     #[test]
     fn sync_report_folds_detail_counters_into_their_outcome() {

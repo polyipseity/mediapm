@@ -96,13 +96,14 @@ fn main() {
     } else {
         scenario.render_at(config.width)
     };
-    println!("{}", support::strip_ansi_escapes(&grid));
+    println!("{}", mediapm_utils::progress::strip_ansi(&grid));
 }
 
 #[cfg(test)]
 mod tests {
     use clap::Parser;
     use mediapm_utils::progress::MIN_BAR_WIDTH;
+    use mediapm_utils::progress::strip_ansi;
 
     use super::materialization::{
         SCENARIOS, render_live_child_row, render_materialization_screen_for_folder,
@@ -115,7 +116,6 @@ mod tests {
         DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
         assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
         assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
-        strip_ansi_escapes,
     };
     /// Media folder entry shaped like `demo_hierarchy_spec::online_demo_media_folder_relative()`,
     /// quoted rather than computed so the frame below stays a transcript of a
@@ -193,7 +193,7 @@ mod tests {
             let height = scenario.height();
             let name = format!("materialization {}", scenario.name());
             let render = |config: ScreenConfig| {
-                strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
+                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
             };
             assert_no_row_wraps_over_sweep_widths(&name, &render);
             assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
@@ -214,7 +214,7 @@ mod tests {
             let height = scenario.height();
             let name = format!("materialization {}", scenario.name());
             assert_narrow_rows_carry_a_label_or_a_count(&name, |config| {
-                strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
+                strip_ansi(&scenario.render(ScreenConfig { width: config.width, height }))
             });
         }
     }
@@ -294,10 +294,7 @@ mod tests {
     #[test]
     fn materialization_screen_keeps_the_tail_of_a_folder_name_wider_than_the_budget() {
         let config = ScreenConfig { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
-        let grid = strip_ansi_escapes(&render_materialization_screen_for_folder(
-            config,
-            WIDE_FOLDER_ENTRY,
-        ));
+        let grid = strip_ansi(&render_materialization_screen_for_folder(config, WIDE_FOLDER_ENTRY));
         assert_eq!(
             grid,
             concat!(
@@ -322,8 +319,7 @@ mod tests {
     #[test]
     fn a_live_child_row_draws_a_bar_at_narrow_widths() {
         for width in [20u16, 80, 100] {
-            let grid =
-                strip_ansi_escapes(&render_live_child_row(ScreenConfig { width, height: 8 }));
+            let grid = strip_ansi(&render_live_child_row(ScreenConfig { width, height: 8 }));
             let rows: Vec<&str> = grid.lines().filter(|line| !line.trim().is_empty()).collect();
             assert!(!rows.is_empty(), "no rows at width {width}: {grid:?}");
             for row in rows {

@@ -559,7 +559,8 @@ pub fn render_prefix_components(parts: &PrefixComponents, status: TrackStatus) -
 
 /// Strip ANSI SGR escape sequences (`\x1b[...m`) from `s`.
 /// Non-SGR escape sequences (not ending with `m`) are left untouched.
-pub(crate) fn strip_ansi(s: &str) -> String {
+#[must_use]
+pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -609,7 +610,8 @@ pub(crate) fn close_sgr_state(s: String) -> String {
 
 /// Counts the characters of `s` that render on screen (after stripping ANSI
 /// SGR codes).
-pub(crate) fn visible_width(s: &str) -> usize {
+#[must_use]
+pub fn visible_width(s: &str) -> usize {
     strip_ansi(s).chars().count()
 }
 

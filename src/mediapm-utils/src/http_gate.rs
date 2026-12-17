@@ -12,7 +12,9 @@
 //! waker-based and yields in an async context, [`HostGate::acquire_blocking`]
 //! parks on a condition variable for the synchronous import builtin. A permit
 //! is held for as long as it lives, so a caller streaming a response body keeps
-//! its slot until the stream is dropped.
+//! its slot until the stream is dropped. A blocking caller cannot be cancelled
+//! while it waits or runs, so a cancelled import step can keep its host slot
+//! until its request times out.
 
 use std::collections::HashMap;
 use std::future::poll_fn;

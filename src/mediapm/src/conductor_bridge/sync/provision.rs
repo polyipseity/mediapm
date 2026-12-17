@@ -176,6 +176,34 @@ pub(super) fn fill_resolve_bar(
     bar.set_total(metadata_fetch_count.into());
 }
 
+/// Parks a `[res]` row whose tool skipped without fetching.
+///
+/// The row carried the lookup count as its total, so it finishes at that
+/// position and keeps a suffix that says why nothing was fetched: `skipped`,
+/// with the cached lookup count when the metadata came from the cache. Both
+/// the pre-resolve skip outcome and the composite skip after resolve finish
+/// their row here, so the two paths cannot word the same state differently.
+pub(super) fn finish_skipped_resolve_bar(
+    bar: &dyn ProgressBarApi,
+    metadata_cached: bool,
+    metadata_fetch_count: u32,
+) {
+    bar.set_position(metadata_fetch_count.into());
+    let statuses: &[StatusCount] = if metadata_cached {
+        &[
+            StatusCount { word: "skipped", count: None },
+            StatusCount { word: "cached", count: Some(metadata_fetch_count) },
+        ]
+    } else {
+        &[StatusCount { word: "skipped", count: None }]
+    };
+    bar.set_suffix_components(SuffixComponents {
+        custom: SuffixComponents::status_list(statuses).custom,
+        ..Default::default()
+    });
+    bar.finish_success();
+}
+
 /// Fetches a tool payload for **all** platforms, extracts each to a
 /// per-OS temp directory, imports files to CAS under `{os}/` key prefixes,
 /// and builds an OS-conditional command-selector template.
@@ -195,9 +223,11 @@ pub(super) fn fill_resolve_bar(
 /// `media-tagger [fch]`). The three fields reach the renderer as
 /// [`PrefixComponents`], so a tool id carrying a space stays one field.
 ///
-/// After phase 1 (resolve), a ranged-`GET` prefetch step populates
+/// After phase 1 (resolve), a ranged-`GET` prefetch step fills
 /// [`ResolvedSource::expected_size`] for each `Fetch`-producer source so
-/// phase 2 progress bars start with an accurate byte total.
+/// phase 2 progress bars can start with a byte total. The probe is
+/// best-effort: a host that refuses leaves the size unknown and the bar grows
+/// as bytes arrive.
 ///
 /// The resolve bar shows `metadata_fetch_count` items (one per metadata lookup:
 /// ffmpeg has 6 — the `FFmpeg-Builds` autobuild tag, that tag's asset list, the
@@ -208,8 +238,8 @@ pub(super) fn fill_resolve_bar(
 /// `6 cached`). When the tool is already up-to-date (Skip), the bar shows
 /// `"skipped N cached"` (with the count when cached, e.g. `skipped 6 cached`)
 /// or `"skipped"` otherwise. The fetch bar carries the source tally in its
-/// prefix and bytes in its total: the providers' soft size bounds until the
-/// fetch callbacks replace them with served sizes.  Process bar shows the sum
+/// prefix and bytes in its total: the providers' soft size bounds, which the
+/// bar only ever raises as served sizes arrive.  Process bar shows the sum
 /// of per-source items: archive sources contribute 2 items (decompress +
 /// compress), binary sources contribute 1 item.  The fetch and process bars
 /// are created on-demand, the fetch row before the size probe and the process
@@ -315,27 +345,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         PreResolveOutcome::Skip { metadata_cached, metadata_fetch_count, .. } => {
             // Tool is already provisioned at this version — show resolve bar
             // with "skipped" indicator, then return early.
-            resolve_bar.set_position(bar_total.into());
-            if metadata_cached {
-                resolve_bar.set_suffix_components(SuffixComponents {
-                    custom: SuffixComponents::status_list(&[
-                        StatusCount { word: "skipped", count: None },
-                        StatusCount { word: "cached", count: Some(metadata_fetch_count) },
-                    ])
-                    .custom,
-                    ..Default::default()
-                });
-            } else {
-                resolve_bar.set_suffix_components(SuffixComponents {
-                    custom: SuffixComponents::status_list(&[StatusCount {
-                        word: "skipped",
-                        count: None,
-                    }])
-                    .custom,
-                    ..Default::default()
-                });
-            }
-            resolve_bar.finish_success();
+            finish_skipped_resolve_bar(resolve_bar.as_ref(), metadata_cached, metadata_fetch_count);
             return Ok(None);
         }
     };
@@ -348,8 +358,6 @@ pub(super) async fn fetch_and_import_tool_payload(
         return Ok(None);
     }
 
-    let total = fetch.sources.len() as u64;
-
     // Compute total process items: archive sources get 2 (decompress + compress),
     // binary sources get 1.
     let total_process_items: u64 = fetch
@@ -361,14 +369,21 @@ pub(super) async fn fetch_and_import_tool_payload(
     // Phase 2: Fetch — download (or generate) bytes for each source. The row is
     // created before the prefetch probe so it is visible during that gap too;
     // its byte denominator starts from the providers' soft size bounds (0 when
-    // none is declared) and the fetch callbacks replace it with served sizes.
-    let fetch_bar = group.add_bar_with_prefix(total, &bar_prefix("fch"));
+    // none is declared), passed at construction so the row never opens with one
+    // total and is immediately reduced to another.
+    let fetch_size_hint: u64 = fetch.sources.iter().filter_map(|s| s.size_hint_bytes).sum();
+    let fetch_bar = group.add_bar_with_prefix(fetch_size_hint, &bar_prefix("fch"));
     fetch_bar.set_animating(true);
-    fetch_bar.set_total(fetch.sources.iter().filter_map(|s| s.size_hint_bytes).sum());
     error_bars.push(fetch_bar.clone());
     let fetch_bar_cb = fetch_bar.clone();
     let fetch_tool_id = tool_id.to_string();
     let fetch_version_suffix = version_suffix.clone();
+    // Highest total and position drawn so far. A soft size bound can be
+    // revised down once the served size is known, and a later snapshot can be
+    // read while an earlier one is still being drawn, so the bar only moves
+    // forward: its total never shrinks and its fill never recedes. Seeded with
+    // the `AddBar` total so the first relay cannot undercut it.
+    let fetch_drawn = std::sync::Mutex::new((fetch_size_hint, 0u64));
     let fetch_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
         // Finalizing is one-way on the bar: once the provider's measured work is
         // over, later relayed updates (final counts, cache-store tails) keep the
@@ -384,8 +399,14 @@ pub(super) async fn fetch_and_import_tool_payload(
             count: snap.items.0.to_string(),
             total: snap.items.1.to_string(),
         });
-        fetch_bar_cb.set_position(snap.bytes.0);
-        fetch_bar_cb.set_total(snap.bytes.1);
+        let (total, position) = {
+            let mut drawn = fetch_drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            drawn.0 = drawn.0.max(snap.bytes.1);
+            drawn.1 = drawn.1.max(snap.bytes.0).min(drawn.0);
+            *drawn
+        };
+        fetch_bar_cb.set_total(total);
+        fetch_bar_cb.set_position(position);
     }));
     // Phase 1b: Prefetch expected sizes with a one-byte ranged GET (the method
     // the fetch uses — `HEAD` is refused by martin-riedl). The fetch row stays
@@ -628,14 +649,15 @@ mod tests {
         }
     }
 
-    /// The pre-resolve `[res]` row `provision_entry` creates and fills,
-    /// rebuilt here for tests that call [`fetch_and_import_tool_payload`]
-    /// directly.
+    /// The pre-resolve `[res]` row `provision_entry` creates and fills, built
+    /// through the same [`ResolveRow`] the production path uses so a test
+    /// cannot drift from the row's constructor, its fill, or its hand-off.
     fn resolve_row(
         group: &dyn ProgressScreenApi,
         tool_id: &str,
         outcome: &PreResolveOutcome,
     ) -> Arc<dyn ProgressBarApi> {
+        let row = crate::conductor_bridge::sync::ResolveRow::new(group, tool_id, true);
         let (version, total) = match outcome {
             PreResolveOutcome::Resolved(_, metadata) => {
                 (metadata.human_readable_version.as_str(), metadata.metadata_fetch_count)
@@ -644,17 +666,8 @@ mod tests {
                 (human_readable_version.as_str(), *metadata_fetch_count)
             }
         };
-        let bar = group.add_bar_with_prefix(
-            0,
-            &PrefixComponents {
-                tool_name: tool_id.to_string(),
-                phase: "res".to_string(),
-                ..Default::default()
-            },
-        );
-        bar.set_animating(true);
-        fill_resolve_bar(bar.as_ref(), tool_id, version, total);
-        bar
+        row.fill(tool_id, version, total);
+        row.take().expect("a fetch-provider entry owns a resolve row")
     }
 
     /// [`fetch_and_import_tool_payload`] with the pre-resolve row rebuilt from
@@ -904,6 +917,91 @@ mod tests {
             Ok(None) => panic!("yt-dlp should return Ok(Some(...)), got Ok(None)"),
             Err(e) => panic!("yt-dlp should succeed, got Err({e:?})"),
         }
+        cache.shutdown().await;
+    }
+
+    /// The `[fch]` row never moves backward: it opens with the providers' size
+    /// hint, and a served size smaller than that hint cannot reduce its total.
+    ///
+    /// The hint is a soft upper bound, so the first measured total can be
+    /// smaller; without the clamp the row would be added with one total and
+    /// immediately drawn with a reduced one.
+    #[tokio::test]
+    async fn fetch_bar_total_never_moves_backward() {
+        let mock_server = MockServer::start().await;
+        let body = b"small served body".to_vec();
+        Mock::given(method("GET"))
+            .and(path("/tool.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&mock_server)
+            .await;
+
+        let cas = new_in_memory_cas();
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache = Cache::open(
+            tmp.path(),
+            &[
+                CacheDomainConfig {
+                    domain: "tools".to_string(),
+                    index_file_name: "tools.json".to_string(),
+                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                },
+                CacheDomainConfig {
+                    domain: "tool_metadata".to_string(),
+                    index_file_name: "tool_metadata.json".to_string(),
+                    entry_ttl_seconds: 24 * 60 * 60,
+                },
+            ],
+        )
+        .await
+        .expect("cache open");
+        let cache = UserLevelCache::from_cache(cache);
+        let tracker = RecordingProgressTracker::new();
+        let hint = 4096u64;
+        let fetch = ResolvedToolFetch {
+            tool_id: "test-tool".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/tool.bin", mock_server.uri())],
+                },
+                expected_size: None,
+                size_hint_bytes: Some(hint),
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("1.0.0", "abc", true, 1));
+
+        fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &tracker, outcome)
+            .await
+            .expect("the single served source provisions");
+
+        let recorded = tracker.recorded();
+        let fetch_bar = recorded
+            .iter()
+            .find_map(|entry| match &entry.op {
+                ProgressOp::AddBar { label, .. } if label.contains("[fch]") => Some(entry.bar),
+                _ => None,
+            })
+            .expect("the fetch row was added");
+        let (mut total, mut position) = (0u64, 0u64);
+        for entry in recorded.iter().filter(|entry| entry.bar == fetch_bar) {
+            match &entry.op {
+                ProgressOp::AddBar { total: added, .. } => total = *added,
+                ProgressOp::SetTotal { total: next } => {
+                    assert!(*next >= total, "the fetch total moved backward: {next} < {total}");
+                    total = *next;
+                }
+                ProgressOp::SetPosition { pos } => {
+                    assert!(*pos >= position, "the fetch fill receded: {pos} < {position}");
+                    position = *pos;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(total, hint, "the hint total survives a smaller served size");
         cache.shutdown().await;
     }
 

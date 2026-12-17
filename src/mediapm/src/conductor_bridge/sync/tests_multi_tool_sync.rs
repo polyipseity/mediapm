@@ -191,26 +191,34 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
          media-tagger emits no provider phase bars = 4, got {}",
         add_bars.len()
     );
+    // The overall row opens the screen and counts entries, not bars: two tools
+    // are synced, the overall bar is the third bar's worth of screen space.
+    // Reading its total from the op is what ties the count to the fixture
+    // instead of to a number the phase multiset below could absorb.
+    let ProgressOp::AddBar { label, total } = add_bars[0] else {
+        panic!("the first AddBar must be the overall row, got {:?}", add_bars[0])
+    };
+    assert_eq!(label, "syncing tools", "the overall row is created first");
+    assert_eq!(*total, 2, "the overall total is the entry count, not the bar count");
 
-    // --- extract (tool_id, phase) from each AddBar label ---
-    let mut observed: Vec<(String, String)> = Vec::new();
-    for op in &add_bars {
-        if let ProgressOp::AddBar { label, .. } = op {
-            // Labels: "syncing tools", "yt-dlp <ver> [res]", etc.
-            // Phase is the last token in brackets.
-            let phase = label
-                .rsplit_once('[')
-                .and_then(|(_, rest)| rest.strip_suffix(']'))
-                .unwrap_or("overall")
-                .to_string();
-            // Tool id: everything before the phase tag (or "tools" for overall).
-            let tool_id = if phase == "overall" {
-                "tools".to_string()
-            } else {
-                label.split_once(' ').map(|(id, _)| id.to_string()).unwrap_or_default()
-            };
-            observed.push((tool_id, phase));
-        }
+    // --- extract (tool_id, phase) from each phase AddBar label ---
+    let mut observed: Vec<(String, String)> = vec![("tools".to_string(), "overall".to_string())];
+    for op in &add_bars[1..] {
+        let ProgressOp::AddBar { label, .. } = op else {
+            unreachable!("the vector holds AddBar ops only")
+        };
+        // Labels: "yt-dlp <ver> [res]". The phase tag is the last token, and
+        // it must be bracketed: an untagged label is a malformed row, not an
+        // overall row, so it fails rather than defaulting.
+        let (tool_id, rest) = label
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("a phase bar reads tool id then fields: {label}"));
+        let tag = rest.rsplit_once(' ').map_or(rest, |(_, tag)| tag);
+        let phase = tag
+            .strip_prefix('[')
+            .and_then(|tag| tag.strip_suffix(']'))
+            .unwrap_or_else(|| panic!("a phase bar ends with a bracketed tag: {label}"));
+        observed.push((tool_id.to_string(), phase.to_string()));
     }
     observed.sort();
 
@@ -474,12 +482,27 @@ fn every_fetched_tool_row_is_visible_at_job_start() {
         .capacity(4)
         .build();
     let screen = terminal.screen().build();
-    let _overall = screen.add_bar(4, "syncing tools");
+    // The overall bar counts tools, not bars: three fetched tools, and the
+    // overall row is the fourth bar on the screen.
+    let _overall = screen.add_bar(3, "syncing tools");
     // The rows provision_entry creates before its first resolve future is
-    // polled, held unfilled to model the job-start frame.
-    let _rows: Vec<ResolveRow> = ["ffmpeg", "deno", "yt-dlp"]
+    // polled, held unfilled to model the job-start frame. They come from the
+    // screen's own child-bar constructor with the `[res]` prefix production
+    // passes, so the frame is the one the real screen draws.
+    let _rows: Vec<_> = ["ffmpeg", "deno", "yt-dlp"]
         .into_iter()
-        .map(|tool| ResolveRow::new(&screen, tool, true))
+        .map(|tool| {
+            let bar = screen.add_bar_with_prefix(
+                0,
+                &PrefixComponents {
+                    tool_name: tool.to_string(),
+                    phase: "res".to_string(),
+                    ..Default::default()
+                },
+            );
+            bar.set_animating(true);
+            bar
+        })
         .collect();
 
     screen.tick();

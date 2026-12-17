@@ -235,7 +235,7 @@ fn entry_label(entry_name: &str) -> Arc<MaterializationBarLabel> {
 /// sub-bar underneath. The third is a media file still in flight.
 ///
 /// The grid keeps its ANSI colour escapes, the same bytes the terminal received.
-/// Pass the result through [`strip_ansi_escapes`](crate::support::strip_ansi_escapes)
+/// Pass the result through `mediapm_utils::progress::strip_ansi`
 /// for a readable transcript.
 #[must_use]
 pub fn render_materialization_screen(config: ScreenConfig) -> String {

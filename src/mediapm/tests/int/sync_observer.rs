@@ -633,6 +633,18 @@ mod tests {
 
         let quiet = sync_summary(0, 0, 0, 0, 0);
         assert_eq!(sync_summary_icon(&quiet), StatusIcon::NoChange, "summary: {quiet:?}");
+
+        // A prune-only pass did work (its tools line is `✓`), so the whole-run
+        // icon must agree rather than read the tools buckets as a no-op.
+        let pruned = SyncSummary {
+            tools: mediapm::ToolsStep { pruned: 1, ..mediapm::ToolsStep::default() },
+            ..sync_summary(0, 0, 0, 0, 0)
+        };
+        assert_eq!(
+            sync_summary_icon(&pruned),
+            StatusIcon::Success,
+            "pruning retired an entry, which is work; summary: {pruned:?}"
+        );
     }
 
     /// A warning the tool phase produced on its own makes the run a warning.

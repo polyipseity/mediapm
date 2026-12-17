@@ -1244,8 +1244,9 @@ mod worker_tally_tests {
 
     /// The tool ladder: one row of the plan's progressive-shrink table per
     /// suffix budget, with the demo's 92-column identity and a varied non-hex
-    /// digest placeholder: repeated letters would let a tool that returned the
-    /// wrong slice still match. The fixed suffix is 18 columns
+    /// digest placeholder that never repeats a short period, so a tool that
+    /// returned the wrong slice cannot match by landing on the same letters.
+    /// The fixed suffix is 18 columns
     /// (`1000/2000 12m 05s` plus the separator), so a budget of `18 + n`
     /// allots the tool `n` columns.
     ///
@@ -1254,7 +1255,7 @@ mod worker_tally_tests {
     /// fails here rather than passing as "some prefix of the tool".
     #[test]
     fn worker_tool_ladder_shortens_one_column_at_a_time_keeping_its_head() {
-        let digest = "zyxwvutsrqponmlkjihgfedcbazyxwvutsrqponmlkjihgfedcbazyxwvutsrqpo";
+        let digest = "zyxwvutsrqponmlkjihgfedcbaqwertyuiopasdfghjklzxcvbnm";
         let identity = format!("mediapm.tools.yt-dlp@blake3:{digest}");
         let label = WorkerBarLabel {
             status_marker: String::new(),

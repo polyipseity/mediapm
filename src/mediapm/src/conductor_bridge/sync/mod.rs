@@ -55,6 +55,7 @@ use crate::conductor_bridge::documents::{
 use crate::conductor_bridge::sync::lifecycle::is_builtin_source_ingest_requirement;
 use crate::conductor_bridge::sync::provision::{
     FetchedToolPayload, PreResolveOutcome, fetch_and_import_tool_payload, fill_resolve_bar,
+    finish_skipped_resolve_bar,
 };
 
 use crate::conductor_bridge::tool_runtime::{build_tool_spec, resolve_ffmpeg_slot_limits};
@@ -654,11 +655,11 @@ impl ResolveRow {
         }
     }
 
-    /// Parks a resolved row that will not fetch as succeeded at `total`.
-    fn finish_success(&self, total: u32) {
+    /// Parks a row whose tool skipped after resolve, with the same skipped
+    /// suffix the pre-resolve skip renders.
+    fn finish_skipped(&self, metadata_cached: bool, metadata_fetch_count: u32) {
         if let Some(bar) = &self.0 {
-            bar.set_position(total.into());
-            bar.finish_success();
+            finish_skipped_resolve_bar(bar.as_ref(), metadata_cached, metadata_fetch_count);
         }
     }
 
@@ -978,7 +979,7 @@ async fn provision_entry(
                 // (pre-inline) own map so a same-step dependent can inline it
                 // without re-provisioning it.
                 publisher.publish_own_map(own_map);
-                resolve_row.finish_success(metadata.metadata_fetch_count);
+                resolve_row.finish_skipped(metadata.metadata_cached, metadata.metadata_fetch_count);
                 return Ok(EntryOutcome::SkippedAfterResolve {
                     key: key.clone(),
                     backfill,

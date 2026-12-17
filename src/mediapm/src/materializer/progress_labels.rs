@@ -20,7 +20,7 @@
 
 use mediapm_utils::progress::{
     BarLabelTruncation, Brackets, Segment, SuffixComponents, fit_segments, render_colored_tally,
-    render_finalizing_word, render_status_marker,
+    render_finalizing_word, render_status_marker, visible_width,
 };
 
 /// Name of the overall bar, pinned by `sync_hierarchy` when it opens the bar.
@@ -48,9 +48,9 @@ const MEDIA_ID_MAX_WIDTH: usize = 24;
 
 /// Columns a `variant`'s own text may occupy, brackets aside.
 ///
-/// The brackets are decoration and are drawn only while the variant is
-/// whole, so a capped variant renders bare exactly as a fitter-shortened one
-/// does. Twelve holds `thumbnails` whole.
+/// The cap bounds the text only: the square brackets are decoration drawn
+/// outside it, so a whole variant segment can reach two columns more than the
+/// cap while a shortened one renders bare. Twelve holds `thumbnails` whole.
 const VARIANT_MAX_WIDTH: usize = 12;
 
 /// Character that marks where an `entry_name` was cut.
@@ -221,27 +221,6 @@ fn elide_start(text: &str, max_width: usize) -> String {
     out
 }
 
-/// Visible column count of `text`, skipping SGR escapes.
-///
-/// A tally rendered in the bar's colour carries escapes that occupy no
-/// columns, so counting bytes would over-reserve the suffix slot.
-fn visible_width(text: &str) -> usize {
-    let mut count = 0;
-    let mut in_escape = false;
-    for ch in text.chars() {
-        if in_escape {
-            if ch == 'm' {
-                in_escape = false;
-            }
-        } else if ch == '\x1b' {
-            in_escape = true;
-        } else {
-            count += 1;
-        }
-    }
-    count
-}
-
 impl BarLabelTruncation for MaterializationBarLabel {
     fn truncate_prefix(&self, max_width: usize) -> String {
         fit_segments(&self.prefix_segments(), max_width)
@@ -262,8 +241,13 @@ impl BarLabelTruncation for MaterializationBarLabel {
 
     /// A child row reserves nothing: its only suffix field is the elastic
     /// `entry_name`, which is capped already, so the layout may hand the
-    /// squeeze to it rather than to the prefix. The overall row reserves its
-    /// tally, rate and ETA, which are `keep` segments and cannot yield.
+    /// squeeze to it rather than to the prefix. The overall row reserves the
+    /// `keep` segments its suffix renders: its tally always, and rate/ETA only
+    /// once the renderer has measured them (early frames carry neither).
+    ///
+    /// Reserving the child's whole suffix is what pinned the fill at its
+    /// floor: the prefix then took only what the suffix left over, at every
+    /// width.
     fn suffix_reserved_width(&self, max_width: usize, suffix: &SuffixComponents) -> usize {
         if self.is_overall() { visible_width(&self.truncate_suffix(max_width, suffix)) } else { 0 }
     }
@@ -456,8 +440,9 @@ mod tests {
         assert_eq!(label.suffix_reserved_width(65, &no_auto_timing()), 0);
     }
 
-    /// The overall row reserves the tally, rate and ETA it draws, which are
-    /// `keep` segments and cannot yield.
+    /// The overall row reserves the `keep` segments it draws. The tally is
+    /// always one of them; rate and ETA join only when the renderer supplies
+    /// them, so the test passes them explicitly to pin that path.
     #[test]
     fn the_overall_row_reserves_its_keep_tally_rate_and_eta() {
         let label =
@@ -472,21 +457,24 @@ mod tests {
         assert_eq!(label.suffix_reserved_width(65, &suffix), "2/5 1.2 MiB/s [0m03s]".len());
     }
 
-    /// Count the columns a rendered label occupies, ignoring its SGR escapes.
-    fn visible_width(s: &str) -> usize {
-        super::visible_width(s)
-    }
-
     /// The status marker survives every width that can hold it, and no width
     /// overflows. Its colour escapes are zero columns, so counting them as
     /// text would drop the marker at the width it exactly fits. Detects the
     /// marker being demoted behind an identity field too: such a reorder
     /// spends the columns on identity first and loses the field that says the
     /// row went wrong.
+    ///
+    /// Past [`READABLE_MIN_WIDTH`] the row carries identity as well as the
+    /// marker: a sweep that only pinned survival would accept a row reduced
+    /// to `[F]` at every width, which no longer tells the reader which entry
+    /// it belongs to.
     #[test]
     fn the_status_marker_survives_across_narrow_widths() {
         /// Visible width of the leading `[F]` marker.
         const MARKER_WIDTH: usize = 3;
+        /// Narrowest width with room for the marker, its separating space and
+        /// one identity column.
+        const READABLE_MIN_WIDTH: usize = MARKER_WIDTH + 2;
         let label = MaterializationBarLabel {
             status_marker: "F".into(),
             media_id: "media-001".into(),
@@ -497,6 +485,14 @@ mod tests {
             let out = label.truncate_prefix(width);
             assert!(out.contains("[F]"), "status lost at width {width}: {out:?}");
             assert!(visible_width(&out) <= width, "overflowed at width {width}: {out:?}");
+            let plain = mediapm_utils::progress::strip_ansi(&out);
+            let identity = plain.strip_prefix("[F]").unwrap_or(&plain).trim();
+            if width >= READABLE_MIN_WIDTH {
+                assert!(
+                    !identity.is_empty(),
+                    "width {width} has room for identity but renders only the marker: {out:?}"
+                );
+            }
         }
     }
 

@@ -96,24 +96,6 @@ pub fn shared_http_client() -> Result<&'static Client, &'static HttpClientError>
     }
 }
 
-/// Process-wide shared no-redirect `reqwest::Client` initialization state.
-static SHARED_NO_REDIRECT_HTTP_CLIENT: OnceLock<Result<Client, HttpClientError>> = OnceLock::new();
-
-/// Returns the process-wide shared async HTTP client that does **not** follow
-/// redirects. Use this when the caller needs to inspect redirect responses
-/// (e.g. capture the `Location` header) rather than transparently following
-/// them to the final destination.
-///
-/// # Errors
-///
-/// Returns an error if the process-wide `reqwest::Client` fails to build.
-pub fn shared_no_redirect_http_client() -> Result<&'static Client, &'static HttpClientError> {
-    match SHARED_NO_REDIRECT_HTTP_CLIENT.get_or_init(build_shared_http_client) {
-        Ok(client) => Ok(client),
-        Err(err) => Err(err),
-    }
-}
-
 /// Builds an HTTP client that follows no redirect.
 ///
 /// Redirect following lives in [`send_gated`], which can re-acquire the gate

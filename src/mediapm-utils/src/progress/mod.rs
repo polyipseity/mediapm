@@ -33,6 +33,7 @@ pub use inner::{
     ProgressTerminal, ProgressTerminalBuilder, RealTerminalSource, RealTimeSource, RenderStyle,
     RowStyle, StatusCount, SuffixComponents, TestDimensionSource, TestTimeSource, TimeSource,
     TrackSnapshot, TrackStatus, render_finalizing_word, render_status_marker, row_style,
+    strip_ansi, visible_width,
 };
 
 // Shared API traits for dependency injection (feature-gated)

@@ -93,7 +93,7 @@ pub fn scenario(name: ScenarioName) -> Scenario {
 /// Render the baseline tool-sync screen at `config`'s size and return the raw grid.
 ///
 /// The grid keeps its ANSI colour escapes, the same bytes the terminal received.
-/// Pass the result through [`strip_ansi_escapes`](crate::support::strip_ansi_escapes)
+/// Pass the result through `mediapm_utils::progress::strip_ansi`
 /// for a readable transcript.
 ///
 /// The sequence mirrors what `reconcile_desired_tools` does for three tools: a

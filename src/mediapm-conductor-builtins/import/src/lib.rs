@@ -297,6 +297,9 @@ fn redirect_location(
 /// Uses the module-level shared client [`shared_http_client`].
 /// Connection pooling, TLS reuse, and DNS caching are managed centrally.
 /// Do NOT create a [`reqwest::Client`] locally — always use the shared instance.
+///
+/// A cancelled import step cannot interrupt a blocking request, so it can hold
+/// its per-host slot until the request finishes or the client timeout expires.
 #[cfg(feature = "fetch")]
 fn execute_fetch(params: &StringMap) -> Result<Vec<u8>, String> {
     let url = params.get("url").ok_or_else(|| "import kind='fetch' requires 'url'".to_string())?;

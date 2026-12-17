@@ -112,7 +112,7 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
 /// The counters come from [`mediapm::output::tool_sync_counters`], the same
 /// mapping the sync report's tools line uses, so both commands speak one
 /// vocabulary: `added`, `updated`, `unchanged`, `removed`. A pruned entry is
-/// part of the update that superseded it, not a column of its own.
+/// the retirement half of an update, not a column of its own.
 fn render_tool_sync_result_line(summary: &mediapm::ToolsSyncSummary) -> String {
     let counters = mediapm::output::tool_sync_counters(summary);
     let mut fields: Vec<(&str, &dyn std::fmt::Display)> =

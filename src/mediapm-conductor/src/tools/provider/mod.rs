@@ -6666,6 +6666,31 @@ mod tests {
         );
     }
 
+    /// Asserts `error` is the ZIP reader's declared-size rejection for
+    /// `member`, surfaced through this module's read context.
+    ///
+    /// The `zip` crate's `Crc32Reader` is given the central directory's size as
+    /// a limit and fails a read that crosses it ("File is larger than its
+    /// declared uncompressed size", `io::ErrorKind::InvalidData`). That is the
+    /// layer a real oversized member hits first, so the tests below assert it
+    /// rather than this module's own cap message.
+    fn assert_declared_size_rejection(error: &crate::error::ConductorError, member: &str) {
+        match error {
+            crate::error::ConductorError::Io { operation, path, source } => {
+                assert_eq!(operation, "read zip entry");
+                assert_eq!(path, std::path::Path::new(member));
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidData);
+                assert!(
+                    source
+                        .to_string()
+                        .contains("File is larger than its declared uncompressed size"),
+                    "the rejection is the ZIP reader's: {source}"
+                );
+            }
+            other => panic!("expected the ZIP reader's read error, got {other:?}"),
+        }
+    }
+
     /// A buffered member whose body is larger than the central directory
     /// declares is an error, not an unbounded buffer. The ZIP reader enforces
     /// the declared size, so this asserts its diagnostic; the cap in this
@@ -6676,16 +6701,17 @@ mod tests {
         let mut zip = synthetic_zip(&[("tool", EXEC_BYTES), ("bomb.bin", body.as_slice())]);
         patch_zip_declared_size(&mut zip, "bomb.bin", 16);
         let error = pack_zip_error(&zip, 2, ZIP_LOOKAHEAD_BYTES);
-        assert!(
-            error.to_string().contains("declared uncompressed size"),
-            "the error names the cap: {error}"
-        );
-        assert!(error.to_string().contains("bomb.bin"), "the error names the member: {error}");
+        assert_declared_size_rejection(&error, "bomb.bin");
     }
 
-    /// The streamed path surfaces the same declared-size rejection instead of
-    /// buffering, so an oversized member cannot secretly read past what the
-    /// archive declares.
+    /// The streamed path reads through the same ZIP reader, so an oversized
+    /// member is rejected at the reader's declared-size cap before it can be
+    /// read unbounded; the writer never buffers it. The reader enforces the
+    /// central directory's size, so the ordered writer's own `expands past its
+    /// declared size` guard is unreachable for a real header; this module's
+    /// cap is instead proved directly by
+    /// `buffered_member_stops_at_its_declared_cap`, which lies about the
+    /// declared size of a buffered member.
     #[test]
     fn zip_streamed_member_past_declared_size_is_an_error() {
         // Declared 2000 > the 1024 budget, so the writer streams it, while the
@@ -6694,11 +6720,7 @@ mod tests {
         let mut zip = synthetic_zip(&[("tool", EXEC_BYTES), ("bomb.bin", body.as_slice())]);
         patch_zip_declared_size(&mut zip, "bomb.bin", 2000);
         let error = pack_zip_error(&zip, 2, 1024);
-        assert!(
-            error.to_string().contains("declared uncompressed size"),
-            "the error names the cap: {error}"
-        );
-        assert!(error.to_string().contains("bomb.bin"), "the error names the member: {error}");
+        assert_declared_size_rejection(&error, "bomb.bin");
     }
 
     /// Two failing members report the lowest archive index even when the
@@ -6861,6 +6883,14 @@ mod tests {
 
     /// A panicking progress callback unwinds out of the writer without leaving
     /// decoders blocked on the budget.
+    ///
+    /// The look-ahead admits exactly one of the two members, so the second
+    /// decoder is queued on the byte budget while the writer reports progress
+    /// for the first. The decode hook delays the first member long enough for
+    /// that queue to form; the progress callback snapshots the decoded set at
+    /// the panic, when the first member's reservation is still held, so only
+    /// the first can appear. Without the writer's stop guard, the panic would
+    /// leave the queued decoder waiting for bytes the writer never releases.
     #[test]
     fn zip_panicking_progress_callback_does_not_hang() {
         let first = vec![1u8; 100_000];
@@ -6869,9 +6899,25 @@ mod tests {
         let temp_root = mediapm_utils::temp::output_dir().expect("payload temp root");
         let file = std::fs::File::create(temp_root.path().join("payload.zip")).unwrap();
         let mut sink = PayloadSink::new("tool", None, file);
-        let cb = |_: u64| panic!("injected progress panic");
+        let decoded: std::sync::Arc<std::sync::Mutex<Vec<usize>>> = std::sync::Arc::default();
+        let seen_at_panic = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snapshot = std::sync::Arc::clone(&seen_at_panic);
+        let decoded_in_cb = std::sync::Arc::clone(&decoded);
+        let cb = move |_: u64| {
+            *snapshot.lock().unwrap() = decoded_in_cb.lock().unwrap().clone();
+            panic!("injected progress panic");
+        };
+        let recorder = std::sync::Arc::clone(&decoded);
+        let hook = move |position: usize| {
+            recorder.lock().unwrap().push(position);
+            if position == 0 {
+                // The second decoder can only reserve after the first releases,
+                // so it queues during this window; the panic then has to stop it.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pack_zip_entries_with_workers(
+            pack_zip_entries_with_limits(
                 &zip,
                 &mut sink,
                 0,
@@ -6879,10 +6925,16 @@ mod tests {
                 Some(&cb),
                 &PackControl::isolated(),
                 2,
-                None,
+                first.len() as u64,
+                Some(&hook),
             )
         }));
         assert!(result.is_err(), "the panic propagates rather than hanging");
+        assert_eq!(
+            *seen_at_panic.lock().unwrap(),
+            vec![0],
+            "the saturated budget kept the second member queued at the panic"
+        );
     }
 
     // ── Pipelined tar member preparation ─────────────────────────────

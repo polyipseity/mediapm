@@ -709,6 +709,9 @@ pub(super) async fn http_get_with_retry(
                 if response.status().is_server_error()
                     && attempt + 1 < MEDIA_TAGGER_HTTP_RETRY_ATTEMPTS =>
             {
+                // Release the host slot before backing off: the retry would
+                // otherwise queue behind its own permit for the whole sleep.
+                drop(response);
                 sleep(std::time::Duration::from_millis(backoff_millis)).await;
                 backoff_millis = backoff_millis.saturating_mul(2);
             }

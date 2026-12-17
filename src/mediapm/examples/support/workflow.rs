@@ -193,7 +193,7 @@ fn dispatch(bar: &ProgressBarHandle, workflow_id: &str, step_id: &str, tool: &st
 /// this screen, and that description is what this row is checking.
 ///
 /// The grid keeps its ANSI colour escapes, the same bytes the terminal received.
-/// Pass the result through [`strip_ansi_escapes`](crate::support::strip_ansi_escapes)
+/// Pass the result through `mediapm_utils::progress::strip_ansi`
 /// for a readable transcript.
 #[must_use]
 pub fn render_workflow_screen(config: ScreenConfig) -> String {

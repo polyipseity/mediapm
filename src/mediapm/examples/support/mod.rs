@@ -250,50 +250,6 @@ pub(super) fn formatted_grid(grid: InMemoryTerm) -> String {
     String::from_utf8(grid.contents_formatted()).expect("formatted terminal grid is UTF-8")
 }
 
-/// Remove ANSI SGR escape sequences from a rendered grid.
-///
-/// [`indicatif::InMemoryTerm::contents`] reassembles the drawn cells, and each
-/// cell keeps the colour it was written with, so a raw grid is full of
-/// `\x1b[...m` sequences. Stripping them leaves the layout readable and keeps
-/// an exact assertion free of escape bytes.
-///
-/// A sequence that does not end in `m` is not a colour code and is left where
-/// it is, since the captured grid holds none of those and silently dropping one
-/// would change a length somebody is asserting on.
-#[must_use]
-pub fn strip_ansi_escapes(grid: &str) -> String {
-    let mut stripped = String::with_capacity(grid.len());
-    let mut chars = grid.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '\x1b' {
-            stripped.push(character);
-            continue;
-        }
-        if chars.peek() != Some(&'[') {
-            stripped.push('\x1b');
-            continue;
-        }
-        let mut sequence = String::from("[");
-        chars.next();
-        let mut is_sgr = false;
-        for next in chars.by_ref() {
-            sequence.push(next);
-            if next == 'm' {
-                is_sgr = true;
-                break;
-            }
-            if !next.is_ascii_digit() && next != ';' {
-                break;
-            }
-        }
-        if !is_sgr {
-            stripped.push('\x1b');
-            stripped.push_str(&sequence);
-        }
-    }
-    stripped
-}
-
 /// Directory holding one screen's committed transcripts.
 ///
 /// Resolved through `CARGO_MANIFEST_DIR` rather than the working directory,
