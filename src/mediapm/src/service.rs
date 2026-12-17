@@ -1483,6 +1483,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 pruned_tools: report.pruned_tools,
                 removed_tools: report.tools_removed,
                 unchanged_tools: report.tools_skipped,
+                failed_tools: report.tools_failed,
                 github_account: report.github_account,
                 warnings: report.warnings,
             },
@@ -2198,6 +2199,7 @@ impl MediaPmService<FileSystemCas> {
                 pruned: report.pruned_tools,
                 removed: report.removed_tools,
                 unchanged: report.unchanged_tools,
+                failed: report.failed_tools,
             });
         // The tools phase is the only phase that speaks to GitHub, so it owns
         // the account line: a pass that authenticated no request names nobody.

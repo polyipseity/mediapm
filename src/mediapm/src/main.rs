@@ -87,11 +87,13 @@ fn sync_exit_status(summary: &mediapm::SyncSummary) -> Option<i32> {
 /// Exit status for a finished `tool sync`, or `None` when it went clean.
 ///
 /// The only place the mapping from [`mediapm::output::ToolSyncOutcome`] to a
-/// process status lives for `mediapm tool sync`. A run whose report carries
-/// warnings takes [`EXIT_WARNING`] and not [`EXIT_INCOMPLETE_LIBRARY`]: the
-/// warnings are non-fatal notices (resolved-field backfills, hints), so the
-/// library gained nothing missing. Provisioning failures never reach this
-/// function — under fail fast they abort the sync before any summary exists.
+/// process status lives for `mediapm tool sync`. A counted tool failure is the
+/// same shortfall the sync report's tools line shows as `✗`, so it takes
+/// [`EXIT_INCOMPLETE_LIBRARY`]. A run whose report carries only warnings takes
+/// [`EXIT_WARNING`]: the warnings are non-fatal notices (resolved-field
+/// backfills, hints), so the library gained nothing missing. Under fail fast a
+/// provisioning failure aborts before a summary exists, so the error branch is
+/// reached only by a summary that carries a failed count.
 ///
 /// A tool sync that cannot run at all returns an error out of
 /// [`MediaPmService::sync_tools_with_tag_update_checks`] and never reaches this
@@ -101,6 +103,7 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
     match mediapm::output::tool_sync_outcome(summary) {
         mediapm::output::ToolSyncOutcome::Clean => None,
         mediapm::output::ToolSyncOutcome::Warning => Some(EXIT_WARNING),
+        mediapm::output::ToolSyncOutcome::Error => Some(EXIT_INCOMPLETE_LIBRARY),
     }
 }
 
@@ -2215,6 +2218,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            failed_tools: 0,
             github_account: None,
             warnings: vec![],
         }
@@ -2339,6 +2343,21 @@ mod tests {
             ..tools_sync_summary()
         };
         assert_eq!(tool_sync_exit_status(&summary), Some(EXIT_WARNING), "summary: {summary:?}");
+    }
+
+    /// A counted tool failure takes the library's status, not the warning one.
+    ///
+    /// Fail-fast means a real run does not reach this with a failure, but the
+    /// glyph rule still says a shortfall is an error, and the exit status must
+    /// agree with it rather than downgrade the failure to a notice.
+    #[test]
+    fn tool_sync_exits_four_when_a_tool_failed() {
+        let summary = mediapm::ToolsSyncSummary { failed_tools: 1, ..tools_sync_summary() };
+        assert_eq!(
+            tool_sync_exit_status(&summary),
+            Some(EXIT_INCOMPLETE_LIBRARY),
+            "a tool that failed to provision is shortfall; summary: {summary:?}"
+        );
     }
 
     /// A warning-bearing run does not take the library's status.

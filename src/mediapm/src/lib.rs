@@ -134,7 +134,7 @@ pub struct MediaPackage {
 /// beside its counters. Bumping this is how a reader tells a report with the
 /// current namespaces and counters from an older one; the version moves only
 /// when a namespace, a counter, or a field is added, removed, or renamed.
-pub const SYNC_REPORT_VERSION: u32 = 3;
+pub const SYNC_REPORT_VERSION: u32 = 4;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -154,6 +154,12 @@ pub struct ToolsStep {
     /// newest recorded entry. Renamed from the old skip count: the tool was not
     /// left out, its recorded entry was already right.
     pub unchanged: usize,
+    /// Number of tools that failed to provision.
+    ///
+    /// Fail-fast aborts a sync on the first provisioning failure, so a summary
+    /// that reaches a caller carries zero. The field exists so the step's `✗`
+    /// glyph reads a count of shortfall instead of inferring one from warnings.
+    pub failed: usize,
 }
 
 /// Managed-workflow counters in a [`SyncSummary`].
@@ -302,10 +308,9 @@ pub struct MaterializationSyncSummary {
 
 /// Summary of tool sync operations.
 ///
-/// A non-empty [`warnings`](Self::warnings) list means at least one tool failed
-/// to provision. [`crate::output::tool_sync_outcome`] reads that list, and the
-/// CLI turns its answer into the warning exit status. The counts describe what
-/// registered, not what failed, so they cannot stand in for the list.
+/// [`failed_tools`](Self::failed_tools) is the shortfall count and
+/// [`warnings`](Self::warnings) the notices; [`crate::output::tool_sync_outcome`]
+/// reads the count first and the CLI turns its answer into the exit status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolsSyncSummary {
     /// Number of tools the recorded registry held no entry for.
@@ -323,13 +328,21 @@ pub struct ToolsSyncSummary {
     /// newest recorded entry. Not a skip in the left-out sense: the recorded
     /// entry was already right.
     pub unchanged_tools: usize,
+    /// Number of tools that failed to provision.
+    ///
+    /// Fail-fast aborts a tool sync on the first provisioning failure, so a
+    /// completed summary carries zero. [`crate::output::tool_sync_outcome`]
+    /// reads it before the warnings so a counted failure is never reported as a
+    /// mere notice.
+    pub failed_tools: usize,
     /// Account login of the stored `GitHub` credential, when the pass
     /// authenticated at least one request with it. `None` means anonymous.
     pub github_account: Option<String>,
-    /// Tool-specific warnings, one per tool whose provisioning failed.
+    /// Tool-specific warnings, one per notice the pass reported.
     ///
     /// Non-empty means [`crate::output::tool_sync_outcome`] answers
-    /// [`ToolSyncOutcome::Warning`](crate::output::ToolSyncOutcome::Warning).
+    /// [`ToolSyncOutcome::Warning`](crate::output::ToolSyncOutcome::Warning)
+    /// unless a tool failed, in which case the failed count outranks them.
     pub warnings: Vec<String>,
 }
 

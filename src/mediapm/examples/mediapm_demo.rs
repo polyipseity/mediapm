@@ -1496,6 +1496,16 @@ mod tests {
             second.tools.unchanged, 1,
             "second sync must count the re-registered import builtin as skipped"
         );
+        // The report's three lines all read as no-change on the re-run, the
+        // same glyph rule the sync summary unit tests pin.
+        let second_report = mediapm::output::render_sync_report(&second);
+        assert_eq!(second_report.lines().count(), 3, "one line per step: {second_report}");
+        for line in second_report.lines() {
+            assert!(
+                line.starts_with('\u{2013}'),
+                "the second demo sync must be a no-change line: {line}"
+            );
+        }
 
         let generated_after = std::fs::read(&generated_ncl).expect("re-read generated doc");
         assert_eq!(

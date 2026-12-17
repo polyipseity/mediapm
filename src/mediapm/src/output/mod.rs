@@ -119,103 +119,161 @@ pub fn sync_summary_icon(summary: &SyncSummary) -> StatusIcon {
     }
 }
 
-/// Icon for the tool step line of the sync report.
+/// The three meanings a step line's glyph carries.
 ///
-/// A pass that deployed, retired, or removed something is done. A pass where
-/// every tool was already recorded is nothing to do, whichever count that
-/// landed in: `unchanged` is a clean no-op, not a change. A pruned entry is
-/// work even on its own: the line hides `pruned` because pruning is the
-/// retirement half of an update, but a prune-only pass still changed the
-/// library, so it is not the no-change glyph.
+/// Every step line in the sync report classifies into exactly one of these,
+/// and [`StepOutcome::icon`] is the only glyph mapping. The meanings are the
+/// ones a reader must be able to tell apart: the step changed the library, it
+/// had nothing to do, or the library is short because of it. Shortfall
+/// outranks the other two, because a step that wrote nine paths and missed one
+/// is still a run that did not produce everything.
+///
+/// A warning is not an outcome. Warnings are `Δ` note lines below the report,
+/// so no warning ever changes a step glyph; only a counted shortfall does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// The step did real work and succeeded: it changed the library.
+    Done,
+    /// There was nothing to do: every item was already right, or there were no
+    /// items. A cache hit lands here: nothing ran.
+    NoOp,
+    /// The step left the library short of what the config asked for.
+    Short,
+}
+
+impl StepOutcome {
+    /// The glyph for this outcome: `✓`, `–`, or `✗`.
+    #[must_use]
+    pub fn icon(self) -> StatusIcon {
+        match self {
+            Self::Done => StatusIcon::Success,
+            Self::NoOp => StatusIcon::NoChange,
+            Self::Short => StatusIcon::Error,
+        }
+    }
+}
+
+/// The one classifier every step line reads: a count of work and a count of
+/// shortfall.
+///
+/// Shortfall first, then work, then nothing. The order is the rule: a step
+/// that both worked and fell short is short, because the missing part is what
+/// a caller must act on, and a step with neither count is the no-op.
+fn classify_step(work: usize, shortfall: usize) -> StepOutcome {
+    if shortfall > 0 {
+        StepOutcome::Short
+    } else if work > 0 {
+        StepOutcome::Done
+    } else {
+        StepOutcome::NoOp
+    }
+}
+
+/// The tools step's outcome: a failed tool is shortfall, a deployment or
+/// removal is work, and a pass where every tool was already recorded is a
+/// no-op whichever bucket that landed in.
+///
+/// A pruned entry is work even on its own: the line hides `pruned` because
+/// pruning is the retirement half of an update, but a prune-only pass still
+/// changed the library.
+#[must_use]
+pub fn tools_step_outcome(step: &ToolsStep) -> StepOutcome {
+    classify_step(step.added + step.updated + step.removed + step.pruned, step.failed)
+}
+
+/// Icon for the tool step line of the sync report: [`tools_step_outcome`].
 #[must_use]
 pub fn tools_step_icon(step: &ToolsStep) -> StatusIcon {
-    if step.added > 0 || step.updated > 0 || step.removed > 0 || step.pruned > 0 {
-        StatusIcon::Success
-    } else {
-        StatusIcon::NoChange
-    }
+    tools_step_outcome(step).icon()
 }
 
-/// Icon for the workflow step line of the sync report.
+/// The workflow step's outcome: a failed or blocked step is shortfall, an
+/// executed step is work, and a run that only served the cache is a no-op.
 ///
-/// A failed step is an error: the media that step was to produce is missing
-/// from the library, and the whole-run summary and the exit status agree. A
-/// cached step did not run, so a run that only served the cache is no change:
-/// nothing was executed and the library is exactly as it was. The `cached`
-/// counter still says how much the cache answered. `blocked` alone does not
-/// make the line an error, because a blocked step only follows a failed one,
-/// which already decides it.
+/// A cached step did not run, so it is not work: the `cached` counter says how
+/// much the cache answered, not that anything changed. A blocked step never
+/// ran because an ancestor failed, so its media was not produced either and it
+/// counts with the failure.
+#[must_use]
+pub fn workflow_step_outcome(step: &WorkflowStep) -> StepOutcome {
+    classify_step(step.executed, step.failed + step.blocked)
+}
+
+/// Icon for the workflow step line of the sync report:
+/// [`workflow_step_outcome`].
 #[must_use]
 pub fn workflow_step_icon(step: &WorkflowStep) -> StatusIcon {
-    if step.failed > 0 {
-        StatusIcon::Error
-    } else if step.executed > 0 {
-        StatusIcon::Success
-    } else {
-        StatusIcon::NoChange
-    }
+    workflow_step_outcome(step).icon()
 }
 
-/// Icon for the materialization step line of the sync report.
+/// The materialization step's outcome: a missing path is shortfall, a written
+/// or removed path is work, and a skipped path is a no-op.
 ///
-/// A missing path is a hierarchy entry the run could not produce, so the
-/// library is short of it and the icon is an error however many other paths
-/// landed. A skipped path is not a missing path: the file was already there
-/// with the bytes the run resolved, so it says nothing about how the run went
-/// and is left out of the icon. An empty directory removed after stale-path
-/// cleanup counts with the removal that emptied it.
+/// A skipped path is not a missing path: the file was already there with the
+/// bytes the run resolved. An empty directory removed after stale-path cleanup
+/// counts with the removal that emptied it.
+#[must_use]
+pub fn materialize_step_outcome(step: &MaterializeStep) -> StepOutcome {
+    classify_step(step.paths + step.removed + step.removed_empty, step.missing)
+}
+
+/// Icon for the materialization step line of the sync report:
+/// [`materialize_step_outcome`].
 #[must_use]
 pub fn materialize_step_icon(step: &MaterializeStep) -> StatusIcon {
-    if step.missing > 0 {
-        StatusIcon::Error
-    } else if step.paths > 0 || step.removed > 0 || step.removed_empty > 0 {
-        StatusIcon::Success
-    } else {
-        StatusIcon::NoChange
-    }
+    materialize_step_outcome(step).icon()
 }
 
 /// How a finished tool sync amounts to something for a caller.
 ///
-/// Two states, and the missing third is the rule. A tool that failed to
-/// provision leaves every other tool in the run registered, and running the
-/// command again retries the failed one, so the run broke nothing and there is
-/// no error state to reach for. A tool sync that cannot run at all returns a
-/// [`MediaPmError`](crate::MediaPmError) instead, and the CLI leaves through
-/// the error path without consulting this answer.
+/// Three states, read in one order: a counted tool failure is
+/// [`Error`](ToolSyncOutcome::Error) because the library is short that tool, a
+/// warning is [`Warning`](ToolSyncOutcome::Warning) because it is a notice, and
+/// nothing is [`Clean`](ToolSyncOutcome::Clean). Fail-fast aborts on the first
+/// provisioning failure, so `Error` is only reachable once a summary can carry
+/// a failed count; the branch exists so a failure is never read as a notice if
+/// that changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolSyncOutcome {
-    /// Every desired tool resolved and provisioned.
+    /// Every desired tool resolved and provisioned, with nothing to report.
     Clean,
-    /// At least one tool failed to provision. The rest are registered.
+    /// No tool failed, but the pass reported notices. The rest are registered.
     Warning,
+    /// At least one tool failed to provision. The rest are registered, but the
+    /// library is short the failed one.
+    Error,
 }
 
 /// The rule that reads a [`ToolsSyncSummary`] and says how the tool sync went.
 ///
-/// It sits beside [`sync_outcome`] so the two answers stay in one place. A
-/// [`SyncSummary`] can be short a path and so has an error state; a
-/// [`ToolsSyncSummary`] cannot, and saying so here is cheaper than letting a
-/// caller discover it from an exit status.
-///
-/// The CLI's tool-sync exit status reads this function rather than
-/// `summary.warnings`, so the summary line's icon and the process status cannot
-/// come to different answers about the same run.
+/// It sits beside [`sync_outcome`] so the answers stay in one place, and it
+/// reads the failed count before the warnings: a warning is a note, a failed
+/// tool is shortfall, and the worse one wins. The CLI's tool-sync exit status
+/// reads this function rather than `summary.warnings`, so the line's icon and
+/// the process status cannot come to different answers about the same run.
 #[must_use]
 pub fn tool_sync_outcome(summary: &ToolsSyncSummary) -> ToolSyncOutcome {
-    if summary.warnings.is_empty() { ToolSyncOutcome::Clean } else { ToolSyncOutcome::Warning }
+    if summary.failed_tools > 0 {
+        ToolSyncOutcome::Error
+    } else if summary.warnings.is_empty() {
+        ToolSyncOutcome::Clean
+    } else {
+        ToolSyncOutcome::Warning
+    }
 }
 
 /// Icon for the `mediapm tool sync` summary line.
 ///
-/// A tool that failed to provision turns the line yellow. The rest of the run
-/// is registered, so this is not an error, and a green line would hide the one
-/// tool the user still has to deal with.
+/// A counted tool failure is `✗`, the same shortfall glyph the sync report's
+/// tools line shows. Warnings stay the yellow `Δ` state they had: this is the
+/// command's own result line, not one of the sync report's step lines, and its
+/// warnings are what the exit status reports.
 #[must_use]
 pub fn tool_sync_icon(summary: &ToolsSyncSummary) -> StatusIcon {
     match tool_sync_outcome(summary) {
         ToolSyncOutcome::Clean => StatusIcon::Success,
         ToolSyncOutcome::Warning => StatusIcon::Warning,
+        ToolSyncOutcome::Error => StatusIcon::Error,
     }
 }
 
@@ -275,7 +333,7 @@ pub(crate) fn tools_step_counters(step: &ToolsStep) -> [SummaryCounter; 4] {
 
 /// The tool counters as the `mediapm tool sync` result line displays them.
 ///
-/// The same vocabulary as [`tools_step_counters`], so one command's summary
+/// The same vocabulary as `tools_step_counters`, so one command's summary
 /// reads like the other's: `added`, `updated` (absorbing `pruned_tools`),
 /// `unchanged`, `removed`.
 #[must_use]
@@ -366,8 +424,8 @@ fn render_skipped_step_line(label: &str) -> String {
 /// Renders the whole-run sync report: one line per step, the compact outcome
 /// buckets shown for the steps that ran.
 ///
-/// The buckets are the ones [`tools_step_counters`], [`workflow_step_counters`],
-/// and [`materialize_step_counters`] map the raw fields into; the raw fields
+/// The buckets are the ones `tools_step_counters`, `workflow_step_counters`,
+/// and `materialize_step_counters` map the raw fields into; the raw fields
 /// stay on [`SyncSummary`] for JSON and library consumers. Every bucket is
 /// rendered even at zero, so the shape of the report does not depend on the
 /// run's counts. The one exception is a step `--only` excluded:
@@ -443,7 +501,14 @@ mod tests {
     fn sync_report_renders_one_line_per_step() {
         let summary = SyncSummary {
             version: crate::SYNC_REPORT_VERSION,
-            tools: ToolsStep { added: 2, updated: 0, pruned: 1, removed: 0, unchanged: 6 },
+            tools: ToolsStep {
+                added: 2,
+                updated: 0,
+                pruned: 1,
+                removed: 0,
+                unchanged: 6,
+                failed: 0,
+            },
             ..SyncSummary::default()
         };
 
@@ -582,6 +647,86 @@ mod tests {
             "the prune-only line keeps the four buckets: {rendered}"
         );
         assert!(!rendered.contains("pruned="), "pruning has no column of its own: {rendered}");
+    }
+
+    /// Every step classifies into the same three meanings.
+    ///
+    /// One table per step: a case for each counter that means work, each no-op
+    /// shape, and each shortfall, including a case that both worked and fell
+    /// short, where shortfall must win. The glyph is asserted through the same
+    /// [`StepOutcome::icon`] the report renders with, so a table entry cannot
+    /// agree with the outcome and disagree with the line.
+    #[test]
+    fn every_step_classifies_into_the_same_three_meanings() {
+        use crate::output::{
+            StepOutcome, materialize_step_outcome, tools_step_outcome, workflow_step_outcome,
+        };
+
+        let tool_cases = [
+            (ToolsStep::default(), StepOutcome::NoOp),
+            (ToolsStep { unchanged: 3, ..ToolsStep::default() }, StepOutcome::NoOp),
+            (ToolsStep { added: 1, ..ToolsStep::default() }, StepOutcome::Done),
+            (ToolsStep { updated: 1, ..ToolsStep::default() }, StepOutcome::Done),
+            (ToolsStep { removed: 1, ..ToolsStep::default() }, StepOutcome::Done),
+            (ToolsStep { pruned: 1, ..ToolsStep::default() }, StepOutcome::Done),
+            (ToolsStep { failed: 1, ..ToolsStep::default() }, StepOutcome::Short),
+            (ToolsStep { added: 2, failed: 1, ..ToolsStep::default() }, StepOutcome::Short),
+        ];
+        for (step, expected) in tool_cases {
+            assert_eq!(tools_step_outcome(&step), expected, "tools: {step:?}");
+            assert_eq!(tools_step_icon(&step), expected.icon(), "tools: {step:?}");
+        }
+
+        let workflow_cases = [
+            (WorkflowStep::default(), StepOutcome::NoOp),
+            (WorkflowStep { cached: 3, ..WorkflowStep::default() }, StepOutcome::NoOp),
+            (WorkflowStep { executed: 1, ..WorkflowStep::default() }, StepOutcome::Done),
+            (WorkflowStep { failed: 1, ..WorkflowStep::default() }, StepOutcome::Short),
+            (WorkflowStep { blocked: 1, ..WorkflowStep::default() }, StepOutcome::Short),
+            (
+                WorkflowStep { executed: 2, failed: 1, ..WorkflowStep::default() },
+                StepOutcome::Short,
+            ),
+        ];
+        for (step, expected) in workflow_cases {
+            assert_eq!(workflow_step_outcome(&step), expected, "workflow: {step:?}");
+            assert_eq!(workflow_step_icon(&step), expected.icon(), "workflow: {step:?}");
+        }
+
+        let materialize_cases = [
+            (MaterializeStep::default(), StepOutcome::NoOp),
+            (MaterializeStep { skipped: 3, ..MaterializeStep::default() }, StepOutcome::NoOp),
+            (MaterializeStep { paths: 1, ..MaterializeStep::default() }, StepOutcome::Done),
+            (MaterializeStep { removed: 1, ..MaterializeStep::default() }, StepOutcome::Done),
+            (MaterializeStep { removed_empty: 1, ..MaterializeStep::default() }, StepOutcome::Done),
+            (MaterializeStep { missing: 1, ..MaterializeStep::default() }, StepOutcome::Short),
+            (
+                MaterializeStep { paths: 2, missing: 1, ..MaterializeStep::default() },
+                StepOutcome::Short,
+            ),
+        ];
+        for (step, expected) in materialize_cases {
+            assert_eq!(materialize_step_outcome(&step), expected, "materialize: {step:?}");
+            assert_eq!(materialize_step_icon(&step), expected.icon(), "materialize: {step:?}");
+        }
+    }
+
+    /// Warnings are notes, so they never change a step glyph.
+    #[test]
+    fn warnings_do_not_change_a_step_glyph() {
+        let base = SyncSummary {
+            version: crate::SYNC_REPORT_VERSION,
+            tools: ToolsStep { added: 1, ..ToolsStep::default() },
+            workflow: WorkflowStep { executed: 1, ..WorkflowStep::default() },
+            materialize: MaterializeStep { paths: 1, ..MaterializeStep::default() },
+            ..SyncSummary::default()
+        };
+        let warned = SyncSummary { warnings: vec!["a note".to_string()], ..base.clone() };
+        assert_eq!(
+            render_sync_report(&warned),
+            render_sync_report(&base),
+            "a warning is a Δ line below the report, never a different step glyph"
+        );
     }
 
     /// An authenticated run names the stored account once, and an anonymous

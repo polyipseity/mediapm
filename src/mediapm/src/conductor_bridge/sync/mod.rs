@@ -1755,6 +1755,13 @@ pub(crate) struct ToolSyncReport {
     /// version was already provisioned, or the reconciled identity matched the
     /// newest recorded entry.
     pub(crate) tools_skipped: usize,
+    /// Number of tools that failed to provision.
+    ///
+    /// Fail-fast returns the first failure as an error before a report is
+    /// returned, so this is zero on every report a caller sees today. It is a
+    /// field rather than an inference from warnings so the step glyph's
+    /// shortfall branch reads a count.
+    pub(crate) tools_failed: usize,
     /// Number of tool entries removed from the generated conductor document
     /// during the wholesale rewrite (condition 3 of the two-file model):
     /// stale managed versions whose `content_map` was cleared, plus manual

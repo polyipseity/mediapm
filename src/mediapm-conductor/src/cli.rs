@@ -27,7 +27,7 @@ use mediapm_cas::{
 };
 use tokio::sync::OnceCell;
 
-use crate::api::{PathOverrides, RunWorkflowOptions, RuntimeStoragePaths};
+use crate::api::{PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths};
 use crate::conductor_impl::Conductor;
 use crate::defaults;
 use crate::derived_hash::DerivedHash;
@@ -257,26 +257,38 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     };
     let summary = conductor.run_workflow(workflow_name, options).await?;
     group.join();
-    let icon = if summary.failed_steps > 0 {
-        mediapm_utils::report::StatusIcon::Warning
-    } else {
-        mediapm_utils::report::StatusIcon::Success
-    };
-    println!(
-        "{}",
-        mediapm_utils::report::format_result_line(
-            icon,
-            &format!("workflow '{workflow_name}'"),
-            &[
-                ("executed", &summary.executed_steps as &dyn std::fmt::Display),
-                ("cached", &summary.cached_steps),
-                ("failed", &summary.failed_steps),
-                ("retried", &summary.retried_steps),
-            ],
-            None,
-        )
-    );
+    println!("{}", workflow_run_line(workflow_name, &summary));
     Ok(())
+}
+
+/// Renders the one line `conductor run` prints for a finished workflow run.
+///
+/// Pure so every outcome can be asserted without running a workflow. It uses
+/// the same three step meanings as the mediapm sync report: failed or blocked
+/// is shortfall (`✗`), executed is work (`✓`), and a run that only served the
+/// cache is nothing to do (`–`). A blocked step never ran because an ancestor
+/// failed, so it folds into the printed failed counter, exactly as the sync
+/// report's workflow line folds it.
+fn workflow_run_line(workflow_name: &str, summary: &RunSummary) -> String {
+    let failed = summary.failed_steps + summary.blocked_steps;
+    let icon = if failed > 0 {
+        mediapm_utils::report::StatusIcon::Error
+    } else if summary.executed_steps > 0 {
+        mediapm_utils::report::StatusIcon::Success
+    } else {
+        mediapm_utils::report::StatusIcon::NoChange
+    };
+    mediapm_utils::report::format_result_line(
+        icon,
+        &format!("workflow '{workflow_name}'"),
+        &[
+            ("executed", &summary.executed_steps as &dyn std::fmt::Display),
+            ("cached", &summary.cached_steps),
+            ("failed", &failed),
+            ("retried", &summary.retried_steps),
+        ],
+        None,
+    )
 }
 
 async fn cmd_state(args: StateArgs) -> Result<(), ConductorError> {
@@ -617,9 +629,9 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, change_instance_invalidation, gc_summary_line, marker_change_message,
-        set_instance_invalidation,
+        set_instance_invalidation, workflow_run_line,
     };
-    use crate::api::RuntimeStoragePaths;
+    use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
     use crate::config::{InstanceKeySecretConfig, NickelDocument};
     use crate::derived_hash::DerivedHash;
@@ -1214,5 +1226,44 @@ mod tests {
             "one blob is singular on the line, got {line:?}",
         );
         assert!(!line.contains("1 orphan blobs"), "one blob is not plural: {line:?}");
+    }
+
+    /// A run line carries the same three meanings as the sync report's
+    /// workflow line: shortfall (`✗`) outranks work (`✓`), which outranks a
+    /// cache-only run (`–`). Blocked steps fold into the printed failed count,
+    /// because a blocked step never ran: an ancestor failed first.
+    #[test]
+    fn a_run_line_uses_the_shared_three_step_meanings() {
+        let cases = [
+            (
+                "a failed run is shortfall",
+                RunSummary { executed_steps: 2, failed_steps: 1, ..RunSummary::default() },
+                "\u{2717} workflow 'default'    executed=2  cached=0  failed=1  retried=0",
+            ),
+            (
+                "blocked steps fold into failed",
+                RunSummary { cached_steps: 3, blocked_steps: 2, ..RunSummary::default() },
+                "\u{2717} workflow 'default'    executed=0  cached=3  failed=2  retried=0",
+            ),
+            (
+                "executed work is done",
+                RunSummary {
+                    executed_steps: 4,
+                    cached_steps: 1,
+                    retried_steps: 1,
+                    ..RunSummary::default()
+                },
+                "\u{2713} workflow 'default'    executed=4  cached=1  failed=0  retried=1",
+            ),
+            (
+                "a cache-only run is nothing to do",
+                RunSummary { cached_steps: 5, ..RunSummary::default() },
+                "\u{2013} workflow 'default'    executed=0  cached=5  failed=0  retried=0",
+            ),
+        ];
+
+        for (case, summary, expected) in cases {
+            assert_eq!(workflow_run_line("default", &summary), expected, "{case}");
+        }
     }
 }

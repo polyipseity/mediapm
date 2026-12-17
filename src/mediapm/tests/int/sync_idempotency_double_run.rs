@@ -252,6 +252,8 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
         second.warnings
     );
 
+    assert_double_run_report(&first, &second);
+
     // The counters alone would not carry this: a run could count a skip and
     // rewrite the file anyway. Read the file itself.
     let after = read_witness(&materialized)?;
@@ -279,6 +281,59 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     service.shutdown().await.expect("service shutdown");
     drop(service);
     Ok(())
+}
+
+/// Asserts the report lines follow the step glyph rule across the double run.
+///
+/// The first sync did work, and the second had nothing to do on any of the
+/// three lines. The second report is asserted exactly, so a glyph or a counter
+/// drifting together cannot pass.
+fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::SyncSummary) {
+    use mediapm::output::{
+        StatusIcon, SyncOutcome, materialize_step_icon, render_sync_report, sync_outcome,
+        tools_step_icon, workflow_step_icon,
+    };
+
+    assert_eq!(
+        workflow_step_icon(&first.workflow),
+        StatusIcon::Success,
+        "the first sync executed a step: {first:?}"
+    );
+    assert_eq!(
+        materialize_step_icon(&first.materialize),
+        StatusIcon::Success,
+        "the first sync wrote a path: {first:?}"
+    );
+    assert_eq!(
+        tools_step_icon(&second.tools),
+        StatusIcon::NoChange,
+        "the re-run deployed no tool: {second:?}"
+    );
+    assert_eq!(
+        workflow_step_icon(&second.workflow),
+        StatusIcon::NoChange,
+        "the re-run executed nothing: {second:?}"
+    );
+    assert_eq!(
+        materialize_step_icon(&second.materialize),
+        StatusIcon::NoChange,
+        "the re-run wrote nothing: {second:?}"
+    );
+    assert_eq!(
+        render_sync_report(second),
+        format!(
+            "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n\
+             \u{2013} workflow     executed=0 cached={} failed=0\n\
+             \u{2013} materialize  written=0 unchanged={} removed=0\n",
+            first.workflow.executed, first.materialize.paths,
+        ),
+        "the second sync is three no-change lines"
+    );
+    assert_eq!(
+        sync_outcome(second),
+        SyncOutcome::Clean,
+        "a no-op re-run is clean, so `mediapm sync` exits 0: {second:?}"
+    );
 }
 
 /// `media invalidate` is the explicit invalidation surface for cached steps (R41).

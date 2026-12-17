@@ -78,6 +78,7 @@ mod tests {
             pruned_tools: 4,
             removed_tools: 0,
             unchanged_tools: 3,
+            failed_tools: 0,
             github_account: None,
             warnings: vec![],
         };
@@ -150,25 +151,28 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            failed_tools: 0,
             github_account: None,
             warnings,
         }
     }
 
-    /// A tool that failed to provision turns the tool-sync line yellow.
+    /// A tool that failed to provision makes the tool-sync line an error.
     ///
-    /// The counts cannot carry this. A run that registered two tools and failed
-    /// on a third looks the same by count as one that registered three, so the
-    /// warnings are the only field that says a tool is still missing.
+    /// The failed count carries it: a run that registered two tools and failed
+    /// on a third looks the same by registered count as one that registered
+    /// three, so the shortfall needs its own field. The warning beside it does
+    /// not downgrade the answer.
     #[test]
-    fn tool_sync_line_is_a_warning_when_a_tool_failed_to_provision() {
+    fn tool_sync_line_is_an_error_when_a_tool_failed_to_provision() {
         let s = ToolsSyncSummary {
             added_tools: 2,
+            failed_tools: 1,
             warnings: vec!["tool nonexistent-tool: no provider registered".to_string()],
             ..tools_sync_summary(vec![])
         };
-        assert_eq!(tool_sync_icon(&s), StatusIcon::Warning, "summary: {s:?}");
-        assert_eq!(tool_sync_outcome(&s), ToolSyncOutcome::Warning, "summary: {s:?}");
+        assert_eq!(tool_sync_icon(&s), StatusIcon::Error, "summary: {s:?}");
+        assert_eq!(tool_sync_outcome(&s), ToolSyncOutcome::Error, "summary: {s:?}");
 
         let line = format_result_line(
             tool_sync_icon(&s),
@@ -176,7 +180,18 @@ mod tests {
             &[("added", &s.added_tools as &dyn std::fmt::Display), ("updated", &s.updated_tools)],
             None,
         );
-        assert!(line.contains(StatusIcon::Warning.glyph()), "line: {line}");
+        assert!(line.contains(StatusIcon::Error.glyph()), "line: {line}");
+    }
+
+    /// Warnings alone stay the yellow notice state.
+    ///
+    /// A backfill or a hint is not a failed tool, so it must not turn the line
+    /// into the shortfall glyph now that a failed count exists.
+    #[test]
+    fn tool_sync_line_is_a_warning_when_the_pass_only_warned() {
+        let s = tools_sync_summary(vec!["backfilled resolved fields for 3 tool(s)".to_string()]);
+        assert_eq!(tool_sync_icon(&s), StatusIcon::Warning, "summary: {s:?}");
+        assert_eq!(tool_sync_outcome(&s), ToolSyncOutcome::Warning, "summary: {s:?}");
     }
 
     /// The counterpart: a run that registered what it wanted is clean.
@@ -713,6 +728,7 @@ mod tests {
             pruned_tools: 0,
             removed_tools: 0,
             unchanged_tools: 0,
+            failed_tools: 0,
             github_account: None,
             warnings: vec![],
         }));
