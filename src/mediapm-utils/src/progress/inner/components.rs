@@ -1,6 +1,5 @@
 //! Prefix/suffix components, bar styles, and ANSI-safe truncation helpers.
 
-use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -233,34 +232,35 @@ pub(crate) fn bar_color_code(status: TrackStatus, is_overall: bool) -> &'static 
 
 /// Render [`SuffixComponents`] into the `{msg}` display string.
 ///
-/// Format: ` \x1b[{color_code}m{count}/{total}\x1b[0m` + ` {elapsed}` +
+/// Format: `\x1b[{color_code}m{count}/{total}\x1b[0m` + ` {elapsed}` +
 /// ` {rate}` (when `Some`) + ` {eta}` (when `rate` AND `eta` are both
 /// `Some` — eta-only-when-rate guard) + ` {custom}` (when non-empty).
 /// The count/total segment is omitted when both fields are empty.
 ///
+/// Fields are joined by single interior spaces and the render has no leading
+/// or trailing space: the frame template in
+/// [`FramePlan::render_row`](super::FramePlan) is the only place the separator
+/// around the bar is added, so a suffix that carried its own would draw two.
+///
 /// Normative truncation spec: see [`semantic_truncate_suffix`].
 pub(crate) fn render_suffix_components(parts: &SuffixComponents, color_code: &str) -> String {
-    let mut s = String::new();
+    let mut fields: Vec<String> = Vec::new();
     if !parts.count.is_empty() || !parts.total.is_empty() {
-        let _ = write!(s, " \x1b[{color_code}m{}/{}\x1b[0m", parts.count, parts.total);
+        fields.push(format!("\x1b[{color_code}m{}/{}\x1b[0m", parts.count, parts.total));
     }
     if !parts.elapsed.is_empty() {
-        s.push(' ');
-        s.push_str(&parts.elapsed);
+        fields.push(parts.elapsed.clone());
     }
     if let Some(rate) = &parts.rate {
-        s.push(' ');
-        s.push_str(rate);
+        fields.push(rate.clone());
         if let Some(eta) = &parts.eta {
-            s.push(' ');
-            s.push_str(eta);
+            fields.push(eta.clone());
         }
     }
     if !parts.custom.is_empty() {
-        s.push(' ');
-        s.push_str(&parts.custom);
+        fields.push(parts.custom.clone());
     }
-    s
+    fields.join(" ")
 }
 
 // ---- Source-data component types -----------------------------------
@@ -741,6 +741,9 @@ pub(crate) fn semantic_truncate_prefix(
         for keep in (0..tool_len).rev() {
             out.tool_name = out.tool_name.chars().take(keep).collect();
             if fits(&out) {
+                // A cut just after a space leaves it trailing, and the
+                // frame template's own separator would then read as two.
+                out.tool_name.truncate(out.tool_name.trim_end().len());
                 return out;
             }
         }

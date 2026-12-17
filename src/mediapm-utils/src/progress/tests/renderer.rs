@@ -358,7 +358,7 @@ fn pre_roll_with_existing_content_scrolls_it_away() {
     let spinner_len = bar_line.chars().next().unwrap().len_utf8();
     let body = &bar_line[spinner_len..];
     assert_eq!(
-        body, "     work █████████████████████████████████████████████████████████  100/100 0s",
+        body, "     work ██████████████████████████████████████████████████████████ 100/100 0s",
         "bar body after spinner must match exactly",
     );
 }
@@ -536,35 +536,35 @@ fn suffix_truncation_order_unchanged_after_merge() {
     let fits = super::super::inner::semantic_truncate_suffix(&merged, 100);
     assert_eq!(
         super::components::render_suffix(&fits),
-        " \x1b[33m9/9\x1b[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
+        "\u{1b}[33m9/9\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
         "full merged suffix when fits",
     );
-    // Custom shrunk to keep=5 (39 visible).
-    let partial = super::super::inner::semantic_truncate_suffix(&merged, 39);
+    // Custom shrunk to keep=5 (38 visible).
+    let partial = super::super::inner::semantic_truncate_suffix(&merged, 38);
     assert_eq!(
         super::components::render_suffix(&partial),
-        " \x1b[33m9/9\x1b[0m 0:00:05 12.3 MiB/s [0:00:02] cache",
+        "\u{1b}[33m9/9\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cache",
         "merged custom shrunk first",
     );
-    // Eta removed entirely (23 <= 30).
+    // Eta removed entirely (22 <= 30).
     let eta_off = super::super::inner::semantic_truncate_suffix(&merged, 30);
     assert_eq!(
         super::components::render_suffix(&eta_off),
-        " \x1b[33m9/9\x1b[0m 0:00:05 12.3 MiB/s",
+        "\u{1b}[33m9/9\u{1b}[0m 0:00:05 12.3 MiB/s",
         "merged eta removed second",
     );
-    // Rate removed entirely (12 <= 22).
-    let rate_off = super::super::inner::semantic_truncate_suffix(&merged, 22);
+    // Rate removed entirely (11 <= 20).
+    let rate_off = super::super::inner::semantic_truncate_suffix(&merged, 20);
     assert_eq!(
         super::components::render_suffix(&rate_off),
-        " \x1b[33m9/9\x1b[0m 0:00:05",
+        "\u{1b}[33m9/9\u{1b}[0m 0:00:05",
         "merged rate removed third",
     );
     // Count/total still the last atomic unit.
-    let count_only = super::super::inner::semantic_truncate_suffix(&merged, 4);
+    let count_only = super::super::inner::semantic_truncate_suffix(&merged, 2);
     assert_eq!(
         super::components::render_suffix(&count_only),
-        " \x1b[33m9/9\x1b[0m",
+        "",
         "merged count/total atomic at end",
     );
 }

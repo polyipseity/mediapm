@@ -114,7 +114,8 @@ mod tests {
     use super::support::{
         DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
         assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
-        parse_screen_config, strip_ansi_escapes,
+        assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
+        strip_ansi_escapes,
     };
     /// Media folder entry shaped like `demo_hierarchy_spec::online_demo_media_folder_relative()`,
     /// quoted rather than computed so the frame below stays a transcript of a
@@ -191,9 +192,11 @@ mod tests {
         for scenario in SCENARIOS {
             let height = scenario.height();
             let name = format!("materialization {}", scenario.name());
-            assert_no_row_wraps_over_sweep_widths(&name, |config| {
+            let render = |config: ScreenConfig| {
                 strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
-            });
+            };
+            assert_no_row_wraps_over_sweep_widths(&name, &render);
+            assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
         }
     }
 

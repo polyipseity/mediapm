@@ -433,6 +433,69 @@ pub fn assert_no_row_wraps_over_sweep_widths(
     }
 }
 
+/// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that exactly
+/// one space separates every field from every bar.
+///
+/// The bar anchors the row: the spinner and the prefix sit to its left, the
+/// suffix to its right, and the frame template alone joins them. A suffix that
+/// prepends its own separator widens the gap after the bar on every row, and a
+/// prefix that trails one widens the gap before it.
+///
+/// One exception is tolerated, and only before the bar: a prefix field that
+/// settles to zero columns leaves the template's two separators side by side,
+/// so the row reads `⠋  ░`. There is no label to separate from the bar there,
+/// and the two spaces are the template's around an empty field, not a field's
+/// own. After the bar the check is unconditional, and a row that ends at its
+/// bar has no separator left to check.
+#[cfg(test)]
+pub fn assert_one_space_around_every_bar_over_sweep_widths(
+    screen: &str,
+    render: impl Fn(ScreenConfig) -> String,
+) {
+    for width in SWEEP_WIDTHS {
+        let grid = render(ScreenConfig { width, height: DEFAULT_HEIGHT });
+        for row in grid.lines() {
+            assert_one_space_around_every_bar(row, &format!("{screen} at width {width}"));
+        }
+    }
+}
+
+/// Assert that `row` puts exactly one space on each side of its bar.
+///
+/// See [`assert_one_space_around_every_bar_over_sweep_widths`] for the one
+/// tolerated exception: an empty prefix field before the bar.
+#[cfg(test)]
+fn assert_one_space_around_every_bar(row: &str, context: &str) {
+    if row.trim().is_empty() {
+        return;
+    }
+    let chars: Vec<char> = row.chars().collect();
+    let bar_start = chars
+        .iter()
+        .position(|cell| BAR_CELLS.contains(cell))
+        .unwrap_or_else(|| panic!("{context}: row has no bar: {row:?}"));
+    let bar_end = chars[bar_start..]
+        .iter()
+        .position(|cell| !BAR_CELLS.contains(cell))
+        .map_or(chars.len() - 1, |offset| bar_start + offset - 1);
+    assert!(
+        bar_start >= 1 && chars[bar_start - 1] == ' ',
+        "{context}: the bar must be preceded by a space: {row:?}"
+    );
+    let has_label = chars[1..bar_start].iter().any(|cell| !cell.is_whitespace());
+    assert!(
+        !has_label || chars[bar_start - 2] != ' ',
+        "{context}: the label and the bar must be separated by exactly one space: {row:?}"
+    );
+    if bar_end + 1 < chars.len() {
+        assert!(
+            chars[bar_end + 1] == ' ' && bar_end + 2 < chars.len() && chars[bar_end + 2] != ' ',
+            "{context}: the bar and the right-hand text must be separated by exactly one \
+             space: {row:?}"
+        );
+    }
+}
+
 /// Render a screen at every width in [`SWEEP_WIDTHS`] and assert that a row
 /// never goes back to saying nothing.
 ///

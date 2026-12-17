@@ -1,10 +1,10 @@
-·          media-tagger █  1/1 0s
-·     ffmpeg auto [res] █  2/2 0s 2 cached
-·     rsgain v2.2 [res] █  1/1 0s skipped 1 cached
-·     deno v2.1.4 [res] █  0/1 5s
-·     deno v2 [fch] 1/2 █  31M/31M 3s
-·     deno v2 [pro] 1/2 █  2/2 2s
-·                [W] sd █  1/1 0s
-·                [F] sd ░  0/1 0s
-·         pruning [prn] █  1/2 0s
-·              syncing  █  4/5 9s
+·     media-tagger [res] █ 1/1 0s
+·     ffmpeg autob [res] █ 2/2 0s 2 cached
+·     rsgain v2.24 [res] █ 1/1 0s skipped 1 cached
+·      deno v2.1.4 [res] █ 0/1 5s
+·     deno v2. [fch] 1/2 █ 31M/31M 3s
+·     deno v2. [pro] 1/2 █ 2/2 2s
+·                 [W] sd █ 1/1 0s
+·                 [F] sd ░ 0/1 0s
+·          pruning [prn] █ 1/2 0s
+·              syncing t █ 4/5 9s

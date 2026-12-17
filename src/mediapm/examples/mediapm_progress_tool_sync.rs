@@ -121,7 +121,8 @@ mod tests {
     use super::support::{
         DEFAULT_HEIGHT, DEFAULT_WIDTH, assert_every_transcript_matches,
         assert_narrow_rows_carry_a_label_or_a_count, assert_no_row_wraps_over_sweep_widths,
-        parse_screen_config, strip_ansi_escapes,
+        assert_one_space_around_every_bar_over_sweep_widths, parse_screen_config,
+        strip_ansi_escapes,
     };
     use super::tool_sync::{SCENARIOS, render_states_formatted, scenario};
 
@@ -184,9 +185,11 @@ mod tests {
         for scenario in SCENARIOS {
             let height = scenario.height();
             let name = format!("tool sync {}", scenario.name());
-            assert_no_row_wraps_over_sweep_widths(&name, |config| {
+            let render = |config: ScreenConfig| {
                 strip_ansi_escapes(&scenario.render(ScreenConfig { width: config.width, height }))
-            });
+            };
+            assert_no_row_wraps_over_sweep_widths(&name, &render);
+            assert_one_space_around_every_bar_over_sweep_widths(&name, &render);
         }
     }
 
@@ -321,14 +324,14 @@ mod tests {
             rows[6],
             concat!(
                 "·                 \x1b[33m[W]\x1b[m sd v1.10.0 [res] 1/1 ",
-                "\x1b[33m████████████████████████████████\x1b[m  \x1b[33m1/1\x1b[m 0s                 \x1b[m"
+                "\x1b[33m█████████████████████████████████\x1b[m \x1b[33m1/1\x1b[m 0s                 \x1b[m"
             )
         );
         assert_eq!(
             rows[7],
             concat!(
                 "·                 \x1b[31m[F]\x1b[m sd v1.10.0 [fch] 0/1 ",
-                "░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  \x1b[31m0/1\x1b[m 0s                 \x1b[m"
+                "░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ \x1b[31m0/1\x1b[m 0s                 \x1b[m"
             )
         );
     }

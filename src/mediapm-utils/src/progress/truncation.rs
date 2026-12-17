@@ -327,6 +327,11 @@ impl Segment {
 /// whose cut tail would say nothing is a [`Segment`] with a shrink mode of
 /// [`Shrink::Keep`], which is dropped whole instead.
 ///
+/// A clipped tail never begins with whitespace: the blind cut can land just
+/// after a space, and the surviving leading space would sit beside the joiner
+/// or the bar as a second separator. Trimming it may leave the tail a column
+/// or two short of `target`, which only gives the row more room.
+///
 /// Returns `text` unchanged when it already fits, and an empty string when
 /// `target` is `0`.
 #[cfg(feature = "progress")]
@@ -336,7 +341,8 @@ pub fn front_tail(text: &str, target: usize) -> String {
     if len <= target {
         return text.to_string();
     }
-    text.chars().skip(len - target).collect()
+    let tail: String = text.chars().skip(len - target).collect();
+    tail.trim_start().to_string()
 }
 
 /// Shorten `text` to at most `target` visible columns, keeping the head.
@@ -346,12 +352,19 @@ pub fn front_tail(text: &str, target: usize) -> String {
 /// none to snap to, and `7.` is what a version is supposed to read at two
 /// columns rather than whatever piece a boundary rule would happen to pick.
 ///
+/// A clipped head never ends with whitespace, for the same reason a clipped
+/// tail never begins with one: the next field's joiner would double it. A head
+/// that trims to nothing is empty, and the fitter drops the segment.
+///
 /// Returns `text` unchanged when it already fits, and the empty string when
 /// `target` is `0`.
 #[cfg(feature = "progress")]
 #[must_use]
 fn tail_head(text: &str, target: usize) -> String {
-    text.chars().take(target).collect()
+    if text.chars().count() <= target {
+        return text.to_string();
+    }
+    text.chars().take(target).collect::<String>().trim_end().to_string()
 }
 
 /// A segment together with what fitting has already done to it.

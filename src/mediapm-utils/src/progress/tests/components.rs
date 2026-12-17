@@ -472,6 +472,21 @@ fn semantic_truncate_prefix_tool_name_progressive_shrink() {
     assert_eq!(render_prefix(&result), "\x1b[0mwg", "tool name shrunk to 2 chars");
 }
 
+/// A multi-word tool name cut just after its space keeps no trailing space.
+///
+/// The frame template adds the one separator before the bar, so a surviving
+/// space would render as two. Trimming may leave the name a column short of
+/// the budget, which only gives the bar more room.
+#[test]
+fn semantic_truncate_prefix_tool_name_shrink_drops_a_trailing_space() {
+    let parts = super::super::inner::PrefixComponents {
+        tool_name: "syncing tools".into(),
+        ..Default::default()
+    };
+    let result = super::super::inner::semantic_truncate_prefix(&parts, 8);
+    assert_eq!(result.tool_name, "syncing");
+}
+
 #[test]
 fn semantic_truncate_prefix_empty() {
     let parts = super::super::inner::PrefixComponents::default();
@@ -589,7 +604,7 @@ fn semantic_truncate_prefix_is_idempotent() {
 
 // ---- semantic_truncate_suffix tests (Phase 1) -----------------------
 
-/// Canonical test parts: auto components (33 visible) + custom (10).
+/// Canonical test parts: auto components (32 visible) + custom (10).
 fn suffix_parts_full() -> SuffixComponents {
     SuffixComponents {
         count: "2".into(),
@@ -612,7 +627,7 @@ fn semantic_truncate_suffix_fits() {
     let result = super::super::inner::semantic_truncate_suffix(&parts, 100);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
+        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cached (1)",
         "full suffix when fits"
     );
 }
@@ -620,22 +635,22 @@ fn semantic_truncate_suffix_fits() {
 #[test]
 fn semantic_truncate_suffix_remove_custom_partial() {
     let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 39);
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 38);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m 0:00:05 12.3 MiB/s [0:00:02] cache",
-        "custom shrunk to keep=5 (39 visible)"
+        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02] cache",
+        "custom shrunk to keep=5 (38 visible)"
     );
 }
 
 #[test]
 fn semantic_truncate_suffix_remove_custom_all() {
     let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 34);
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 32);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m 0:00:05 12.3 MiB/s [0:00:02]",
-        "custom fully removed (auto 33 <= 34)"
+        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s [0:00:02]",
+        "custom fully removed (auto 32 <= 32)"
     );
 }
 
@@ -645,27 +660,31 @@ fn semantic_truncate_suffix_removes_eta() {
     let result = super::super::inner::semantic_truncate_suffix(&parts, 30);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m 0:00:05 12.3 MiB/s",
-        "eta removed entirely (23 <= 30)"
+        "\u{1b}[33m2/5\u{1b}[0m 0:00:05 12.3 MiB/s",
+        "eta removed entirely (22 <= 30)"
     );
 }
 
 #[test]
 fn semantic_truncate_suffix_removes_rate() {
     let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 22);
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 20);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m 0:00:05",
-        "rate removed entirely (12 <= 22)"
+        "\u{1b}[33m2/5\u{1b}[0m 0:00:05",
+        "rate removed entirely (11 <= 20)"
     );
 }
 
 #[test]
 fn semantic_truncate_suffix_removes_elapsed() {
     let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 11);
-    assert_eq!(render_suffix(&result), " \x1b[33m2/5\x1b[0m", "elapsed removed entirely (4 <= 11)");
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 3);
+    assert_eq!(
+        render_suffix(&result),
+        "\u{1b}[33m2/5\u{1b}[0m",
+        "elapsed removed entirely (3 <= 3)"
+    );
 }
 
 #[test]
@@ -674,7 +693,7 @@ fn semantic_truncate_suffix_fits_count_total() {
     let result = super::super::inner::semantic_truncate_suffix(&parts, 4);
     assert_eq!(
         render_suffix(&result),
-        " \x1b[33m2/5\x1b[0m",
+        "\u{1b}[33m2/5\u{1b}[0m",
         "count/total is the last unit and fits at 4"
     );
 }
@@ -682,14 +701,14 @@ fn semantic_truncate_suffix_fits_count_total() {
 #[test]
 fn semantic_truncate_suffix_removes_count_total() {
     let parts = suffix_parts_full();
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 3);
-    assert_eq!(render_suffix(&result), "", "count/total removed entirely (0 <= 3)");
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 2);
+    assert_eq!(render_suffix(&result), "", "count/total removed entirely (0 <= 2)");
 }
 
 #[test]
 fn semantic_truncate_suffix_count_total_atomic_no_partial() {
-    // Width 3: the full unit ` 2/5` (4 visible) does not fit, but a partial
-    // like ` 2/` (3 visible) would. Atomicity requires dropping the whole
+    // Width 2: the full unit `2/5` (3 visible) does not fit, but a partial
+    // like `2/` (2 visible) would. Atomicity requires dropping the whole
     // pair — a bare count or partial unit is never shown.
     let parts = SuffixComponents {
         count: "2".into(),
@@ -699,13 +718,13 @@ fn semantic_truncate_suffix_count_total_atomic_no_partial() {
         eta: None,
         custom: String::new(),
     };
-    let result = super::super::inner::semantic_truncate_suffix(&parts, 3);
-    assert_eq!(render_suffix(&result), "", "no partial count/total at width 3");
+    let result = super::super::inner::semantic_truncate_suffix(&parts, 2);
+    assert_eq!(render_suffix(&result), "", "no partial count/total at width 2");
 }
 
 #[test]
 fn semantic_truncate_suffix_auto_components_removed_without_custom() {
-    // Full = 12 visible; at 10 elapsed is removed, leaving ` 2/5` (4).
+    // Full = 11 visible; at 10 elapsed is removed, leaving `2/5` (3).
     let parts = SuffixComponents {
         count: "2".into(),
         total: "5".into(),
@@ -715,7 +734,7 @@ fn semantic_truncate_suffix_auto_components_removed_without_custom() {
         custom: String::new(),
     };
     let result = super::super::inner::semantic_truncate_suffix(&parts, 10);
-    assert_eq!(render_suffix(&result), " \x1b[33m2/5\x1b[0m", "elapsed removed at 10");
+    assert_eq!(render_suffix(&result), "\u{1b}[33m2/5\u{1b}[0m", "elapsed removed at 10");
 }
 
 #[test]
@@ -728,7 +747,7 @@ fn semantic_truncate_suffix_empty_both() {
 fn semantic_truncate_suffix_custom_only() {
     let parts = SuffixComponents { custom: "custom".into(), ..Default::default() };
     let result = super::super::inner::semantic_truncate_suffix(&parts, 10);
-    assert_eq!(render_suffix(&result), " custom", "custom appended after empty auto");
+    assert_eq!(render_suffix(&result), "custom", "custom appended after empty auto");
 }
 
 /// Truncating an already truncated suffix at the same width must return it
@@ -769,7 +788,7 @@ fn render_suffix_components_with_rate() {
         custom: String::new(),
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, " \x1b[33m0/5\x1b[0m 0s 0/d");
+    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d");
     assert!(result.ends_with("0s 0/d"), "expected elapsed then rate at end: {result:?}");
 }
 
@@ -785,7 +804,7 @@ fn render_suffix_components_with_rate_and_eta() {
         custom: String::new(),
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, " \x1b[33m0/5\x1b[0m 0s 0/d 5s");
+    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d 5s");
     assert!(result.ends_with("0s 0/d 5s"), "expected elapsed rate eta at end: {result:?}");
 }
 
@@ -821,7 +840,7 @@ fn render_suffix_components_eta_suppressed_without_rate() {
         custom: String::new(),
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, " \x1b[33m0/5\x1b[0m 0s", "eta suppressed without rate");
+    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s", "eta suppressed without rate");
 }
 
 #[test]
@@ -835,5 +854,5 @@ fn render_suffix_components_custom_appended() {
         custom: "cached (1)".into(),
     };
     let result = super::super::inner::render_suffix_components(&parts, "33");
-    assert_eq!(result, " \x1b[33m0/5\x1b[0m 0s 0/d cached (1)", "custom appended");
+    assert_eq!(result, "\u{1b}[33m0/5\u{1b}[0m 0s 0/d cached (1)", "custom appended");
 }

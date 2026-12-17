@@ -1,7 +1,7 @@
-·      ffmpeg █  2/2 0s 2 cached
-·      yt-dlp █  1/1 0s skipped 1 cached
-·        deno █  1/1 0s
-·        deno █  31M/31M 3s 1 cached
-·        deno █  3/3 2s
-·     pruning █  2/2 1s
-·     syncing █  3/3 9s
+·       ffmpeg █ 2/2 0s 2 cached
+·       yt-dlp █ 1/1 0s skipped 1 cached
+·         deno █ 1/1 0s
+·         deno █ 31M/31M 3s 1 cached
+·         deno █ 3/3 2s
+·      pruning █ 2/2 1s
+·      syncing █ 3/3 9s

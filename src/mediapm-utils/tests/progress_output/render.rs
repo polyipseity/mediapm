@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mediapm_utils::progress::{SuffixComponents, TestTimeSource};
+use mediapm_utils::progress::{BarLabelTruncation, SuffixComponents, TestTimeSource};
 
 use super::common::{H, W, mk_with_capacity, mk_with_capacity_and_ts};
 
@@ -29,8 +29,8 @@ fn active_child_with_overall_renders_exactly() {
         &term.contents(),
         concat!(
             "\n",
-            "⠋       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 0s 0/d 5s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "⠋       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 0s 0/d 5s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "active_child_with_overall_renders_exactly"
     );
@@ -65,9 +65,9 @@ fn every_row_shares_one_budget_when_a_suffix_grows() {
         &term.contents(),
         concat!(
             "\n",
-            "⠙       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 4m18s 0/d 5s\n",
-            "⠙     sibling ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/12k 4m18s 0/d 3h25m\n",
-            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 4m18s 0/d 1s"
+            "⠙       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 4m18s 0/d 5s\n",
+            "⠙     sibling ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/12k 4m18s 0/d 3h25m\n",
+            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 4m18s 0/d 1s",
         ),
         "every_row_shares_one_budget_when_a_suffix_grows"
     );
@@ -92,7 +92,7 @@ fn an_unbound_slot_draws_an_empty_line() {
             "\n",
             "\n",
             "\n",
-            "⠋       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 0s 0/d 5s"
+            "⠋       child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 0s 0/d 5s",
         ),
         "an_unbound_slot_draws_an_empty_line"
     );
@@ -112,8 +112,8 @@ fn failed_child_with_overall_shows_marker() {
         &term.contents(),
         concat!(
             "\n",
-            "·              [F] child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 0s\n",
-            "⠙                overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "·              [F] child ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 0s\n",
+            "⠙                overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "failed_child_with_overall_shows_marker"
     );
@@ -134,8 +134,8 @@ fn success_child_with_overall_renders_full_bar() {
         &term.contents(),
         concat!(
             "\n",
-            "·       child ███████████████████████████████████████████████████  5/5 0s\n",
-            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "·       child ████████████████████████████████████████████████████ 5/5 0s\n",
+            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "success_child_with_overall_renders_full_bar"
     );
@@ -165,8 +165,8 @@ fn both_child_and_overall_finish_render_exactly() {
         &term.contents(),
         concat!(
             "\n",
-            "·       child ██████████████████████████████████████████████████████████  5/5 1s\n",
-            "·     overall ██████████████████████████████████████████████████████████  3/3 1s",
+            "·       child ███████████████████████████████████████████████████████████ 5/5 1s\n",
+            "·     overall ███████████████████████████████████████████████████████████ 3/3 1s",
         ),
         "both_child_and_overall_finish_render_exactly"
     );
@@ -196,8 +196,8 @@ fn overall_failed_while_child_succeeded_renders_marker() {
         &term.contents(),
         concat!(
             "\n",
-            "·                    child █████████████████████████████████████████████  5/5 1s\n",
-            "·              [F] overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/3 1s",
+            "·                    child ██████████████████████████████████████████████ 5/5 1s\n",
+            "·              [F] overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/3 1s",
         ),
         "overall_failed_while_child_succeeded_renders_marker"
     );
@@ -223,8 +223,8 @@ fn failed_child_custom_suffix_renders() {
         &term.contents(),
         concat!(
             "\n",
-            "·              [F] child ███████████████████████░░░░░░░░░░░░░░░░  3/5 1s aborted\n",
-            "⠙                overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 2s 0/d 5s",
+            "·              [F] child ████████████████████████░░░░░░░░░░░░░░░░ 3/5 1s aborted\n",
+            "⠙                overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 2s 0/d 5s",
         ),
         "failed_child_custom_suffix_renders"
     );
@@ -246,8 +246,8 @@ fn rate_and_eta_at_known_progress() {
         &term.contents(),
         concat!(
             "\n",
-            "⠋        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░  500/1.0k 1s 50/s 10s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 1s 0/d 1s",
+            "⠋        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░░ 500/1.0k 1s 50/s 10s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 1s 0/d 1s",
         ),
         "rate_and_eta_at_known_progress"
     );
@@ -283,8 +283,8 @@ fn a_stale_tick_still_draws_the_reserved_eta() {
         &term.contents(),
         concat!(
             "\n",
-            "⠹        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░  500/1.0k 1s 50/s 10s\n",
-            "⠹     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 1s 0/d 1s",
+            "⠹        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░░ 500/1.0k 1s 50/s 10s\n",
+            "⠹     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 1s 0/d 1s",
         ),
         "a_stale_tick_still_draws_the_reserved_eta"
     );
@@ -305,8 +305,8 @@ fn idle_bar_renders_zero_rate() {
         &term.contents(),
         concat!(
             "\n",
-            "⠋        idle ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/100 2s 0/d 1m40s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 2s 0/d 1s",
+            "⠋        idle ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/100 2s 0/d 1m40s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 2s 0/d 1s",
         ),
         "idle_bar_renders_zero_rate"
     );
@@ -329,8 +329,8 @@ fn rate_stable_on_stale_ticks() {
         &term.contents(),
         concat!(
             "\n",
-            "⠋        test █████████████████████░░░░░░░░░░░░░░░░░░░░░░  500/1.0k 0s 0/d 8m20s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "⠋        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░ 500/1.0k 0s 0/d 8m20s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "rate_stable_on_stale_ticks/progress"
     );
@@ -343,8 +343,8 @@ fn rate_stable_on_stale_ticks() {
         &term.contents(),
         concat!(
             "\n",
-            "⠋        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░  500/1.0k 1s 455/s 1s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 1s 0/d 1s",
+            "⠋        test ██████████████████████░░░░░░░░░░░░░░░░░░░░░░░ 500/1.0k 1s 455/s 1s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 1s 0/d 1s",
         ),
         "rate_stable_on_stale_ticks/stale"
     );
@@ -375,8 +375,8 @@ fn rate_recomputed_after_more_progress() {
         &small,
         concat!(
             "\n",
-            "⠋        test ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  10/2.0k 0s 500/s 3s\n",
-            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "⠋        test ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 10/2.0k 0s 500/s 3s\n",
+            "⠋     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "rate_recomputed_after_more_progress/small"
     );
@@ -384,8 +384,8 @@ fn rate_recomputed_after_more_progress() {
         &large,
         concat!(
             "\n",
-            "⠙        test ███████████████████████████████░░░░░░░░░░░  1.5k/2.0k 0s 2.9k/s 0s\n",
-            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1 0s 0/d 1s",
+            "⠙        test ████████████████████████████████░░░░░░░░░░░ 1.5k/2.0k 0s 2.9k/s 0s\n",
+            "⠙     overall ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/1 0s 0/d 1s",
         ),
         "rate_recomputed_after_more_progress/large"
     );
@@ -415,7 +415,7 @@ fn label_within_the_prefix_budget_is_not_truncated() {
             "\n",
             "\n",
             "\n",
-            "⠋     abcdefghijklmnopqrstuvwxyz ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/5 0s 0/d 5s",
+            "⠋     abcdefghijklmnopqrstuvwxyz ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 0s 0/d 5s",
         ),
         "label_within_the_prefix_budget_is_not_truncated"
     );
@@ -437,8 +437,8 @@ fn zero_total_bar_renders() {
             "\n",
             "\n",
             "\n",
-            "⠋        zero ██████████████████████████████████████████████████████  0/0 0s 0/d\n",
-            "⠋     overall ██████████████████████████████████████████████████████  0/0 0s 0/d",
+            "⠋        zero ███████████████████████████████████████████████████████ 0/0 0s 0/d\n",
+            "⠋     overall ███████████████████████████████████████████████████████ 0/0 0s 0/d",
         ),
         "zero_total_bar_renders"
     );
@@ -469,9 +469,102 @@ fn no_line_carries_an_elapsed_bracket() {
             "\n",
             "\n",
             "\n",
-            "⠋      tool-a ░░░░░░░░░░░  0/3 0s 0/d 3s\n",
-            "⠋     overall ░░░░░░░░░░░  0/5 0s 0/d 5s",
+            "⠋      tool-a ░░░░░░░░░░░░ 0/3 0s 0/d 3s\n",
+            "⠋     overall ░░░░░░░░░░░░ 0/5 0s 0/d 5s",
         ),
         "no_line_carries_an_elapsed_bracket"
     );
+}
+
+/// Assert that every drawn row keeps exactly one space on each side of its bar.
+///
+/// The frame template is the only place a separator is added
+/// (`{spinner} {prefix} {fill} {message}`), so a row with two spaces beside the
+/// bar means one of the fields brought its own. Blank rows are skipped: they
+/// carry no bar by design.
+fn assert_one_space_around_every_bar(contents: &str, context: &str) {
+    for line in contents.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.iter().all(|c| c.is_whitespace()) {
+            continue;
+        }
+        let bar_start = chars
+            .iter()
+            .position(|c| *c == '█' || *c == '░')
+            .unwrap_or_else(|| panic!("{context}: row has no bar: {line:?}"));
+        let bar_end = chars[bar_start..]
+            .iter()
+            .position(|c| *c != '█' && *c != '░')
+            .map_or(chars.len() - 1, |offset| bar_start + offset - 1);
+        // A prefix field can settle to zero columns on a very narrow line;
+        // the template's two separators then sit side by side around the
+        // empty field. When a label is drawn at all, only one space may
+        // stand between it and the bar.
+        let has_label = chars[1..bar_start].iter().any(|c| !c.is_whitespace());
+        assert!(
+            bar_start >= 1 && chars[bar_start - 1] == ' ',
+            "{context}: the bar must be preceded by a space: {line:?}"
+        );
+        assert!(
+            !has_label || (bar_start >= 2 && chars[bar_start - 2] != ' '),
+            "{context}: the label and the bar must be separated by exactly one space: {line:?}"
+        );
+        assert!(
+            bar_end + 2 < chars.len() && chars[bar_end + 1] == ' ' && chars[bar_end + 2] != ' ',
+            "{context}: the bar and the right-hand text must be separated by exactly one \
+             space: {line:?}"
+        );
+    }
+}
+
+/// One space separates every field on both label paths, at every width.
+///
+/// The bar is the anchor: the spinner and the prefix sit to its left, the
+/// timing and status text to its right, and the template alone joins them. A
+/// suffix that prepends its own separator (the double-space defect) widens the
+/// gap after the bar on every row, and a prefix that trails one widens the gap
+/// before it. The client path is included because `BarLabelTruncation`
+/// implementations assemble their own strings: the renderer's template must
+/// still be the only source of the separator around them.
+#[test]
+fn one_space_separates_every_field_around_the_bar() {
+    struct FixedLabel;
+
+    impl BarLabelTruncation for FixedLabel {
+        fn truncate_prefix(&self, max_width: usize) -> String {
+            "client".chars().take(max_width).collect()
+        }
+
+        fn truncate_suffix(&self, max_width: usize, suffix: &SuffixComponents) -> String {
+            let mut fields = Vec::new();
+            if !suffix.count.is_empty() || !suffix.total.is_empty() {
+                fields.push(format!("{}/{}", suffix.count, suffix.total));
+            }
+            if !suffix.elapsed.is_empty() {
+                fields.push(suffix.elapsed.clone());
+            }
+            if let Some(rate) = &suffix.rate {
+                fields.push(rate.clone());
+            }
+            if !suffix.custom.is_empty() {
+                fields.push(suffix.custom.clone());
+            }
+            fields.join(" ").chars().take(max_width).collect()
+        }
+    }
+
+    for width in [12u16, 20, 40, 80] {
+        let ts = Arc::new(TestTimeSource::new());
+        let (terminal, term) = mk_with_capacity_and_ts(5, width, 4, &ts);
+        let (screen, overall) = terminal.screen().with_overall("overall", 10).build();
+        let builtin = screen.add_bar(10, "tool-a");
+        let client = screen.add_bar(10, "tool-b");
+        client.set_truncation(Arc::new(FixedLabel));
+        builtin.set_animating(true);
+        client.set_animating(true);
+        overall.set_animating(true);
+        ts.advance(Duration::from_secs(1));
+        screen.tick();
+        assert_one_space_around_every_bar(&term.contents(), &format!("width {width}"));
+    }
 }

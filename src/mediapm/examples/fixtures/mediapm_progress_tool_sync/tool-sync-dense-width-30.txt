@@ -1,20 +1,20 @@
-·       ffmpeg █  1/1 0s
-·       ffmpeg █  172M/172M 2s
-·       ffmpeg █  2/2 1s
-·       yt-dlp █  1/1 0s
-·       yt-dlp █  3.2M/3.2M 2s
-·       yt-dlp █  2/2 1s
-·         deno █  1/1 0s
-·         deno █  31M/31M 2s
-·         deno █  2/2 1s
-·       rsgain █  1/1 0s
-·       rsgain █  13M/13M 2s
-·       rsgain █  2/2 1s
-·     media-ta █  1/1 0s
-·     media-ta █  21M/21M 2s
-·     media-ta █  2/2 1s
-·     sd [res] █  1/1 0s
-·     sd [fch] █  1.1G/1.1G 2s
-·     sd [pro] █  2/2 1s
-·      pruning █  1/2 0s
-·     syncing  █  6/6 24s
+·        ffmpeg █ 1/1 0s
+·        ffmpeg █ 172M/172M 2s
+·        ffmpeg █ 2/2 1s
+·        yt-dlp █ 1/1 0s
+·        yt-dlp █ 3.2M/3.2M 2s
+·        yt-dlp █ 2/2 1s
+·          deno █ 1/1 0s
+·          deno █ 31M/31M 2s
+·          deno █ 2/2 1s
+·        rsgain █ 1/1 0s
+·        rsgain █ 13M/13M 2s
+·        rsgain █ 2/2 1s
+·     media-tag █ 1/1 0s
+·     media-tag █ 21M/21M 2s
+·     media-tag █ 2/2 1s
+·      sd [res] █ 1/1 0s
+·      sd [fch] █ 1.1G/1.1G 2s
+·      sd [pro] █ 2/2 1s
+·       pruning █ 1/2 0s
+·     syncing t █ 6/6 24s

@@ -1,20 +1,20 @@
-·     ffmpeg autob [res] █  1/1 0s
-·     ffmpeg a [fch] 1/2 █  172M/172M 2s
-·     ffmpeg a [pro] 1/2 █  2/2 1s
-·     yt-dlp 2025. [res] █  1/1 0s
-·     yt-dlp 2 [fch] 1/2 █  3.2M/3.2M 2s
-·     yt-dlp 2 [pro] 1/2 █  2/2 1s
-·      deno v2.1.4 [res] █  1/1 0s
-·     deno v2. [fch] 1/2 █  31M/31M 2s
-·     deno v2. [pro] 1/2 █  2/2 1s
-·     rsgain v2.24 [res] █  1/1 0s
-·     rsgain v [fch] 1/2 █  13M/13M 2s
-·     rsgain v [pro] 1/2 █  2/2 1s
-·     media-tagger [res] █  1/1 0s
-·     media-tagger [fch] █  21M/21M 2s
-·     media-tagger [pro] █  2/2 1s
-·       sd v1.10.0 [res] █  1/1 0s
-·     sd v1.10 [fch] 1/2 █  1.1G/1.1G 2s
-·     sd v1.10 [pro] 1/2 █  2/2 1s
-·          pruning [prn] █  1/2 0s
-·          syncing tools █  6/6 24s
+·     ffmpeg autobu [res] █ 1/1 0s
+·     ffmpeg au [fch] 1/2 █ 172M/172M 2s
+·     ffmpeg au [pro] 1/2 █ 2/2 1s
+·     yt-dlp 2025.0 [res] █ 1/1 0s
+·     yt-dlp 20 [fch] 1/2 █ 3.2M/3.2M 2s
+·     yt-dlp 20 [pro] 1/2 █ 2/2 1s
+·       deno v2.1.4 [res] █ 1/1 0s
+·     deno v2.1 [fch] 1/2 █ 31M/31M 2s
+·     deno v2.1 [pro] 1/2 █ 2/2 1s
+·     rsgain v2.24. [res] █ 1/1 0s
+·     rsgain v2 [fch] 1/2 █ 13M/13M 2s
+·     rsgain v2 [pro] 1/2 █ 2/2 1s
+·      media-tagger [res] █ 1/1 0s
+·      media-tagger [fch] █ 21M/21M 2s
+·      media-tagger [pro] █ 2/2 1s
+·        sd v1.10.0 [res] █ 1/1 0s
+·     sd v1.10. [fch] 1/2 █ 1.1G/1.1G 2s
+·     sd v1.10. [pro] 1/2 █ 2/2 1s
+·           pruning [prn] █ 1/2 0s
+·           syncing tools █ 6/6 24s

@@ -378,12 +378,25 @@ fn a_group_below_one_member_is_a_single_segment() {
 
 #[test]
 fn front_tail_keeps_the_tail() {
-    assert_eq!(front_tail("abcdef ghij", 5), " ghij");
+    // The blind cut lands just after the space, so the five-column tail is
+    // " ghij"; its leading space would read as a second separator beside the
+    // joiner or the bar, so it is trimmed and the tail comes back one column
+    // short instead.
+    assert_eq!(front_tail("abcdef ghij", 5), "ghij");
     assert_eq!(front_tail("abcdef ghij", 4), "ghij");
     assert_eq!(front_tail("abcdefghij", 6), "efghij");
     assert_eq!(front_tail("abc", 10), "abc");
     assert_eq!(front_tail("abcdef", 0), "");
     assert_eq!(front_tail("", 0), "");
+}
+
+/// A head clip never ends with the space it was cut after.
+///
+/// The trailing space would meet the next segment's joiner and read as two.
+#[test]
+fn head_clip_drops_a_trailing_space() {
+    let segs = vec![Segment::keep("wf"), Segment::elastic_head("ab cdef")];
+    assert_eq!(fit_segments(&segs, 6), "wf ab");
 }
 
 #[test]

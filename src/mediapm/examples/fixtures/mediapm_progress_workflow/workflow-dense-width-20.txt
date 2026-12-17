@@ -1,12 +1,12 @@
-·      █ 1m6s
-·      █ 1m7s
-·      █ 1m7s
-·      █ 1m6s
-·      █ 1m4s
-·      █ 1m1s
-·      █ 1m
-⠙      █ 55s media-t
-⠙      █ 47s import
-⠙      █ 38s archive
-⠙      █ 28s ffmpeg
-·      █  7/26 1m24s
+·       █ 1m6s
+·       █ 1m7s
+·       █ 1m7s
+·       █ 1m6s
+·       █ 1m4s
+·       █ 1m1s
+·       █ 1m
+⠙       █ 55s media-
+⠙       █ 47s import
+⠙       █ 38s archiv
+⠙       █ 28s ffmpeg
+·       █ 7/26 1m24s

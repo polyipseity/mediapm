@@ -17,6 +17,7 @@ Never hand-write frames in docs; examples/tests are the rendered-output authorit
 
 - Constants `MIN_PREFIX_WIDTH=0`, `MAX_PREFIX_WIDTH=40`, `MIN_SUFFIX_WIDTH=0`, `MAX_SUFFIX_WIDTH=65`, `FRAME_OVERHEAD_COLUMNS=4`, `MIN_BAR_WIDTH=1`.
 - `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, the whole suffix by default), then suffix (no wrap); `fill_w = max(MIN_BAR_WIDTH, cols - (FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w))`. Every live row draws a bar of at least one cell at every width; labels and timing yield before it. Five columns (`FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH`) is the minimum defined line width.
+- Row template `{spinner} {prefix} {fill} {message}`: the template alone adds separators. `render_suffix_components` joins fields with single spaces and no leading one; `render_prefix_components` adds none either, except the marker's own trailing space when its label is empty (`[W] `). Otherwise exactly one space stands on each side of the bar.
 - No row wraps or empties: label, count/timing, or timing-only fallback. With client truncation, measure slot from rendered output (`settle_layout` at ceiling for client labels, markers for built-ins).
 
 ## Truncation and labels
