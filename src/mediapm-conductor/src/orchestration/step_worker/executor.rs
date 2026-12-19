@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use mediapm_cas::{CasApi, ConstraintApi, Hash};
 use mediapm_utils::Timestamp;
@@ -364,8 +365,8 @@ async fn try_cache_hit<C: CasApi + ConstraintApi + Send + Sync>(
 }
 
 /// Executes a prepared step on a cache miss or forced rerun.
-async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync>(
-    cas: &C,
+async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync + 'static>(
+    cas: &Arc<C>,
     request: &StepExecutionRequest,
     prepared: &PreparedStep<'_>,
     resolved_inputs: &[ResolvedInput],
@@ -399,8 +400,8 @@ fn ensure_within_deadline(deadline: Option<std::time::Instant>) -> Result<(), Co
 }
 
 /// Executes one step: resolves inputs, runs the tool, captures outputs.
-pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
-    cas: &C,
+pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync + 'static>(
+    cas: &Arc<C>,
     request: StepExecutionRequest,
     cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
@@ -409,7 +410,7 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
     let prepared = prepare_step_execution(&request, &resolved_inputs)?;
 
     if !request.force_rerun {
-        match try_cache_hit(cas, &request, &prepared).await? {
+        match try_cache_hit(cas.as_ref(), &request, &prepared).await? {
             CacheDecision::Reuse(bundle) => return Ok(*bundle),
             CacheDecision::Execute { lookup_side_effects, maintenance_rekey } => {
                 return execute_prepared_step(
@@ -439,8 +440,8 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync>(
 }
 
 /// Executes a step on cache miss (or forced rerun/blob-miss fallback).
-async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
-    cas: &C,
+async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync + 'static>(
+    cas: &Arc<C>,
     request: &StepExecutionRequest,
     prepared: &PreparedStep<'_>,
     resolved_inputs: &[ResolvedInput],
@@ -466,7 +467,10 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     let sandbox_name = Hash::from_content(k_latest.to_string().as_bytes());
     let sandbox_dir =
         create_sandbox(&request.conductor_tmp_dir, &sandbox_name, &request.runtime_gate).await?;
-    prepare_tool_payload(
+    // Kept alive until the step finishes: the guard holds the provisioned
+    // entry's shared lock, so a prune or expiry sweep cannot remove the tree
+    // this step is executing from.
+    let _payload_guard = prepare_tool_payload(
         cas,
         tool_spec,
         tool_call_id,
@@ -477,7 +481,7 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     .await?;
 
     let dispatched = dispatch_tool_execution(
-        cas,
+        cas.as_ref(),
         tool_spec,
         request,
         resolved_inputs,
@@ -487,7 +491,8 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync>(
     )
     .await?;
 
-    let captured = capture_outputs(cas, merged_outputs, &dispatched.result, &sandbox_dir).await?;
+    let captured =
+        capture_outputs(cas.as_ref(), merged_outputs, &dispatched.result, &sandbox_dir).await?;
 
     // Derive the stored v9 key from actual material (actual staged inputs).
     let actual_output_tokens = output_tokens(producible_outputs);
@@ -700,7 +705,7 @@ mod tests {
     /// this module tests; the document bridge that fills it in production is
     /// covered by `config::documents` tests.
     async fn execute_echo_step(
-        cas: &mediapm_cas::InMemoryCas,
+        cas: &std::sync::Arc<mediapm_cas::InMemoryCas>,
         state: ConductorState,
         step_id: &str,
         tool_defaults: BTreeMap<String, OutputCaptureSpec>,
@@ -720,7 +725,7 @@ mod tests {
     }
 
     async fn execute_echo_step_with_mode(
-        cas: &mediapm_cas::InMemoryCas,
+        cas: &std::sync::Arc<mediapm_cas::InMemoryCas>,
         state: ConductorState,
         step_id: &str,
         tool_defaults: BTreeMap<String, OutputCaptureSpec>,
@@ -791,7 +796,7 @@ mod tests {
     /// for a line that never appears, so only the deadline can end it.
     #[tokio::test]
     async fn a_builtin_step_is_stopped_by_its_run_deadline() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let log = tmp.path().join("slow.log").to_string_lossy().into_owned();
         let tool_id = "slow@v1";
@@ -877,7 +882,7 @@ mod tests {
         use crate::instance_key_secret::{InstanceKeySecret, ResolvedSecretMode};
 
         let secret = InstanceKeySecret::from_bytes_for_test([11; 32]);
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let bundle = execute_echo_step_with_mode(
@@ -911,7 +916,7 @@ mod tests {
     /// declared/producible output specs produce different instance keys.
     #[tokio::test]
     async fn declared_output_spec_is_key_material_in_v8() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let first = execute_echo_step(
@@ -963,7 +968,7 @@ mod tests {
     /// can bind, which is what replaces the capture term the key used to carry.
     #[tokio::test]
     async fn a_tool_default_capture_is_recorded_beside_the_step_capture() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let bundle = execute_echo_step(
             &cas,
             ConductorState::new_empty(),
@@ -1015,7 +1020,7 @@ mod tests {
     /// has nothing to drop, not a field left unfilled.
     #[tokio::test]
     async fn a_miss_declares_its_producible_names_and_a_hit_declares_none() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let first = execute_echo_step(
@@ -1076,7 +1081,7 @@ mod tests {
             INSTANCE_KEY_VERSION, V7_INSTANCE_KEY_VERSION, derive_instance_key_v7, migrate_v8_to_v9,
         };
 
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let required = BTreeSet::from(["result".to_string()]);
@@ -1195,7 +1200,7 @@ mod tests {
     /// persistence.
     #[tokio::test]
     async fn a_recorded_spec_that_differs_from_the_declared_one_is_a_miss() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let first = execute_echo_step(
             &cas,
             ConductorState::new_empty(),
@@ -1241,7 +1246,7 @@ mod tests {
     /// first step needs — and the two would alternate forever on every sync.
     #[tokio::test]
     async fn two_steps_declaring_different_tool_artifacts_reuse_one_instance() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults = BTreeMap::from([
             (
                 "links".to_string(),
@@ -1325,7 +1330,7 @@ mod tests {
     /// is still required, which is what keeps the filter from becoming a bypass.
     #[tokio::test]
     async fn a_required_name_the_merged_set_cannot_produce_does_not_force_a_rerun() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let first = execute_echo_step(
@@ -1476,7 +1481,7 @@ mod tests {
     /// regeneration can pair instance -> step without key history.
     #[tokio::test]
     async fn a_recorded_instance_names_the_step_that_recorded_it() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let bundle = execute_echo_step(
             &cas,
             ConductorState::new_empty(),
@@ -1508,7 +1513,7 @@ mod tests {
     /// rewrite the state document for provenance that is already correct.
     #[tokio::test]
     async fn a_cache_hit_records_the_reusing_step_and_leaves_a_known_step_alone() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool_defaults =
             BTreeMap::from([("result".to_string(), stream_spec("result", "stdout"))]);
         let required = BTreeSet::from(["result".to_string()]);
@@ -1656,7 +1661,7 @@ mod tests {
     /// declares, so a caller can inherit the tool's tolerant `content` or restate
     /// it with different tolerance.
     async fn execute_sidecar_writer_step(
-        cas: &mediapm_cas::InMemoryCas,
+        cas: &std::sync::Arc<mediapm_cas::InMemoryCas>,
         step_outputs: BTreeMap<String, OutputCaptureSpec>,
     ) -> Result<StepExecutionBundle, crate::error::ConductorError> {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
@@ -1746,7 +1751,7 @@ mod tests {
     /// allowed-empty `content` rather than failing the step.
     #[tokio::test]
     async fn a_sidecar_step_does_not_fail_on_an_inherited_video_capture() {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let bundle = execute_sidecar_writer_step(
             &cas,
             BTreeMap::from([(
@@ -1782,7 +1787,7 @@ mod tests {
     #[tokio::test]
     async fn a_sidecar_step_redeclaring_content_without_tolerance_still_fails_when_nothing_matches()
     {
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let result = execute_sidecar_writer_step(
             &cas,
             BTreeMap::from([
@@ -1825,7 +1830,7 @@ mod tests {
     #[tokio::test]
     async fn execute_step_rejects_bare_logical_tool_id() {
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
-        let cas = mediapm_cas::new_in_memory_cas();
+        let cas = std::sync::Arc::new(mediapm_cas::new_in_memory_cas());
         let tool = UnifiedToolSpec {
             name: "mediapm.tools.echo@somehash".to_string(),
             version: None,

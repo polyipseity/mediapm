@@ -196,7 +196,7 @@ impl<C: CasApi + ConstraintApi + Send + Sync + 'static> Actor for StepWorkerActo
         match message {
             StepWorkerMessage::ExecuteStep(request, reply) => {
                 let result =
-                    executor::execute_step(&*state.cas, *request, &state.cancellation).await;
+                    executor::execute_step(&state.cas, *request, &state.cancellation).await;
                 let _ = reply.send(result);
             }
         }

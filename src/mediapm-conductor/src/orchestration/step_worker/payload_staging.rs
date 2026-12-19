@@ -117,7 +117,7 @@ struct Fixture {
     /// and the tool id exactly as the worker derives it.
     payload_root: PathBuf,
     /// Store the payload bytes were imported into.
-    cas: InMemoryCas,
+    cas: Arc<InMemoryCas>,
 }
 
 impl Fixture {
@@ -127,7 +127,7 @@ impl Fixture {
         let runtime_root = tmp.path().join("runtime");
         let tools_root = tmp.path().join("tools");
         let payload_root = provisioned_payload_dir(&tools_root, "script");
-        let cas = InMemoryCas::new();
+        let cas = Arc::new(InMemoryCas::new());
         write_script(&payload_root);
         let script =
             std::fs::read(payload_root.join(script_key())).expect("the fixture script is readable");
@@ -168,7 +168,7 @@ struct HardLinkFixture {
     _tmp: mediapm_utils::temp::ManagedTempDir,
     runtime_root: PathBuf,
     tools_root: PathBuf,
-    cas: InMemoryCas,
+    cas: Arc<InMemoryCas>,
     tool: UnifiedToolSpec,
     gate: Arc<DirGate>,
 }
@@ -176,7 +176,7 @@ struct HardLinkFixture {
 impl HardLinkFixture {
     /// Builds a fixture whose payload root holds the stub binary under its
     /// host key, staged by hard link.
-    fn new() -> Self {
+    async fn new() -> Self {
         let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
         let runtime_root = tmp.path().join("runtime");
         let tools_root = tmp.path().join("tools");
@@ -187,14 +187,9 @@ impl HardLinkFixture {
         let hash = Hash::from_content(&bytes);
         let content_map = BTreeMap::from([(script_key(), hash.to_hex())]);
         let tool = script_tool(content_map, PayloadStaging::HardLink);
-        Self {
-            _tmp: tmp,
-            runtime_root,
-            tools_root,
-            cas: InMemoryCas::new(),
-            tool,
-            gate: Arc::new(DirGate::new()),
-        }
+        let cas = Arc::new(InMemoryCas::new());
+        cas.put(Bytes::from(bytes)).await.expect("import the fixture script");
+        Self { _tmp: tmp, runtime_root, tools_root, cas, tool, gate: Arc::new(DirGate::new()) }
     }
 }
 
@@ -288,20 +283,6 @@ async fn run_step(
     variant: &str,
 ) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
     run_step_in(fixture, tool, step_id, variant, fixture.runtime_root.clone(), true).await
-}
-
-/// Runs one step without provisioning the fixture payload under its tool id.
-///
-/// The root-validity tests plant a missing, conflicting, or incomplete
-/// directory at the identity the run derives, so the run must not fill it in
-/// first.
-async fn run_step_raw(
-    fixture: &Fixture,
-    tool: UnifiedToolSpec,
-    step_id: &str,
-    variant: &str,
-) -> Result<(StepExecutionBundle, PathBuf), ConductorError> {
-    run_step_in(fixture, tool, step_id, variant, fixture.runtime_root.clone(), false).await
 }
 
 /// Runs one step with an explicit `conductor_tmp_dir`.
@@ -479,7 +460,7 @@ async fn a_relative_output_still_lands_in_the_sandbox() {
 /// 46631891458, where the removal itself had succeeded.
 #[tokio::test]
 async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tree() {
-    let fixture = HardLinkFixture::new();
+    let fixture = HardLinkFixture::new().await;
     let sandbox = fixture.runtime_root.join("sandbox").join("instance");
     std::fs::create_dir_all(&sandbox).expect("create the sandbox");
     fixture.gate.close();
@@ -588,7 +569,7 @@ async fn an_archive_payload_is_unpacked_once() {
     let runtime_root = tmp.path().join("runtime");
     let tools_root = tmp.path().join("tools");
     let payload_root = provisioned_payload_dir(&tools_root, "script");
-    let cas = InMemoryCas::new();
+    let cas = Arc::new(InMemoryCas::new());
     let stub_bytes = std::fs::read(mediapm_test_support::stub_tool_path())
         .expect("the stub binary is readable to build a fixture from");
 
@@ -801,7 +782,7 @@ async fn fixture_with_companions() -> (Fixture, BTreeMap<String, String>) {
     let runtime_root = tmp.path().join("runtime");
     let tools_root = tmp.path().join("tools");
     let payload_root = provisioned_payload_dir(&tools_root, "script");
-    let cas = InMemoryCas::new();
+    let cas = Arc::new(InMemoryCas::new());
 
     let stub_bytes = std::fs::read(mediapm_test_support::stub_tool_path())
         .expect("the stub binary is readable to build a fixture from");
@@ -1066,9 +1047,16 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
         let sandbox = fixture.tmp.path().join(format!("sandbox-{}", staging.as_str()));
         std::fs::create_dir_all(&sandbox).expect("create the sandbox");
         let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
-        prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
-            .await
-            .expect("staging a payload root this fixture holds succeeds");
+        let _guard = prepare_tool_payload(
+            &fixture.cas,
+            &tool,
+            "script",
+            &fixture.tools_root,
+            &sandbox,
+            &gate,
+        )
+        .await
+        .expect("staging a payload root this fixture holds succeeds");
         let staged = sandbox.join(script_key());
         match staging {
             PayloadStaging::InPlace => assert!(
@@ -1089,71 +1077,69 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
     }
 }
 
-/// A strategy that reads a payload directory refuses a tool whose derived
-/// directory is not usable, naming the tool and the path.
+/// A missing or stale payload root is materialized on demand.
 ///
-/// The directory is derived from the tools root and the tool id, so the check
-/// runs before the step and the failure says which tool and which path are
-/// wrong; a run that fell through to the command would report "not found" and
-/// send the reader to the tool instead of to the provisioner.
+/// The directory is derived from the tools root and the tool id. Demand
+/// materialization builds it from the document's content map the first time a
+/// step needs it, so a run that never touched the tool costs nothing; a file
+/// squatting on the entry path is a stale entry the provisioner replaces
+/// rather than a reason to fail the step.
 #[tokio::test]
-async fn strict_a_missing_payload_root_fails_before_execution() {
+async fn a_missing_or_stale_payload_root_is_materialized_on_demand() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
-    let file_tool = "script-file";
+    let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
 
-    for (label, tool_name, expected) in [
-        ("missing", "script-missing", "is not a directory"),
-        ("file", file_tool, "is not a directory"),
-    ] {
-        for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink] {
-            let mut tool = script_tool(content_map.clone(), staging);
-            tool.name = tool_name.to_string();
-            let step_id = format!("strict-root-{label}-{}", staging.as_str());
-            let tool_id = format!("{tool_name}@{step_id}");
-            if label == "file" {
-                let not_a_directory = provisioned_payload_dir(&fixture.tools_root, &tool_id);
-                std::fs::create_dir_all(not_a_directory.parent().expect("the tool directory"))
-                    .expect("create the tool directory");
-                std::fs::write(&not_a_directory, b"not a directory")
-                    .expect("plant a conflicting file");
-            }
-            let error = run_step_raw(&fixture, tool, &step_id, &step_id)
-                .await
-                .expect_err("a strategy that needs a payload must refuse one it cannot use");
-            let message = error.to_string();
-            assert!(
-                message.contains(tool_name),
-                "the {label} diagnostic for {staging:?} has to name the tool: {message}",
-            );
-            assert!(
-                message.contains("payload directory"),
-                "the {label} diagnostic for {staging:?} has to name the derived directory: {message}",
-            );
-            assert!(
-                message.contains(expected),
-                "the {label} diagnostic for {staging:?} has to be the one the check \
-                 before execution emits ('{expected}'): {message}",
-            );
-            assert!(
-                message.contains(staging.as_str()),
-                "the {label} diagnostic for {staging:?} has to name the strategy that \
-                 needs the payload: {message}",
-            );
-        }
+    for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink] {
+        let tool = script_tool(content_map.clone(), staging);
+        let tool_id = format!("script@demand-{}", staging.as_str());
+        let sandbox = fixture.tmp.path().join(format!("demand-sandbox-{}", staging.as_str()));
+        std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+        let root = provisioned_payload_dir(&fixture.tools_root, &tool_id);
+
+        let guard = prepare_tool_payload(
+            &fixture.cas,
+            &tool,
+            &tool_id,
+            &fixture.tools_root,
+            &sandbox,
+            &gate,
+        )
+        .await
+        .expect("a missing payload root is materialized before the step runs")
+        .expect("a hash-valued content map yields a guard");
+        assert!(root.join(script_key()).is_file(), "the {staging:?} payload was materialized");
+        drop(guard);
+
+        std::fs::remove_dir_all(&root).expect("remove the materialized payload");
+        std::fs::write(&root, b"not a directory").expect("plant a stale entry");
+        let guard = prepare_tool_payload(
+            &fixture.cas,
+            &tool,
+            &tool_id,
+            &fixture.tools_root,
+            &sandbox,
+            &gate,
+        )
+        .await
+        .expect("a stale entry is replaced, not reported as the tool's failure")
+        .expect("a hash-valued content map yields a guard");
+        assert!(root.is_dir(), "the {staging:?} stale entry became a payload directory");
+        assert!(root.join(script_key()).is_file(), "the {staging:?} payload is complete again");
+        drop(guard);
     }
 }
 
-/// A tool cannot stage from a payload provisioned under another identity.
+/// Demand materialization keys on the identity the run addresses, not on the
+/// spec's display name.
 ///
 /// The conductor tool id is the key of the tools map, and the provisioner lays
 /// out `<tools>/<sanitized tool id>/payload`. A spec's `name` is a display
 /// field: a document may key a tool as `script@other-key` while its name says
-/// `script`, and the payload that exists under `script` belongs to a different
-/// tool. Reading the name here would silently run the step from that other
-/// tool's tree.
+/// `script`. Materializing under the name would run the step from another
+/// tool's tree; materializing under the addressed id builds a separate entry.
 #[tokio::test]
-async fn a_tool_cannot_stage_from_a_payload_provisioned_under_another_identity() {
+async fn a_tool_materializes_under_the_identity_the_run_addresses() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
     let tool = script_tool(content_map, PayloadStaging::InPlace);
@@ -1161,11 +1147,18 @@ async fn a_tool_cannot_stage_from_a_payload_provisioned_under_another_identity()
     let sandbox = fixture.tmp.path().join("identity-split-sandbox");
     std::fs::create_dir_all(&sandbox).expect("create the sandbox");
 
-    prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
-        .await
-        .expect("the payload under the tool's own id is usable");
+    let owned =
+        prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
+            .await
+            .expect("the payload under the tool's own id is usable")
+            .expect("a hash-valued content map yields a guard");
+    assert_eq!(
+        owned.as_ref(),
+        provisioned_payload_dir(&fixture.tools_root, "script"),
+        "the guard names the entry the id addresses"
+    );
 
-    let error = prepare_tool_payload(
+    let other = prepare_tool_payload(
         &fixture.cas,
         &tool,
         "script@other-key",
@@ -1174,20 +1167,13 @@ async fn a_tool_cannot_stage_from_a_payload_provisioned_under_another_identity()
         &gate,
     )
     .await
-    .expect_err("a payload under another identity must not satisfy this tool");
-
-    let message = error.to_string();
+    .expect("the addressed identity is materialized from CAS, not borrowed from `script`")
+    .expect("a hash-valued content map yields a guard");
+    let other_dir = provisioned_payload_dir(&fixture.tools_root, "script@other-key");
+    assert_eq!(other.as_ref(), other_dir, "the guard names the addressed identity's entry");
     assert!(
-        message.contains("script@other-key"),
-        "the refusal names the identity the run addressed: {message}"
-    );
-    assert!(
-        message.contains("is not a directory"),
-        "the refusal names the derived directory as unusable: {message}"
-    );
-    assert!(
-        !message.contains("provisioned under 'script'"),
-        "the refusal must not hint at the other tool's payload: {message}"
+        other_dir.join(script_key()).is_file(),
+        "the addressed identity owns a complete payload of its own"
     );
 }
 
@@ -1195,24 +1181,37 @@ async fn a_tool_cannot_stage_from_a_payload_provisioned_under_another_identity()
 ///
 /// Executing whatever happens to be there is the failure this refuses: the tool
 /// would run with the wrong tree behind it, and the run would report a tool
-/// defect rather than a document one.
+/// defect rather than a document one. The entry is materialized from CAS first
+/// and then damaged, which is the state the completeness check exists for: the
+/// metadata still names the entry, so the fast path hands it back and only the
+/// per-entry check can notice the file is gone.
 #[tokio::test]
 async fn strict_an_incomplete_payload_root_fails_before_execution() {
     let fixture = Fixture::with_script().await;
     let content_map = fixture.content_map().await;
     let tool_name = "script-without-the-script";
-    let step_id = "strict-incomplete-root";
-    let variant = "strict-incomplete";
-    let tool_id = format!("{tool_name}@{variant}");
-    let empty_root = provisioned_payload_dir(&fixture.tools_root, &tool_id);
-    std::fs::create_dir_all(empty_root.join(host_platform_dir()))
-        .expect("create an empty payload root");
+    let tool_id = format!("{tool_name}@strict-incomplete");
+    let tool = script_tool(content_map, PayloadStaging::InPlace);
+    let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
+    let sandbox = fixture.tmp.path().join("incomplete-sandbox");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+    let root = provisioned_payload_dir(&fixture.tools_root, &tool_id);
 
-    let mut tool = script_tool(content_map, PayloadStaging::InPlace);
-    tool.name = tool_name.to_string();
-    let error = run_step_raw(&fixture, tool, step_id, variant)
-        .await
-        .expect_err("a payload root that lacks a declared entry must fail before the step runs");
+    let guard =
+        prepare_tool_payload(&fixture.cas, &tool, &tool_id, &fixture.tools_root, &sandbox, &gate)
+            .await
+            .expect("the payload is materialized on demand")
+            .expect("a hash-valued content map yields a guard");
+    assert!(root.join(script_key()).is_file(), "the first call built the entry");
+    std::fs::remove_file(root.join(script_key())).expect("remove the materialized entry");
+
+    let error =
+        prepare_tool_payload(&fixture.cas, &tool, &tool_id, &fixture.tools_root, &sandbox, &gate)
+            .await
+            .expect_err(
+                "a payload root that lacks a declared entry must fail before the step runs",
+            );
+    drop(guard);
     let message = error.to_string();
     assert!(message.contains(tool_name), "the diagnostic has to name the tool: {message}");
     assert!(
@@ -1220,7 +1219,7 @@ async fn strict_an_incomplete_payload_root_fails_before_execution() {
         "the diagnostic has to name the entry that is missing: {message}",
     );
     assert!(
-        message.contains(&empty_root.to_string_lossy().to_string()),
+        message.contains(&root.to_string_lossy().to_string()),
         "the diagnostic has to name the root it searched: {message}",
     );
     assert!(
@@ -1241,22 +1240,49 @@ async fn strict_an_incomplete_payload_root_fails_before_execution() {
 async fn strict_a_missing_deps_entry_fails_before_execution() {
     let fixture = Fixture::with_script().await;
     // The companion's bytes are in the CAS, as a reconciled map would have them,
-    // while the payload root holds only the tool's own entry.
+    // so the first materialization writes both entries into the payload root.
     let stub_bytes = std::fs::read(mediapm_test_support::stub_tool_path())
         .expect("the stub binary is readable to build a fixture from");
     let companion_hash =
         fixture.cas.put(Bytes::from(stub_bytes)).await.expect("import the companion script");
     let mut content_map = fixture.content_map().await;
     content_map.insert(companion_key(), companion_hash.to_hex());
+
+    let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
     for staging in [PayloadStaging::InPlace, PayloadStaging::HardLink] {
         let tool = script_tool(content_map.clone(), staging);
         let step_id = format!("strict-deps-{}", staging.as_str());
         let tool_id = format!("script@{step_id}");
+        let sandbox = fixture.tmp.path().join(format!("deps-sandbox-{}", staging.as_str()));
+        std::fs::create_dir_all(&sandbox).expect("create the sandbox");
         let expected_path =
             provisioned_payload_dir(&fixture.tools_root, &tool_id).join(companion_key());
-        let error = run_step(&fixture, tool, &step_id, &step_id)
-            .await
-            .expect_err("a payload root missing a declared companion must fail the step");
+
+        let guard = prepare_tool_payload(
+            &fixture.cas,
+            &tool,
+            &tool_id,
+            &fixture.tools_root,
+            &sandbox,
+            &gate,
+        )
+        .await
+        .expect("the payload is materialized on demand")
+        .expect("a hash-valued content map yields a guard");
+        assert!(expected_path.is_file(), "the companion was materialized with the tool");
+        std::fs::remove_file(&expected_path).expect("remove the materialized companion");
+
+        let error = prepare_tool_payload(
+            &fixture.cas,
+            &tool,
+            &tool_id,
+            &fixture.tools_root,
+            &sandbox,
+            &gate,
+        )
+        .await
+        .expect_err("a payload root missing a declared companion must fail the step");
+        drop(guard);
         let message = error.to_string();
         assert!(
             message.contains(&companion_key()),

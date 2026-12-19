@@ -1289,6 +1289,20 @@ async fn process_tool_sources_inner(
     // decrements it when its measured work ends; the last one flips the phase
     // to Finalizing while CAS imports and the payload README still run.
     let measured_remaining = Arc::new(AtomicU64::new(downloaded.entries.len() as u64));
+    // The CAS-import phase has its own budget: one item per source, whose total
+    // is the payload size once that is known. Keeping it beside the process
+    // budget lets the import report real byte progress without growing (and
+    // momentarily shrinking) the process bar's denominator.
+    let mut cas_budget = MultiItemBudget::with_capacity(downloaded.entries.len());
+    for _ in &downloaded.entries {
+        cas_budget.add_item(0);
+    }
+    let cas_budget = Arc::new(cas_budget);
+    // Sources whose import has not landed yet: the last landing flips the CAS
+    // phase to Finalizing, exactly as `measured_remaining` does for the pack.
+    let cas_remaining = Arc::new(AtomicU64::new(downloaded.entries.len() as u64));
+    let cas_completed = Arc::new(Mutex::new(0u64));
+    let total_sources_u64 = downloaded.entries.len() as u64;
 
     // Fire initial progress snapshot so the bar shows the byte aggregate
     // immediately, not just the item count from bar construction.
@@ -1345,10 +1359,13 @@ async fn process_tool_sources_inner(
     for (index, (source, plan)) in downloaded.entries.iter().zip(&plans).enumerate() {
         let completed_items = Arc::clone(&completed_items);
         let measured_remaining = Arc::clone(&measured_remaining);
+        let cas_remaining = Arc::clone(&cas_remaining);
+        let cas_completed = Arc::clone(&cas_completed);
         // Bind shared views before the `async move` so the future captures
         // references instead of moving the budget and callback out of this
         // loop.
         let budget = &budget;
+        let cas_budget = &cas_budget;
         let progress_cb = progress_cb.as_ref();
         process_futures.push(async move {
             // Source checkpoint: a cancelled pool fails fast instead of
@@ -1378,6 +1395,11 @@ async fn process_tool_sources_inner(
                 &completed_items,
                 total_items_u64,
                 &measured_remaining,
+                cas_budget,
+                index,
+                &cas_completed,
+                &cas_remaining,
+                total_sources_u64,
             )
             .await;
             (index, result)
@@ -2031,10 +2053,13 @@ fn fire_progress(
 ///
 /// Returns the CAS address and the payload's lowercase hex SHA-256. The file is
 /// read asynchronously and never buffered whole, so a large tool archive is not
-/// held in memory.
+/// held in memory. `on_bytes` runs after every successful read with the number
+/// of bytes the CAS writer just consumed, so a caller can account the import as
+/// it happens instead of only when it lands.
 async fn stream_payload_into_cas(
     packed: &PackedArchive,
     cas: &impl mediapm_cas::CasApi,
+    on_bytes: &(dyn Fn(u64) + Sync),
 ) -> Result<(mediapm_cas::Hash, String), crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2042,9 +2067,41 @@ async fn stream_payload_into_cas(
     let payload_file = tokio::fs::File::open(&payload_path)
         .await
         .map_err(|source| ConductorError::io("open payload file", &payload_path, source))?;
-    let mut tee = Sha256Tee::new(payload_file);
-    let hash = cas.put_stream(&mut tee).await.map_err(ConductorError::Cas)?;
+    let tee = Sha256Tee::new(payload_file);
+    let mut reader = CasProgressReader { inner: tee, on_bytes };
+    let hash = cas.put_stream(&mut reader).await.map_err(ConductorError::Cas)?;
+    let CasProgressReader { inner: tee, .. } = reader;
     Ok((hash, tee.finish_hex()))
+}
+
+/// A reader that reports how many bytes the CAS import consumed after each
+/// successful read.
+///
+/// The callback runs only once the bytes were handed to the CAS writer, never
+/// for a read that failed or is still pending, so a bar fed from it can never
+/// claim more than the import took.
+struct CasProgressReader<'a, R> {
+    inner: R,
+    on_bytes: &'a (dyn Fn(u64) + Sync),
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CasProgressReader<'_, R> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = &result {
+            let read = (buf.filled().len() - before) as u64;
+            if read > 0 {
+                (this.on_bytes)(read);
+            }
+        }
+        result
+    }
 }
 
 /// Records `items` completed Process-phase items and delivers one snapshot.
@@ -2108,6 +2165,83 @@ fn finish_process_measured_work(
     }
 }
 
+/// Records `amount` CAS-import bytes as the store consumed them.
+///
+/// The budget item is advanced first, so the snapshot a caller relays always
+/// matches what was actually taken from the payload reader: a byte is never
+/// counted before the CAS writer read it.
+fn report_cas_bytes(
+    budget: &MultiItemBudget,
+    item_idx: usize,
+    amount: u64,
+    completed: &Mutex<u64>,
+    total_sources: u64,
+    progress_cb: Option<&ProviderProgressCallback>,
+    remaining: &AtomicU64,
+) {
+    budget.advance(item_idx, amount);
+    if let Some(cb) = progress_cb {
+        let done = *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        fire_progress(
+            cb,
+            ProviderPhase::Cas,
+            measured_progress_state(remaining),
+            (done, total_sources),
+            budget,
+        );
+    }
+}
+
+/// Announces a CAS import before its bytes move, so the phase bar opens on the
+/// payload's real denominator instead of on zero.
+fn begin_cas_item(
+    budget: &MultiItemBudget,
+    item_idx: usize,
+    total_bytes: u64,
+    completed: &Mutex<u64>,
+    total_sources: u64,
+    progress_cb: Option<&ProviderProgressCallback>,
+    remaining: &AtomicU64,
+) {
+    budget.set_total(item_idx, total_bytes);
+    if let Some(cb) = progress_cb {
+        let done = *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        fire_progress(
+            cb,
+            ProviderPhase::Cas,
+            measured_progress_state(remaining),
+            (done, total_sources),
+            budget,
+        );
+    }
+}
+
+/// Marks one source's payload landed in CAS.
+///
+/// The last landing flips the CAS phase to [`ProviderProgressState::Finalizing`]:
+/// every byte is durable and only the payload README and the result merge may
+/// still run.
+fn finish_cas_item(
+    completed: &Mutex<u64>,
+    total_sources: u64,
+    progress_cb: Option<&ProviderProgressCallback>,
+    budget: &MultiItemBudget,
+    remaining: &AtomicU64,
+) {
+    let mut done = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *done += 1;
+    let previous = remaining.fetch_sub(1, Ordering::AcqRel);
+    debug_assert!(previous > 0, "one CAS source lands exactly once");
+    if let Some(cb) = progress_cb {
+        let state = if previous == 1 {
+            ProviderProgressState::Finalizing
+        } else {
+            ProviderProgressState::Active
+        };
+        fire_progress(cb, ProviderPhase::Cas, state, (*done, total_sources), budget);
+    }
+}
+
 /// Processes one downloaded source: pack archives or import binaries to CAS.
 ///
 /// For archive formats (ZIP, tar.gz, tar.xz): unpack and pack in one pass →
@@ -2161,6 +2295,11 @@ async fn process_single_source(
     completed_items: &Arc<Mutex<u64>>,
     total_items: u64,
     measured_remaining: &Arc<AtomicU64>,
+    cas_budget: &MultiItemBudget,
+    cas_item_idx: usize,
+    cas_completed: &Mutex<u64>,
+    cas_remaining: &AtomicU64,
+    total_sources: u64,
 ) -> Result<ProcessedSource, crate::error::ConductorError> {
     use crate::error::ConductorError;
 
@@ -2285,7 +2424,36 @@ async fn process_single_source(
         };
         let exec_path = canonical_exec_path(exec_path, tool_id, layout.executable);
 
-        let (hash, sha256) = stream_payload_into_cas(&packed, cas).await?;
+        // The CAS imports the payload file, whose length includes the ZIP
+        // container around the member bytes; the compress budget counts only
+        // member content, so its total cannot size this phase's bar.
+        let payload_path = packed.payload_path();
+        let payload_bytes = tokio::fs::metadata(&payload_path)
+            .await
+            .map(|meta| meta.len())
+            .map_err(|source| ConductorError::io("stat payload file", &payload_path, source))?;
+        begin_cas_item(
+            cas_budget,
+            cas_item_idx,
+            payload_bytes,
+            cas_completed,
+            total_sources,
+            progress_cb,
+            cas_remaining,
+        );
+        let on_bytes = |read: u64| {
+            report_cas_bytes(
+                cas_budget,
+                cas_item_idx,
+                read,
+                cas_completed,
+                total_sources,
+                progress_cb,
+                cas_remaining,
+            );
+        };
+        let (hash, sha256) = stream_payload_into_cas(&packed, cas, &on_bytes).await?;
+        finish_cas_item(cas_completed, total_sources, progress_cb, cas_budget, cas_remaining);
         // Both archive items are durable now that the payload is in CAS.
         report_process_progress(
             completed_items,
@@ -2346,7 +2514,20 @@ async fn process_single_source(
             total_items,
             budget,
         );
+        begin_cas_item(
+            cas_budget,
+            cas_item_idx,
+            cost,
+            cas_completed,
+            total_sources,
+            progress_cb,
+            cas_remaining,
+        );
         let hash = cas.put(owned).await.map_err(ConductorError::Cas)?;
+        // The bytes are durable only now, so the CAS item is counted at landing
+        // rather than when the put started.
+        cas_budget.set_pos(cas_item_idx, cost);
+        finish_cas_item(cas_completed, total_sources, progress_cb, cas_budget, cas_remaining);
         // The binary item is durable now that its bytes are in CAS.
         report_process_progress(
             completed_items,
@@ -5146,6 +5327,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5177,6 +5367,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5208,6 +5407,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5238,6 +5446,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             1u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5273,6 +5490,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             1u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .expect("process_single_source should succeed for binary");
@@ -5822,6 +6048,15 @@ mod tests {
             &completed,
             1u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5863,6 +6098,15 @@ mod tests {
             &completed,
             2u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5929,6 +6173,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -5941,14 +6194,26 @@ mod tests {
             all.len()
         );
 
-        // Verify monotonicity and pos ≤ total for all snapshots.
-        let mut prev_pos = 0u64;
+        // Verify monotonicity and pos ≤ total per phase: the process and CAS
+        // phases own separate byte budgets, so their snapshots interleave and
+        // only each phase's own sequence has to move forward.
+        let mut prev = [0u64; 2];
         for (i, snap) in all.iter().enumerate() {
+            let slot = match snap.phase {
+                ProviderPhase::Process => 0,
+                ProviderPhase::Cas => 1,
+                _ => continue,
+            };
             let pos = snap.bytes.0;
             let tot = snap.bytes.1;
-            assert!(pos >= prev_pos, "position decreased at snapshot {i}: {pos} < {prev_pos}");
+            assert!(
+                pos >= prev[slot],
+                "position decreased at snapshot {i} ({:?}): {pos} < {}",
+                snap.phase,
+                prev[slot]
+            );
             assert!(pos <= tot, "position {pos} exceeds total {tot} at snapshot {i}");
-            prev_pos = pos;
+            prev[slot] = pos;
         }
     }
 
@@ -5989,6 +6254,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .unwrap();
@@ -7243,6 +7517,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             2,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .expect_err("a cancelled source fails");
@@ -7471,11 +7754,11 @@ mod tests {
         assert_eq!(last.items, (2, 2), "every item is durable by the final snapshot");
     }
 
-    /// A binary source's item is counted only after its CAS `put` returns.
+    /// A binary source's CAS item is counted only after its `put` returns.
     ///
-    /// The measured work (the hash) ends before the import, so the phase is
-    /// already Finalizing while the import is parked; the tally must stay
-    /// short of its total until the bytes are durable.
+    /// The import phase is still Active while the put is parked (its bytes are
+    /// not durable yet), and its tally stays short of the total until they
+    /// are.
     #[tokio::test]
     async fn binary_item_is_counted_only_after_its_cas_put_lands() {
         let cas = BlockingPutCas::new(0);
@@ -7502,10 +7785,11 @@ mod tests {
         {
             let all = snapshots.lock().unwrap();
             let last = all.last().expect("a snapshot precedes the blocked import");
+            assert_eq!(last.phase, ProviderPhase::Cas, "the CAS phase owns the parked import");
             assert_eq!(
                 last.state,
-                ProviderProgressState::Finalizing,
-                "the blocked import is finalizing: {last:?}"
+                ProviderProgressState::Active,
+                "the blocked import is still active: {last:?}"
             );
             assert_eq!(
                 last.items,
@@ -9589,6 +9873,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             item_count as u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await;
         (result, cas)
@@ -9970,6 +10263,15 @@ mod tests {
             &Arc::new(Mutex::new(0)),
             1u64,
             &Arc::new(AtomicU64::new(1)),
+            &{
+                let mut cas_budget = MultiItemBudget::new();
+                cas_budget.add_item(u64::MAX);
+                cas_budget
+            },
+            0,
+            &Mutex::new(0),
+            &AtomicU64::new(1),
+            1,
         )
         .await
         .expect("binary processes");

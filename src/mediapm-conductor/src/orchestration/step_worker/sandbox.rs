@@ -31,7 +31,7 @@ use mediapm_utils::dir_gate::DirGate;
 use crate::config::PayloadStaging;
 use crate::error::ConductorError;
 use crate::orchestration::protocol::UnifiedToolSpec;
-use crate::provision::link_to_sandbox;
+use crate::provision::{ProvisionCache, ProvisionedTool, link_to_sandbox};
 
 /// Creates a temporary sandbox directory for step execution.
 ///
@@ -143,38 +143,54 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
 /// Makes the tool's payload available to a step under its declared strategy.
 ///
 /// `copy` writes the content map into the sandbox, exactly as every step used
-/// to; the other two read the tree the provisioner already built, so the cost
-/// of staging is entries rather than bytes. The working directory stays the
-/// sandbox in all three cases: only the executable moves, and a tool that
-/// writes an output writes it where the capture phase looks for it.
+/// to; the other two read the tree the provisioner builds, so the cost of
+/// staging is entries rather than bytes. That tree is materialized here, on
+/// demand, from the content map the document declares: a tool no step runs is
+/// never extracted, and a tool the first step runs is extracted once and then
+/// served from the entry.
+///
+/// Returns the provision guard for a strategy that reads the tree. The guard
+/// holds a shared lock on the entry, so the caller keeps it for as long as the
+/// step runs and a prune or expiry sweep cannot remove a payload in use.
+///
+/// The working directory stays the sandbox in all three cases: only the
+/// executable moves, and a tool that writes an output writes it where the
+/// capture phase looks for it.
 ///
 /// # Errors
 ///
 /// Returns [`ConductorError::Workflow`] naming the tool and the path when a
 /// strategy that needs a payload directory cannot use the derived one, or when
 /// a content-map entry the payload must hold is absent from it.
-/// Returns the copy, link, or CAS failure when the staging itself fails.
-pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
-    cas: &C,
+/// Returns the copy, link, CAS, or provision failure when the staging itself
+/// fails.
+pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync + 'static>(
+    cas: &Arc<C>,
     tool_spec: &UnifiedToolSpec,
     tool_call_id: &str,
     tools_dir: &Path,
     sandbox_dir: &Path,
     gate: &Arc<DirGate>,
-) -> Result<(), ConductorError> {
+) -> Result<Option<ProvisionedTool>, ConductorError> {
     match tool_spec.payload_staging {
         PayloadStaging::Copy => {
-            materialize_content_map(cas, &tool_spec.tool_content_map, sandbox_dir, gate).await
+            materialize_content_map(cas.as_ref(), &tool_spec.tool_content_map, sandbox_dir, gate)
+                .await?;
+            Ok(None)
         }
         PayloadStaging::InPlace => {
+            let guard =
+                materialize_payload_on_demand(cas, tool_spec, tool_call_id, tools_dir).await?;
             require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?;
-            Ok(())
+            Ok(guard)
         }
         PayloadStaging::HardLink => {
+            let guard =
+                materialize_payload_on_demand(cas, tool_spec, tool_call_id, tools_dir).await?;
             let Some(payload_root) =
                 require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?
             else {
-                return Ok(());
+                return Ok(guard);
             };
             let sandbox = sandbox_dir.to_path_buf();
             let root = payload_root.clone();
@@ -189,9 +205,38 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync>(
                     payload_root.display(),
                     detail,
                 ))
-            })
+            })?;
+            Ok(guard)
         }
     }
+}
+
+/// Materializes a tool's payload tree from CAS the first time a step needs it.
+///
+/// The content map may carry inline descriptions beside hash entries; only the
+/// entries that parse as hashes name bytes in the store, so only those are
+/// handed to the provision cache (the same filtering the sync used when it
+/// materialized every active tool ahead of time).
+///
+/// Returns `None` when the tool has no hash-valued payload entries: there is
+/// nothing to extract and the staging checks decide what the step needs.
+async fn materialize_payload_on_demand<C: CasApi + Send + Sync + 'static>(
+    cas: &Arc<C>,
+    tool_spec: &UnifiedToolSpec,
+    tool_call_id: &str,
+    tools_dir: &Path,
+) -> Result<Option<ProvisionedTool>, ConductorError> {
+    let content_map: BTreeMap<String, Hash> = tool_spec
+        .tool_content_map
+        .iter()
+        .filter_map(|(key, value)| value.parse::<Hash>().ok().map(|hash| (key.clone(), hash)))
+        .collect();
+    if content_map.is_empty() {
+        return Ok(None);
+    }
+    let cache = ProvisionCache::new(tools_dir.to_path_buf(), Arc::clone(cas), None);
+    let guard = cache.materialize(tool_call_id, &content_map).await?;
+    Ok(Some(guard))
 }
 
 /// Checks the payload directory a strategy that reads one depends on, and

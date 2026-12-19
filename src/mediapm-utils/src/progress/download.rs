@@ -23,6 +23,10 @@ pub enum ProviderPhase {
     Fetch,
     /// Phase 3: processing (extract, repack, CAS import).
     Process,
+    /// Phase 4: importing the processed payload into the content-addressed
+    /// store. Counted as the store consumes the bytes, so a large import shows
+    /// its own streaming progress instead of extending the process tail.
+    Cas,
 }
 
 /// Whether a provider phase can still produce measured progress.
@@ -51,7 +55,8 @@ pub struct ProviderProgressSnapshot {
     /// Phase 1: sources resolved; Phase 2: files fetched; Phase 3: entries processed.
     pub items: (u64, u64),
     /// Bytes completed vs total `(completed, total)`.
-    /// Phase 1: `(0, 0)`; Phase 2: downloaded bytes; Phase 3: CAS-imported bytes.
+    /// Phase 1: `(0, 0)`; Phase 2: downloaded bytes; Phase 3: packed bytes;
+    /// Phase 4: bytes the CAS import consumed.
     pub bytes: (u64, u64),
 }
 
