@@ -29,6 +29,7 @@ use crate::config::WorkflowStepSpec;
 use crate::derived_hash::DerivedHash;
 use crate::error::ConductorError;
 use crate::instance_key_secret::ResolvedSecretMode;
+use crate::provision::ProvisionCache;
 use crate::state::{ConductorState, SettlingStep, ToolCallInstance, merge_captured_outputs};
 
 use ractor::rpc::CallResult;
@@ -386,6 +387,13 @@ where
     conductor_tools_dir: PathBuf,
     /// Facade's runtime gate, handed to every step request for leased creation.
     runtime_gate: Arc<DirGate>,
+    /// One provisioning cache for this tools root, shared by every step worker.
+    ///
+    /// A cache per step would give each step its own single-flight map and
+    /// extraction semaphore, so two concurrent steps of one tool would each
+    /// drive an extraction and serialize on the entry's exclusive lock instead
+    /// of the second waiting on the first's completion notification.
+    provision_cache: Arc<ProvisionCache<C>>,
     /// Facade's cancellation handle, cloned into every step worker so a
     /// shutdown can stop work an abandoned run left in flight.
     cancellation: StepCancellation,
@@ -674,11 +682,14 @@ where
         runtime_gate: Arc<DirGate>,
         cancellation: StepCancellation,
     ) -> Self {
+        let provision_cache =
+            Arc::new(ProvisionCache::new(conductor_tools_dir.clone(), Arc::clone(&cas), None));
         Self {
             cas,
             conductor_tmp_dir,
             conductor_tools_dir,
             runtime_gate,
+            provision_cache,
             cancellation,
             workers: Vec::new(),
             supervisor: None,
@@ -702,6 +713,7 @@ where
             })?;
             self.workers = spawn_step_worker_pool(
                 self.cas.clone(),
+                Arc::clone(&self.provision_cache),
                 pool_size,
                 supervisor,
                 self.cancellation.clone(),

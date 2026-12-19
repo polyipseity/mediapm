@@ -21,6 +21,7 @@ use crate::instance_key::{
 };
 use crate::instance_key_secret::ResolvedSecretMode;
 use crate::orchestration::protocol::{StepExecutionBundle, StepExecutionRequest, UnifiedToolSpec};
+use crate::provision::ProvisionCache;
 use crate::state::{ResolvedInput, StepRef, ToolCallInstance};
 use crate::work_material::{
     StepWorkMaterial, merge_output_specs, output_tokens, producible_output_specs,
@@ -365,8 +366,13 @@ async fn try_cache_hit<C: CasApi + ConstraintApi + Send + Sync>(
 }
 
 /// Executes a prepared step on a cache miss or forced rerun.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the step execution seam threads CAS, the shared provision cache, the request, and cancellation explicitly rather than hiding them in a context struct"
+)]
 async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync + 'static>(
     cas: &Arc<C>,
+    provision_cache: &ProvisionCache<C>,
     request: &StepExecutionRequest,
     prepared: &PreparedStep<'_>,
     resolved_inputs: &[ResolvedInput],
@@ -376,6 +382,7 @@ async fn execute_prepared_step<C: CasApi + ConstraintApi + Send + Sync + 'static
 ) -> Result<StepExecutionBundle, ConductorError> {
     execute_miss(
         cas,
+        provision_cache,
         request,
         prepared,
         resolved_inputs,
@@ -402,6 +409,7 @@ fn ensure_within_deadline(deadline: Option<std::time::Instant>) -> Result<(), Co
 /// Executes one step: resolves inputs, runs the tool, captures outputs.
 pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync + 'static>(
     cas: &Arc<C>,
+    provision_cache: &ProvisionCache<C>,
     request: StepExecutionRequest,
     cancellation: &StepCancellation,
 ) -> Result<StepExecutionBundle, ConductorError> {
@@ -415,6 +423,7 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync + 'stat
             CacheDecision::Execute { lookup_side_effects, maintenance_rekey } => {
                 return execute_prepared_step(
                     cas,
+                    provision_cache,
                     &request,
                     &prepared,
                     &resolved_inputs,
@@ -429,6 +438,7 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync + 'stat
 
     execute_prepared_step(
         cas,
+        provision_cache,
         &request,
         &prepared,
         &resolved_inputs,
@@ -440,8 +450,13 @@ pub(super) async fn execute_step<C: CasApi + ConstraintApi + Send + Sync + 'stat
 }
 
 /// Executes a step on cache miss (or forced rerun/blob-miss fallback).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the step execution seam threads CAS, the shared provision cache, the request, and cancellation explicitly rather than hiding them in a context struct"
+)]
 async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync + 'static>(
     cas: &Arc<C>,
+    provision_cache: &ProvisionCache<C>,
     request: &StepExecutionRequest,
     prepared: &PreparedStep<'_>,
     resolved_inputs: &[ResolvedInput],
@@ -472,11 +487,14 @@ async fn execute_miss<C: CasApi + ConstraintApi + Send + Sync + 'static>(
     // this step is executing from.
     let _payload_guard = prepare_tool_payload(
         cas,
+        provision_cache,
         tool_spec,
         tool_call_id,
         &request.conductor_tools_dir,
         &sandbox_dir,
         &request.runtime_gate,
+        request.deadline,
+        cancellation,
     )
     .await?;
 
@@ -623,12 +641,25 @@ mod tests {
     use mediapm_cas::Hash;
 
     use super::{StepCancellation, build_env_vars, execute_step};
+
+    /// A provisioning cache for steps that stage by copy, which never
+    /// materialize a payload and so never touch this cache's state.
+    fn unused_provision_cache(
+        cas: &Arc<mediapm_cas::InMemoryCas>,
+    ) -> ProvisionCache<mediapm_cas::InMemoryCas> {
+        ProvisionCache::new(
+            std::env::temp_dir().join("mediapm-unused-step-tools"),
+            Arc::clone(cas),
+            None,
+        )
+    }
     use crate::ConductorError;
     use crate::config::{OutputCaptureSpec, SaveMode, WorkflowStepSpec};
     use crate::derived_hash::DerivedHash;
     use crate::orchestration::protocol::{
         StepExecutionBundle, StepExecutionRequest, UnifiedNickelDocument, UnifiedToolSpec,
     };
+    use crate::provision::ProvisionCache;
     use crate::state::{ConductorState, StepRef};
     use crate::work_material::{
         discarded_step_fields, merge_output_specs, producible_output_specs,
@@ -785,7 +816,9 @@ mod tests {
             instance_key_mode: mode,
             deadline: None,
         };
-        execute_step(cas, request, &StepCancellation::new()).await.expect("the echo builtin runs")
+        execute_step(cas, &unused_provision_cache(cas), request, &StepCancellation::new())
+            .await
+            .expect("the echo builtin runs")
     }
 
     /// A builtin step is stopped by its run deadline.
@@ -860,9 +893,10 @@ mod tests {
         };
 
         let started = std::time::Instant::now();
-        let error = execute_step(&cas, request, &StepCancellation::new())
-            .await
-            .expect_err("the deadline ends the held builtin");
+        let error =
+            execute_step(&cas, &unused_provision_cache(&cas), request, &StepCancellation::new())
+                .await
+                .expect_err("the deadline ends the held builtin");
 
         assert!(
             matches!(error, ConductorError::RunDeadlineExceeded),
@@ -1743,7 +1777,7 @@ mod tests {
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
             deadline: None,
         };
-        execute_step(cas, request, &StepCancellation::new()).await
+        execute_step(cas, &unused_provision_cache(cas), request, &StepCancellation::new()).await
     }
 
     /// A step that declares only a sidecar inherits the tool's tolerant
@@ -1881,9 +1915,10 @@ mod tests {
             instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
             deadline: None,
         };
-        let err = execute_step(&cas, request, &StepCancellation::new())
-            .await
-            .expect_err("bare logical id must not resolve");
+        let err =
+            execute_step(&cas, &unused_provision_cache(&cas), request, &StepCancellation::new())
+                .await
+                .expect_err("bare logical id must not resolve");
         let msg = err.to_string();
         assert!(msg.contains("unknown tool"), "{msg}");
         assert!(msg.contains("echo"), "{msg}");

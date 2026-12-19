@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use mediapm_cas::{CasApi, Hash};
 use mediapm_conductor_builtin_archive;
@@ -31,6 +32,7 @@ use mediapm_utils::dir_gate::DirGate;
 use crate::config::PayloadStaging;
 use crate::error::ConductorError;
 use crate::orchestration::protocol::UnifiedToolSpec;
+use crate::orchestration::step_worker::StepCancellation;
 use crate::provision::{ProvisionCache, ProvisionedTool, link_to_sandbox};
 
 /// Creates a temporary sandbox directory for step execution.
@@ -164,13 +166,20 @@ pub(super) async fn materialize_content_map<C: CasApi + Send + Sync>(
 /// a content-map entry the payload must hold is absent from it.
 /// Returns the copy, link, CAS, or provision failure when the staging itself
 /// fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the step execution seam threads CAS, the shared provision cache, the request, and cancellation explicitly rather than hiding them in a context struct"
+)]
 pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync + 'static>(
     cas: &Arc<C>,
+    provision_cache: &ProvisionCache<C>,
     tool_spec: &UnifiedToolSpec,
     tool_call_id: &str,
     tools_dir: &Path,
     sandbox_dir: &Path,
     gate: &Arc<DirGate>,
+    deadline: Option<Instant>,
+    cancellation: &StepCancellation,
 ) -> Result<Option<ProvisionedTool>, ConductorError> {
     match tool_spec.payload_staging {
         PayloadStaging::Copy => {
@@ -179,14 +188,26 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync + 'static>(
             Ok(None)
         }
         PayloadStaging::InPlace => {
-            let guard =
-                materialize_payload_on_demand(cas, tool_spec, tool_call_id, tools_dir).await?;
+            let guard = materialize_payload_on_demand(
+                provision_cache,
+                tool_spec,
+                tool_call_id,
+                deadline,
+                cancellation,
+            )
+            .await?;
             require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?;
             Ok(guard)
         }
         PayloadStaging::HardLink => {
-            let guard =
-                materialize_payload_on_demand(cas, tool_spec, tool_call_id, tools_dir).await?;
+            let guard = materialize_payload_on_demand(
+                provision_cache,
+                tool_spec,
+                tool_call_id,
+                deadline,
+                cancellation,
+            )
+            .await?;
             let Some(payload_root) =
                 require_usable_payload_root(tool_spec, tool_call_id, tools_dir)?
             else {
@@ -220,11 +241,17 @@ pub(super) async fn prepare_tool_payload<C: CasApi + Send + Sync + 'static>(
 ///
 /// Returns `None` when the tool has no hash-valued payload entries: there is
 /// nothing to extract and the staging checks decide what the step needs.
+///
+/// The cache is the one shared by every step of the run, so two concurrent
+/// steps of the same tool deduplicate through its single-flight `pending` map
+/// instead of each driving an extraction that serializes on the entry's
+/// exclusive lock.
 async fn materialize_payload_on_demand<C: CasApi + Send + Sync + 'static>(
-    cas: &Arc<C>,
+    provision_cache: &ProvisionCache<C>,
     tool_spec: &UnifiedToolSpec,
     tool_call_id: &str,
-    tools_dir: &Path,
+    deadline: Option<Instant>,
+    cancellation: &StepCancellation,
 ) -> Result<Option<ProvisionedTool>, ConductorError> {
     let content_map: BTreeMap<String, Hash> = tool_spec
         .tool_content_map
@@ -234,9 +261,42 @@ async fn materialize_payload_on_demand<C: CasApi + Send + Sync + 'static>(
     if content_map.is_empty() {
         return Ok(None);
     }
-    let cache = ProvisionCache::new(tools_dir.to_path_buf(), Arc::clone(cas), None);
-    let guard = cache.materialize(tool_call_id, &content_map).await?;
+    let materialize = provision_cache.materialize(tool_call_id, &content_map);
+    let guard = race_materialization(materialize, deadline, cancellation).await?;
     Ok(Some(guard))
+}
+
+/// Awaits materialization under the step's deadline and cancellation.
+///
+/// The pre-dispatch deadline check cannot see inside a CAS fetch or an archive
+/// extraction, so a materialization that outlives the run's deadline or a
+/// shutdown would keep a worker busy after the caller gave up. Racing the
+/// future drops it at the bound, which releases whatever lock or permit it
+/// held through its own destructors.
+async fn race_materialization<F>(
+    materialize: F,
+    deadline: Option<Instant>,
+    cancellation: &StepCancellation,
+) -> Result<ProvisionedTool, ConductorError>
+where
+    F: std::future::Future<Output = Result<ProvisionedTool, ConductorError>>,
+{
+    tokio::select! {
+        biased;
+        result = materialize => result,
+        () = wait_until_deadline(deadline) => Err(ConductorError::RunDeadlineExceeded),
+        () = cancellation.cancelled() => Err(ConductorError::Workflow(
+            "tool payload materialization was cancelled by conductor shutdown".to_string(),
+        )),
+    }
+}
+
+/// Resolves at `deadline`, or never when the run has none.
+async fn wait_until_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Checks the payload directory a strategy that reads one depends on, and

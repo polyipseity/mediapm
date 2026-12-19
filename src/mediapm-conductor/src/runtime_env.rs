@@ -376,6 +376,10 @@ fn render_dotenv_quoted_value(value: &str) -> String {
 /// dotenv reads: `<tools_base_dir>/<sanitized conductor tool id>/payload`. One
 /// function answers it because a step that stages from a payload reads the same
 /// directory the provisioner filled.
+///
+/// The directory is materialized on demand, so it may not exist until a step
+/// that runs the tool needs it; see [`write_generated_dotenv`] for the lifetime
+/// of the paths derived from it.
 #[must_use]
 pub fn provisioned_payload_dir(tools_base_dir: &Path, conductor_tool_id: &str) -> PathBuf {
     tools_base_dir.join(sanitize_tool_id(conductor_tool_id)).join(PAYLOAD_DIR_NAME)
@@ -401,6 +405,18 @@ pub fn provisioned_payload_dir(tools_base_dir: &Path, conductor_tool_id: &str) -
 /// matching the [`crate::provision::ProvisionCache`] deployment layout
 /// (`tools_dir/<sanitized_conductor_tool_id>/payload/`).
 /// All paths are resolved to absolute before writing.
+///
+/// # Path lifetime
+///
+/// The written paths name where a payload *will* be materialized, not files
+/// that already exist: there is no proactive extraction at sync time, so an
+/// entry is absent until the first step that runs the tool materializes it
+/// through [`ProvisionCache::materialize`](crate::provision::ProvisionCache::materialize).
+/// Once materialized, the path stays valid while the running step's payload
+/// guard holds the entry's shared lock (a prune or expiry sweep cannot remove
+/// an entry in use) and may be reclaimed after the tool has gone unused for
+/// the cache TTL. A consumer that reads one of these paths outside a step that
+/// runs the tool is reading a path nothing guarantees yet.
 ///
 /// # Errors
 ///

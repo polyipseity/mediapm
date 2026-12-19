@@ -6215,6 +6215,25 @@ mod tests {
             assert!(pos <= tot, "position {pos} exceeds total {tot} at snapshot {i}");
             prev[slot] = pos;
         }
+
+        // The CAS arm streams: an intermediate snapshot shows bytes consumed
+        // but not all of them, and the last one lands the whole payload. A
+        // bar fed from this can never sit full while the import is still
+        // reading, nor stop short once it finished.
+        let cas_snapshots: Vec<&ProviderProgressSnapshot> =
+            all.iter().filter(|snap| snap.phase == ProviderPhase::Cas).collect();
+        assert!(!cas_snapshots.is_empty(), "the CAS phase must report progress");
+        assert!(
+            cas_snapshots.iter().any(|snap| snap.bytes.0 > 0 && snap.bytes.0 < snap.bytes.1),
+            "an intermediate CAS snapshot must show partial bytes, got {:?}",
+            cas_snapshots.iter().map(|snap| snap.bytes).collect::<Vec<_>>()
+        );
+        let last = cas_snapshots.last().expect("at least one CAS snapshot");
+        assert_eq!(
+            last.bytes.0, last.bytes.1,
+            "the final CAS snapshot lands the whole payload ({:?})",
+            last.bytes
+        );
     }
 
     /// The `[pro]` prefix counts completed budget items. Within one source the

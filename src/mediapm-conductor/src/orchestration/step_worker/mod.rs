@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 use crate::error::ConductorError;
 use crate::orchestration::protocol::{StepExecutionBundle, StepExecutionRequest};
+use crate::provision::ProvisionCache;
 
 mod cache;
 pub(crate) mod capture;
@@ -168,6 +169,10 @@ impl<C> Default for StepWorkerActor<C> {
 struct StepWorkerState<C: CasApi + ConstraintApi + Send + Sync> {
     /// Shared CAS handle for content I/O.
     cas: Arc<C>,
+    /// One provisioning cache per tools root, shared by every worker in the
+    /// pool: its single-flight map and extraction semaphore are what keep two
+    /// concurrent steps of the same tool from each driving an extraction.
+    provision_cache: Arc<ProvisionCache<C>>,
     /// Cancellation of the conductor's step work, observed by the executable
     /// process runner so a shutdown can stop a child that an abandoned run
     /// left running.
@@ -195,8 +200,13 @@ impl<C: CasApi + ConstraintApi + Send + Sync + 'static> Actor for StepWorkerActo
     ) -> Result<(), ActorProcessingErr> {
         match message {
             StepWorkerMessage::ExecuteStep(request, reply) => {
-                let result =
-                    executor::execute_step(&state.cas, *request, &state.cancellation).await;
+                let result = executor::execute_step(
+                    &state.cas,
+                    &state.provision_cache,
+                    *request,
+                    &state.cancellation,
+                )
+                .await;
                 let _ = reply.send(result);
             }
         }
@@ -208,13 +218,18 @@ impl<C: CasApi + ConstraintApi + Send + Sync + 'static> Actor for StepWorkerActo
 /// supervision tree so they are torn down when it stops.
 pub(crate) async fn spawn_step_worker_pool<C: CasApi + ConstraintApi + Send + Sync + 'static>(
     cas: Arc<C>,
+    provision_cache: Arc<ProvisionCache<C>>,
     pool_size: usize,
     supervisor: ractor::ActorCell,
     cancellation: StepCancellation,
 ) -> Result<Vec<ActorRef<StepWorkerMessage>>, ConductorError> {
     let mut workers = Vec::with_capacity(pool_size);
     for _ in 0..pool_size {
-        let state = StepWorkerState { cas: cas.clone(), cancellation: cancellation.clone() };
+        let state = StepWorkerState {
+            cas: cas.clone(),
+            provision_cache: Arc::clone(&provision_cache),
+            cancellation: cancellation.clone(),
+        };
         let (actor_ref, _handle) = StepWorkerActor::<C>::spawn_linked(
             None,
             StepWorkerActor::<C>::default(),

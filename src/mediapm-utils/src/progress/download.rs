@@ -21,7 +21,7 @@ pub enum ProviderPhase {
     Resolve,
     /// Phase 2: fetching or generating bytes.
     Fetch,
-    /// Phase 3: processing (extract, repack, CAS import).
+    /// Phase 3: processing (extract, repack).
     Process,
     /// Phase 4: importing the processed payload into the content-addressed
     /// store. Counted as the store consumes the bytes, so a large import shows
@@ -39,12 +39,12 @@ pub enum ProviderProgressState {
     #[default]
     Active,
     /// No further measured byte or item progress will be emitted before the
-    /// provider call returns; only finalization remains (verification, CAS
-    /// import, cache store, payload README, result collection).
+    /// provider call returns; only finalization remains (verification, cache
+    /// store, payload README, result collection).
     Finalizing,
 }
 
-/// Snapshot of provider progress at one point in time across all three phases.
+/// Snapshot of provider progress at one point in time across all four phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderProgressSnapshot {
     /// Current phase.
@@ -52,7 +52,8 @@ pub struct ProviderProgressSnapshot {
     /// Whether the phase is still producing measured progress.
     pub state: ProviderProgressState,
     /// Items completed vs total `(completed, total)`.
-    /// Phase 1: sources resolved; Phase 2: files fetched; Phase 3: entries processed.
+    /// Phase 1: sources resolved; Phase 2: files fetched; Phase 3: entries processed;
+    /// Phase 4: one item per source whose CAS import landed.
     pub items: (u64, u64),
     /// Bytes completed vs total `(completed, total)`.
     /// Phase 1: `(0, 0)`; Phase 2: downloaded bytes; Phase 3: packed bytes;

@@ -337,11 +337,42 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
     // pinning the hint number.
     assert_fetch_bar_contract(&tracker.recorded(), served_bytes);
 
+    assert_cas_bar_totals_the_payload(&tracker, served_bytes);
+
     // --- overall position reaches total (spec AC3, fetched-only success) ---
     // Both entries took the `Resolved` path (seeded cache, no network): the
     // pool must have counted each one, or the row freezes at 0 under finished
     // children — the `0/7` symptom this rule exists for.
     assert_overall_position_reaches_total(&tracker, 2);
+}
+
+/// The `[cas]` row's recorded total is the payload bytes the import consumed.
+///
+/// The row is created with total 0 beside its siblings and sized once the CAS
+/// item knows how many bytes the import will consume. Reading the last total it
+/// recorded ties the visible denominator to the bytes actually served.
+fn assert_cas_bar_totals_the_payload(tracker: &RecordingProgressTracker, served_bytes: u64) {
+    let recorded = tracker.recorded();
+    let cas_bar = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label.ends_with("[cas]") => Some(entry.bar),
+            _ => None,
+        })
+        .expect("the provider pipeline draws a [cas] row");
+    let cas_total = recorded
+        .iter()
+        .filter(|entry| entry.bar == cas_bar)
+        .filter_map(|entry| match entry.op {
+            ProgressOp::SetTotal { total } => Some(total),
+            _ => None,
+        })
+        .max()
+        .expect("the [cas] row is sized before its import finishes");
+    assert_eq!(
+        cas_total, served_bytes,
+        "the [cas] row totals the payload bytes the import consumed"
+    );
 }
 
 /// Every per-tool phase bar carries the tool id and the phase tag, with the

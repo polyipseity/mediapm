@@ -21,13 +21,15 @@ use bytes::Bytes;
 use mediapm_cas::{CasApi, Hash, InMemoryCas};
 
 use crate::config::{
-    ConductorRuntimeConfig, OutputCaptureSpec, PayloadStaging, SaveMode, WorkflowStepSpec,
+    CaptureKind, ConductorRuntimeConfig, OutputCaptureSpec, PayloadStaging, SaveMode, ToolRuntime,
+    WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 use crate::orchestration::protocol::{
     StepExecutionBundle, StepExecutionRequest, UnifiedNickelDocument, UnifiedToolSpec,
 };
-use crate::runtime_env::provisioned_payload_dir;
+use crate::provision::ProvisionCache;
+use crate::runtime_env::{provisioned_payload_dir, write_generated_dotenv};
 use crate::state::ConductorState;
 
 use super::StepCancellation;
@@ -118,6 +120,8 @@ struct Fixture {
     payload_root: PathBuf,
     /// Store the payload bytes were imported into.
     cas: Arc<InMemoryCas>,
+    /// The shared provisioning cache a worker pool hands its steps.
+    provision_cache: ProvisionCache<InMemoryCas>,
 }
 
 impl Fixture {
@@ -132,7 +136,8 @@ impl Fixture {
         let script =
             std::fs::read(payload_root.join(script_key())).expect("the fixture script is readable");
         cas.put(Bytes::from(script)).await.expect("import the fixture script");
-        Self { tmp, runtime_root, tools_root, payload_root, cas }
+        let provision_cache = ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None);
+        Self { tmp, runtime_root, tools_root, payload_root, cas, provision_cache }
     }
 
     /// The content map that names the fixture script, which is also the payload
@@ -169,6 +174,7 @@ struct HardLinkFixture {
     runtime_root: PathBuf,
     tools_root: PathBuf,
     cas: Arc<InMemoryCas>,
+    provision_cache: ProvisionCache<InMemoryCas>,
     tool: UnifiedToolSpec,
     gate: Arc<DirGate>,
 }
@@ -189,7 +195,16 @@ impl HardLinkFixture {
         let tool = script_tool(content_map, PayloadStaging::HardLink);
         let cas = Arc::new(InMemoryCas::new());
         cas.put(Bytes::from(bytes)).await.expect("import the fixture script");
-        Self { _tmp: tmp, runtime_root, tools_root, cas, tool, gate: Arc::new(DirGate::new()) }
+        let provision_cache = ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None);
+        Self {
+            _tmp: tmp,
+            runtime_root,
+            tools_root,
+            cas,
+            provision_cache,
+            tool,
+            gate: Arc::new(DirGate::new()),
+        }
     }
 }
 
@@ -335,7 +350,9 @@ async fn run_step_in(
         instance_key_mode: crate::instance_key_secret::ResolvedSecretMode::Unkeyed,
         deadline: None,
     };
-    let bundle = execute_step(&fixture.cas, request, &StepCancellation::new()).await?;
+    let bundle =
+        execute_step(&fixture.cas, &fixture.provision_cache, request, &StepCancellation::new())
+            .await?;
     // The sandbox is named for the instance key, so the answer names the tree the
     // run actually used rather than whichever tree a directory scan finds first.
     let sandbox = conductor_tmp_dir.join("sandbox").join(super::sandbox::sanitize_for_path(
@@ -370,6 +387,17 @@ fn written_output(sandbox: &Path) -> Vec<u8> {
         .expect("the script writes its argument into the sandbox")
 }
 
+/// Reads one `NAME="value"` assignment out of a generated dotenv file.
+fn generated_env_value(path: &Path, name: &str) -> String {
+    let content = std::fs::read_to_string(path).expect("the generated dotenv is readable");
+    for line in content.lines() {
+        if let Some(value) = line.strip_prefix(&format!("{name}=")) {
+            return value.trim_matches('"').to_string();
+        }
+    }
+    panic!("the generated dotenv must name {name}:\n{content}");
+}
+
 /// `in_place` runs the tool where the provisioner put it.
 ///
 /// The sandbox holds nothing from the content map — that is the whole point of
@@ -396,6 +424,88 @@ async fn a_step_executes_the_provisioned_payload() {
     assert!(
         fixture.payload_root.join(script_key()).is_file(),
         "the provisioned payload has to survive the run it served",
+    );
+}
+
+/// A step that uses a `.env.generated` payload path finds the payload
+/// materialized before its process starts.
+///
+/// Sync writes the path without extracting anything, so the first step that
+/// runs the tool is what makes it valid. The stub reads the env-named payload
+/// file as its input: a process started before materialization could not copy
+/// it, so the copied bytes prove the ordering.
+#[tokio::test]
+async fn a_step_using_a_generated_env_path_has_its_payload_materialized_first() {
+    let fixture = Fixture::with_script().await;
+    let variant = "generated-env-path";
+    let tool_id = format!("script@{variant}");
+    let data_key = format!("{}/data.txt", host_platform_dir());
+    let data: &[u8] = b"payload the generated env var names";
+    let data_hash = fixture
+        .cas
+        .put(Bytes::from_static(b"payload the generated env var names"))
+        .await
+        .expect("import the payload data");
+    let script_bytes =
+        std::fs::read(fixture.payload_root.join(script_key())).expect("read the fixture script");
+    let content_map = BTreeMap::from([
+        (script_key(), Hash::from_content(&script_bytes).to_hex()),
+        (data_key, data_hash.to_hex()),
+    ]);
+    let runtimes = BTreeMap::from([(
+        tool_id,
+        ToolRuntime { content_map: content_map.clone(), ..ToolRuntime::default() },
+    )]);
+    std::fs::create_dir_all(&fixture.runtime_root).expect("create the runtime root");
+    write_generated_dotenv(&fixture.runtime_root, &fixture.tools_root, &runtimes)
+        .expect("write the generated dotenv");
+    let env_name = format!("MEDIAPM_SCRIPT_{}", host_platform_dir().to_uppercase());
+    let env_path = generated_env_value(
+        &fixture.runtime_root.join(crate::runtime_env::RUNTIME_DOTENV_GENERATED_FILE_NAME),
+        &env_name,
+    );
+    assert!(
+        !Path::new(&env_path).exists(),
+        "sync must not materialize the payload a generated env path names",
+    );
+
+    let mut tool = script_tool(content_map, PayloadStaging::InPlace);
+    tool.command_parts = vec![
+        script_key(),
+        "--mode".to_string(),
+        "copy".to_string(),
+        "-i".to_string(),
+        format!("${{env.{env_name}}}"),
+        "out.txt".to_string(),
+    ];
+    tool.execution_env_vars = BTreeMap::from([(env_name, env_path.clone())]);
+    tool.literal_env_vars = tool.execution_env_vars.clone();
+    tool.outputs = BTreeMap::from([(
+        "out".to_string(),
+        OutputCaptureSpec {
+            name: "out".to_string(),
+            capture: CaptureKind::parse_token("file:out.txt").expect("valid capture"),
+            save: SaveMode::True,
+            allow_empty: false,
+        },
+    )]);
+
+    let (_bundle, sandbox) = run_step_in(
+        &fixture,
+        tool,
+        "generated-env-path-step",
+        variant,
+        fixture.runtime_root.clone(),
+        false,
+    )
+    .await
+    .expect("the step runs with the generated env path");
+
+    assert!(Path::new(&env_path).is_file(), "the step materialized the path the env names");
+    assert_eq!(
+        std::fs::read(sandbox.join("out.txt")).expect("read the copied output"),
+        data,
+        "the process must read the env-named payload it was started with",
     );
 }
 
@@ -467,11 +577,14 @@ async fn a_closed_gate_refuses_payload_linking_instead_of_recreating_the_tmp_tre
 
     let error = prepare_tool_payload(
         &fixture.cas,
+        &fixture.provision_cache,
         &fixture.tool,
         "script",
         &fixture.tools_root,
         &sandbox,
         &fixture.gate,
+        None,
+        &StepCancellation::new(),
     )
     .await
     .expect_err("a closed gate must refuse the link");
@@ -584,7 +697,14 @@ async fn an_archive_payload_is_unpacked_once() {
     )
     .expect("unpack the payload the provisioner would have unpacked");
     write_payload_file(&payload_root, &script_key(), &stub_bytes, true);
-    let fixture = Fixture { tmp, runtime_root, tools_root, payload_root, cas };
+    let fixture = Fixture {
+        provision_cache: ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None),
+        tmp,
+        runtime_root,
+        tools_root,
+        payload_root,
+        cas,
+    };
     let dir_key = format!("{}/", host_platform_dir());
     let content_map = BTreeMap::from([(dir_key, archive_hash.to_hex())]);
 
@@ -803,7 +923,17 @@ async fn fixture_with_companions() -> (Fixture, BTreeMap<String, String>) {
         (companion_dir_key(), archive_hash.to_hex()),
         (companion_binary_key(), deno_hash.to_hex()),
     ]);
-    (Fixture { tmp, runtime_root, tools_root, payload_root, cas }, content_map)
+    (
+        Fixture {
+            provision_cache: ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None),
+            tmp,
+            runtime_root,
+            tools_root,
+            payload_root,
+            cas,
+        },
+        content_map,
+    )
 }
 
 /// Builds the tool whose arguments name both companion shapes the way the
@@ -1049,11 +1179,14 @@ async fn payload_staging_prepares_the_sandbox_on_every_platform() {
         let gate = Arc::new(mediapm_utils::dir_gate::DirGate::new());
         let _guard = prepare_tool_payload(
             &fixture.cas,
+            &fixture.provision_cache,
             &tool,
             "script",
             &fixture.tools_root,
             &sandbox,
             &gate,
+            None, // no run deadline
+            &StepCancellation::new(),
         )
         .await
         .expect("staging a payload root this fixture holds succeeds");
@@ -1099,11 +1232,14 @@ async fn a_missing_or_stale_payload_root_is_materialized_on_demand() {
 
         let guard = prepare_tool_payload(
             &fixture.cas,
+            &fixture.provision_cache,
             &tool,
             &tool_id,
             &fixture.tools_root,
             &sandbox,
             &gate,
+            None, // no run deadline
+            &StepCancellation::new(),
         )
         .await
         .expect("a missing payload root is materialized before the step runs")
@@ -1115,11 +1251,14 @@ async fn a_missing_or_stale_payload_root_is_materialized_on_demand() {
         std::fs::write(&root, b"not a directory").expect("plant a stale entry");
         let guard = prepare_tool_payload(
             &fixture.cas,
+            &fixture.provision_cache,
             &tool,
             &tool_id,
             &fixture.tools_root,
             &sandbox,
             &gate,
+            None, // no run deadline
+            &StepCancellation::new(),
         )
         .await
         .expect("a stale entry is replaced, not reported as the tool's failure")
@@ -1147,11 +1286,20 @@ async fn a_tool_materializes_under_the_identity_the_run_addresses() {
     let sandbox = fixture.tmp.path().join("identity-split-sandbox");
     std::fs::create_dir_all(&sandbox).expect("create the sandbox");
 
-    let owned =
-        prepare_tool_payload(&fixture.cas, &tool, "script", &fixture.tools_root, &sandbox, &gate)
-            .await
-            .expect("the payload under the tool's own id is usable")
-            .expect("a hash-valued content map yields a guard");
+    let owned = prepare_tool_payload(
+        &fixture.cas,
+        &fixture.provision_cache,
+        &tool,
+        "script",
+        &fixture.tools_root,
+        &sandbox,
+        &gate,
+        None,
+        &StepCancellation::new(),
+    )
+    .await
+    .expect("the payload under the tool's own id is usable")
+    .expect("a hash-valued content map yields a guard");
     assert_eq!(
         owned.as_ref(),
         provisioned_payload_dir(&fixture.tools_root, "script"),
@@ -1160,11 +1308,14 @@ async fn a_tool_materializes_under_the_identity_the_run_addresses() {
 
     let other = prepare_tool_payload(
         &fixture.cas,
+        &fixture.provision_cache,
         &tool,
         "script@other-key",
         &fixture.tools_root,
         &sandbox,
         &gate,
+        None, // no run deadline
+        &StepCancellation::new(),
     )
     .await
     .expect("the addressed identity is materialized from CAS, not borrowed from `script`")
@@ -1197,20 +1348,36 @@ async fn strict_an_incomplete_payload_root_fails_before_execution() {
     std::fs::create_dir_all(&sandbox).expect("create the sandbox");
     let root = provisioned_payload_dir(&fixture.tools_root, &tool_id);
 
-    let guard =
-        prepare_tool_payload(&fixture.cas, &tool, &tool_id, &fixture.tools_root, &sandbox, &gate)
-            .await
-            .expect("the payload is materialized on demand")
-            .expect("a hash-valued content map yields a guard");
+    let guard = prepare_tool_payload(
+        &fixture.cas,
+        &fixture.provision_cache,
+        &tool,
+        &tool_id,
+        &fixture.tools_root,
+        &sandbox,
+        &gate,
+        None,
+        &StepCancellation::new(),
+    )
+    .await
+    .expect("the payload is materialized on demand")
+    .expect("a hash-valued content map yields a guard");
     assert!(root.join(script_key()).is_file(), "the first call built the entry");
     std::fs::remove_file(root.join(script_key())).expect("remove the materialized entry");
 
-    let error =
-        prepare_tool_payload(&fixture.cas, &tool, &tool_id, &fixture.tools_root, &sandbox, &gate)
-            .await
-            .expect_err(
-                "a payload root that lacks a declared entry must fail before the step runs",
-            );
+    let error = prepare_tool_payload(
+        &fixture.cas,
+        &fixture.provision_cache,
+        &tool,
+        &tool_id,
+        &fixture.tools_root,
+        &sandbox,
+        &gate,
+        None,
+        &StepCancellation::new(),
+    )
+    .await
+    .expect_err("a payload root that lacks a declared entry must fail before the step runs");
     drop(guard);
     let message = error.to_string();
     assert!(message.contains(tool_name), "the diagnostic has to name the tool: {message}");
@@ -1260,11 +1427,14 @@ async fn strict_a_missing_deps_entry_fails_before_execution() {
 
         let guard = prepare_tool_payload(
             &fixture.cas,
+            &fixture.provision_cache,
             &tool,
             &tool_id,
             &fixture.tools_root,
             &sandbox,
             &gate,
+            None, // no run deadline
+            &StepCancellation::new(),
         )
         .await
         .expect("the payload is materialized on demand")
@@ -1274,11 +1444,14 @@ async fn strict_a_missing_deps_entry_fails_before_execution() {
 
         let error = prepare_tool_payload(
             &fixture.cas,
+            &fixture.provision_cache,
             &tool,
             &tool_id,
             &fixture.tools_root,
             &sandbox,
             &gate,
+            None, // no run deadline
+            &StepCancellation::new(),
         )
         .await
         .expect_err("a payload root missing a declared companion must fail the step");
@@ -1315,4 +1488,289 @@ fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         writer.write_all(content).expect("the ZIP entry is written");
     }
     writer.finish().expect("the ZIP is finished").into_inner()
+}
+
+/// A CAS whose reads never complete, so a materialization can only end by a
+/// bound rather than by finishing.
+#[derive(Default)]
+struct BlockingCas {
+    inner: InMemoryCas,
+}
+
+#[async_trait::async_trait]
+impl CasApi for BlockingCas {
+    async fn put(&self, data: Bytes) -> Result<Hash, mediapm_cas::CasError> {
+        self.inner.put(data).await
+    }
+
+    async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+        self.inner.stat(hash).await
+    }
+
+    async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+        self.inner.delete(hash).await
+    }
+
+    async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+        &self,
+        _hash: Hash,
+        _writer: W,
+    ) -> Result<(), mediapm_cas::CasError> {
+        std::future::pending().await
+    }
+}
+
+/// Builds the roots and tool for a materialization that will block in CAS.
+async fn blocking_materialization_fixture() -> (
+    mediapm_utils::temp::ManagedTempDir,
+    ProvisionCache<BlockingCas>,
+    UnifiedToolSpec,
+    PathBuf,
+    Arc<BlockingCas>,
+) {
+    let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let tools_root = tmp.path().join("tools");
+    let sandbox = tmp.path().join("sandbox");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+    let cas = Arc::new(BlockingCas::default());
+    let hash = cas.inner.put(Bytes::from_static(b"payload")).await.expect("seed the CAS");
+    let tool =
+        script_tool(BTreeMap::from([(script_key(), hash.to_hex())]), PayloadStaging::InPlace);
+    let cache = ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None);
+    (tmp, cache, tool, sandbox, cas)
+}
+
+/// A blocked materialization is bounded by the step's run deadline.
+///
+/// The pre-dispatch deadline check runs before it, so a deadline the CAS fetch
+/// outlives would keep the worker busy after the run was given up on. Racing
+/// the future at the bound drops it and answers the typed deadline error.
+#[tokio::test]
+async fn materialization_is_stopped_by_the_step_deadline() {
+    let (tmp, cache, tool, sandbox, cas) = blocking_materialization_fixture().await;
+    let tools_root = tmp.path().join("tools");
+    let gate = Arc::new(DirGate::new());
+
+    let error = prepare_tool_payload(
+        &cas,
+        &cache,
+        &tool,
+        "script",
+        &tools_root,
+        &sandbox,
+        &gate,
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(50)),
+        &StepCancellation::new(),
+    )
+    .await
+    .expect_err("the deadline ends a blocked materialization");
+
+    assert!(
+        matches!(error, ConductorError::RunDeadlineExceeded),
+        "the step reports the deadline, not an extraction failure: {error:?}"
+    );
+}
+
+/// A blocked materialization is bounded by the conductor's cancellation.
+///
+/// A shutdown must not wait for a CAS fetch or an extraction that the
+/// abandoned run will never consume.
+#[tokio::test]
+async fn materialization_is_stopped_by_cancellation() {
+    let (tmp, cache, tool, sandbox, cas) = blocking_materialization_fixture().await;
+    let tools_root = tmp.path().join("tools");
+    let gate = Arc::new(DirGate::new());
+    let cancellation = StepCancellation::new();
+    let cancel = cancellation.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        cancel.cancel();
+    });
+
+    let error = prepare_tool_payload(
+        &cas,
+        &cache,
+        &tool,
+        "script",
+        &tools_root,
+        &sandbox,
+        &gate,
+        None,
+        &cancellation,
+    )
+    .await
+    .expect_err("the cancellation ends a blocked materialization");
+
+    assert!(
+        error.to_string().contains("cancelled by conductor shutdown"),
+        "the step reports the shutdown: {error}"
+    );
+}
+
+/// A step's payload survives a retain pass while the step holds its guard.
+///
+/// The guard is the shared lock `retain_only` must respect: a sweep that
+/// removed a payload under a running step would delete the executable out
+/// from under it. Once the guard is gone the next pass reclaims the entry.
+#[tokio::test]
+async fn a_held_payload_guard_survives_a_retain_pass() {
+    let fixture = HardLinkFixture::new().await;
+    let sandbox = fixture.runtime_root.join("sandbox").join("instance");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+    let gate = Arc::new(DirGate::new());
+
+    let guard = prepare_tool_payload(
+        &fixture.cas,
+        &fixture.provision_cache,
+        &fixture.tool,
+        "script",
+        &fixture.tools_root,
+        &sandbox,
+        &gate,
+        None,
+        &StepCancellation::new(),
+    )
+    .await
+    .expect("the payload is materialized")
+    .expect("a hash-valued content map yields a guard");
+
+    let entry = fixture.tools_root.join(crate::provision::helpers::sanitize_tool_id("script"));
+    assert!(entry.is_dir(), "the materialized entry exists");
+    fixture
+        .provision_cache
+        .retain_only(&std::collections::HashSet::new())
+        .await
+        .expect("retain pass");
+    assert!(entry.is_dir(), "a retain pass must not remove a payload a step holds");
+
+    drop(guard);
+    fixture
+        .provision_cache
+        .retain_only(&std::collections::HashSet::new())
+        .await
+        .expect("second retain pass");
+    assert!(!entry.exists(), "the entry is reclaimed once no step holds it");
+}
+
+/// A CAS that announces each read and waits for the test to release it, so two
+/// materializations can be held overlapping.
+struct GatedCas {
+    inner: InMemoryCas,
+    gets: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+impl Default for GatedCas {
+    fn default() -> Self {
+        Self {
+            inner: InMemoryCas::default(),
+            gets: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+impl GatedCas {
+    fn gets(&self) -> usize {
+        self.gets.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[async_trait::async_trait]
+impl CasApi for GatedCas {
+    async fn put(&self, data: Bytes) -> Result<Hash, mediapm_cas::CasError> {
+        self.inner.put(data).await
+    }
+
+    async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+        self.inner.stat(hash).await
+    }
+
+    async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+        self.inner.delete(hash).await
+    }
+
+    async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+        &self,
+        hash: Hash,
+        writer: W,
+    ) -> Result<(), mediapm_cas::CasError> {
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.entered.add_permits(1);
+        self.release.acquire().await.expect("release semaphore").forget();
+        self.inner.get_to_writer(hash, writer).await
+    }
+}
+
+/// Two concurrent materializations of one tool drive one extraction.
+///
+/// A cache per step would give each step its own single-flight map, so the
+/// second would miss the pending entry and start an extraction that blocks on
+/// the entry's exclusive lock for the first one's whole fetch. Sharing the
+/// cache makes the second wait on the completion notification instead, and it
+/// then takes the shared lock the first guard already holds.
+#[tokio::test]
+async fn concurrent_materializations_of_one_tool_share_one_extraction() {
+    let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let tools_root = tmp.path().join("tools");
+    let sandbox = tmp.path().join("sandbox");
+    std::fs::create_dir_all(&sandbox).expect("create the sandbox");
+    let cas = Arc::new(GatedCas::default());
+    let hash = cas.inner.put(Bytes::from_static(b"payload")).await.expect("seed the CAS");
+    let tool =
+        script_tool(BTreeMap::from([(script_key(), hash.to_hex())]), PayloadStaging::InPlace);
+    let cache = Arc::new(ProvisionCache::new(tools_root.clone(), Arc::clone(&cas), None));
+
+    let spawn_materialize = |tool: UnifiedToolSpec| {
+        let cas = Arc::clone(&cas);
+        let cache = Arc::clone(&cache);
+        let sandbox = sandbox.clone();
+        let tools_root = tools_root.clone();
+        tokio::spawn(async move {
+            let gate = Arc::new(DirGate::new());
+            prepare_tool_payload(
+                &cas,
+                &cache,
+                &tool,
+                "script",
+                &tools_root,
+                &sandbox,
+                &gate,
+                None,
+                &StepCancellation::new(),
+            )
+            .await
+        })
+    };
+
+    let first = spawn_materialize(tool.clone());
+    cas.entered.acquire().await.expect("the first extraction enters CAS").forget();
+    let second = spawn_materialize(tool);
+
+    // If the second step had its own cache, it would drive a second extraction
+    // and block on the entry lock. With the shared one it waits on `pending`.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        cas.gets(),
+        1,
+        "the second step must wait on the first extraction, not fetch the payload again"
+    );
+
+    cas.release.add_permits(2);
+    let first_guard = first
+        .await
+        .expect("the first task did not panic")
+        .expect("the first materialization succeeds")
+        .expect("a hash-valued content map yields a guard");
+    let second_guard = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("the second materialization must not wait for the held guard")
+        .expect("the second task did not panic")
+        .expect("the second materialization succeeds")
+        .expect("a hash-valued content map yields a guard");
+
+    assert_eq!(cas.gets(), 1, "one payload was fetched once");
+    drop((first_guard, second_guard));
 }

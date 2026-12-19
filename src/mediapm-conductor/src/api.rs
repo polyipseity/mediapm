@@ -4,20 +4,20 @@
 //! conductor runtime root.  [`ConductorApi`] is the main public trait,
 //! implemented by [`Conductor`](crate::conductor_impl::Conductor).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mediapm_cas::CasApi;
+use mediapm_cas::{CasApi, Hash};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "progress")]
 use mediapm_utils::progress::{ProgressBarApi, ProgressScreenApi};
 
+use crate::config::ToolContentMap;
 use crate::defaults;
 use crate::error::ConductorError;
-use crate::provision::Metadata;
-use crate::provision::helpers::sanitize_tool_id;
-use crate::provision::{METADATA_FILE_NAME, ProvisionCache};
+use crate::provision::ProvisionCache;
 use crate::tools::HostBuiltins;
 
 /// Resolved filesystem paths for one conductor runtime directory.
@@ -351,6 +351,16 @@ pub struct ManagedToolExecutableResolution {
 /// This is used by the mediapm integration layer to resolve managed tool
 /// binaries without going through the full conductor workflow execution path.
 ///
+/// `content_map` is the tool's content map as the generated conductor document
+/// declares it (`tools.<tool id>.runtime.content_map`). The resolver is
+/// self-sufficient from it: it materializes the payload on demand through
+/// [`ProvisionCache::materialize`], so a tools root that sync never extracted
+/// (there is no proactive extraction loop) resolves on its first call. The
+/// entry's metadata is not read here; `materialize` already serves a populated
+/// entry from its metadata fast path. Values that are not CAS hashes (inline
+/// descriptions) name no bytes and are skipped, exactly as step-time
+/// materialization skips them.
+///
 /// # Tool id contract
 ///
 /// The `tool_id` parameter is the **mediapm conductor tool id** — the map key
@@ -367,39 +377,32 @@ pub struct ManagedToolExecutableResolution {
 /// content map, or [`ConductorError::Io`] on filesystem errors.
 pub async fn resolve_managed_tool_executable_with_filesystem_cas(
     tool_id: &str,
+    content_map: &ToolContentMap,
     conductor_tools_dir: &Path,
     cas: &mediapm_cas::FileSystemCas,
 ) -> Result<ManagedToolExecutableResolution, ConductorError> {
     let cache = ProvisionCache::new(conductor_tools_dir.to_path_buf(), Arc::new(cas.clone()), None);
 
-    // Read metadata.json to get the stored content_map.
-    let tool_dir = conductor_tools_dir.join(sanitize_tool_id(tool_id));
-    let metadata_path = tool_dir.join(METADATA_FILE_NAME);
-
-    if !metadata_path.exists() {
+    // Only hash-valued entries name bytes in the store; inline descriptions
+    // are skipped the same way the step-time materialization skips them.
+    let hashed_content_map: BTreeMap<String, Hash> = content_map
+        .iter()
+        .filter_map(|(key, value)| value.parse::<Hash>().ok().map(|hash| (key.clone(), hash)))
+        .collect();
+    if hashed_content_map.is_empty() {
         return Err(ConductorError::Workflow(format!(
-            "tool '{tool_id}' has no extracted content in '{}'",
-            conductor_tools_dir.display(),
+            "tool '{tool_id}' has no CAS-backed content map entries",
         )));
     }
 
-    let metadata_bytes = tokio::fs::read(&metadata_path)
-        .await
-        .map_err(|e| ConductorError::io("read tool metadata", metadata_path.clone(), e))?;
-    let metadata: Metadata = serde_json::from_slice(&metadata_bytes)
-        .map_err(|e| ConductorError::Serialization(e.to_string()))?;
+    // Kept for backward compatibility: the first content-map hash in key
+    // order, which is what the stored metadata used to answer.
+    let content_hash =
+        hashed_content_map.values().next().copied().unwrap_or_else(|| Hash::from_bytes([0u8; 32]));
 
-    // Get the content_hash for backward compatibility — use the first
-    // non-empty key's hash.
-    let content_hash = metadata
-        .content_map
-        .values()
-        .next()
-        .copied()
-        .unwrap_or_else(|| mediapm_cas::Hash::from_bytes([0u8; 32]));
-
-    // Call ProvisionCache::materialize to get an RAII-guarded tool entry.
-    let guard = cache.materialize(tool_id, &metadata.content_map).await?;
+    // Materialize on demand: this both extracts a fresh tools root and serves
+    // an already-populated entry through the cache's metadata fast path.
+    let guard = cache.materialize(tool_id, &hashed_content_map).await?;
 
     // Find the first executable file in the payload dir, skipping foreign
     // platform dirs.
@@ -512,6 +515,69 @@ mod tests {
     fn payload_root_with_only_the_readme_resolves_no_executable() {
         let root = payload_root(&[(crate::tools::PAYLOAD_README_FILE_NAME, b"readme")]);
         assert_eq!(find_executable_in_payload(root.path()), None);
+    }
+
+    /// A fresh tools root resolves from the content map alone: no sync ran,
+    /// and no `metadata.json` exists before the call.
+    #[tokio::test]
+    async fn resolve_materializes_a_fresh_tools_root_from_the_content_map() {
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let cas =
+            mediapm_cas::FileSystemCas::open(&root.path().join("cas")).await.expect("open cas");
+        let binary = bytes::Bytes::from_static(b"tool binary");
+        let hash = cas.put(binary).await.expect("put the tool binary");
+        let tools_dir = root.path().join("tools");
+        let tool_key = format!("{}/tool", host_platform_dir_name());
+        let content_map = BTreeMap::from([
+            (tool_key, hash.to_hex()),
+            (
+                format!("{}/description.txt", host_platform_dir_name()),
+                "inline description".to_string(),
+            ),
+        ]);
+
+        let resolved = resolve_managed_tool_executable_with_filesystem_cas(
+            "tool@blake3:abc",
+            &content_map,
+            &tools_dir,
+            &cas,
+        )
+        .await
+        .expect("resolve from a fresh tools root");
+
+        assert_eq!(resolved.content_hash, hash);
+        assert!(resolved.executable_path.starts_with(&tools_dir));
+        assert_eq!(
+            std::fs::read(&resolved.executable_path).expect("read the resolved executable"),
+            b"tool binary"
+        );
+    }
+
+    /// A content map with no hash-valued entry names nothing to extract, so
+    /// the resolver refuses it instead of creating an empty entry.
+    #[tokio::test]
+    async fn resolve_refuses_a_content_map_with_no_cas_entries() {
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let cas =
+            mediapm_cas::FileSystemCas::open(&root.path().join("cas")).await.expect("open cas");
+        let tools_dir = root.path().join("tools");
+        let content_map =
+            BTreeMap::from([("linux/tool".to_string(), "inline description".to_string())]);
+
+        let error = resolve_managed_tool_executable_with_filesystem_cas(
+            "tool",
+            &content_map,
+            &tools_dir,
+            &cas,
+        )
+        .await
+        .expect_err("a content map with no CAS entries must not resolve");
+
+        assert!(
+            matches!(&error, ConductorError::Workflow(message) if message.contains("no CAS-backed")),
+            "unexpected error: {error:?}"
+        );
+        assert!(!tools_dir.exists(), "the refusal must not create a tools entry");
     }
 
     /// A root-level executable beside the README still resolves.

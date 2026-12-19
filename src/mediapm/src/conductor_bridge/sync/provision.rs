@@ -293,7 +293,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         if version_for_label.is_empty() { String::new() } else { format!(" {version_for_label}") };
     // The fields each phase bar draws, given to the bar rather than rendered
     // into a label and read back out. Phase abbreviations: `[res]`, `[fch]`,
-    // `[pro]`.
+    // `[pro]`, `[cas]`.
     let bar_prefix = |phase: &str| PrefixComponents {
         tool_name: tool_id.to_string(),
         version: version_suffix.trim().to_string(),
