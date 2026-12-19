@@ -24,6 +24,7 @@ pub mod instance_key;
 pub mod instance_key_secret;
 pub mod keyed_hash;
 pub mod orchestration;
+mod outputs;
 pub mod provision;
 pub mod runtime_env;
 pub mod state;

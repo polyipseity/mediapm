@@ -315,8 +315,13 @@ fn append_unique_env_var_name(target: &mut Vec<String>, raw_name: &str) {
 ///
 /// Created at startup to keep generated dotenv files and the instance-key
 /// secret out of version control.
-pub const CONDUCTOR_GITIGNORE_CONTENT: &str =
-    concat!("/.env\n", "/.env.generated\n", "/.env.example\n", "/instance-key-secret.hex\n");
+pub const CONDUCTOR_GITIGNORE_CONTENT: &str = concat!(
+    "/.env\n",
+    "/.env.example\n",
+    "/.env.generated\n",
+    "/instance-key-secret.hex\n",
+    "/outputs/\n",
+);
 
 /// Canonical `# @generated` header for `.env.generated` files.
 ///

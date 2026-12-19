@@ -258,6 +258,12 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     let summary = conductor.run_workflow(workflow_name, options).await?;
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
+    if let Some(dir) = &summary.step_outputs_dir {
+        println!("Step outputs: {}", dir.display());
+    }
+    for warning in &summary.warnings {
+        eprintln!("warning: {warning}");
+    }
     if let Some(code) = workflow_run_exit_code(&summary) {
         // `process::exit` runs no destructors, so release the two progress
         // owners explicitly instead of leaving their `Drop` to the exit.

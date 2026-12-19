@@ -350,7 +350,10 @@ where
         // never loaded from.
         let outermost_dir =
             outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
-        let (summary, mut updated_state) = match client
+        // The resolved policy the run wrote its documents from; read before the
+        // document is handed to the actor.
+        let step_output_policy = unified.runtime.step_output;
+        let (mut summary, mut updated_state) = match client
             .run_workflow(
                 workflow_name,
                 options,
@@ -382,6 +385,23 @@ where
             finish_overall(true);
             return Err(error);
         }
+        // Step outputs are conductor-owned: written here, after the run's
+        // state is durable, so a manifest never names an instance the state
+        // file does not. Nothing in the export can fail the workflow: write
+        // and prune problems are warnings on the summary.
+        let workflow_names = [workflow_name.to_string()];
+        let outcome = crate::outputs::export_step_outputs(
+            &*self.cas,
+            &self.storage_paths().conductor_dir.join(crate::outputs::STEP_OUTPUTS_DIR_NAME),
+            &updated_state,
+            &workflow_names,
+            summary.failed_steps + summary.blocked_steps > 0,
+            step_output_policy,
+            crate::outputs::unix_now_ms(),
+        )
+        .await;
+        summary.step_outputs_dir = outcome.dir;
+        summary.warnings.extend(outcome.warnings);
         finish_overall(summary.failed_steps > 0);
         Ok(summary)
     }

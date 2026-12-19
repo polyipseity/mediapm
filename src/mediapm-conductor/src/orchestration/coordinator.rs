@@ -1635,6 +1635,8 @@ where
                 retried_steps,
                 failed_step_details,
                 blocked_step_details,
+                step_outputs_dir: None,
+                warnings: Vec::new(),
             })
         }
         .await;

@@ -204,6 +204,15 @@ pub struct RunSummary {
     /// Steps that never ran because an ancestor failed.
     #[serde(default)]
     pub blocked_step_details: Vec<BlockedStepDetail>,
+    /// Directory this run's step outputs were written to, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_outputs_dir: Option<PathBuf>,
+    /// Non-fatal problems from writing or pruning step outputs.
+    ///
+    /// These never fail a run: the workflow's own result stands, and a caller
+    /// that reports warnings prints these instead of swallowing them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Counts of recorded instances one marker request touched.
