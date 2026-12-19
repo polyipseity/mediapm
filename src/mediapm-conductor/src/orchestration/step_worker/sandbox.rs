@@ -271,8 +271,10 @@ async fn materialize_payload_on_demand<C: CasApi + Send + Sync + 'static>(
 /// The pre-dispatch deadline check cannot see inside a CAS fetch or an archive
 /// extraction, so a materialization that outlives the run's deadline or a
 /// shutdown would keep a worker busy after the caller gave up. Racing the
-/// future drops it at the bound, which releases whatever lock or permit it
-/// held through its own destructors.
+/// future drops it at the bound. Before the extraction is handed to the
+/// blocking pool that releases whatever lock or permit the future held through
+/// its own destructors; afterwards the extraction keeps running, and the pending
+/// entry and concurrency permit are released when it ends.
 async fn race_materialization<F>(
     materialize: F,
     deadline: Option<Instant>,

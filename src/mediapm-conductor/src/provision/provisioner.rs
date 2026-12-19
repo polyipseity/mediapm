@@ -191,7 +191,16 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
                     let notified = notify.notified();
                     tokio::pin!(notified);
                     notified.as_mut().enable();
-                    if self.pending.contains_key(&sanitized) {
+                    // Re-check that the entry is still the one this handle
+                    // belongs to: a leader that finished and a new caller that
+                    // inserted its own `Notify` between the clone above and this
+                    // check would leave us awaiting a handle nobody will ever
+                    // notify.
+                    let still_current = self
+                        .pending
+                        .get(&sanitized)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &notify));
+                    if still_current {
                         notified.await;
                     }
                 }
@@ -1143,6 +1152,16 @@ mod tests {
             entry_dir.is_dir(),
             "the waiter's guard must hold the entry's current lock inode; a guard on the \
              orphaned inode stops no prune"
+        );
+        // The waiter must have taken the fast path over the extraction the
+        // aborted leader left behind: exactly one CAS read, the leader's. A
+        // second read means the waiter became a second extraction leader, which
+        // is the shape this test exists to reject.
+        assert_eq!(
+            cas.gets.load(Ordering::Acquire),
+            1,
+            "the waiter must not read CAS again; a second read means it became a \
+             second extraction leader"
         );
         drop(guard);
     }
