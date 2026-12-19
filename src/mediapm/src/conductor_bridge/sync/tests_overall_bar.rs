@@ -625,12 +625,12 @@ impl ProgressBarApi for BlockingPruneHandle {
     fn begin_finalizing(&self) {
         let position = self.position.load(Ordering::Acquire);
         let total = self.total.load(Ordering::Acquire);
-        // The bar exists only when the rewrite found candidates, and it counts
-        // exactly those plus the sweep unit, so the sweep unit is the one still
-        // outstanding here.
+        // The bar exists only when the rewrite found candidates, and it has
+        // counted all of them by now; the sweep that follows grows the total as
+        // it discovers entries, so nothing is overrun at the seam either.
         assert!(
-            position < total,
-            "the sweep unit is still outstanding when the sweep begins: {position}/{total}"
+            position <= total,
+            "the prune bar never overruns when the sweep begins: {position}/{total}"
         );
         self.inner.begin_finalizing();
         self.seam.park();

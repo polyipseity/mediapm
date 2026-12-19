@@ -38,9 +38,17 @@ pub enum ProviderProgressState {
     /// so item and byte counts may still grow.
     #[default]
     Active,
-    /// No further measured byte or item progress will be emitted before the
-    /// provider call returns; only finalization remains (verification, cache
-    /// store, payload README, result collection).
+    /// The measured work is over: the download streams have ended and their
+    /// byte and item counts are final, so no further measured progress will
+    /// be emitted before the provider call returns. Only finalization remains
+    /// (cache store, payload README, result collection).
+    ///
+    /// Checksum verification of a completed buffer is not finalization: a
+    /// buffer that fails its checksum is retried on the next candidate, so the
+    /// phase stays `Active` until a candidate passes. See
+    /// `finish_fetch_measured_work` in
+    /// `mediapm-conductor/src/tools/provider/mod.rs` for where that boundary
+    /// is drawn.
     Finalizing,
 }
 

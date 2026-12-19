@@ -84,9 +84,9 @@ async fn reconcile_desired_tools_registers_prune_bar_on_the_caller_screen() {
     });
     assert_eq!(
         prune_total,
-        Some(2),
-        "prune bar total must be the candidate count plus one filesystem-sweep unit \
-         (the seeded manual entry)"
+        Some(1),
+        "prune bar total starts at the candidate count; the filesystem sweep grows it by the \
+         entries it actually removes (the seeded manual entry, and an empty tools dir)"
     );
 }
 
@@ -175,16 +175,16 @@ async fn prune_bar_reaches_the_display() {
     // The bar renders `position/total`, so the whole count token is matched
     // rather than a `"/1"` substring: that substring also matches a bar
     // whose total is 100 (`1/100`), which would hide a wrong candidate
-    // count. The position is 2 because the sync advances the prune bar once
-    // per pruned document entry and once more for the filesystem sweep, and
-    // the total is the same 2, so the bar never overruns.
+    // count. The position is 1 because the sync advances the prune bar once
+    // per pruned document entry, and the tools directory is empty so the
+    // filesystem sweep discovers nothing to add to the total.
     let counts: Vec<&str> =
         prune_line.split_whitespace().filter(|token| token.contains('/')).collect();
     assert_eq!(
         counts,
-        vec!["2/2"],
-        "the drawn prune bar must carry the candidate count plus the sweep unit as its total: \
-         {prune_line:?}"
+        vec!["1/1"],
+        "the drawn prune bar must carry the candidate count plus the sweep's real removals \
+         as its total: {prune_line:?}"
     );
 }
 
@@ -324,8 +324,9 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
 /// [`BlockedTailSync`] parks the sync at the sweep's entry, the nearest
 /// injectable seam: the sweep is a `spawn_blocking` over filesystem calls with
 /// nothing to park on, while the bar's `begin_finalizing` runs immediately
-/// before it. The bar counts the pruned document entries plus one sweep unit,
-/// so exactly the sweep unit is outstanding at the seam.
+/// before it. The bar counts the pruned document entries at that point; the
+/// sweep grows its total from the entries it discovers, so the seam sees a
+/// complete document count and no terminal op.
 #[test]
 fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
     use super::tests_overall_bar::BlockedTailSync;
@@ -360,8 +361,8 @@ fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
     );
     let (total, position) = walk_prune_ops(&ops);
     assert!(
-        position < total,
-        "the sweep unit is still outstanding at the sweep's entry: {position}/{total}"
+        position <= total,
+        "the document rewrite is counted before the sweep starts: {position}/{total}"
     );
 
     sync.release_and_join();

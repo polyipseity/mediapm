@@ -29,7 +29,7 @@ use mediapm_conductor::cache::CacheDomainConfig;
 use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
-use mediapm_conductor::provision::retain_only_tool_dirs;
+use mediapm_conductor::provision::{RetainEvent, retain_only_tool_dirs_with_progress};
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
 use mediapm_conductor::tools::PAYLOAD_README_FILE_NAME;
@@ -2962,17 +2962,17 @@ pub(crate) async fn reconcile_desired_tools_until(
         resolved_keys.contains(key) || builtin_ids.contains(key) || builtin_names.contains(key)
     };
 
-    // [prn] Bar: count prune candidates (document rewrite + filesystem prune).
-    // Total = number of entries the `retain` closure will remove plus one unit
-    // for the filesystem sweep that follows it, so the bar shows actual prune
-    // progress and its position never exceeds its total.
+    // [prn] Bar: count the document entries the rewrite will drop. The
+    // filesystem sweep that follows grows this total by the entries it
+    // discovers, so the bar shows actual prune progress and its position never
+    // exceeds its total.
     let prune_candidates =
         generated_doc.tools.iter().filter(|(key, spec)| !keeps_entry(key.as_str(), spec)).count();
     // The prune bar belongs to the screen that is driving the sync. It is
     // registered after the provisioning loop, so the screen must still be live
     // here — the caller joins it only once this function returns.
     let prn_bar: Option<Arc<dyn ProgressBarApi>> = if prune_candidates > 0 {
-        Some(progress_group.add_bar(prune_candidates as u64 + 1, "pruning [prn]"))
+        Some(progress_group.add_bar(prune_candidates as u64, "pruning [prn]"))
     } else {
         None
     };
@@ -3122,17 +3122,37 @@ pub(crate) async fn reconcile_desired_tools_until(
         // that, so the failure joins the sync warnings instead of ending the
         // pass. The sweep continues past it either way.
         // The document rewrite is done; the filesystem sweep is the bar's last
-        // unit, so it enters finalization for it and only turns green when
-        // the sweep returns.
+        // work, so it enters finalization for it and only turns green when the
+        // sweep returns.
         if let Some(ref bar) = prn_bar {
             bar.begin_finalizing();
         }
-        report
-            .warnings
-            .extend(retain_only_tool_dirs(paths.tools_dir.clone(), active_conductor_ids).await?);
+        // The sweep reports each directory's entry count before removing them,
+        // so the bar's total only ever grows, and it reports each entry only
+        // once it is gone. A skipped or locked directory reports neither, and a
+        // failed removal reports no `Removed` for what stayed.
+        let mut sweep_total = prune_candidates as u64;
+        let sweep_bar = prn_bar.clone();
+        let sweep_progress = move |event: RetainEvent| {
+            let Some(ref bar) = sweep_bar else { return };
+            match event {
+                RetainEvent::Expected(entries) => {
+                    sweep_total += entries;
+                    bar.set_total(sweep_total);
+                }
+                RetainEvent::Removed => bar.advance(1),
+            }
+        };
+        report.warnings.extend(
+            retain_only_tool_dirs_with_progress(
+                paths.tools_dir.clone(),
+                active_conductor_ids,
+                sweep_progress,
+            )
+            .await?,
+        );
 
         if let Some(ref bar) = prn_bar {
-            bar.advance(1);
             bar.finish_success();
         }
 
