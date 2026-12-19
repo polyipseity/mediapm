@@ -82,13 +82,13 @@ fn reuse_keeps_the_old_tool_and_a_changed_step_takes_the_active_one() {
 
     let previous = workflow(
         "mediapm.media.m1",
-        vec![step("step-1-ffmpeg", &old), step_with_input("step-2-ffmpeg", &old, "k", "old")],
+        vec![step("2.1-ffmpeg-media", &old), step_with_input("2.2-ffmpeg-media", &old, "k", "old")],
     );
     let mut current = workflow(
         "mediapm.media.m1",
         vec![
-            step("step-1-ffmpeg", &active),
-            step_with_input("step-2-ffmpeg", &active, "k", "changed"),
+            step("2.1-ffmpeg-media", &active),
+            step_with_input("2.2-ffmpeg-media", &active, "k", "changed"),
         ],
     );
 
@@ -98,7 +98,7 @@ fn reuse_keeps_the_old_tool_and_a_changed_step_takes_the_active_one() {
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::test_reusable(
             "mediapm.media.m1",
-            "step-1-ffmpeg",
+            "2.1-ffmpeg-media",
             &old,
             std::iter::empty::<String>(),
         ),
@@ -123,8 +123,8 @@ fn repin_sets_every_step_to_the_active_deployment() {
     active_spec.name = active.clone();
     let doc = doc_with_tools(vec![(&old, old_spec), (&active, active_spec)]);
 
-    let previous = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &old)]);
-    let mut current = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &active)]);
+    let previous = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &old)]);
+    let mut current = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &active)]);
 
     let pinning = StepPinning {
         previous_workflows: BTreeMap::from([(previous.name.clone(), previous)]),
@@ -148,8 +148,8 @@ fn repin_rewrites_a_legacy_id_step_to_the_prefixed_active_id() {
     active_spec.name = active.clone();
     let doc = doc_with_tools(vec![(&legacy, legacy_spec), (&active, active_spec)]);
 
-    let previous = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &legacy)]);
-    let mut current = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &active)]);
+    let previous = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &legacy)]);
+    let mut current = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &active)]);
 
     let pinning = StepPinning {
         previous_workflows: BTreeMap::from([(previous.name.clone(), previous)]),
@@ -177,7 +177,7 @@ fn legacy_migration_keeps_a_referenced_legacy_id_and_drops_unreferenced_one() {
         (&legacy, legacy_spec.clone()),
         (&prefixed_same, prefixed_spec.clone()),
     ]);
-    doc.workflows.push(workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &legacy)]));
+    doc.workflows.push(workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &legacy)]));
     cleanup_legacy_tool_entries(&mut doc);
     assert!(doc.tools.contains_key(&legacy), "referenced legacy key must remain");
     assert!(
@@ -188,7 +188,8 @@ fn legacy_migration_keeps_a_referenced_legacy_id_and_drops_unreferenced_one() {
 
     // An unreferenced legacy entry must be dropped.
     let mut doc2 = doc_with_tools(vec![(&legacy, legacy_spec), (&prefixed_same, prefixed_spec)]);
-    doc2.workflows.push(workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &prefixed_same)]));
+    doc2.workflows
+        .push(workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &prefixed_same)]));
     cleanup_legacy_tool_entries(&mut doc2);
     assert!(!doc2.tools.contains_key(&legacy), "unreferenced legacy key must be dropped");
     assert!(doc2.tools.contains_key(&prefixed_same));
@@ -205,15 +206,15 @@ fn invalidated_step_is_not_kept_on_old_tool() {
     active_spec.name = active.clone();
     let doc = doc_with_tools(vec![(&old, old_spec), (&active, active_spec)]);
 
-    let previous = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &old)]);
-    let mut current = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &active)]);
+    let previous = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &old)]);
+    let mut current = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &active)]);
 
     let pinning = StepPinning {
         previous_workflows: BTreeMap::from([(previous.name.clone(), previous)]),
         repin_tools: false,
         invalidated_steps: BTreeSet::from([(
             "mediapm.media.m1".to_string(),
-            "step-1-ffmpeg".to_string(),
+            "2.1-ffmpeg-media".to_string(),
         )]),
         reuse_evidence: ReuseEvidence::default(),
     };
@@ -236,8 +237,8 @@ fn unchanged_non_invalidated_step_without_reuse_evidence_takes_active() {
     active_spec.name = active.clone();
     let doc = doc_with_tools(vec![(&old, old_spec), (&active, active_spec)]);
 
-    let previous = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &old)]);
-    let mut current = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &active)]);
+    let previous = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &old)]);
+    let mut current = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &active)]);
 
     // No invalidation, unchanged config, previous key exists in doc — but no
     // recorded instance / reuse evidence. R39: missing evidence means take
@@ -259,7 +260,7 @@ fn unchanged_non_invalidated_step_without_reuse_evidence_takes_active() {
 #[test]
 fn pin_step_tool_missing_previous_takes_active() {
     let doc = doc_with_tools(vec![]);
-    let candidate = step("step-1-ffmpeg", "mediapm.tools.ffmpeg@blake3:new");
+    let candidate = step("2.1-ffmpeg-media", "mediapm.tools.ffmpeg@blake3:new");
     let chosen =
         pin_step_tool(None, "mediapm.tools.ffmpeg@blake3:new", &candidate, &doc, false, false);
     assert_eq!(chosen, "mediapm.tools.ffmpeg@blake3:new");
@@ -283,15 +284,15 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
         (&legacy, legacy_spec.clone()),
         (&prefixed_same, prefixed_spec.clone()),
     ]);
-    let previous = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &legacy)]);
-    let mut current = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &prefixed_same)]);
+    let previous = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &legacy)]);
+    let mut current = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &prefixed_same)]);
     let pinning = StepPinning {
         previous_workflows: BTreeMap::from([(previous.name.clone(), previous.clone())]),
         repin_tools: false,
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::test_reusable(
             "mediapm.media.m1",
-            "step-1-ffmpeg",
+            "2.1-ffmpeg-media",
             &legacy,
             std::iter::empty::<String>(),
         ),
@@ -305,14 +306,14 @@ fn legacy_migration_reusable_step_stays_on_legacy_id_across_two_syncs() {
 
     // Second sync: same inputs; step stays on legacy id and the document is
     // byte-identical.
-    let mut current2 = workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &prefixed_same)]);
+    let mut current2 = workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &prefixed_same)]);
     let pinning2 = StepPinning {
         previous_workflows: BTreeMap::from([(previous.name.clone(), current.clone())]),
         repin_tools: false,
         invalidated_steps: BTreeSet::new(),
         reuse_evidence: ReuseEvidence::test_reusable(
             "mediapm.media.m1",
-            "step-1-ffmpeg",
+            "2.1-ffmpeg-media",
             &legacy,
             std::iter::empty::<String>(),
         ),
@@ -341,7 +342,7 @@ fn superseded_prefixed_entry_survives_two_cleanup_passes() {
 
     let mut doc = doc_with_tools(vec![(&old, old_spec), (&active, active_spec)]);
     // A step references the old (superseded) prefixed id.
-    doc.workflows = vec![workflow("mediapm.media.m1", vec![step("step-1-ffmpeg", &old)])];
+    doc.workflows = vec![workflow("mediapm.media.m1", vec![step("2.1-ffmpeg-media", &old)])];
 
     // cleanup_legacy_tool_entries only acts on unprefixed legacy keys; the
     // superseded prefixed entry is retained by construction (never dropped).

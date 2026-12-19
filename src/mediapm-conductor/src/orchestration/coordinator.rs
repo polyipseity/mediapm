@@ -190,7 +190,7 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
     }
 
     let re =
-        regex::Regex::new(r"\$\{step_output\.([^.]+)\.([^}]+)\}").expect("valid step output regex");
+        regex::Regex::new(r"\$\{step_output\.(.+)\.([^.}]+)\}").expect("valid step output regex");
 
     for step in steps {
         for value in step.inputs.values() {
@@ -1881,6 +1881,53 @@ mod tests {
         let required = compute_required_outputs(&steps);
         assert!(required.contains_key("step-1"));
         assert!(required["step-1"].contains("result"));
+    }
+
+    /// Dotted step ids are parsed whole, with the last dot as the separator.
+    #[test]
+    fn compute_required_outputs_keeps_dotted_step_ids_whole() {
+        let steps = vec![
+            WorkflowStepSpec {
+                id: "1.1-yt-dlp-video".to_string(),
+                tool: "yt-dlp".to_string(),
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: Vec::new(),
+            },
+            WorkflowStepSpec {
+                id: "1.2-yt-dlp-sidecars".to_string(),
+                tool: "yt-dlp".to_string(),
+                inputs: BTreeMap::from([
+                    (
+                        "video_input".to_string(),
+                        crate::config::InputBinding::String(
+                            "${step_output.1.1-yt-dlp-video.primary}".to_string(),
+                        ),
+                    ),
+                    (
+                        "subtitle_input".to_string(),
+                        crate::config::InputBinding::String(
+                            "${step_output.1.1-yt-dlp-video.yt_dlp_subtitle_artifacts-subtitles-en}"
+                                .to_string(),
+                        ),
+                    ),
+                ]),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: vec!["1.1-yt-dlp-video".to_string()],
+            },
+        ];
+
+        let required = compute_required_outputs(&steps);
+
+        assert!(required["1.1-yt-dlp-video"].contains("primary"));
+        assert!(
+            required["1.1-yt-dlp-video"].contains("yt_dlp_subtitle_artifacts-subtitles-en"),
+            "the output name keeps its own hyphens: {:?}",
+            required["1.1-yt-dlp-video"]
+        );
+        assert!(!required.contains_key("1"), "the step id must not be split at its first dot");
     }
 
     /// A step with no dependents still requires the names it declares itself.

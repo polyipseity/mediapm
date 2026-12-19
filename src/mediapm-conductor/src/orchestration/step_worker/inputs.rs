@@ -157,7 +157,7 @@ pub(super) fn resolve_step_output_refs(
     step_outputs: &StepOutputs,
 ) -> Result<String, ConductorError> {
     let re =
-        regex::Regex::new(r"\$\{step_output\.([^.]+)\.([^}]+)\}").expect("valid step output regex");
+        regex::Regex::new(r"\$\{step_output\.(.+)\.([^.}]+)\}").expect("valid step output regex");
     let mut result = value.to_string();
 
     for cap in re.captures_iter(value) {
@@ -377,6 +377,22 @@ mod tests {
         let result =
             resolve_step_output_refs("${step_output.step1.result}", &step_outputs).unwrap();
         assert!(result.starts_with("blake3:"), "expected blake3 hash prefix, got: {result}");
+    }
+
+    /// A dotted step id resolves whole: the last dot separates the output.
+    #[test]
+    fn resolve_step_output_refs_accepts_dotted_step_ids() {
+        let mut step_outputs = StepOutputs::new();
+        step_outputs.insert(
+            "1.1-yt-dlp-video".to_string(),
+            BTreeMap::from([("primary".to_string(), mediapm_cas::Hash::from_bytes([2; 32]))]),
+        );
+
+        let resolved =
+            resolve_step_output_refs("${step_output.1.1-yt-dlp-video.primary}", &step_outputs)
+                .expect("dotted step id resolves");
+
+        assert_eq!(resolved, mediapm_cas::Hash::from_bytes([2; 32]).to_string());
     }
 
     /// Verifies `resolve_step_output_refs` errors on missing step output.

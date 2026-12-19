@@ -1737,7 +1737,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
       name = "mediapm.media.demo.local.dQw4w9WgXcQ",
       steps = [
         {
-          id = "step-0-0-import-video_untagged-to-video_untagged",
+          id = "1.1-import-video-untagged",
           inputs = {
             hash = "blake3:1f88e0efabb673588e0fb93bc882bca077eb4e8ecb1f77c3240b630ede2312ac",
             kind = "cas_hash",
@@ -1753,12 +1753,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "step-0-0-import-video_untagged-to-video_untagged",
+            "1.1-import-video-untagged",
           ],
-          id = "step-1-ffmpeg",
+          id = "2.1-ffmpeg-media",
           inputs = {
             container = "mp4",
-            input_content_0 = "${step_output.step-0-0-import-video_untagged-to-video_untagged.video_untagged}",
+            input_content_0 = "${step_output.1.1-import-video-untagged.video_untagged}",
             output_path_0 = "output-0.m4a",
             vn = "true",
           },
@@ -1773,11 +1773,11 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "step-1-ffmpeg",
+            "2.1-ffmpeg-media",
           ],
-          id = "step-2-0-rsgain-audio-to-audio",
+          id = "3.2-rsgain-audio-loudness",
           inputs = {
-            input_content = "${step_output.step-1-ffmpeg.primary}",
+            input_content = "${step_output.2.1-ffmpeg-media.primary}",
             input_extension = "m4a",
           },
           max_retries = 0,
@@ -1791,12 +1791,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "step-2-0-rsgain-audio-to-audio",
+            "3.2-rsgain-audio-loudness",
           ],
-          id = "step-3-0-media-tagger-audio-to-audio-metadata",
+          id = "4.1-media-tagger-audio-metadata",
           inputs = {
             ffmpeg_bin = "ffmpeg",
-            input_content = "${step_output.step-2-0-rsgain-audio-to-audio.output_content}",
+            input_content = "${step_output.3.2-rsgain-audio-loudness.output_content}",
             musicbrainz_identity = "explicit",
             musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
             write_all_images = "false",
@@ -1818,12 +1818,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "step-2-0-rsgain-audio-to-audio",
+            "3.2-rsgain-audio-loudness",
           ],
-          id = "step-3-0-media-tagger-audio-to-audio-apply",
+          id = "4.2-ffmpeg-audio-apply",
           inputs = {
             codec_copy = "true",
-            input_content_0 = "${step_output.step-2-0-rsgain-audio-to-audio.output_content}",
+            input_content_0 = "${step_output.3.2-rsgain-audio-loudness.output_content}",
             leading_args = "[]",
             output_path_0 = "output-0.mkv",
             trailing_args = "[\"-map\",\"0\"]",
@@ -1840,14 +1840,14 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "step-3-0-media-tagger-audio-to-audio-metadata",
-            "step-3-0-media-tagger-audio-to-audio-apply",
+            "4.1-media-tagger-audio-metadata",
+            "4.2-ffmpeg-audio-apply",
           ],
-          id = "step-3-0-media-tagger-audio-to-audio-media-tag-edit",
+          id = "4.3-media-tag-edit-audio-write",
           inputs = {
-            content = "${step_output.step-3-0-media-tagger-audio-to-audio-apply.primary}",
-            cover_art_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.sandbox_artifacts}",
-            ffmetadata_content = "${step_output.step-3-0-media-tagger-audio-to-audio-metadata.content}",
+            content = "${step_output.4.2-ffmpeg-audio-apply.primary}",
+            cover_art_content = "${step_output.4.1-media-tagger-audio-metadata.sandbox_artifacts}",
+            ffmetadata_content = "${step_output.4.1-media-tagger-audio-metadata.content}",
           },
           max_retries = 0,
           outputs = {

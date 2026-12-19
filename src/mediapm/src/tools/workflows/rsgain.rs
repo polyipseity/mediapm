@@ -17,9 +17,11 @@ use mediapm_conductor::{
 use mediapm_conductor::tools::helpers::build_os_conditional_selector;
 
 use crate::conductor_bridge::constants::{
-    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT, INPUT_TRAILING_ARGS,
-    OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
+    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
+    OUTPUT_SANDBOX_ARTIFACTS,
 };
+#[cfg(feature = "media-tag-edit")]
+use crate::conductor_bridge::constants::{INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT};
 use crate::config::MediaStep;
 use crate::config::output_types::ResolvedStepVariantFlow;
 #[cfg(feature = "media-tag-edit")]
@@ -42,12 +44,46 @@ use super::media_tag_edit::{
 use super::spec::{TokenSpec, assemble_tool_spec, command_option_tokens_for_tool};
 #[cfg(feature = "media-tag-edit")]
 use super::yt_dlp_inputs::resolve_step_output_binding;
-use super::{AutoSaveContext, FfmpegSlotLimits, ToolDeployments, VariantProducer};
+use super::{AutoSaveContext, FfmpegSlotLimits, StepIdAllocator, ToolDeployments, VariantProducer};
 #[cfg(feature = "media-tag-edit")]
 use super::{
-    media_step_id, resolve_input_variant_producer, resolve_selected_dependency_tool_id,
-    resolve_step_tool_id, resolve_variant_save, step_option_input_bindings,
+    resolve_input_variant_producer, resolve_selected_dependency_tool_id, resolve_step_tool_id,
+    resolve_variant_save, step_option_input_bindings,
 };
+
+/// Conductor step ids the rsgain chain emits for one mapping.
+///
+/// Shared with variant-binding resolution so both derive the same ids from the
+/// same mapping.
+#[cfg(feature = "media-tag-edit")]
+#[derive(Debug, Clone)]
+pub(crate) struct RsgainStepIds {
+    /// The ffmpeg audio-extract step.
+    pub(crate) extract: String,
+    /// The rsgain loudness step.
+    pub(crate) rsgain: String,
+    /// The media-tag-edit ffmetadata export step.
+    pub(crate) export_metadata: String,
+    /// The sd `ReplayGain` tag rewrite step.
+    pub(crate) rewrite_metadata: String,
+    /// The sd R128 tag rewrite step.
+    pub(crate) rewrite_r128_metadata: String,
+    /// The media-tag-edit apply step.
+    pub(crate) apply: String,
+}
+
+/// Allocates the six step ids of one rsgain mapping, in chain order.
+#[cfg(feature = "media-tag-edit")]
+pub(crate) fn allocate_rsgain_step_ids(ids: &mut StepIdAllocator, variant: &str) -> RsgainStepIds {
+    RsgainStepIds {
+        extract: ids.allocate("ffmpeg", variant, Some("extract")),
+        rsgain: ids.allocate("rsgain", variant, Some("loudness")),
+        export_metadata: ids.allocate("media-tag-edit", variant, Some("export-metadata")),
+        rewrite_metadata: ids.allocate("sd", variant, Some("rewrite-metadata")),
+        rewrite_r128_metadata: ids.allocate("sd", variant, Some("rewrite-r128-metadata")),
+        apply: ids.allocate("media-tag-edit", variant, Some("apply")),
+    }
+}
 
 /// File extensions the provisioned `rsgain` binary accepts for in-place tagging.
 const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
@@ -85,6 +121,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
     producer_snapshot: &BTreeMap<String, VariantProducer>,
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     ffmpeg_slot_limits: FfmpegSlotLimits,
     context: &AutoSaveContext,
@@ -99,7 +136,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
         tool_id.to_string()
     };
 
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
+    for mapping in mappings {
         let producer = resolve_input_variant_producer(&mapping.input, producer_snapshot)
             .ok_or_else(|| {
                 MediaPmError::Workflow(format!(
@@ -112,13 +149,13 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let extract_codec_copy = !rsgain_input_extension.eq_ignore_ascii_case("flac");
 
         let (input_binding, input_dependency) = producer.to_binding()?;
-        let base_step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
-        let extract_step_id = format!("{base_step_id}-ffmpeg-extract");
-        let rsgain_step_id = format!("{base_step_id}-rsgain");
-        let metadata_export_step_id = format!("{base_step_id}-media-tag-edit-export-metadata");
-        let metadata_rewrite_step_id = format!("{base_step_id}-sd-rewrite-metadata");
-        let metadata_r128_rewrite_step_id = format!("{base_step_id}-sd-rewrite-r128-metadata");
-        let apply_step_id = format!("{base_step_id}-media-tag-edit-apply");
+        let allocated = allocate_rsgain_step_ids(ids, &mapping.output);
+        let extract_step_id = allocated.extract;
+        let rsgain_step_id = allocated.rsgain;
+        let metadata_export_step_id = allocated.export_metadata;
+        let metadata_rewrite_step_id = allocated.rewrite_metadata;
+        let metadata_r128_rewrite_step_id = allocated.rewrite_r128_metadata;
+        let apply_step_id = allocated.apply;
 
         let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
             MediaPmError::Workflow(format!(
@@ -399,6 +436,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
     _generated_doc: &NickelDocument,
     _deployments: &ToolDeployments,
     _producer_snapshot: &BTreeMap<String, VariantProducer>,
+    _ids: &mut StepIdAllocator,
     _variant_producers: &mut BTreeMap<String, VariantProducer>,
     _ffmpeg_slot_limits: FfmpegSlotLimits,
     _context: &AutoSaveContext,

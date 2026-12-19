@@ -1092,7 +1092,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// The marker reaches the instances whose recorded provenance names this
     /// media's step of this media's workflow, not every instance carrying that
     /// step id. Step ids carry no media identity — mediapm synthesizes
-    /// `step-0-0-import-…` for every medium of that shape — so selecting by id
+    /// `1.1-import-…` for every medium of that shape — so selecting by id
     /// alone would discard the work of every other media the operator never
     /// asked about. Two media that ask for exactly the same work still share one
     /// instance record, and a marker on it stops both from reusing it; that is

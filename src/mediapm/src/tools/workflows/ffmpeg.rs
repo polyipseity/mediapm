@@ -21,7 +21,7 @@ use crate::error::MediaPmError;
 
 use super::definition::ToolDefinition;
 use super::{
-    AutoSaveContext, VariantProducer, ffmpeg_step_id, resolve_input_variant_producer,
+    AutoSaveContext, StepIdAllocator, VariantProducer, resolve_input_variant_producer,
     resolve_variant_save, step_option_input_bindings,
 };
 
@@ -58,11 +58,14 @@ pub(crate) fn synthesize_ffmpeg_step(
     mappings: &[ResolvedStepVariantFlow],
     tool_id: &str,
     producer_snapshot: &BTreeMap<String, VariantProducer>,
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     ffmpeg_slot_limits: FfmpegSlotLimits,
     context: &AutoSaveContext,
 ) -> Result<(), MediaPmError> {
-    let step_id = ffmpeg_step_id(step_index);
+    // The step aggregates every mapping of this media step, so it has no single
+    // output variant to name; `media` is the stable stand-in.
+    let step_id = ids.allocate(step.tool.as_str(), "media", None);
     let mut depends_on = Vec::new();
     let mut seen_depends_on = BTreeSet::new();
     let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();

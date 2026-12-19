@@ -36,9 +36,35 @@ use super::media_tag_edit::{
 };
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
-    AutoSaveContext, FfmpegSlotLimits, VariantProducer, media_step_id,
+    AutoSaveContext, FfmpegSlotLimits, StepIdAllocator, VariantProducer,
     resolve_input_variant_producer, step_option_input_bindings, variant_to_output_capture_spec,
 };
+
+/// Conductor step ids media-tagger synthesis emits for one mapping.
+///
+/// Shared with variant-binding resolution so both derive the same ids from the
+/// same mapping.
+#[derive(Debug, Clone)]
+pub(crate) struct MediaTaggerStepIds {
+    /// The media-tagger metadata step.
+    pub(crate) metadata: String,
+    /// The ffmpeg remux step.
+    pub(crate) apply: String,
+    /// The media-tag-edit writer step.
+    pub(crate) write: String,
+}
+
+/// Allocates the three step ids of one media-tagger mapping.
+pub(crate) fn allocate_media_tagger_step_ids(
+    ids: &mut StepIdAllocator,
+    variant: &str,
+) -> MediaTaggerStepIds {
+    MediaTaggerStepIds {
+        metadata: ids.allocate(MEDIA_TAGGER_TOOL_ID, variant, Some("metadata")),
+        apply: ids.allocate("ffmpeg", variant, Some("apply")),
+        write: ids.allocate("media-tag-edit", variant, Some("write")),
+    }
+}
 
 /// Fixed sandbox output file path for the ffmetadata artifact.
 ///
@@ -97,6 +123,7 @@ pub(crate) fn synthesize_media_tagger_step(
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
     producer_snapshot: &BTreeMap<String, VariantProducer>,
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     media_tagger_cache_dir: &Path,
     context: &AutoSaveContext,
@@ -112,7 +139,7 @@ pub(crate) fn synthesize_media_tagger_step(
 
     let mut pending_variant_updates = Vec::new();
 
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
+    for mapping in mappings {
         let Some(producer) = resolve_input_variant_producer(&mapping.input, producer_snapshot)
         else {
             return Err(MediaPmError::Workflow(format!(
@@ -122,10 +149,10 @@ pub(crate) fn synthesize_media_tagger_step(
         };
         let (input_binding, input_dependency) = producer.to_binding()?;
 
-        let base_step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
-        let metadata_step_id = format!("{base_step_id}-metadata");
-        let remux_step_id = format!("{base_step_id}-apply");
-        let writer_step_id = format!("{base_step_id}-media-tag-edit");
+        let allocated = allocate_media_tagger_step_ids(ids, &mapping.output);
+        let metadata_step_id = allocated.metadata;
+        let remux_step_id = allocated.apply;
+        let writer_step_id = allocated.write;
         let output_binding = resolve_step_output_binding(
             step.tool,
             &step.output_variants,

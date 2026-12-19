@@ -292,7 +292,8 @@ const DEMO_ROOT_SELECTED_SUBTITLE_FILE_NAME: &str =
 
 const DEMO_SIDECAR_SELECTED_SUBTITLE_FILE_NAME: &str = "sidecars/subtitles.en.vtt";
 
-const DEMO_EXPECTED_YT_DLP_STEP_COUNT: usize = 1;
+/// The demo's yt-dlp steps: one merged sidecars fastpath plus the download.
+const DEMO_EXPECTED_YT_DLP_STEP_COUNT: usize = 2;
 
 /// The recording MBID the demo's tagging step binds.
 ///

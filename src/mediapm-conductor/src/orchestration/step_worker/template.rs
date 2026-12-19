@@ -886,17 +886,26 @@ fn parse_base_ref(s: &str) -> Result<BaseRef, ConductorError> {
     let s = s.trim();
 
     // `${step_output.<step_id>.<output_name>}`
+    //
+    // The last dot separates the output name: a step id may itself contain
+    // dots (mediapm writes `<media>.<conductor>-<tool>-<variant>`), while an
+    // output name is a single token.
     if let Some(rest) = s.strip_prefix("step_output.") {
-        let parts: Vec<&str> = rest.splitn(2, '.').collect();
-        if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        let Some((step_id, output)) = rest.rsplit_once('.') else {
+            return Err(ConductorError::Workflow(format!(
+                "template: invalid step_output reference '${{step_output.{rest}}}' — \
+                 expected 'step_output.<step_id>.<output_name>'",
+            )));
+        };
+        if step_id.is_empty() || output.is_empty() {
             return Err(ConductorError::Workflow(format!(
                 "template: invalid step_output reference '${{step_output.{rest}}}' — \
                  expected 'step_output.<step_id>.<output_name>'",
             )));
         }
         return Ok(BaseRef::StepOutput {
-            step_id: parts[0].to_string(),
-            output: parts[1].to_string(),
+            step_id: step_id.to_string(),
+            output: output.to_string(),
         });
     }
 
@@ -1650,6 +1659,41 @@ mod tests {
         };
         let result = resolve_template("${step_output.step-1.result}", &ctx).await.unwrap();
         assert_eq!(result, Hash::from_content(b"hello").to_string());
+    }
+
+    /// The last dot separates the output name, so a dotted step id stays whole.
+    #[test]
+    fn parse_base_ref_keeps_dotted_step_ids_whole() {
+        assert_eq!(
+            parse_base_ref("step_output.1.1-yt-dlp-video.primary").expect("dotted step id"),
+            BaseRef::StepOutput {
+                step_id: "1.1-yt-dlp-video".to_string(),
+                output: "primary".to_string(),
+            }
+        );
+        assert_eq!(
+            parse_base_ref(
+                "step_output.1.2-yt-dlp-sidecars.yt_dlp_subtitle_artifacts-subtitles-en"
+            )
+            .expect("dotted step id and compound output name"),
+            BaseRef::StepOutput {
+                step_id: "1.2-yt-dlp-sidecars".to_string(),
+                output: "yt_dlp_subtitle_artifacts-subtitles-en".to_string(),
+            }
+        );
+    }
+
+    /// An empty level or a trailing dot is malformed rather than silently
+    /// resolved to a prefix.
+    ///
+    /// A reference naming no output at all is not distinguishable from a
+    /// dotted step id by syntax alone (the last dot is the separator), so it
+    /// parses and fails at lookup on the step it names instead.
+    #[test]
+    fn parse_base_ref_rejects_malformed_step_output_references() {
+        for malformed in ["step_output..primary", "step_output.1.1-yt-dlp-video."] {
+            assert!(parse_base_ref(malformed).is_err(), "'{malformed}' must be rejected");
+        }
     }
 
     #[tokio::test]

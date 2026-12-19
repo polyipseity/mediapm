@@ -448,6 +448,40 @@ mod tests {
         buffer.into_inner()
     }
 
+    /// The last dot separates the output name, so dotted step ids parse whole.
+    #[test]
+    fn parse_step_output_reference_keeps_dotted_step_ids_whole() {
+        let reference = parse_step_output_reference("${step_output.1.1-yt-dlp-video.primary}")
+            .expect("dotted step id parses");
+        assert_eq!(reference.step_id, "1.1-yt-dlp-video");
+        assert_eq!(reference.output_name, "primary");
+        assert_eq!(reference.zip_member, None);
+
+        let reference = parse_step_output_reference(
+            "${step_output.1.2-yt-dlp-sidecars.yt_dlp_subtitle_artifacts-subtitles-en:zip(track.en.vtt)}",
+        )
+        .expect("compound output name and zip member parse");
+        assert_eq!(reference.step_id, "1.2-yt-dlp-sidecars");
+        assert_eq!(reference.output_name, "yt_dlp_subtitle_artifacts-subtitles-en");
+        assert_eq!(reference.zip_member, Some("track.en.vtt"));
+    }
+
+    /// An empty level, a trailing dot, or a traversing zip member is refused.
+    #[test]
+    fn parse_step_output_reference_rejects_malformed_references() {
+        for malformed in [
+            "${step_output..primary}",
+            "${step_output.1.1-yt-dlp-video.}",
+            "${step_output.1.1-yt-dlp-video.primary:zip(../escape)}",
+            "${step_output.1.1-yt-dlp-video.primary:zip()}",
+        ] {
+            assert!(
+                parse_step_output_reference(malformed).is_none(),
+                "'{malformed}' must be rejected"
+            );
+        }
+    }
+
     #[test]
     fn extract_empty_zip() {
         let data = make_zip(&[]);

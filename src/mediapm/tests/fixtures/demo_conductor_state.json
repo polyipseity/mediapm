@@ -3,11 +3,11 @@
   "conductor_gc_ran_at": 0,
   "step_instances": {
     "mediapm.media.demo.local.dQw4w9WgXcQ": {
-      "step-0-0-import-video_untagged-to-video_untagged": "blake3:2808d6974cf3c6811c543a1cf9e030b3366816f8d2207b3237a9b8a1ae77ca13",
-      "step-1-ffmpeg": "blake3:b78a6d103aef52127aaeea6209b3682bb982fa351cdf532effc85f63d8f79c64",
-      "step-2-0-rsgain-audio-to-audio": "blake3:a7652035a76dba391801c902d504e2e98dc52b1b114dd6c0de94aa372ae1056c",
-      "step-3-0-media-tagger-audio-to-audio-apply": "blake3:82e039d9b0f1ef0765ed1c912f6d886613f5d00d6d0fbbabbba0b0a0a787c5a9",
-      "step-3-0-media-tagger-audio-to-audio-metadata": "blake3:c92a42a41d5526597eb28ef9cadd416b3b9d9801cfa6b5fe6ed03e72e2cce41b"
+      "1.1-import-video-untagged": "blake3:2808d6974cf3c6811c543a1cf9e030b3366816f8d2207b3237a9b8a1ae77ca13",
+      "2.1-ffmpeg-media": "blake3:b78a6d103aef52127aaeea6209b3682bb982fa351cdf532effc85f63d8f79c64",
+      "3.2-rsgain-audio-loudness": "blake3:a7652035a76dba391801c902d504e2e98dc52b1b114dd6c0de94aa372ae1056c",
+      "4.1-media-tagger-audio-metadata": "blake3:c92a42a41d5526597eb28ef9cadd416b3b9d9801cfa6b5fe6ed03e72e2cce41b",
+      "4.2-ffmpeg-audio-apply": "blake3:82e039d9b0f1ef0765ed1c912f6d886613f5d00d6d0fbbabbba0b0a0a787c5a9"
     }
   },
   "tool_call_instances": {
@@ -47,7 +47,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-0-0-import-video_untagged-to-video_untagged"
+          "step_id": "1.1-import-video-untagged"
         }
       ]
     },
@@ -107,7 +107,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-3-0-media-tagger-audio-to-audio-apply"
+          "step_id": "4.2-ffmpeg-audio-apply"
         }
       ]
     },
@@ -167,7 +167,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-2-0-rsgain-audio-to-audio"
+          "step_id": "3.2-rsgain-audio-loudness"
         }
       ]
     },
@@ -228,7 +228,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-1-ffmpeg"
+          "step_id": "2.1-ffmpeg-media"
         }
       ]
     },
@@ -279,7 +279,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-3-0-media-tagger-audio-to-audio-metadata"
+          "step_id": "4.1-media-tagger-audio-metadata"
         }
       ]
     },
@@ -319,7 +319,7 @@
       "step_ids_nk": [
         {
           "workflow_id": "mediapm.media.demo.local.dQw4w9WgXcQ",
-          "step_id": "step-3-0-media-tagger-audio-to-audio-media-tag-edit"
+          "step_id": "4.3-media-tag-edit-audio-write"
         }
       ]
     }

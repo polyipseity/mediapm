@@ -10,16 +10,20 @@ use mediapm_cas::Hash;
 
 use crate::config::hierarchy_types::expand_variant_selectors;
 use crate::config::output_types::{OutputVariantValue, ResolvedStepVariantFlow};
-use crate::config::{MediaSourceSpec, MediaStep, MediaStepTool, YtDlpOutputKind};
+use crate::config::{MediaSourceSpec, MediaStep, MediaStepTool};
 use crate::error::MediaPmError;
 
-use crate::conductor_bridge::constants::OUTPUT_YT_DLP_ARCHIVE_FILE;
-
+#[cfg(feature = "media-tagger")]
 use super::ffmpeg::ffmpeg_output_capture_name;
+#[cfg(feature = "media-tagger")]
+use super::media_tagger::allocate_media_tagger_step_ids;
+#[cfg(feature = "media-tag-edit")]
+use super::rsgain::allocate_rsgain_step_ids;
+use super::yt_dlp::plan_yt_dlp_steps;
 use super::yt_dlp_inputs::resolve_step_output_binding;
 use super::{
-    FfmpegSlotLimits, VariantProducer, ffmpeg_step_id, media_step_id,
-    resolve_input_variant_producer, resolve_step_variant_flow,
+    FfmpegSlotLimits, StepIdAllocator, VariantProducer, resolve_input_variant_producer,
+    resolve_step_variant_flow,
 };
 
 /// Resolved workflow output binding that produces one media variant.
@@ -80,6 +84,7 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
     }
 
     for (step_index, step) in source.steps.iter().enumerate() {
+        let mut ids = StepIdAllocator::new(step_index);
         let producer_snapshot = variant_producers.clone();
         let mut resolved_step = step.clone();
         if !step.tool.is_source_ingest_tool() {
@@ -100,6 +105,7 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
                     step_index,
                     step.tool,
                     &mappings,
+                    &mut ids,
                     &mut variant_producers,
                 )?;
             }
@@ -109,35 +115,42 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
                     &resolved_step,
                     &mappings,
                     &producer_snapshot,
+                    &mut ids,
                     ffmpeg_slot_limits,
                     &mut variant_producers,
                 )?;
             }
             MediaStepTool::YtDlp => {
-                register_per_mapping_variant_producers(
+                register_yt_dlp_variant_producers(
                     step_index,
-                    step.tool,
                     &resolved_step,
                     &mappings,
-                    ffmpeg_slot_limits,
+                    &mut ids,
                     &mut variant_producers,
                 )?;
             }
             MediaStepTool::MediaTagger => {
+                // A build without the tagger cannot synthesize this step, so
+                // there is no producer to register.
+                #[cfg(feature = "media-tagger")]
                 register_media_tagger_variant_producers(
                     step_index,
                     step.tool,
                     &mappings,
+                    &mut ids,
                     &mut variant_producers,
                 )?;
             }
             MediaStepTool::Rsgain => {
+                // A build without the tag-edit builtin cannot synthesize the
+                // rsgain chain, so there is no producer to register.
+                #[cfg(feature = "media-tag-edit")]
                 register_rsgain_variant_producers(
                     step_index,
                     step.tool,
                     step,
                     &mappings,
-                    ffmpeg_slot_limits,
+                    &mut ids,
                     &producer_snapshot,
                     &mut variant_producers,
                 )?;
@@ -174,10 +187,12 @@ fn register_import_variant_producers(
     step_index: usize,
     tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
-        let step_id = media_step_id(step_index, mapping_index, tool, mapping);
+    let _ = step_index;
+    for mapping in mappings {
+        let step_id = ids.allocate(tool.as_str(), &mapping.output, None);
         variant_producers.insert(
             mapping.output.clone(),
             VariantProducer::StepOutput {
@@ -196,6 +211,7 @@ fn register_ffmpeg_variant_producers(
     step: &MediaStep,
     mappings: &[ResolvedStepVariantFlow],
     producer_snapshot: &BTreeMap<String, VariantProducer>,
+    ids: &mut StepIdAllocator,
     ffmpeg_slot_limits: FfmpegSlotLimits,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
@@ -215,7 +231,7 @@ fn register_ffmpeg_variant_producers(
         }
     }
 
-    let step_id = ffmpeg_step_id(step_index);
+    let step_id = ids.allocate(MediaStepTool::Ffmpeg.as_str(), "media", None);
     for mapping in mappings {
         let output_binding = resolve_step_output_binding(
             MediaStepTool::Ffmpeg,
@@ -237,52 +253,23 @@ fn register_ffmpeg_variant_producers(
     Ok(())
 }
 
-fn register_per_mapping_variant_producers(
+fn register_yt_dlp_variant_producers(
     step_index: usize,
-    tool: MediaStepTool,
     step: &MediaStep,
     mappings: &[ResolvedStepVariantFlow],
-    ffmpeg_slot_limits: FfmpegSlotLimits,
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
-        if matches!(tool, MediaStepTool::YtDlp)
-            && let Some(OutputVariantValue::YtDlp(config)) =
-                step.output_variants.get(&mapping.output)
-            && matches!(config.kind, YtDlpOutputKind::Archive)
-        {
-            continue;
-        }
-
-        let step_id = media_step_id(step_index, mapping_index, tool, mapping);
-        let output_binding = resolve_step_output_binding(
-            tool,
-            &step.output_variants,
-            &mapping.output,
-            ffmpeg_slot_limits,
-        )?;
-        variant_producers.insert(
-            mapping.output.clone(),
-            VariantProducer::StepOutput {
-                step_id: step_id.clone(),
-                output_name: output_binding.output_name,
-                zip_member: output_binding.zip_member,
-                extension: generic_output_extension(step.output_variants.get(&mapping.output)),
-            },
-        );
-
-        if matches!(tool, MediaStepTool::YtDlp)
-            && let Some(OutputVariantValue::YtDlp(config)) =
-                step.output_variants.get(&mapping.output)
-            && matches!(config.kind, YtDlpOutputKind::Primary)
-            && step.output_variants.contains_key("archive")
-        {
+    let _ = step_index;
+    let plan = plan_yt_dlp_steps(step, mappings, ids)?;
+    for planned in &plan.steps {
+        for capture in &planned.captures {
             variant_producers.insert(
-                "archive".to_string(),
+                capture.variant.clone(),
                 VariantProducer::StepOutput {
-                    step_id: step_id.clone(),
-                    output_name: OUTPUT_YT_DLP_ARCHIVE_FILE.to_string(),
-                    zip_member: None,
+                    step_id: planned.step_id.clone(),
+                    output_name: capture.output_name.clone(),
+                    zip_member: capture.zip_member.clone(),
                     extension: None,
                 },
             );
@@ -291,19 +278,21 @@ fn register_per_mapping_variant_producers(
     Ok(())
 }
 
+#[cfg(feature = "media-tagger")]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
 )]
 fn register_media_tagger_variant_producers(
     step_index: usize,
-    tool: MediaStepTool,
+    _tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
-        let base_step_id = media_step_id(step_index, mapping_index, tool, mapping);
-        let apply_step_id = format!("{base_step_id}-apply");
+    let _ = step_index;
+    for mapping in mappings {
+        let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output).write;
         let apply_output_name = ffmpeg_output_capture_name(0);
         variant_producers.insert(
             mapping.output.clone(),
@@ -318,16 +307,17 @@ fn register_media_tagger_variant_producers(
     Ok(())
 }
 
+#[cfg(feature = "media-tag-edit")]
 fn register_rsgain_variant_producers(
     step_index: usize,
-    tool: MediaStepTool,
+    _tool: MediaStepTool,
     step: &MediaStep,
     mappings: &[ResolvedStepVariantFlow],
-    _ffmpeg_slot_limits: FfmpegSlotLimits,
+    ids: &mut StepIdAllocator,
     producer_snapshot: &BTreeMap<String, VariantProducer>,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
+    for mapping in mappings {
         let producer = resolve_input_variant_producer(&mapping.input, producer_snapshot)
             .ok_or_else(|| {
                 MediaPmError::Workflow(format!(
@@ -360,8 +350,7 @@ fn register_rsgain_variant_producers(
             )));
         }
 
-        let base_step_id = media_step_id(step_index, mapping_index, tool, mapping);
-        let apply_step_id = format!("{base_step_id}-media-tag-edit-apply");
+        let apply_step_id = allocate_rsgain_step_ids(ids, &mapping.output).apply;
         let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();
         variant_producers.insert(
             mapping.output.clone(),

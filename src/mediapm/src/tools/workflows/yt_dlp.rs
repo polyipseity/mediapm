@@ -2,7 +2,7 @@
 //!
 //! Produces the conductor workflow step for one `yt-dlp` media download step.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mediapm_conductor::config::CaptureKind;
 use mediapm_conductor::{
@@ -32,21 +32,240 @@ use super::yt_dlp_inputs::{
     yt_dlp_managed_js_runtimes_selector, yt_dlp_variant_inputs,
 };
 use super::{
-    AutoSaveContext, FfmpegSlotLimits, VariantProducer, media_step_id, resolve_variant_save,
-    step_option_input_bindings, variant_to_output_capture_spec,
+    AutoSaveContext, FfmpegSlotLimits, StepIdAllocator, VariantProducer, resolve_variant_save,
+    sanitize_step_token, step_option_input_bindings, variant_to_output_capture_spec,
 };
+
+/// One capture a planned yt-dlp step declares.
+#[derive(Debug, Clone)]
+pub(crate) struct YtDlpPlannedCapture {
+    /// Output variant whose config resolves this capture.
+    pub(crate) variant: String,
+    /// Capture name the step declares; unique within the step.
+    pub(crate) output_name: String,
+    /// Optional ZIP member selected from a folder capture.
+    pub(crate) zip_member: Option<String>,
+}
+
+/// One conductor step a yt-dlp media step synthesizes.
+#[derive(Debug, Clone)]
+pub(crate) struct YtDlpPlannedStep {
+    /// Allocated step id.
+    pub(crate) step_id: String,
+    /// Whether this is the primary download step (the archive capture rides along).
+    pub(crate) primary: bool,
+    /// Output variants whose inputs this step merges, in mapping order.
+    pub(crate) variants: Vec<String>,
+    /// Captures this step declares.
+    pub(crate) captures: Vec<YtDlpPlannedCapture>,
+}
+
+/// Planned yt-dlp conductor steps for one media step, in emission order.
+#[derive(Debug, Clone)]
+pub(crate) struct YtDlpStepPlan {
+    /// Steps in the order they are emitted.
+    pub(crate) steps: Vec<YtDlpPlannedStep>,
+}
+
+/// Plans the conductor steps one yt-dlp media step synthesizes.
+///
+/// Every non-primary, non-archive mapping of the media step is one
+/// `--skip-download` step: yt-dlp fetches metadata and sidecars once, so
+/// splitting them per variant would repeat the same extraction. The primary
+/// mapping keeps its own download step, and the archive capture rides along
+/// with it because a standalone archive step would run before the download and
+/// capture nothing. Ids are allocated in mapping order, so the plan is
+/// deterministic and both synthesis and variant-binding resolution can rebuild
+/// it.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when a mapping has no output variant, a
+/// variant is not a yt-dlp config, or an output binding cannot be resolved.
+pub(crate) fn plan_yt_dlp_steps(
+    step: &MediaStep,
+    mappings: &[ResolvedStepVariantFlow],
+    ids: &mut StepIdAllocator,
+) -> Result<YtDlpStepPlan, MediaPmError> {
+    let mut steps: Vec<YtDlpPlannedStep> = Vec::new();
+    let mut sidecar_step: Option<usize> = None;
+    let mut sidecar_names = BTreeSet::new();
+
+    for mapping in mappings {
+        let variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
+            MediaPmError::Workflow(format!(
+                "missing output variant '{}' while decoding yt-dlp config",
+                mapping.output
+            ))
+        })?;
+        let OutputVariantValue::YtDlp(config) = variant_value else {
+            return Err(MediaPmError::Workflow(format!(
+                "decoded non-yt-dlp output variant config for yt-dlp key '{}'",
+                mapping.output
+            )));
+        };
+
+        // Download-archive sidecars are produced by the primary download sandbox.
+        if matches!(config.kind, YtDlpOutputKind::Archive) {
+            continue;
+        }
+
+        let output_binding = resolve_step_output_binding(
+            MediaStepTool::YtDlp,
+            &step.output_variants,
+            &mapping.output,
+            FfmpegSlotLimits::default(),
+        )?;
+
+        if matches!(config.kind, YtDlpOutputKind::Primary) {
+            let step_id = ids.allocate(step.tool.as_str(), &mapping.output, None);
+            let mut captures = vec![YtDlpPlannedCapture {
+                variant: mapping.output.clone(),
+                output_name: output_binding.output_name,
+                zip_member: output_binding.zip_member,
+            }];
+            if step.output_variants.contains_key("archive") {
+                captures.push(YtDlpPlannedCapture {
+                    variant: "archive".to_string(),
+                    output_name: OUTPUT_YT_DLP_ARCHIVE_FILE.to_string(),
+                    zip_member: None,
+                });
+            }
+            steps.push(YtDlpPlannedStep {
+                step_id,
+                primary: true,
+                variants: vec![mapping.output.clone()],
+                captures,
+            });
+            continue;
+        }
+
+        let index = if let Some(index) = sidecar_step {
+            index
+        } else {
+            let step_id = ids.allocate(step.tool.as_str(), "sidecars", None);
+            steps.push(YtDlpPlannedStep {
+                step_id,
+                primary: false,
+                variants: Vec::new(),
+                captures: Vec::new(),
+            });
+            let index = steps.len() - 1;
+            sidecar_step = Some(index);
+            index
+        };
+        let planned = &mut steps[index];
+        planned.variants.push(mapping.output.clone());
+        let output_name =
+            unique_capture_name(&output_binding.output_name, &mapping.output, &mut sidecar_names);
+        planned.captures.push(YtDlpPlannedCapture {
+            variant: mapping.output.clone(),
+            output_name,
+            zip_member: output_binding.zip_member,
+        });
+    }
+
+    Ok(YtDlpStepPlan { steps })
+}
+
+/// Returns `base` when unused, else a deterministic variant-suffixed name.
+///
+/// Two variants can share one logical output name (two subtitle variants both
+/// capture `yt_dlp_subtitle_artifacts`), but a step's output map is keyed by
+/// name, so the later ones are suffixed with their variant slug.
+fn unique_capture_name(base: &str, variant: &str, used: &mut BTreeSet<String>) -> String {
+    if used.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let slug = sanitize_step_token(variant);
+    let mut candidate = format!("{base}-{slug}");
+    let mut counter = 2usize;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}-{slug}-{counter}");
+        counter += 1;
+    }
+    candidate
+}
+
+/// Merges the yt-dlp inputs one `--skip-download` sidecars step needs.
+///
+/// Boolean flags are the union of what the grouped variants need: a flag one
+/// variant turns on stays on, and the flags such a step would otherwise inherit
+/// as `true` from the tool defaults are written `false` when no variant needs
+/// them. `sub_langs` is the union of the selected language tags (`all` wins when
+/// any variant selects every language), and every other value keeps the first
+/// non-empty setting in mapping order.
+fn merge_yt_dlp_sidecar_inputs(
+    configs: &[&crate::config::YtDlpOutputVariantConfig],
+) -> BTreeMap<String, InputBinding> {
+    let mut merged: BTreeMap<String, InputBinding> = BTreeMap::new();
+    let mut languages: BTreeSet<String> = BTreeSet::new();
+
+    for flag in ["write_thumbnail", "write_subs", "write_link", "write_comments", "split_chapters"]
+    {
+        merged.insert(flag.to_string(), InputBinding::String("false".to_string()));
+    }
+
+    for config in configs {
+        if matches!(config.kind, YtDlpOutputKind::Subtitles) && config.langs.trim().is_empty() {
+            languages.insert("all".to_string());
+        }
+        for (key, value) in yt_dlp_variant_inputs(config) {
+            if key == "skip_download" {
+                continue;
+            }
+            if key == "sub_langs" {
+                if let InputBinding::String(langs) = &value {
+                    languages.extend(
+                        langs
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|tag| !tag.is_empty())
+                            .map(ToString::to_string),
+                    );
+                }
+                continue;
+            }
+            match merged.get(&key) {
+                None => {
+                    merged.insert(key, value);
+                }
+                Some(InputBinding::String(existing)) => {
+                    if existing == "false"
+                        && matches!(&value, InputBinding::String(text) if text == "true")
+                    {
+                        merged.insert(key, value);
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    if !languages.is_empty() {
+        let langs = if languages.contains("all") {
+            "all".to_string()
+        } else {
+            languages.into_iter().collect::<Vec<_>>().join(",")
+        };
+        merged.insert("sub_langs".to_string(), InputBinding::String(langs));
+    }
+    merged.insert("skip_download".to_string(), InputBinding::String("true".to_string()));
+    merged
+}
 
 /// Synthesizes yt-dlp workflow steps from one media step definition.
 ///
-/// Produces one [`WorkflowStepSpec`] per variant-flow mapping edge. Online
-/// downloaders never resolve upstream producers: the source URI arrives via
-/// the step `uri` option (empty when absent — source entries carry no URI
-/// field), and steps carry no execution-order dependencies.
+/// Emits the plan [`plan_yt_dlp_steps`] builds: one download step for the
+/// primary mapping (with the archive capture when configured), plus one merged
+/// `--skip-download` step for every other non-archive mapping. Online
+/// downloaders never resolve upstream producers: the source URI arrives via the
+/// step `uri` option (empty when absent), and steps carry no execution-order
+/// dependencies.
 ///
 /// Output captures are keyed by the logical output name resolved from the
-/// variant kind (for example `yt_dlp_subtitle_artifacts`), matching the old
-/// step-output-policy keying; the variant-keyed
-/// `super::step_output_policy_overrides` helper is not used here.
+/// variant kind (for example `yt_dlp_subtitle_artifacts`); duplicate names
+/// within the merged step are disambiguated by [`unique_capture_name`].
 ///
 /// # Errors
 ///
@@ -63,42 +282,20 @@ pub(crate) fn synthesize_yt_dlp_step(
     mappings: &[ResolvedStepVariantFlow],
     tool_id: &str,
     _producer_snapshot: &BTreeMap<String, VariantProducer>,
+    ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
     context: &AutoSaveContext,
 ) -> Result<(), MediaPmError> {
+    let plan = plan_yt_dlp_steps(step, mappings, ids)?;
     let mut pending_variant_updates = Vec::new();
 
-    for (mapping_index, mapping) in mappings.iter().enumerate() {
-        let step_id = media_step_id(step_index, mapping_index, step.tool, mapping);
+    // Source entries carry no URI field, so the URI arrives via the step
+    // `uri` option when present (empty fallback mirrors `source_uri_input`).
+    let source_uri = step_option_scalar(step, "uri").map_or_else(String::new, ToString::to_string);
 
-        let variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
-            MediaPmError::Workflow(format!(
-                "missing output variant '{}' while decoding yt-dlp config",
-                mapping.output
-            ))
-        })?;
-        let config = match variant_value {
-            OutputVariantValue::YtDlp(config) => config,
-            OutputVariantValue::Generic(_) => {
-                return Err(MediaPmError::Workflow(format!(
-                    "decoded non-yt-dlp output variant config for yt-dlp key '{}'",
-                    mapping.output
-                )));
-            }
-        };
-
-        // Download-archive sidecars are produced by the primary download sandbox; a
-        // standalone archive-only step would run before the download and capture nothing.
-        if matches!(config.kind, YtDlpOutputKind::Archive) {
-            continue;
-        }
-
+    for planned in &plan.steps {
         let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();
-        // Source entries carry no URI field, so the URI arrives via the step
-        // `uri` option when present (empty fallback mirrors `source_uri_input`).
-        let source_uri =
-            step_option_scalar(step, "uri").map_or_else(String::new, ToString::to_string);
-        inputs.insert(INPUT_SOURCE_URL.to_string(), InputBinding::String(source_uri));
+        inputs.insert(INPUT_SOURCE_URL.to_string(), InputBinding::String(source_uri.clone()));
         inputs.extend(step_option_input_bindings(step));
 
         // Always inject format if not explicitly provided.
@@ -106,67 +303,54 @@ pub(crate) fn synthesize_yt_dlp_step(
             .entry("format".to_string())
             .or_insert_with(|| InputBinding::String("bestvideo+bestaudio/best".to_string()));
 
-        inputs.extend(yt_dlp_variant_inputs(config));
-
-        // yt-dlp dispatch omits ffmpeg slot limits (only ffmpeg slots are
-        // bounded), so the default zeroed limits are used for the binding.
-        let output_binding = resolve_step_output_binding(
-            MediaStepTool::YtDlp,
-            &step.output_variants,
-            &mapping.output,
-            FfmpegSlotLimits::default(),
-        )?;
+        let configs = planned
+            .variants
+            .iter()
+            .map(|variant| {
+                step.output_variants
+                    .get(variant)
+                    .and_then(|value| match value {
+                        OutputVariantValue::YtDlp(config) => Some(config),
+                        OutputVariantValue::Generic(_) => None,
+                    })
+                    .ok_or_else(|| {
+                        MediaPmError::Workflow(format!(
+                            "decoded non-yt-dlp output variant config for yt-dlp key '{variant}'"
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if planned.primary {
+            for config in &configs {
+                inputs.extend(yt_dlp_variant_inputs(config));
+            }
+        } else {
+            inputs.extend(merge_yt_dlp_sidecar_inputs(&configs));
+        }
 
         let mut outputs = BTreeMap::new();
-        outputs.insert(
-            output_binding.output_name.clone(),
-            variant_to_output_capture_spec(
-                &output_binding.output_name,
-                &mapping.output,
-                variant_value,
-                step_index,
-                context,
-                step.tool.is_impure(),
-            )?,
-        );
-
-        let mut producers_for_step = vec![(
-            mapping.output.clone(),
-            VariantProducer::StepOutput {
-                step_id: step_id.clone(),
-                output_name: output_binding.output_name,
-                zip_member: output_binding.zip_member,
-                extension: None,
-            },
-        )];
-
-        if matches!(config.kind, YtDlpOutputKind::Primary)
-            && let Some(archive_variant) = step.output_variants.get("archive")
-        {
+        for capture in &planned.captures {
+            let variant_value = step.output_variants.get(&capture.variant).ok_or_else(|| {
+                MediaPmError::Workflow(format!(
+                    "missing output variant '{}' while resolving yt-dlp capture",
+                    capture.variant
+                ))
+            })?;
             outputs.insert(
-                OUTPUT_YT_DLP_ARCHIVE_FILE.to_string(),
+                capture.output_name.clone(),
                 variant_to_output_capture_spec(
-                    OUTPUT_YT_DLP_ARCHIVE_FILE,
-                    "archive",
-                    archive_variant,
+                    &capture.output_name,
+                    &capture.variant,
+                    variant_value,
                     step_index,
                     context,
                     step.tool.is_impure(),
                 )?,
             );
-            producers_for_step.push((
-                "archive".to_string(),
-                VariantProducer::StepOutput {
-                    step_id: step_id.clone(),
-                    output_name: OUTPUT_YT_DLP_ARCHIVE_FILE.to_string(),
-                    zip_member: None,
-                    extension: None,
-                },
-            ));
         }
 
         workflow.steps.push(WorkflowStepSpec {
-            id: step_id.clone(),
+            id: planned.step_id.clone(),
             tool: tool_id.to_string(),
             inputs,
             outputs,
@@ -174,7 +358,17 @@ pub(crate) fn synthesize_yt_dlp_step(
             depends_on: Vec::new(),
         });
 
-        pending_variant_updates.extend(producers_for_step);
+        for capture in &planned.captures {
+            pending_variant_updates.push((
+                capture.variant.clone(),
+                VariantProducer::StepOutput {
+                    step_id: planned.step_id.clone(),
+                    output_name: capture.output_name.clone(),
+                    zip_member: capture.zip_member.clone(),
+                    extension: None,
+                },
+            ));
+        }
     }
 
     for (output_variant, producer) in pending_variant_updates {
@@ -862,6 +1056,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
+            &mut StepIdAllocator::new(0),
             &mut variant_producers,
             &context,
         )
@@ -1110,6 +1305,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
+            &mut StepIdAllocator::new(0),
             &mut variant_producers,
             &context,
         )
@@ -1176,6 +1372,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
+            &mut StepIdAllocator::new(0),
             &mut variant_producers,
             &context,
         )
