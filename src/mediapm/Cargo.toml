@@ -111,6 +111,10 @@ name = "mediapm_demo_online"
 required-features = ["media-tag-edit"]
 
 [dev-dependencies]
+# The tests implement the conductor's `CasApi` seam, which is an `async_trait`
+# trait. The normal dependency is optional (enabled by the builtin features),
+# so tests need their own unconditional copy.
+async-trait.workspace = true
 build-utils = { path = "../../scripts/build-utils" }
 fixture-generator = { path = "../../scripts/fixture-generator" }
 # Examples flatten the shared `ExampleArgs` into their own parsers even when
