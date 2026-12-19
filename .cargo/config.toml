@@ -17,3 +17,17 @@ test-doc-all = ["run", "--package", "test-runner", "--", "doc", "--all-features"
 build-pkg = ["build", "--all-targets", "--all-features", "-p"]
 clippy-pkg = ["clippy", "--all-targets", "--all-features", "-p"]
 test-pkg = ["run", "--package", "cargo-bin", "--", "cargo-nextest", "run", "--all-targets", "--all-features", "-p"]
+
+[env]
+# Nickel's migration ladder rebuilds deeply nested records; the production
+# binaries reserve a 32 MiB stack for it (src/*/main.rs). Test harnesses run
+# each test on a libtest thread with std's default stack, and documents written
+# by older versions walk several migration hops before decoding, so unit and
+# integration tests in both mediapm and mediapm-conductor overflow at 2 MiB.
+# This sets the floor process-wide rather than per test: the overflow is spread
+# across test binaries of several crates, and a per-test thread wrapper would
+# have to be repeated in every one of them. RUST_MIN_STACK only raises the
+# default for threads that do not set an explicit stack size, so compiled
+# output and external commands are unchanged, and the production entry points
+# keep their explicit 32 MiB reservation.
+RUST_MIN_STACK = "8388608"
