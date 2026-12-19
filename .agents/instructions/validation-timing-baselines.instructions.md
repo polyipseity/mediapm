@@ -27,6 +27,8 @@ Every field: `unknown`/`not captured` if missing, never guess; a field absent fr
 | Anomalies | Attempt 1 on the same SHA failed: Build & Test windows-latest on `mediapm-conductor cache::tests::index_rewrite_never_hides_a_live_reference_from_the_prune_scan` and `mediapm conductor_bridge::sync::tests_generated_document::user_runtime_override_reaches_executable_spec` (both pass on macOS), and Platform bundle on a runner acquisition failure. Attempt 2 ran the unchanged code green; no fix was made. Separate commit-lint run 49824368459 is green. |
 | Evidence | <https://github.com/polyipseity/mediapm/actions/runs/49824368429>; artifact `mediapm-platforms` uploaded by Platform bundle |
 
+`7ed27d55` red CI (matrix, Windows rename): `.agents/coverage-matrix.md`.
+
 ## Newest local baseline
 
 | Field | Value |
@@ -45,7 +47,7 @@ Hermetic tool-sync (`local-tool-sync-hermetic-t4d-5a41c2`): `RUSTC_WRAPPER= carg
 
 ## Demo online run
 
-Owner-run on the online route; no `time` measurement exists, so timing is mtime-derived and approximate.
+Owner-run online; no `time` measurement, so timing is mtime-derived, approximate.
 
 | Field | Value |
 | --- | --- |
@@ -53,7 +55,7 @@ Owner-run on the online route; no `time` measurement exists, so timing is mtime-
 | Commit | `1fb094953f4a9b60df5b0c4e2bb535f107f30667` (`main`): the self-binary tool payloads' `canonical_version` |
 | Commands | `mediapm_demo_online` example, online route, both syncs; exact invocation, flags, and scope not captured |
 | Environment | Local macOS arm64, online route; target/cache state not captured |
-| Timing | not measured; file mtimes in the output tree span 22:51 to 22:55 local (`mediapm.ncl` first, `manifest.json` last), about four minutes for both syncs. Session load moves it; compare approximately only |
+| Timing | not measured; file mtimes in the output tree span 22:51 to 22:55 local (`mediapm.ncl` first, `manifest.json` last), about four minutes for both syncs |
 | Sizes | `store_size_bytes` 2071913748 (~2.07 GB); the whole demo root is 5.2 GB (`du -sh`, tool payloads and materialized media included) |
 | Counts | first sync 18 executed steps, 0 cached, 16 materialized paths, 8 added tools, 0 warnings; second sync 0 executed, 18 cached, 16 skipped paths, 8 unchanged tools, 0 warnings |
 | Result | both syncs completed and 0 warnings were recorded; exit status not captured |
@@ -62,4 +64,4 @@ Owner-run on the online route; no `time` measurement exists, so timing is mtime-
 
 ## Residual dispositions
 
-Residual items are closed as no-go or accepted constraints; their per-item table lives in plan history. Re-run a retired item only with owner approval.
+Residual items are closed as no-go or accepted constraints; per-item table in plan history. Re-run a retired item only with owner approval.
