@@ -235,7 +235,7 @@ pub(crate) fn bar_color_code(status: TrackStatus, is_overall: bool) -> &'static 
 ///
 /// Format: `\x1b[{color_code}m{count}/{total}\x1b[0m` + ` {elapsed}` +
 /// ` {rate}` (when `Some` and non-empty) + ` {eta}` (when `rate` and `eta`
-/// are both non-empty — eta-only-when-rate guard) + ` \x1b[36mfinalizing\x1b[0m`
+/// are both non-empty — eta-only-when-rate guard) + ` \x1b[36m…\x1b[0m`
 /// (when [`SuffixComponents::finalizing`]) + ` {custom}` (when non-empty).
 /// The count/total segment is omitted when both fields are empty.
 ///
@@ -269,19 +269,22 @@ pub(crate) fn render_suffix_components(parts: &SuffixComponents, color_code: &st
     fields.join(" ")
 }
 
-/// ANSI SGR foreground code of the `finalizing` status word: cyan, the same
+/// ANSI SGR foreground code of the finalizing status marker: cyan, the same
 /// colour the row's spinner and fill wear while finalizing.
 pub(crate) const fn finalizing_color_code() -> &'static str {
     "36"
 }
 
-/// Render the cyan `finalizing` status word.
+/// Render the cyan finalizing status marker: a single `…` column.
 ///
-/// The one spelling of the word, so the built-in suffix renderer and a client
-/// label that surfaces it (the materializer) agree on text and colour.
+/// The marker is one visible column, not a word, so it costs no more suffix
+/// budget than a tally digit. The one spelling of it, so the built-in suffix
+/// renderer and a client label that surfaces it (the materializer) agree on
+/// text and colour. The `word` in the name is historical: the function is part
+/// of the public progress surface and the rendered status is now a marker.
 #[must_use]
 pub fn render_finalizing_word() -> String {
-    format!("\x1b[{}mfinalizing\x1b[0m", finalizing_color_code())
+    format!("\x1b[{}m…\x1b[0m", finalizing_color_code())
 }
 
 // ---- Source-data component types -----------------------------------
@@ -403,7 +406,7 @@ pub struct SuffixComponents {
     pub eta: Option<String>,
     /// Custom suffix text appended after the auto-computed RHS.
     pub custom: String,
-    /// Render the cyan `finalizing` status word. Derived from the row's
+    /// Render the cyan finalizing status marker (`…`). Derived from the row's
     /// [`TrackStatus::Finalizing`] at layout time, not a user field: a caller
     /// cannot claim the state through the stored components.
     pub finalizing: bool,
@@ -424,7 +427,7 @@ impl SuffixComponents {
     /// `rate`/`eta` override when `Some`; empty fields auto-fill from the
     /// ticker-derived `auto` set. A finalizing row drops rate and eta entirely,
     /// stored or derived: the work is measured as done, so a speed estimate is
-    /// noise the status word replaces.
+    /// noise the status marker replaces.
     pub(crate) fn merge(auto: &SuffixComponents, stored: &SuffixComponents) -> SuffixComponents {
         SuffixComponents {
             count: if stored.count.is_empty() { auto.count.clone() } else { stored.count.clone() },
@@ -445,7 +448,7 @@ impl SuffixComponents {
                 stored.eta.clone().or_else(|| auto.eta.clone())
             },
             custom: stored.custom.clone(),
-            // Status-derived, so the auto value wins: the status word reports
+            // Status-derived, so the auto value wins: the status marker reports
             // the row's real status, never a stored claim.
             finalizing: auto.finalizing,
         }
@@ -806,8 +809,8 @@ pub(crate) fn semantic_truncate_prefix(
 /// 5. `count`/`total` — removed entirely, as one atomic pair
 /// 6. fallback — hard truncate whatever remains to the width budget
 ///
-/// The `finalizing` status word is never a removal step: it survives every
-/// step above and only the final fallback can cut it.
+/// The finalizing status marker (`…`) is never a removal step: it survives
+/// every step above and only the final fallback can cut it.
 ///
 /// Storage rule: `count` and `total` are stored as separate fields but
 /// rendered together (`{count}/{total}`) and trimmed together as one
@@ -873,8 +876,8 @@ pub(crate) fn semantic_truncate_suffix(
     }
 
     // 6. Fallback: hard truncate whatever remains to the width budget. The
-    // rendered text is folded into `custom` (with the status word cleared so
-    // it is not drawn twice); the word survives here only as far as the width
+    // rendered text is folded into `custom` (with the status marker cleared so
+    // it is not drawn twice); the marker survives here only as far as the width
     // keeps it, which is the one place it can be cut.
     out.custom = strip_ansi(&render_suffix_components(&out, "")).chars().take(max_width).collect();
     out.finalizing = false;
@@ -1041,7 +1044,7 @@ mod tests {
     }
 }
 
-/// The finalizing word sits after elapsed and before custom, and it is
+/// The finalizing marker sits after elapsed and before custom, and it is
 /// cyan whatever colour the row's tally uses.
 #[test]
 fn finalizing_word_renders_after_elapsed_and_before_custom() {
@@ -1053,15 +1056,15 @@ fn finalizing_word_renders_after_elapsed_and_before_custom() {
         custom: "saving".into(),
         ..Default::default()
     };
-    assert_eq!(strip_ansi(&render_suffix_components(&parts, "36")), "2/5 5s finalizing saving");
+    assert_eq!(strip_ansi(&render_suffix_components(&parts, "36")), "2/5 5s … saving");
     assert!(
-        render_suffix_components(&parts, "36").contains("\x1b[36mfinalizing\x1b[0m"),
-        "the word keeps its own cyan"
+        render_suffix_components(&parts, "36").contains("\x1b[36m…\x1b[0m"),
+        "the marker keeps its own cyan"
     );
 }
 
 /// Truncation order: custom shrinks first, then elapsed goes, then
-/// count/total go as one unit, and the finalizing word survives every step
+/// count/total go as one unit, and the finalizing marker survives every step
 /// until the fallback hard truncate.
 #[test]
 fn finalizing_word_survives_truncation_until_the_fallback() {
@@ -1075,24 +1078,28 @@ fn finalizing_word_survives_truncation_until_the_fallback() {
     };
     let rendered = |p: &SuffixComponents| strip_ansi(&render_suffix_components(p, ""));
 
-    // Custom yields first: elapsed and the word are still there.
-    let at_20 = semantic_truncate_suffix(&parts, 20);
-    assert!(at_20.elapsed == "5s", "elapsed survives while custom yields: {at_20:?}");
-    assert!(at_20.finalizing, "the word survives custom shrinking: {at_20:?}");
-    assert_eq!(rendered(&at_20), "2/5 5s finalizing sa");
+    // Custom yields first: elapsed and the marker are still there.
+    let at_13 = semantic_truncate_suffix(&parts, 13);
+    assert!(at_13.elapsed == "5s", "elapsed survives while custom yields: {at_13:?}");
+    assert!(at_13.finalizing, "the marker survives custom shrinking: {at_13:?}");
+    assert_eq!(rendered(&at_13), "2/5 5s … savi");
 
     // Then elapsed, then count/total as one unit.
-    assert_eq!(rendered(&semantic_truncate_suffix(&parts, 16)), "2/5 finalizing");
-    assert_eq!(rendered(&semantic_truncate_suffix(&parts, 13)), "finalizing");
+    assert_eq!(rendered(&semantic_truncate_suffix(&parts, 7)), "2/5 …");
+    assert_eq!(rendered(&semantic_truncate_suffix(&parts, 4)), "…");
 
-    // The fallback is the only step that may cut the word.
-    let fallback = semantic_truncate_suffix(&parts, 9);
-    assert!(!fallback.finalizing, "the fallback folds the word into custom");
-    assert_eq!(rendered(&fallback), "finalizin");
+    // The marker is one column, so it holds down to a one-column budget.
+    assert_eq!(rendered(&semantic_truncate_suffix(&parts, 1)), "…");
+
+    // The fallback is the only step that may cut the marker, and a one-column
+    // marker leaves it reachable only at zero width.
+    let fallback = semantic_truncate_suffix(&parts, 0);
+    assert!(!fallback.finalizing, "the fallback folds the marker into custom");
+    assert_eq!(rendered(&fallback), "");
 }
 
 /// A caller-stored rate/eta cannot outlive the finalizing state: the merge
-/// drops both when the row is finalizing, so the status word always replaces
+/// drops both when the row is finalizing, so the status marker always replaces
 /// them. An active row keeps the stored override.
 #[test]
 fn finalizing_merge_drops_stored_rate_and_eta() {

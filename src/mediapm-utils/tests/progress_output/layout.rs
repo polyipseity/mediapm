@@ -1016,8 +1016,8 @@ fn client_suffix_tally_and_fill_share_one_color() {
     );
 }
 
-/// A finalizing overall row is cyan on its spinner, fill, tally and word,
-/// and green nowhere. `contents` strips the SGR bytes, so this reads the
+/// A finalizing overall row is cyan on its spinner, fill, tally and `…`
+/// marker, and green nowhere. `contents` strips the SGR bytes, so this reads the
 /// encoded frame through `contents_formatted`; a plain-text assertion could
 /// not tell cyan from green.
 #[test]
@@ -1044,12 +1044,12 @@ fn finalizing_overall_row_is_cyan_never_green() {
     );
     assert!(overall_line.contains("\x1b[36m5/10"), "the overall tally is cyan: {overall_line:?}");
     assert!(
-        overall_line.contains("\x1b[36mfinalizing"),
-        "the overall row carries the cyan word: {overall_line:?}"
+        overall_line.contains("\x1b[36m…"),
+        "the overall row carries the cyan marker: {overall_line:?}"
     );
     assert!(
         overall_line.matches("\x1b[36m").count() >= 4,
-        "spinner, fill, tally and word are all cyan: {overall_line:?}"
+        "spinner, fill, tally and marker are all cyan: {overall_line:?}"
     );
 
     let child_line = line_with(&grid, "child");

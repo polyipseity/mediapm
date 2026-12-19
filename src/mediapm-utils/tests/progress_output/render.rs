@@ -574,8 +574,8 @@ fn one_space_separates_every_field_around_the_bar() {
     }
 }
 
-/// A finalizing row keeps its dedicated status word and drops rate and eta,
-/// at every width. Colour is asserted at the plan level
+/// A finalizing row keeps its dedicated `…` status marker and drops rate and
+/// eta, at every width. Colour is asserted at the plan level
 /// (`finalizing_row_renders_cyan_and_never_green`): a captured frame is plain
 /// text.
 #[test]
@@ -597,9 +597,15 @@ fn finalizing_rows_keep_the_word_and_drop_rate_and_eta_at_every_width() {
         let mut rows = 0;
         for line in contents.lines().filter(|line| !line.trim().is_empty()) {
             rows += 1;
-            assert!(
-                line.contains("finalizing"),
-                "finalizing word missing at width {width}: {line:?}"
+            assert_eq!(
+                line.matches('…').count(),
+                1,
+                "finalizing marker missing or repeated at width {width}: {line:?}"
+            );
+            assert_eq!(
+                mediapm_utils::progress::visible_width("…"),
+                1,
+                "the marker occupies exactly one visible column"
             );
             assert!(
                 !line.contains("/s") && !line.contains("/d"),
@@ -616,7 +622,7 @@ fn finalizing_rows_keep_the_word_and_drop_rate_and_eta_at_every_width() {
 }
 
 /// A finalizing bar whose position reached its total draws a full bar, and
-/// the frame is still plain `finalizing` text rather than a success row.
+/// the frame still carries the plain `…` marker rather than a success row.
 #[test]
 fn a_finalizing_bar_at_its_total_is_full() {
     let ts = Arc::new(TestTimeSource::new());
@@ -632,7 +638,7 @@ fn a_finalizing_bar_at_its_total_is_full() {
     let line = contents.lines().find(|line| !line.trim().is_empty()).expect("one row");
     assert!(!line.contains('░'), "the bar is full at its total: {line:?}");
     assert!(line.contains("████"), "the full run draws: {line:?}");
-    assert!(line.contains("finalizing"), "still finalizing, not success: {line:?}");
+    assert!(line.contains('…'), "still finalizing, not success: {line:?}");
 }
 
 /// A finalizing row keeps animating: the spinner advances between ticks.

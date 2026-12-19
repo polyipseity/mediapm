@@ -61,7 +61,7 @@ pub trait ProgressBarApi: Send + Sync {
     /// Declare that measured work is done and only finalization remains.
     ///
     /// The row stays unfinished (it keeps counting time and may animate) but
-    /// renders cyan with a `finalizing` status word, never the success green.
+    /// renders cyan with a `…` status marker, never the success green.
     /// Idempotent while finalizing; a terminal or cleared bar is unchanged.
     /// Producers with any post-progress work (cleanup, save, persist) call
     /// this before it and a `finish_*` method only after it.

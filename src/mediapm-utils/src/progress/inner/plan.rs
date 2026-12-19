@@ -468,7 +468,7 @@ mod tests {
         let plan = FramePlan {
             rows: vec![PlanRow {
                 prefix: "p".to_string(),
-                message: "4/10 finalizing".to_string(),
+                message: "4/10 persisting".to_string(),
                 position: 4,
                 total: 10,
                 style: RenderStyle::Finalizing,

@@ -200,7 +200,7 @@ fn compose_suffix(
         rate: rate_str.map(str::to_owned),
         eta: eta_str.map(str::to_owned),
         custom: String::new(),
-        // Status-derived: the word is the row's state, not caller data.
+        // Status-derived: the marker is the row's state, not caller data.
         finalizing: snap.status == TrackStatus::Finalizing,
     };
     SuffixComponents::merge(&auto_suffix, &snap.suffix_components)
