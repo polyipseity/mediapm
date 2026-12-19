@@ -259,6 +259,13 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
     if let Some(code) = workflow_run_exit_code(&summary) {
+        // `process::exit` runs no destructors, so release the two progress
+        // owners explicitly instead of leaving their `Drop` to the exit.
+        // Both are idempotent after the `join` above: the screen is already
+        // committed and the terminal's renderer already finalized, but this
+        // keeps the exit from depending on that ordering.
+        drop(group);
+        drop(terminal);
         std::process::exit(code);
     }
     Ok(())

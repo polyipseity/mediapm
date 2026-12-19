@@ -130,10 +130,13 @@ async fn an_overrun_after_dispatch_reports_the_timeout_before_the_stale_sweep() 
             hash: hash.to_string(),
         },
     );
-    // A wide pair keeps the overrun certain on a loaded runner: the budget is
-    // long enough that dispatch always happens first, and the row's delay is
-    // far longer than the budget. The `budget_secs: 1` assertion below holds
-    // because the report rounds a sub-second budget up.
+    // A wide pair keeps the overrun certain on a loaded runner: the 200 ms
+    // budget is a dispatch margin, long enough that the entry is always
+    // dispatched before it expires (which the recorded row below asserts),
+    // while the row's 1 s delay is far longer than it, so the overrun is
+    // certain. It is deliberately neither tiny (a flake) nor comparable to the
+    // delay (a race). The `budget_secs: 1` assertion below holds because the
+    // report rounds a sub-second budget up.
     let Some(deadline) = PhaseDeadline::new(std::time::Duration::from_millis(200)) else {
         panic!("200ms always fits an instant");
     };
