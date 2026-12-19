@@ -5867,6 +5867,149 @@ mod tests {
         cache.shutdown().await;
     }
 
+    /// Answers the checksum request only once the test releases it,
+    /// signalling first that the probe has arrived.
+    struct ParkChecksum {
+        entered: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        digest: String,
+    }
+
+    impl wiremock::Respond for ParkChecksum {
+        fn respond(&self, _request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                entered.send(()).expect("the test waits for the checksum probe");
+            }
+            self.release.lock().unwrap().recv().expect("the test releases the checksum probe");
+            wiremock::ResponseTemplate::new(200).set_body_string(self.digest.clone())
+        }
+    }
+
+    /// The checksum probe is the tail of a source future: it runs after the
+    /// download stream ends and before the phase can report Finalizing, so
+    /// while the `.sha256` sibling is unanswered the bytes are complete but
+    /// the phase is still Active and the source is uncounted.
+    ///
+    /// The sibling response is parked inside the mock server: the test waits
+    /// for the probe to arrive, asserts the recorded state, then answers it.
+    /// Moving the probe after `finish_fetch_measured_work` would record a
+    /// Finalizing snapshot while it is parked, and counting the source before
+    /// the probe would record items (1, 1).
+    #[tokio::test]
+    async fn checksum_runs_after_the_stream_and_before_the_phase_finishes() {
+        use std::sync::Mutex as StdMutex;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let payload = vec![7u8; 64 * 1024];
+        Mock::given(method("GET"))
+            .and(path("/tool.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
+            .mount(&server)
+            .await;
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        Mock::given(method("GET"))
+            .and(path("/tool.bin.sha256"))
+            .respond_with(ParkChecksum {
+                entered: StdMutex::new(Some(entered_tx)),
+                release: StdMutex::new(release_rx),
+                digest: stream_sha256_hex(&payload),
+            })
+            .mount(&server)
+            .await;
+
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = crate::cache::Cache::open(
+            cache_root.path(),
+            &[crate::cache::CacheDomainConfig {
+                domain: "download".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: crate::cache::ENTRY_TTL_SECONDS,
+            }],
+        )
+        .await
+        .expect("open Cache with download domain");
+        let cache = crate::cache_user_level::UserLevelCache::from_cache(cache);
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "checksum-test".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/tool.bin", server.uri())],
+                },
+                expected_size: Some(payload.len() as u64),
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+
+        let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snap_clone = Arc::clone(&snapshots);
+        let cb: Option<ProviderProgressCallback> =
+            Some(Arc::new(move |snap| snap_clone.lock().unwrap().push(snap)));
+
+        // The parked response blocks the fetch future inside the checksum
+        // probe, so that future runs on a dedicated thread with its own
+        // current-thread runtime while the test thread observes it.
+        let (done_tx, done_rx) = mpsc::channel::<Result<usize, String>>();
+        let cache_fetch = cache.clone();
+        let fetch_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the fetch thread runtime");
+            let pool = TaskPool::new();
+            let result =
+                rt.block_on(fetch_tool_sources(&fetch, &cache_fetch, "download", cb, &pool));
+            done_tx
+                .send(result.map(|downloaded| downloaded.entries.len()).map_err(|e| e.to_string()))
+                .expect("the test still waits for the fetch result");
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(60)).expect("the checksum probe arrives");
+        {
+            let all = snapshots.lock().unwrap();
+            let snap = all.last().expect("the stream reported before the checksum probe");
+            assert_eq!(
+                snap.state,
+                ProviderProgressState::Active,
+                "the checksum runs before the measured work is declared finished: {snap:?}"
+            );
+            assert_eq!(
+                snap.bytes,
+                (payload.len() as u64, payload.len() as u64),
+                "the probe runs after the stream ended, so every byte is counted: {snap:?}"
+            );
+            assert_eq!(
+                snap.items,
+                (0, 1),
+                "the source is not counted before its checksum passes: {snap:?}"
+            );
+        }
+        release_tx.send(()).expect("release the parked checksum probe");
+        let entry_count = done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the fetch finishes once the checksum answers")
+            .expect("the fetch completes once the checksum answers");
+        fetch_thread.join().expect("the fetch thread does not panic");
+        assert_eq!(entry_count, 1, "one source, one entry");
+
+        let all = snapshots.lock().unwrap().clone();
+        let last = all.last().expect("a final snapshot is emitted");
+        assert_eq!(last.state, ProviderProgressState::Finalizing, "the phase ends finalizing");
+        assert_eq!(last.items, (1, 1), "and the source is counted by it");
+        cache.shutdown().await;
+    }
+
     /// Asserts one fetch run's snapshot log is one-way Finalizing, counts a
     /// source only after its store, and ends Finalizing with the final count
     /// matching the cache's entries.

@@ -728,6 +728,9 @@ pub(super) struct BlockedTailSync {
     seam: Arc<PruneSeam>,
     done: mpsc::Receiver<Result<(), String>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    // The disk count of the stale entry seeded under the tools root, so a test
+    // can compare the bar's growth with the tree that actually went.
+    stale_tree_entries: u64,
     // Kept alive for the sync thread's whole run; the thread only holds paths.
     _workspace: mediapm_utils::temp::ManagedTempDir,
     _cache_root: mediapm_utils::temp::ManagedTempDir,
@@ -740,6 +743,18 @@ impl BlockedTailSync {
         let workspace = mediapm_utils::temp::output_dir().expect("workspace temp dir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache temp dir");
         let paths = MediaPmPaths::from_root(workspace.path());
+
+        // One stale provisioned entry: a payload tree carrying the lock file
+        // the sweep probes. Nothing holds the lock, so the sweep removes the
+        // whole tree and reports every entry of it, which is what lets a test
+        // pin the bar's growth to a count taken from the disk.
+        let stale = paths.tools_dir.join("stale-tool@somehash");
+        std::fs::create_dir_all(stale.join("payload").join("nested"))
+            .expect("seed the stale payload tree");
+        std::fs::write(stale.join("payload").join("nested").join("file"), b"bytes")
+            .expect("seed a stale payload file");
+        std::fs::write(stale.join("lock"), b"").expect("seed the stale entry's lock file");
+        let stale_tree_entries = count_entries(&stale);
 
         // A manual tool in the generated document is a prune candidate: it
         // registers the `[prn]` bar whose finalizing begins the sweep.
@@ -801,9 +816,16 @@ impl BlockedTailSync {
             seam,
             done,
             thread: Some(thread),
+            stale_tree_entries,
             _workspace: workspace,
             _cache_root: cache_root,
         }
+    }
+
+    /// The disk count of the stale tree seeded under the tools root, counting
+    /// the root itself: the unit the sweep reports in.
+    pub(super) fn stale_tree_entries(&self) -> u64 {
+        self.stale_tree_entries
     }
 
     /// The recorded operations so far, with their bar identity.
@@ -846,6 +868,20 @@ impl Drop for BlockedTailSync {
                 "the sync thread is still running {SEAM_TIMEOUT:?} after the seam release; leaving it detached"
             );
         }
+    }
+}
+
+/// The number of filesystem entries under `path`, counting the root itself:
+/// the unit the retain sweep reports in.
+fn count_entries(path: &std::path::Path) -> u64 {
+    let metadata = std::fs::symlink_metadata(path).expect("entry metadata");
+    if metadata.is_dir() {
+        1 + std::fs::read_dir(path)
+            .expect("read entry dir")
+            .map(|entry| count_entries(&entry.expect("entry").path()))
+            .sum::<u64>()
+    } else {
+        1
     }
 }
 

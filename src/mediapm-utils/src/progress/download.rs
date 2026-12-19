@@ -47,7 +47,7 @@ pub enum ProviderProgressState {
     /// buffer that fails its checksum is retried on the next candidate, so the
     /// phase stays `Active` until a candidate passes. See
     /// `finish_fetch_measured_work` in
-    /// `mediapm-conductor/src/tools/provider/mod.rs` for where that boundary
+    /// `src/mediapm-conductor/src/tools/provider/mod.rs` for where that boundary
     /// is drawn.
     Finalizing,
 }

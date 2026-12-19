@@ -211,12 +211,19 @@ fn remove_current_lock_entry(
 ///
 /// A directory reports its children as [`RetainEvent::Expected`] before
 /// touching any of them, then removes each child in turn, and only reports
-/// itself as removed once `remove_dir` succeeds. A child directory is already
+/// itself as removed once its removal succeeds. A child directory is already
 /// covered by its parent's count and only reports its own children. That
 /// ordering is what keeps a caller's position at or below its total and lets it
 /// reach the total: every `Removed` was announced exactly once, and an entry
 /// whose removal fails is never counted. A file or symlink is removed as
 /// itself; its parent's `Expected` already covered it.
+///
+/// The removal matches what `fs::remove_dir_all` would have done on the same
+/// platform, which is what this replaced: on Windows a directory symlink or
+/// junction is unlinked as a directory (never followed into its target) and a
+/// read-only file has its attribute cleared first, because `remove_file`
+/// refuses one there. On POSIX a symlink is removed as a file, and the
+/// containing directory's write permission is all a removal needs.
 ///
 /// # Errors
 /// The I/O failure that stopped the removal. Entries removed before it stay
@@ -237,7 +244,22 @@ fn remove_entry_counted_inner(
     progress: &mut impl FnMut(RetainEvent),
     announce_self: bool,
 ) -> std::io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
+    let metadata = fs::symlink_metadata(path)?;
+    // On Windows a directory symlink or junction is a reparse point: `is_dir`
+    // is false for it, `remove_file` refuses it, and `remove_dir` unlinks the
+    // reparse point itself without touching its target -- exactly what
+    // `remove_dir_all` does. Recursing into it instead would follow the link
+    // and delete the target's contents.
+    #[cfg(windows)]
+    if metadata.file_type().is_symlink() && fs::metadata(path).is_ok_and(|target| target.is_dir()) {
+        if announce_self {
+            progress(RetainEvent::Expected(1));
+        }
+        fs::remove_dir(path)?;
+        progress(RetainEvent::Removed);
+        return Ok(());
+    }
+    if metadata.is_dir() {
         // Collected first: removing entries while their directory is being
         // read is not portable, and the count has to be known before the first
         // removal to be useful as a total.
@@ -251,10 +273,50 @@ fn remove_entry_counted_inner(
         fs::remove_dir(path)?;
         progress(RetainEvent::Removed);
     } else {
+        clear_read_only_before_removal(path)?;
         fs::remove_file(path)?;
         progress(RetainEvent::Removed);
     }
     Ok(())
+}
+
+/// Clears a file's read-only attribute so Windows will remove it.
+///
+/// `remove_dir_all` does this for every file it deletes; `remove_file` does
+/// not, so a payload file a user protected would make the whole entry survive
+/// its own removal. On POSIX the containing directory's write permission
+/// governs the removal, so nothing is changed there.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the fallible signature is shared with the Windows body, where clearing the attribute can fail"
+    )
+)]
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows refuses to remove a read-only file, so the attribute is cleared before the removal; the entry is going away, so there is no mode left to preserve"
+    )
+)]
+fn clear_read_only_before_removal(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let metadata = fs::metadata(path)?;
+        if !metadata.permissions().readonly() {
+            return Ok(());
+        }
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// What the sweep found when it looked at a directory for the pre-rename lock
@@ -724,6 +786,46 @@ mod tests {
         );
         assert_eq!(announced, expected, "and announced exactly: {events:?}");
         assert!(!entry.exists());
+    }
+
+    /// A symlink inside a removed entry is removed as itself, never followed.
+    ///
+    /// The sweep counts and deletes the link as one entry; the directory it
+    /// names lives outside the entry and keeps its contents. `remove_dir_all`
+    /// has the same rule (it unlinks the link), and the Windows arm depends on
+    /// it for directory symlinks and junctions, where `remove_dir` unlinks the
+    /// reparse point. On POSIX a directory symlink is removed as a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_is_counted_and_removed_without_following_it() {
+        let tools_dir = output_dir().expect("tools dir");
+        seed_entry(tools_dir.path(), "stale", LOCK_FILE_NAME, 0);
+        let target = output_dir().expect("symlink target dir");
+        fs::write(target.path().join("keep"), b"bytes").expect("target file");
+        let link = tools_dir.path().join("stale").join("payload").join("link");
+        std::os::unix::fs::symlink(target.path(), &link).expect("seed the directory symlink");
+
+        let expected = count_entries(&tools_dir.path().join("stale"));
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&events);
+        retain_only_tool_dirs_with_progress(
+            tools_dir.path().to_path_buf(),
+            HashSet::new(),
+            move |event| recorder.lock().expect("event recorder").push(event),
+        )
+        .await
+        .expect("retain");
+
+        let events = events.lock().expect("event recorder").clone();
+        let (announced, removed) = replayed(&events);
+        assert_eq!(removed, expected, "the link counts as one entry, not its target: {events:?}");
+        assert_eq!(announced, expected, "and is announced exactly once: {events:?}");
+        assert!(fs::symlink_metadata(&link).is_err(), "the link itself is gone with its entry");
+        assert!(
+            target.path().join("keep").exists(),
+            "the target is outside the entry and survives: the sweep does not follow the link"
+        );
     }
 
     /// The retain set is compared by sanitized name, so an active legacy

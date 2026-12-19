@@ -4,10 +4,13 @@ use crate::output::ProgressScreen;
 use crate::output::{DimensionSource, ProgressTerminal, TestDimensionSource};
 use mediapm_conductor::{ConfigPayloadStaging, NickelDocument, ToolKindSpec, ToolSpec};
 use mediapm_utils::progress::PrefixComponents;
-use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
+use mediapm_utils::progress::recording::{
+    ProgressOp, RecordingProgressTracker, RecordingTrackedHandle,
+};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use super::tests_overall_bar::BlockedTailSync;
 use super::*;
 
 // A sync that has something to prune registers the `[prn]` bar on the screen
@@ -318,6 +321,39 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
     );
 }
 
+/// The `[prn]` bar ends yellow when the sweep left an entry behind.
+///
+/// A surviving directory means the sweep announced a subtree it could not
+/// remove, so the bar is not even full; painting that green would report a
+/// clean run for work that did not happen. The same warning list reaches the
+/// overall bar, so both the row and the summary agree.
+#[test]
+fn finish_prune_bar_ends_warning_when_the_sweep_warned() {
+    let bar = RecordingTrackedHandle::new(2);
+
+    finish_prune_bar(&bar, &["a payload directory survived its own removal".to_string()]);
+
+    assert_eq!(
+        bar.ops(),
+        vec![ProgressOp::FinishWarning],
+        "a sweep with a surviving entry must end the prune bar with `finish_warning` ([W])"
+    );
+}
+
+/// The other half of the same rule: a clean sweep ends the `[prn]` bar green.
+#[test]
+fn finish_prune_bar_ends_success_without_warnings() {
+    let bar = RecordingTrackedHandle::new(2);
+
+    finish_prune_bar(&bar, &[]);
+
+    assert_eq!(
+        bar.ops(),
+        vec![ProgressOp::FinishSuccess],
+        "a warning-free sweep must end the prune bar with `finish_success` ([S])"
+    );
+}
+
 /// The `[prn]` bar is Finalizing while the filesystem sweep runs, and its
 /// position never exceeds its total.
 ///
@@ -329,22 +365,9 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
 /// complete document count and no terminal op.
 #[test]
 fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
-    use super::tests_overall_bar::BlockedTailSync;
-
     let mut sync = BlockedTailSync::start();
-    let prune_ops = |sync: &BlockedTailSync| -> Vec<ProgressOp> {
-        let recorded = sync.recorded();
-        let prune = recorded
-            .iter()
-            .find_map(|entry| match &entry.op {
-                ProgressOp::AddBar { label, .. } if label == "pruning [prn]" => Some(entry.bar),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the `[prn]` bar is registered: {recorded:?}"));
-        recorded.iter().filter(|entry| entry.bar == prune).map(|entry| entry.op.clone()).collect()
-    };
 
-    let ops = prune_ops(&sync);
+    let ops = prune_bar_ops(&sync);
     assert!(
         ops.contains(&ProgressOp::BeginFinalizing),
         "the sweep runs under a finalizing bar: {ops:?}"
@@ -367,7 +390,7 @@ fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
 
     sync.release_and_join();
 
-    let ops = prune_ops(&sync);
+    let ops = prune_bar_ops(&sync);
     let (total, position) = walk_prune_ops(&ops);
     assert_eq!(position, total, "the bar is full once the sweep returns: {ops:?}");
     assert_eq!(
@@ -375,6 +398,73 @@ fn prune_bar_is_finalizing_during_the_filesystem_sweep() {
         Some(&ProgressOp::FinishSuccess),
         "the bar finishes successfully after the sweep: {ops:?}"
     );
+}
+
+/// The sweep's real removals reach the `[prn]` bar.
+///
+/// [`BlockedTailSync`] seeds one stale provisioned tree under the tools root;
+/// the sweep removes it and reports every entry. The bar's total must grow by
+/// exactly that tree's disk count and its position by the same, so the final
+/// total is the document candidate count plus the swept entries. A sweep that
+/// never reported would leave the bar at its document count (this fails), and
+/// one that reported removals without announcements would overrun (the walk
+/// asserts that too).
+#[test]
+fn the_sweep_grows_the_prune_bar_by_the_entries_it_removes() {
+    let mut sync = BlockedTailSync::start();
+    let swept_entries = sync.stale_tree_entries();
+
+    sync.release_and_join();
+
+    let ops = prune_bar_ops(&sync);
+    let initial_total = ops
+        .iter()
+        .find_map(|op| match op {
+            ProgressOp::AddBar { total, .. } => Some(*total),
+            _ => None,
+        })
+        .expect("the prune bar is registered for the seeded candidate");
+    let grown_to = ops
+        .iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetTotal { total } => Some(*total),
+            _ => None,
+        })
+        .next_back()
+        .expect("the sweep announces the entries it is about to remove");
+    let advanced: u64 = ops
+        .iter()
+        .filter_map(|op| match op {
+            ProgressOp::Advance { delta } => Some(*delta),
+            _ => None,
+        })
+        .sum();
+
+    assert_eq!(
+        grown_to - initial_total,
+        swept_entries,
+        "the total grows by exactly the swept tree's disk count: {ops:?}"
+    );
+    assert_eq!(
+        advanced,
+        initial_total + swept_entries,
+        "the document candidate and every swept entry are each advanced once: {ops:?}"
+    );
+    let (total, position) = walk_prune_ops(&ops);
+    assert_eq!(position, total, "the bar ends full: {ops:?}");
+}
+
+/// The recorded ops of the `[prn]` bar, in order.
+fn prune_bar_ops(sync: &BlockedTailSync) -> Vec<ProgressOp> {
+    let recorded = sync.recorded();
+    let prune = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label == "pruning [prn]" => Some(entry.bar),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the `[prn]` bar is registered: {recorded:?}"));
+    recorded.iter().filter(|entry| entry.bar == prune).map(|entry| entry.op.clone()).collect()
 }
 
 /// Replays a bar's ops, asserting the position never exceeds the total, and

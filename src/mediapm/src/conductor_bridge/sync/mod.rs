@@ -2387,6 +2387,23 @@ fn finish_overall_bar(bar: &dyn ProgressBarApi, warnings: &[String]) {
     }
 }
 
+/// Ends the prune bar with the status the sweep earned.
+///
+/// The sweep can finish with entries it wanted gone and could not remove; a
+/// directory that survives its own removal is a notice for the reader, not a
+/// clean run. Finishing green there would leave a bar that is not even full
+/// (the surviving subtree was announced but never removed) painted as success.
+/// Warnings present means `finish_warning()` (a yellow `[W]`), an empty list
+/// means `finish_success()` (green `[S]`), the same rule as
+/// [`finish_overall_bar`].
+fn finish_prune_bar(bar: &dyn ProgressBarApi, sweep_warnings: &[String]) {
+    if sweep_warnings.is_empty() {
+        bar.finish_success();
+    } else {
+        bar.finish_warning();
+    }
+}
+
 /// The two policy booleans `mediapm.ncl` owns, read at its boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MediapmSecretPolicy {
@@ -3143,18 +3160,16 @@ pub(crate) async fn reconcile_desired_tools_until(
                 RetainEvent::Removed => bar.advance(1),
             }
         };
-        report.warnings.extend(
-            retain_only_tool_dirs_with_progress(
-                paths.tools_dir.clone(),
-                active_conductor_ids,
-                sweep_progress,
-            )
-            .await?,
-        );
-
+        let sweep_warnings = retain_only_tool_dirs_with_progress(
+            paths.tools_dir.clone(),
+            active_conductor_ids,
+            sweep_progress,
+        )
+        .await?;
         if let Some(ref bar) = prn_bar {
-            bar.finish_success();
+            finish_prune_bar(bar.as_ref(), &sweep_warnings);
         }
+        report.warnings.extend(sweep_warnings);
 
         Ok(())
     }
