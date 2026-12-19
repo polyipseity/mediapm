@@ -2437,6 +2437,28 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
     save_conductor_generated_document(paths, &document)
 }
 
+/// Writes the grouped step-output policy into the generated document.
+///
+/// The conductor's resolved runtime config owns the effective settings at run
+/// time, so the generated half must carry mediapm's effective policy before a
+/// boot; the user document stays authoritative for its own edits.
+///
+/// # Errors
+///
+/// Returns a document I/O or encode error when the generated file cannot be
+/// read or written.
+pub(crate) fn mirror_step_output_policy_into_generated_document(
+    paths: &MediaPmPaths,
+    policy: crate::config::RuntimeStepOutputConfig,
+) -> Result<(), MediaPmError> {
+    let mut document = load_conductor_generated_document(paths)?;
+    document.runtime.step_output = mediapm_conductor::config::StepOutputPolicy {
+        save: policy.save,
+        retention_seconds: policy.retention_seconds,
+    };
+    save_conductor_generated_document(paths, &document)
+}
+
 /// Runs the full tool-reconciliation cycle for the current workspace.
 ///
 /// This phase owns no progress terminal and builds no screen: every bar it

@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v10.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v11.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v10.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v11.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -203,6 +203,59 @@ pub struct RuntimeEnvironmentConfigLatest {
     pub profiler_enabled: Option<bool>,
 }
 
+/// Retention for written step-output run directories.
+///
+/// Three states, all meaningful: absent (the `Option` around this) keeps the
+/// documented default, `null` means "never expire", and a number is the
+/// retention in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StepOutputRetentionLatest {
+    /// `null`: never expire.
+    Never,
+    /// A whole number of seconds.
+    Seconds(u64),
+}
+
+/// Wire shape of the grouped step-output policy.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeStepOutputConfigLatest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_step_output_retention"
+    )]
+    pub retention_seconds: Option<StepOutputRetentionLatest>,
+}
+
+/// Deserializes the retention field while preserving the absent/null split.
+///
+/// A plain `Option<StepOutputRetentionLatest>` reads `null` as the outer
+/// `None`, which is indistinguishable from an absent field. Running the
+/// `Option<u64>` reader first maps `null` to [`StepOutputRetentionLatest::Never`]
+/// and lets `#[serde(default)]` keep meaning "absent".
+///
+/// # Errors
+///
+/// Returns a deserialization error when the value is not `null` or an
+/// unsigned integer.
+fn deserialize_step_output_retention<'de, D>(
+    deserializer: D,
+) -> Result<Option<StepOutputRetentionLatest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(|retention| {
+        Some(match retention {
+            None => StepOutputRetentionLatest::Never,
+            Some(seconds) => StepOutputRetentionLatest::Seconds(seconds),
+        })
+    })
+}
+
 /// Wire shape of the v6 instance-key secret policy.
 ///
 /// Both fields deserialize to the built-in restrictive defaults when absent,
@@ -241,6 +294,8 @@ pub struct MediaRuntimeStorageLatest {
     pub lifecycle: RuntimeLifecycleConfigLatest,
     #[serde(default)]
     pub environment: RuntimeEnvironmentConfigLatest,
+    #[serde(default)]
+    pub step_output: RuntimeStepOutputConfigLatest,
     #[serde(default)]
     pub path_sanitization: Option<SanitizeNamesConfig>,
     #[serde(default)]
@@ -393,6 +448,14 @@ pub fn resolve_runtime_storage(
                 .environment
                 .profiler_enabled
                 .unwrap_or_else(defaults::default_profiler_enabled),
+        },
+        step_output: super::super::RuntimeStepOutputConfig {
+            save: latest.step_output.save.unwrap_or_else(defaults::default_step_output_save),
+            retention_seconds: match latest.step_output.retention_seconds {
+                None => defaults::default_step_output_retention_seconds(),
+                Some(StepOutputRetentionLatest::Never) => None,
+                Some(StepOutputRetentionLatest::Seconds(seconds)) => Some(seconds),
+            },
         },
         auth: resolve_auth_config(auth),
         path_sanitization: latest.path_sanitization.clone().unwrap_or(SanitizeNamesConfig::Inherit),

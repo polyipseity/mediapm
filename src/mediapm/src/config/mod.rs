@@ -436,6 +436,31 @@ impl Default for InstanceKeySecretConfig {
     }
 }
 
+/// Grouped step-output policy shared with the conductor.
+///
+/// The conductor owns the effective settings at run time; mediapm carries the
+/// same grouped fields so a document states one policy and sync stamps it into
+/// the generated conductor document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeStepOutputConfig {
+    /// Whether a successful run's captured outputs are written.
+    #[serde(default = "defaults::default_step_output_save")]
+    pub save: bool,
+    /// Retention for written run directories, in seconds; `None` never expires.
+    #[serde(default = "defaults::default_step_output_retention_seconds")]
+    pub retention_seconds: Option<u64>,
+}
+
+impl Default for RuntimeStepOutputConfig {
+    fn default() -> Self {
+        Self {
+            save: defaults::default_step_output_save(),
+            retention_seconds: defaults::default_step_output_retention_seconds(),
+        }
+    }
+}
+
 /// Runtime storage and behavior overrides for mediapm document processing.
 ///
 /// Fields here use `#[serde(default)]` to fill in defaults when omitted.
@@ -453,6 +478,9 @@ pub struct MediaRuntimeStorage {
     pub caching: RuntimeCachingConfig,
     pub lifecycle: RuntimeLifecycleConfig,
     pub environment: RuntimeEnvironmentConfig,
+    /// Grouped step-output policy mirrored into the conductor document.
+    #[serde(default)]
+    pub step_output: RuntimeStepOutputConfig,
     /// Auth settings (credential store path, refresh policy, identity cache).
     #[serde(default)]
     pub auth: AuthConfig,
@@ -539,6 +567,7 @@ impl Default for MediaRuntimeStorage {
             caching: RuntimeCachingConfig::default(),
             lifecycle: RuntimeLifecycleConfig::default(),
             environment: RuntimeEnvironmentConfig::default(),
+            step_output: RuntimeStepOutputConfig::default(),
             auth: AuthConfig::default(),
             instance_key_secret: InstanceKeySecretConfig::default(),
             path_sanitization: defaults::default_path_sanitization(),

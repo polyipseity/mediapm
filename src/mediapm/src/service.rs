@@ -29,7 +29,8 @@ use crate::conductor_bridge::documents::{
 };
 use crate::conductor_bridge::sync::{
     MediapmSecretPolicy, ToolDeployments, apply_resolved_field_backfills,
-    mirror_secret_policy_into_generated_document, open_workspace_cas_store,
+    mirror_secret_policy_into_generated_document,
+    mirror_step_output_policy_into_generated_document, open_workspace_cas_store,
     reconcile_desired_tools_until,
 };
 use crate::config::ToolRecheck;
@@ -1633,6 +1634,10 @@ impl MediaPmService<FileSystemCas> {
         };
         if effective_paths.conductor_generated_ncl.exists() {
             mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
+            mirror_step_output_policy_into_generated_document(
+                &effective_paths,
+                merged_runtime.step_output,
+            )?;
         }
         let policy = restrict_secret_policy(*operator_policy, config_policy);
 

@@ -3,7 +3,7 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v10.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v11.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
@@ -14,7 +14,8 @@
 //! `migrate_v6_to_v7` and `migrate_v8_to_v7`, `v8.ncl` exports
 //! `migrate_v7_to_v8` and `migrate_v9_to_v8`, `v9.ncl` exports
 //! `migrate_v8_to_v9` and `migrate_v10_to_v9`, `v10.ncl` exports
-//! `migrate_v9_to_v10`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v9_to_v10` and `migrate_v11_to_v10`, `v11.ncl` exports
+//! `migrate_v10_to_v11`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -75,7 +76,7 @@ use super::{MediaRuntimeStorage, RuntimeBasePaths, defaults};
 use v_latest::{
     InstanceKeySecretConfigLatest, RuntimeCachingConfigLatest, RuntimeEnvironmentConfigLatest,
     RuntimeLifecycleConfigLatest, RuntimeMaterializationConfigLatest, RuntimePathsConfigLatest,
-    RuntimeVerificationConfigLatest,
+    RuntimeStepOutputConfigLatest, RuntimeVerificationConfigLatest, StepOutputRetentionLatest,
 };
 
 /// The `mod.ncl` registry: `current_version`, `supported_versions`, and the
@@ -108,9 +109,12 @@ pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
 /// The `v9.ncl` contract, which owns the migrations up from `v8` and down
 /// from `v10`.
 pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
-/// The `v10.ncl` contract, the active version, which owns the migration up
-/// from `v9`.
+/// The `v10.ncl` contract, which owns the migration up from `v9` and down
+/// from `v11`.
 pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
+/// The `v11.ncl` contract, the active version, which owns the migration up
+/// from `v10`.
+pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -130,6 +134,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v8.ncl", V8_NCL_SOURCE),
     ("v9.ncl", V9_NCL_SOURCE),
     ("v10.ncl", V10_NCL_SOURCE),
+    ("v11.ncl", V11_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -393,6 +398,13 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
                 profiler_enabled.unwrap_or(defaults::default_profiler_enabled()),
             ),
         },
+        step_output: RuntimeStepOutputConfigLatest {
+            save: Some(defaults::default_step_output_save()),
+            retention_seconds: Some(match defaults::default_step_output_retention_seconds() {
+                None => StepOutputRetentionLatest::Never,
+                Some(seconds) => StepOutputRetentionLatest::Seconds(seconds),
+            }),
+        },
         instance_key_secret: InstanceKeySecretConfigLatest {
             use_secret: defaults::default_instance_key_secret_use(),
             require_generated_format:
@@ -415,6 +427,10 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
 ///
 /// Returns [`MediaPmError`] when the temp workspace cannot be written or the
 /// wrapper cannot be evaluated.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the body is the mechanical temp-workspace setup for one versioned contract file; the length is the number of embedded sources, not branching logic"
+)]
 fn apply_version_contract(
     version: &str,
     contract_name: &str,
@@ -435,6 +451,7 @@ fn apply_version_contract(
     let v8_path = dir.path().join("v8.ncl");
     let v9_path = dir.path().join("v9.ncl");
     let v10_path = dir.path().join("v10.ncl");
+    let v11_path = dir.path().join("v11.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -488,6 +505,11 @@ fn apply_version_contract(
     std::fs::write(&v10_path, V10_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v10.ncl".to_string(),
         path: v10_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v11_path, V11_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v11.ncl".to_string(),
+        path: v11_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -737,8 +759,29 @@ pub fn validate_v10_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v10_contract("validate_document_v10", source)
 }
 
+/// Applies one V11 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v11_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v11", contract_name, source)
+}
+
+/// Validates one V11 mediapm document source against the embedded `v11.ncl`
+/// `MediaPmDocumentV11` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v11_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v11_contract("validate_document_v11", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing `mod.ncl` and `v1.ncl` through `v10.ncl`).
+/// module (importing `mod.ncl` and `v1.ncl` through `v11.ncl`).
 ///
 /// # Errors
 ///
@@ -761,6 +804,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v8_path = dir.path().join("v8.ncl");
     let v9_path = dir.path().join("v9.ncl");
     let v10_path = dir.path().join("v10.ncl");
+    let v11_path = dir.path().join("v11.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -817,6 +861,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         path: v10_path.clone(),
         source: err,
     })?;
+    std::fs::write(&v11_path, V11_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v11.ncl".to_string(),
+        path: v11_path.clone(),
+        source: err,
+    })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
             operation: "write registry expression wrapper".to_string(),
@@ -832,12 +881,12 @@ mod tests {
 
     use super::v_latest::{
         AuthConfigLatest, MediaRuntimeStorageLatest, RuntimeLifecycleConfigLatest,
-        RuntimePathsConfigLatest,
+        RuntimePathsConfigLatest, StepOutputRetentionLatest,
     };
     use super::{
-        RuntimeBoundaryDeviations, evaluate_mod_ncl_expression,
+        RuntimeBoundaryDeviations, apply_v11_contract, evaluate_mod_ncl_expression,
         resolve_materialization_preference_order, resolve_runtime_storage, runtime_boundary,
-        spelled_path, validate_v9_document,
+        spelled_path, validate_v9_document, validate_v11_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -1195,9 +1244,9 @@ mod tests {
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset legacy `auth_file` and satisfies the active v9 contract.
+    /// unset legacy `auth_file` and satisfies the active v11 contract.
     #[test]
-    fn parity_boundary_document_omits_unset_auth_file_and_validates_v9() {
+    fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
             runtime: runtime_boundary(RuntimeBoundaryDeviations::default()),
             ..MediaPmDocument::default()
@@ -1217,8 +1266,8 @@ mod tests {
             "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v9_document(&source)
-            .expect("a boundary-built document must satisfy the active v9 contract");
+        let validated = validate_v11_document(&source)
+            .expect("a boundary-built document must satisfy the active v11 contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"
@@ -1281,10 +1330,8 @@ mod tests {
             },
           },
         }"#;
-        let value = evaluate_mod_ncl_expression(&format!(
-            "shared.migrate_to shared.current_version ({source})"
-        ))
-        .expect("v9 document must migrate to v10");
+        let value = evaluate_mod_ncl_expression(&format!("shared.migrate_to 10 ({source})"))
+            .expect("v9 document must migrate to v10");
         assert_eq!(value["version"], 10);
         let source_obj = value["media"]["m"].as_object().expect("media source object");
         assert!(
@@ -1402,5 +1449,112 @@ mod tests {
         let ids = &value["media"]["m"]["identifiers"];
         assert_eq!(ids["musicbrainz_recording_id"], "required");
         assert_eq!(ids["musicbrainz_release_id"], "infer");
+    }
+
+    /// A v10 document migrates to v11 with the step-output group absent, so
+    /// the documented defaults apply when the boundary resolves it.
+    #[test]
+    fn v10_to_v11_migration_leaves_step_output_absent() {
+        let value = evaluate_mod_ncl_expression("shared.migrate_to 11 ({ version = 10 })")
+            .expect("v10 document migrates to v11");
+        assert_eq!(value["version"], 11);
+        assert!(
+            value["runtime"].get("step_output").is_none(),
+            "the migration must not invent a policy: {value}"
+        );
+
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("v11 doc must deserialize");
+        assert_eq!(document.runtime.step_output.save, None, "absent keeps the default");
+        assert_eq!(
+            document.runtime.step_output.retention_seconds, None,
+            "absent retention stays unstated so the default applies"
+        );
+        let resolved = resolve_runtime_storage(
+            &document.runtime,
+            &document.auth,
+            &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
+        );
+        assert!(resolved.step_output.save);
+        assert_eq!(
+            resolved.step_output.retention_seconds,
+            Some(mediapm_conductor::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS)
+        );
+    }
+
+    /// The reverse hop drops the group, since v10 has no step-output policy.
+    #[test]
+    fn v11_to_v10_migration_drops_step_output() {
+        let value = evaluate_mod_ncl_expression(
+            "shared.migrate_to 10 ({ version = 11, runtime = { step_output = { save = false } } })",
+        )
+        .expect("v11 document migrates down");
+        assert_eq!(value["version"], 10);
+        assert!(
+            value["runtime"].get("step_output").is_none(),
+            "v10 has no step-output field: {value}"
+        );
+    }
+
+    /// `null` retention means "never expire" and survives the boundary.
+    #[test]
+    fn v11_step_output_null_retention_resolves_to_never() {
+        let value = apply_v11_contract(
+            "validate_document_v11",
+            r"{ version = 11, runtime = { step_output = { save = false, retention_seconds = null } } }",
+        )
+        .expect("null retention is a valid policy");
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("v11 doc must deserialize");
+        assert_eq!(document.runtime.step_output.save, Some(false));
+        assert_eq!(
+            document.runtime.step_output.retention_seconds,
+            Some(StepOutputRetentionLatest::Never)
+        );
+    }
+
+    /// A negative or fractional retention is refused by the contract instead
+    /// of being truncated or wrapped.
+    #[test]
+    fn v11_step_output_retention_must_be_a_whole_non_negative_number() {
+        for bad in ["-1", "1.5"] {
+            let error = apply_v11_contract(
+                "validate_document_v11",
+                &format!(
+                    r"{{ version = 11, runtime = {{ step_output = {{ retention_seconds = {bad} }} }} }}"
+                ),
+            )
+            .expect_err("a bad retention must be rejected");
+            assert!(
+                error.to_string().contains("retention_seconds"),
+                "error must name the field: {error}"
+            );
+        }
+
+        let zero = apply_v11_contract(
+            "validate_document_v11",
+            r"{ version = 11, runtime = { step_output = { retention_seconds = 0 } } }",
+        )
+        .expect("zero retention is a whole, non-negative number");
+        assert_eq!(zero["runtime"]["step_output"]["retention_seconds"], 0);
+    }
+
+    /// The grouped policy is closed and typed: a misspelt field and a
+    /// non-boolean `save` are refused instead of silently ignored.
+    #[test]
+    fn v11_step_output_rejects_unknown_fields_and_non_boolean_save() {
+        let unknown = apply_v11_contract(
+            "validate_document_v11",
+            r"{ version = 11, runtime = { step_output = { save = true, bogus = 1 } } }",
+        )
+        .expect_err("an unknown step-output field must be rejected");
+        assert!(unknown.to_string().contains("bogus"), "error must name the field: {unknown}");
+
+        let wrong_type = apply_v11_contract(
+            "validate_document_v11",
+            r#"{ version = 11, runtime = { step_output = { save = "yes" } } }"#,
+        )
+        .expect_err("a non-boolean save must be rejected");
+        assert!(wrong_type.to_string().contains("save"), "error must name the field: {wrong_type}");
     }
 }

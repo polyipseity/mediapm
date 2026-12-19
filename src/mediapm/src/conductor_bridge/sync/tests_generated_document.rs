@@ -346,6 +346,45 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
     );
 }
 
+/// The generated conductor document carries mediapm's effective step-output
+/// policy, so a boot merges the same values the sync resolved.
+///
+/// A non-default policy must round-trip exactly, and `None` retention must come
+/// back as `None` (never expire) rather than as the default. Mirroring the
+/// default afterwards must elide the group again, since absent is what the
+/// conductor's contract reads as the default.
+#[test]
+fn mirror_step_output_policy_carries_the_effective_values() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    save_conductor_generated_document(&paths, &NickelDocument::default())
+        .expect("save generated document");
+
+    mirror_step_output_policy_into_generated_document(
+        &paths,
+        crate::config::RuntimeStepOutputConfig { save: false, retention_seconds: None },
+    )
+    .expect("mirror step-output policy");
+    let document = load_conductor_generated_document(&paths).expect("load generated document");
+    assert_eq!(
+        document.runtime.step_output,
+        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
+        "the generated document must carry the effective policy, including never-expire"
+    );
+
+    mirror_step_output_policy_into_generated_document(
+        &paths,
+        crate::config::RuntimeStepOutputConfig::default(),
+    )
+    .expect("mirror the default policy");
+    let document = load_conductor_generated_document(&paths).expect("reload generated document");
+    assert_eq!(
+        document.runtime.step_output,
+        mediapm_conductor::config::StepOutputPolicy::default(),
+        "a default policy must resolve back to the default, not to a stale value"
+    );
+}
+
 /// D5: a generated document states a policy only where a preset overrides one, so
 /// a user document that states the defaults never collides with it.
 ///

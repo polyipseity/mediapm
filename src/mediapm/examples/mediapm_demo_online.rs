@@ -6867,21 +6867,34 @@ mod tests {
     }
 
     fn assert_no_legacy_demo_keys(value: &serde_json::Value) {
+        assert_no_legacy_demo_keys_at(value, false);
+    }
+
+    /// Walks the document, allowing the one current `save` key: the field of
+    /// the grouped `runtime.step_output` policy. Every other `save` is the
+    /// legacy per-variant spelling this guard exists to keep out of the demo.
+    fn assert_no_legacy_demo_keys_at(value: &serde_json::Value, in_step_output: bool) {
         match value {
             serde_json::Value::Object(map) => {
-                for key in ["use_genres", "save", "musicbrainz_identity"] {
+                for key in ["use_genres", "musicbrainz_identity"] {
                     assert!(
                         !map.contains_key(key),
                         "demo config must not contain legacy key '{key}'"
                     );
                 }
-                for child in map.values() {
-                    assert_no_legacy_demo_keys(child);
+                if !in_step_output {
+                    assert!(
+                        !map.contains_key("save"),
+                        "demo config must not contain legacy key 'save'"
+                    );
+                }
+                for (key, child) in map {
+                    assert_no_legacy_demo_keys_at(child, key == "step_output");
                 }
             }
             serde_json::Value::Array(items) => {
                 for item in items {
-                    assert_no_legacy_demo_keys(item);
+                    assert_no_legacy_demo_keys_at(item, false);
                 }
             }
             _ => {}

@@ -624,6 +624,25 @@ let migrate_v9_to_v10_fn = fun data =>
   with_media & { version = 10 }
 in
 
+# ||| Migration edge DOWN FROM V11 (the v11 file owns the edge up; the reverse
+# ||| hop lives here, beside the contract that must reject a field it does not
+# ||| declare).
+# |||
+# ||| V10 has no step-output policy, so the hop drops the group rather than
+# ||| leaving a field the v10 contract would reject.
+let migrate_v11_to_v10_fn = fun data =>
+  let strip_step_output = fun runtime => drop_field_v10 "step_output" runtime in
+  let base =
+    if std.record.has_field "runtime" data then
+      # ||| `&` merges recursively, which would carry the stripped field back in
+      # ||| from `data`; removing the runtime first keeps the drop.
+      (std.record.remove "runtime" data) & { runtime = strip_step_output data.runtime }
+    else
+      data
+  in
+  (drop_field_v10 "version" base) & { version = 10 }
+in
+
 {
   # ||| Validates one V10 mediapm document, filling in defaults.
   validate_document_v10 = fun document => document | _media_pm_document_v10,
@@ -631,6 +650,8 @@ in
   envelope_contract_v10 = _media_pm_document_v10,
   # ||| Migrates one V9 document to V10.
   migrate_v9_to_v10 = migrate_v9_to_v10_fn,
+  # ||| Migrates one V11 document down to V10.
+  migrate_v11_to_v10 = migrate_v11_to_v10_fn,
   MbidV10 = MbidV10,
   IsrcV10 = IsrcV10,
   DiscIdV10 = DiscIdV10,

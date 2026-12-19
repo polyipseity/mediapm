@@ -546,6 +546,10 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// They combine with AND, so a false on either side turns that flag off. An
 /// override can narrow the policy but cannot turn a disabled flag back on.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one field-by-field table mapping each resolved runtime field onto its merged value; splitting it would scatter one merge rule across helpers"
+)]
 pub fn merge_runtime_storage(
     config_value: &MediaRuntimeStorage,
     override_value: &MediaRuntimeStorage,
@@ -628,6 +632,18 @@ pub fn merge_runtime_storage(
             inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
             profiler_enabled: override_value.environment.profiler_enabled,
         },
+        step_output: config::RuntimeStepOutputConfig {
+            save: pick_step_output(
+                override_value.step_output.save,
+                config_value.step_output.save,
+                &config::defaults::default_step_output_save(),
+            ),
+            retention_seconds: pick_step_output(
+                override_value.step_output.retention_seconds,
+                config_value.step_output.retention_seconds,
+                &config::defaults::default_step_output_retention_seconds(),
+            ),
+        },
         auth: config::AuthConfig {
             file: pick_path(&override_value.auth.file, &config_value.auth.file),
             auto_refresh: override_value.auth.auto_refresh,
@@ -687,6 +703,16 @@ fn pick_path(override_value: &Path, config_value: &Path) -> PathBuf {
 #[must_use]
 fn pick_lifecycle(override_value: u64, config_value: u64, default_value: u64) -> u64 {
     if override_value == default_value { config_value } else { override_value }
+}
+
+/// Picks the service override for a step-output knob unless it equals the
+/// built-in default, in which case the `mediapm.ncl` value applies.
+///
+/// Same "default means not stated" rule as [`pick_lifecycle`]: the override
+/// sources construct the group through [`config::RuntimeStepOutputConfig::default`].
+#[must_use]
+fn pick_step_output<T: PartialEq>(override_value: T, config_value: T, default_value: &T) -> T {
+    if override_value == *default_value { config_value } else { override_value }
 }
 
 /// Merges optional platform-keyed inherited env-var maps with deterministic

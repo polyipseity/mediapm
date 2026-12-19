@@ -223,3 +223,41 @@ async fn step_outputs_render_one_line_per_run_directory() -> Result<(), MediaPmE
     drop(service);
     Ok(())
 }
+
+/// The wiring, not the writer: a conductor `RunSummary.warnings` entry reaches
+/// the sync summary's Δ warning path.
+///
+/// A file where the conductor's outputs root belongs is a controlled failure
+/// seam: retention pruning cannot read it, and the conductor reports that as a
+/// warning on the run summary instead of failing the workflow.
+#[tokio::test]
+async fn conductor_step_output_warning_reaches_the_sync_summary() -> Result<(), MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
+    let outputs_root = service.paths().runtime_root.join("outputs");
+    std::fs::create_dir_all(outputs_root.parent().expect("runtime root has a parent"))
+        .expect("create the runtime root");
+    std::fs::write(&outputs_root, b"a file where the outputs root should be")
+        .expect("block the outputs root");
+
+    let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+    seed_union_workspace(&mut service, &uri).await?;
+
+    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("step outputs") && warning.contains("pruning")),
+        "the conductor's prune warning must reach the sync summary: {:?}",
+        summary.warnings
+    );
+    let diagnostics = mediapm::output::render_summary_diagnostics(&summary.warnings, &[]);
+    assert!(
+        diagnostics.contains("step outputs") && diagnostics.contains("pruning"),
+        "the warning must render on the Δ path:\n{diagnostics}"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
+    Ok(())
+}

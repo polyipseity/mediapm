@@ -11,12 +11,28 @@ use super::VerifyStrategy;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 10;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 11;
 
 /// Serde default function for `version` field.
 #[must_use]
 pub fn default_mediapm_document_version() -> u32 {
     MEDIAPM_DOCUMENT_VERSION
+}
+
+/// Whether captured step outputs are written by default.
+///
+/// The conductor owns the effective policy; mediapm carries the same default
+/// so the generated conductor document records the value a document that says
+/// nothing actually uses.
+#[must_use]
+pub const fn default_step_output_save() -> bool {
+    mediapm_conductor::defaults::default_step_output_save()
+}
+
+/// Default retention for written step-output run directories, in seconds.
+#[must_use]
+pub const fn default_step_output_retention_seconds() -> Option<u64> {
+    mediapm_conductor::defaults::default_step_output_retention_seconds()
 }
 
 /// Default max number of ffmpeg indexed input slots when `tools.ffmpeg`

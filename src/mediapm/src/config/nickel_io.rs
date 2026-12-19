@@ -593,7 +593,7 @@ mod tests {
         .expect("write v8 document");
 
         let document = load_mediapm_document(&path).expect("v8 document should migrate");
-        assert_eq!(document.version, 10);
+        assert_eq!(document.version, crate::config::defaults::MEDIAPM_DOCUMENT_VERSION);
         assert!(
             document.tools.contains_key("media-tag-edit"),
             "tool key must be renamed: {:?}",
@@ -624,7 +624,7 @@ mod tests {
         save_mediapm_document(&round_trip_path, &document).expect("save migrated document");
         let round_tripped =
             load_mediapm_document(&round_trip_path).expect("round-tripped document should load");
-        assert_eq!(round_tripped.version, 10);
+        assert_eq!(round_tripped.version, crate::config::defaults::MEDIAPM_DOCUMENT_VERSION);
         assert!(round_tripped.tools.contains_key("media-tag-edit"));
 
         let rendered =
