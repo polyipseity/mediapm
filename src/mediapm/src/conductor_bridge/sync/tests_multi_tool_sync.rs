@@ -201,7 +201,7 @@ fn assert_fetch_bar_contract(recorded: &[RecordedProgressOp], served_bytes: u64)
 /// Two tools: yt-dlp (seeded metadata + payloads) and media-tagger (a
 /// self-binary payload tool). Both take the provisioning path (empty
 /// `MediaPmState` defeats both skip checks). yt-dlp goes through the normal
-/// provider pipeline and produces three bars — `[res]`, `[fch]`, `[pro]`.
+/// provider pipeline and produces four bars — `[res]`, `[fch]`, `[pro]`, `[cas]`.
 /// media-tagger is provisioned via the self-binary shortcut (its bytes are the
 /// running mediapm binary) which does not emit per-phase provider bars. The
 /// overall bar adds 1.

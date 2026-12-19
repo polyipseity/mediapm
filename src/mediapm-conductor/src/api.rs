@@ -389,16 +389,11 @@ pub async fn resolve_managed_tool_executable_with_filesystem_cas(
         .iter()
         .filter_map(|(key, value)| value.parse::<Hash>().ok().map(|hash| (key.clone(), hash)))
         .collect();
-    if hashed_content_map.is_empty() {
+    let Some(content_hash) = hashed_content_map.values().next().copied() else {
         return Err(ConductorError::Workflow(format!(
             "tool '{tool_id}' has no CAS-backed content map entries",
         )));
-    }
-
-    // Kept for backward compatibility: the first content-map hash in key
-    // order, which is what the stored metadata used to answer.
-    let content_hash =
-        hashed_content_map.values().next().copied().unwrap_or_else(|| Hash::from_bytes([0u8; 32]));
+    };
 
     // Materialize on demand: this both extracts a fresh tools root and serves
     // an already-populated entry through the cache's metadata fast path.

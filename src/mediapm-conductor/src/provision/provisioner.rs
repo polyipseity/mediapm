@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use dashmap::DashMap;
 use mediapm_cas::{CasApi, Hash};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::error::ConductorError;
 
@@ -180,27 +180,35 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
             let pending_entry = self.pending.entry(sanitized.clone());
             match pending_entry {
                 dashmap::mapref::entry::Entry::Occupied(occupied) => {
-                    // Another task is extracting — wait for notification,
-                    // then retry the fast path.
+                    // Another task is extracting. Register on its
+                    // notification before re-checking the map: `notify_waiters`
+                    // stores no permit, so a leader that finishes between this
+                    // clone and the await would otherwise never wake us. Once
+                    // registered, a leader still in the map cannot have
+                    // notified yet, and one that left it already did.
                     let notify = occupied.get().clone();
                     drop(occupied);
-                    notify.notified().await;
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.pending.contains_key(&sanitized) {
+                        notified.await;
+                    }
                 }
                 dashmap::mapref::entry::Entry::Vacant(vacant) => {
                     // We are the first caller for this tool.
                     let notify = Arc::new(Notify::new());
-                    let cleanup_notify = notify.clone();
-                    vacant.insert(notify);
+                    vacant.insert(Arc::clone(&notify));
 
-                    let _cleanup = CleanupGuard {
+                    let cleanup = CleanupGuard {
                         pending: Arc::clone(&self.pending),
                         key: sanitized.clone(),
-                        notify: cleanup_notify,
+                        notify,
                     };
 
                     // Acquire a global concurrency permit so we don't
                     // overwhelm the system with concurrent extractions.
-                    let _permit = Arc::clone(&self.semaphore)
+                    let permit = Arc::clone(&self.semaphore)
                         .acquire_owned()
                         .await
                         .map_err(|_| ConductorError::Internal("semaphore closed".to_string()))?;
@@ -208,10 +216,9 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
                     return self
                         .do_extract(
                             content_map,
-                            &entry_dir,
-                            &payload_dir,
-                            &metadata_path,
-                            &lock_path,
+                            ExtractPaths { entry_dir, lock_path, payload_dir, metadata_path },
+                            cleanup,
+                            permit,
                         )
                         .await;
                 }
@@ -302,24 +309,26 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
     async fn do_extract(
         &self,
         content_map: &BTreeMap<String, Hash>,
-        entry_dir: &Path,
-        payload_dir: &Path,
-        metadata_path: &Path,
-        lock_path: &Path,
+        paths: ExtractPaths,
+        cleanup: CleanupGuard,
+        permit: OwnedSemaphorePermit,
     ) -> Result<ProvisionedTool, ConductorError> {
         // Phase 1 — classify keys and fetch all CAS bytes concurrently.
         let entries_with_bytes = fetch_all_cas_entries(Arc::clone(&self.cas), content_map).await?;
 
         // Phase 2 — blocking I/O: extraction, metadata, lock downgrade.
-        let entry_dir = entry_dir.to_path_buf();
-        let payload_dir = payload_dir.to_path_buf();
-        let metadata_path = metadata_path.to_path_buf();
-        let lock_path = lock_path.to_path_buf();
         let content_map = content_map.clone();
 
         tokio::task::spawn_blocking(move || {
-            let extract_paths = ExtractPaths { entry_dir, lock_path, payload_dir, metadata_path };
-            extract_sync(&extract_paths, &content_map, &entries_with_bytes)
+            // Dropping the awaiting future only drops this join handle: the
+            // blocking extraction runs to completion anyway. Keeping the
+            // pending entry and the concurrency permit inside the closure
+            // means they are released when the extraction actually ends, so a
+            // waiter cannot become a second extraction leader over the same
+            // entry while this one is still holding its lock.
+            let _cleanup = cleanup;
+            let _permit = permit;
+            extract_sync(&paths, &content_map, &entries_with_bytes)
         })
         .await
         .map_err(|join_err| {
@@ -1010,5 +1019,131 @@ mod tests {
             !entry_dir.exists(),
             "entry should be removed after guard is dropped and retain_only runs"
         );
+    }
+
+    /// A cancelled leader keeps the single-flight entry until its extraction
+    /// actually ends.
+    ///
+    /// Dropping the materialize future only drops the join handle of the
+    /// blocking extraction: the closure keeps running. If the pending entry
+    /// went away with the future, a waiter would become a second extraction
+    /// leader while the first still holds the entry's exclusive lock; the loser
+    /// could then take a shared lock on the lock-file inode the winner orphaned
+    /// when it recreated the entry, and that lock stops no prune. The pending
+    /// entry now lives inside the blocking closure, so the waiter only takes
+    /// the shared lock of the completed entry.
+    ///
+    /// The held entry lock keeps the extraction in a known state once it
+    /// reaches the blocking pool, but nothing reports that arrival, so the
+    /// hand-off is waited out with bounded sleeps; the assertion is on the lock
+    /// that survives, not on the delay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regression_a_cancelled_leader_keeps_single_flight_until_its_extraction_ends() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use bytes::Bytes;
+        use mediapm_cas::{CasApi, CasError, ObjectMeta};
+
+        struct CountingCas {
+            inner: mediapm_cas::InMemoryCas,
+            gets: AtomicUsize,
+            first_get: Semaphore,
+        }
+
+        impl Default for CountingCas {
+            fn default() -> Self {
+                Self {
+                    inner: mediapm_cas::InMemoryCas::default(),
+                    gets: AtomicUsize::new(0),
+                    first_get: Semaphore::new(0),
+                }
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl CasApi for CountingCas {
+            async fn put(&self, data: Bytes) -> Result<Hash, CasError> {
+                self.inner.put(data).await
+            }
+
+            async fn stat(&self, hash: Hash) -> Result<ObjectMeta, CasError> {
+                self.inner.stat(hash).await
+            }
+
+            async fn delete(&self, hash: Hash) -> Result<(), CasError> {
+                self.inner.delete(hash).await
+            }
+
+            async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+                &self,
+                hash: Hash,
+                writer: W,
+            ) -> Result<(), CasError> {
+                self.gets.fetch_add(1, Ordering::AcqRel);
+                self.first_get.add_permits(1);
+                self.inner.get_to_writer(hash, writer).await
+            }
+        }
+
+        let _serialized = SWEEP_STATE_LOCK.lock().await;
+        let tools_dir = mediapm_utils::temp::output_dir().expect("tools dir");
+        let cas = Arc::new(CountingCas::default());
+        let hash =
+            CasApi::put(&*cas, Bytes::from_static(b"tool binary content")).await.expect("cas put");
+        let content_map = BTreeMap::from([("payload/tool".to_string(), hash)]);
+        let cache =
+            Arc::new(ProvisionCache::new(tools_dir.path().to_path_buf(), Arc::clone(&cas), None));
+
+        // Hold the entry lock so the extraction, once it reaches the blocking
+        // pool, cannot finish until this test lets go.
+        let entry_dir = tools_dir.path().join("gated-tool");
+        std::fs::create_dir_all(&entry_dir).expect("entry dir");
+        let lock_path = entry_dir.join(LOCK_FILE_NAME);
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open the entry lock");
+        held.lock().expect("hold the entry lock");
+
+        let leader = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            let content_map = content_map.clone();
+            async move { cache.materialize("gated-tool", &content_map).await }
+        });
+        cas.first_get.acquire().await.expect("first CAS get").forget();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let waiter = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            let content_map = content_map.clone();
+            async move { cache.materialize("gated-tool", &content_map).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        leader.abort();
+        let _ = leader.await;
+        // In the buggy shape the waiter is a second leader by now; give it time
+        // to reach the entry lock before the lock is released.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        held.unlock().expect("release the entry lock");
+
+        let guard = tokio::time::timeout(std::time::Duration::from_secs(10), waiter)
+            .await
+            .expect("the waiter finishes once the extraction ends")
+            .expect("the waiter task did not panic")
+            .expect("the waiter materializes the tool");
+
+        retain_only_tool_dirs(tools_dir.path().to_path_buf(), HashSet::new())
+            .await
+            .expect("retain pass");
+        assert!(
+            entry_dir.is_dir(),
+            "the waiter's guard must hold the entry's current lock inode; a guard on the \
+             orphaned inode stops no prune"
+        );
+        drop(guard);
     }
 }
