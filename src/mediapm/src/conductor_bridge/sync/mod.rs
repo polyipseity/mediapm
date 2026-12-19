@@ -29,7 +29,7 @@ use mediapm_conductor::cache::CacheDomainConfig;
 use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
-use mediapm_conductor::provision::{ProvisionCache, ProvisionedTool, retain_only_tool_dirs};
+use mediapm_conductor::provision::retain_only_tool_dirs;
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
 use mediapm_conductor::tools::PAYLOAD_README_FILE_NAME;
@@ -1656,86 +1656,22 @@ async fn workspace_content_map_is_available(
     true
 }
 
-/// Parses content-map hashes that are present in the workspace CAS store.
+/// What one reconciliation pass answers: its report.
 ///
-/// Placeholder non-hash strings (unit-test fixtures) are ignored; when every
-/// entry is a valid hash, a missing blob is a hard error.
-async fn parse_available_content_map_hashes(
-    cas: &impl CasApi,
-    content_map: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, Hash>, MediaPmError> {
-    let mut parsed = BTreeMap::new();
-    for (key, hash_str) in content_map {
-        if let Ok(hash) = hash_str.parse::<Hash>() {
-            if cas.get(hash).await.is_err() {
-                return Err(MediaPmError::Workflow(format!(
-                    "content_map key '{key}' hash not found in workspace CAS store"
-                )));
-            }
-            parsed.insert(key.clone(), hash);
-        }
-    }
-    Ok(parsed)
-}
-
-/// Materializes active managed tools into `tools_dir` via the conductor provision cache.
-///
-/// Returns one guard per materialized payload. The guard holds a shared lock on
-/// the entry directory, so a step that executes from that directory — which is
-/// what the `in_place` staging strategy does — keeps the payload it is running
-/// from for as long as the caller holds the guard. The guards become part of
-/// [`ToolSyncOutcome`] for that reason: a phase that dropped them on return
-/// would let an expiry sweep or a retain pass remove a tree a live step is
-/// executing out of.
-async fn materialize_active_tool_runtimes(
-    tools_dir: &Path,
-    provision_cas: Arc<FileSystemCas>,
-    generated_doc: &NickelDocument,
-    live_keys: &[String],
-) -> Result<Vec<ProvisionedTool>, MediaPmError> {
-    let provision_cache =
-        ProvisionCache::new(tools_dir.to_path_buf(), Arc::clone(&provision_cas), None);
-    let mut guards: Vec<ProvisionedTool> = Vec::new();
-    for conductor_tool_id in live_keys {
-        let Some(spec) = generated_doc.tools.get(conductor_tool_id) else {
-            continue;
-        };
-        if spec.runtime.content_map.is_empty() {
-            continue;
-        }
-        let content_map =
-            parse_available_content_map_hashes(provision_cas.as_ref(), &spec.runtime.content_map)
-                .await?;
-        if content_map.is_empty() {
-            continue;
-        }
-        guards.push(provision_cache.materialize(conductor_tool_id, &content_map).await?);
-    }
-    Ok(guards)
-}
-
-/// What one reconciliation pass answers: its report, and the guards that keep
-/// the payloads it materialized alive.
-///
-/// The guards are part of the outcome rather than a detail of the pass because
-/// the caller owns the phases that execute out of those payloads. A pass that
-/// kept them for itself would hand the next phase a directory any expiry sweep
-/// or prune is free to remove.
+/// Payloads are materialized on demand when a step resolves a tool, and the
+/// guard that keeps one alive is held by that step, not by the sync: a pass
+/// that kept a guard for every active tool would pin payloads no step uses.
 pub(crate) struct ToolSyncOutcome {
     /// What the pass recorded, for the summary and the persisted registry.
     pub(crate) report: ToolSyncReport,
-    /// One guard per materialized tool payload, held until the last phase that
-    /// executes from the provisioned tree has finished.
-    pub(crate) payload_guards: Vec<ProvisionedTool>,
 }
 
 #[cfg(test)]
 impl ToolSyncOutcome {
-    /// Answers the report and lets the guards go.
+    /// Answers the report.
     ///
     /// A test drives one reconciliation pass and asserts on its counts; it runs
-    /// no phase that executes from a payload, so it takes the report and drops
-    /// the guards with it. The library sync keeps them instead.
+    /// no phase that executes from a payload.
     pub(crate) fn into_report(self) -> ToolSyncReport {
         self.report
     }
@@ -2525,9 +2461,10 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
 /// whole call, including the `[prn]` prune bar it registers after the
 /// provisioning loop, so it must not be committed before the call returns.
 ///
-/// The outcome carries the provision guards for the payloads this pass
-/// materialized; the caller holds them for as long as the run executes from
-/// those payloads.
+/// The outcome carries only the report: payloads are materialized on demand
+/// when a step resolves its tool, and that step holds the provision guard for
+/// as long as it executes from the payload, so the pass hands none to its
+/// caller.
 ///
 /// # Errors
 ///
@@ -3125,7 +3062,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // a tail that fails ends the overall bar red, exactly as a resolve or fetch
     // failure above does, instead of leaving the caller's row animating while
     // an error unwinds past it. The bar is never finished inside the block.
-    let tail_result: Result<Vec<ProvisionedTool>, MediaPmError> = async {
+    let tail_result: Result<(), MediaPmError> = async {
         // 4. Ensure the tools runtime directory exists.
         std::fs::create_dir_all(&paths.tools_dir).map_err(|source| MediaPmError::Io {
             operation: "creating tools directory".to_string(),
@@ -3133,21 +3070,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             source,
         })?;
 
-        // 4b. Materialize active tool payloads into tools_dir via the provision
-        // cache so `.env.generated` paths and workflow execution share one
-        // layout. The guards go back to the caller, which holds them for the
-        // phases that execute from these payloads: everything below, including
-        // this phase's own prune pass, runs while the payloads it names are
-        // locked.
-        let payload_guards = materialize_active_tool_runtimes(
-            &paths.tools_dir,
-            Arc::clone(&workspace_cas),
-            &generated_doc,
-            &live_keys,
-        )
-        .await?;
-
-        // 4c. Record how a step stages each payload. The directory itself is
+        // 4b. Record how a step stages each payload. The directory itself is
         // derived from the tools root and the tool id when a step runs, so the
         // document carries the decision only.
         stamp_payload_staging(
@@ -3213,12 +3136,12 @@ pub(crate) async fn reconcile_desired_tools_until(
             bar.finish_success();
         }
 
-        Ok(payload_guards)
+        Ok(())
     }
     .await;
 
-    let payload_guards = match tail_result {
-        Ok(payload_guards) => payload_guards,
+    match tail_result {
+        Ok(()) => {}
         Err(error) => {
             // The tail is where the pass writes, so a failure there leaves the
             // caller nothing it can execute from and the pass is over: both bars
@@ -3233,7 +3156,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             pb.finish_error();
             return Err(error);
         }
-    };
+    }
 
     report.pruned_tools = pruned_tools;
     record_github_auth(&mut report, github_credential.as_ref(), github_auth.as_ref());
@@ -3243,7 +3166,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // notice is a tool directory that survived removal must not end green.
     finish_overall_bar(pb.as_ref(), &report.warnings);
 
-    Ok(ToolSyncOutcome { report, payload_guards })
+    Ok(ToolSyncOutcome { report })
 }
 
 /// Records the staging choice on the generated document.

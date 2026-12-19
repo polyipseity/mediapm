@@ -267,9 +267,9 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         ops.iter().filter(|op| matches!(op, ProgressOp::AddBar { .. })).collect();
     assert_eq!(
         add_bars.len(),
-        1 + 3,
-        "expected 1 overall + 3 bars for yt-dlp (res/fch/pro); the self-binary \
-         media-tagger emits no provider phase bars = 4, got {}",
+        1 + 4,
+        "expected 1 overall + 4 bars for yt-dlp (res/fch/pro/cas); the self-binary \
+         media-tagger emits no provider phase bars = 5, got {}",
         add_bars.len()
     );
     // The overall row opens the screen and counts entries, not bars: two tools
@@ -308,6 +308,7 @@ async fn sync_multi_tool_per_tool_bars_are_order_independent() {
         ("yt-dlp".to_string(), "res".to_string()),
         ("yt-dlp".to_string(), "fch".to_string()),
         ("yt-dlp".to_string(), "pro".to_string()),
+        ("yt-dlp".to_string(), "cas".to_string()),
     ];
     expected.sort();
 
@@ -439,8 +440,8 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
     }
     assert_eq!(
         rows.len(),
-        3,
-        "yt-dlp draws three provider phase bars; the self-binary media-tagger emits none: {rows:?}"
+        4,
+        "yt-dlp draws four provider phase bars; the self-binary media-tagger emits none: {rows:?}"
     );
 
     // yt-dlp's provider resolves a tag from the seeded metadata, so its
@@ -461,7 +462,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
             "the version segment between the tool id and the phase must not be empty: {tool} [{phase}]"
         );
         assert!(
-            matches!(phase.as_str(), "res" | "fch" | "pro"),
+            matches!(phase.as_str(), "res" | "fch" | "pro" | "cas"),
             "the tail is a phase tag, not a version: {tool} {version} [{phase}]"
         );
         seen.entry(tool.as_str()).or_default().insert(phase.as_str());
@@ -473,7 +474,7 @@ async fn per_tool_phase_bars_carry_the_version_between_the_tool_and_the_phase() 
         "only the provider-pipeline tool draws phase bars; the self-binary media-tagger emits none: {seen:?}"
     );
     for (tool, phases) in &seen {
-        let expected: BTreeSet<&str> = ["fch", "pro", "res"].into_iter().collect();
+        let expected: BTreeSet<&str> = ["cas", "fch", "pro", "res"].into_iter().collect();
         assert_eq!(phases, &expected, "{tool} drew the bars its payload admits: {phases:?}");
     }
 }

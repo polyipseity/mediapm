@@ -17,7 +17,7 @@ use mediapm_conductor::tools::provider::{
     process_tool_sources_with_recorded_version,
 };
 use mediapm_utils::progress::{
-    PrefixComponents, ProviderProgressCallback, ProviderProgressState, StatusCount,
+    PrefixComponents, ProviderPhase, ProviderProgressCallback, ProviderProgressState, StatusCount,
     SuffixComponents,
 };
 use tokio::sync::Semaphore;
@@ -454,23 +454,47 @@ pub(super) async fn fetch_and_import_tool_payload(
     let process_bar = group.add_bar_with_prefix(total_process_items, &bar_prefix("pro"));
     process_bar.set_animating(true);
     error_bars.push(process_bar.clone());
+    // The CAS-import row is the process phase's visible tail: the payload is
+    // packed when `[pro]` finalizes, but the bytes are still being written into
+    // the content-addressed store. It opens empty and is driven by the CAS
+    // snapshots, so it never claims bytes the store has not taken.
+    let cas_bar = group.add_bar_with_prefix(0, &bar_prefix("cas"));
+    cas_bar.set_animating(true);
+    error_bars.push(cas_bar.clone());
     let process_bar_cb = process_bar.clone();
+    let cas_bar_cb = cas_bar.clone();
     let pp_tool_id = tool_id.to_string();
     let pp_version_suffix = version_suffix.clone();
     let pp_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
-        if snap.state == ProviderProgressState::Finalizing {
-            process_bar_cb.begin_finalizing();
+        if snap.phase == ProviderPhase::Cas {
+            if snap.state == ProviderProgressState::Finalizing {
+                cas_bar_cb.begin_finalizing();
+            }
+            cas_bar_cb.set_prefix_components(PrefixComponents {
+                marker: String::new(),
+                tool_name: pp_tool_id.clone(),
+                version: pp_version_suffix.trim().to_string(),
+                phase: "cas".to_string(),
+                count: snap.items.0.to_string(),
+                total: snap.items.1.to_string(),
+            });
+            cas_bar_cb.set_position(snap.bytes.0);
+            cas_bar_cb.set_total(snap.bytes.1);
+        } else {
+            if snap.state == ProviderProgressState::Finalizing {
+                process_bar_cb.begin_finalizing();
+            }
+            process_bar_cb.set_prefix_components(PrefixComponents {
+                marker: String::new(),
+                tool_name: pp_tool_id.clone(),
+                version: pp_version_suffix.trim().to_string(),
+                phase: "pro".to_string(),
+                count: snap.items.0.to_string(),
+                total: snap.items.1.to_string(),
+            });
+            process_bar_cb.set_position(snap.bytes.0);
+            process_bar_cb.set_total(snap.bytes.1);
         }
-        process_bar_cb.set_prefix_components(PrefixComponents {
-            marker: String::new(),
-            tool_name: pp_tool_id.clone(),
-            version: pp_version_suffix.trim().to_string(),
-            phase: "pro".to_string(),
-            count: snap.items.0.to_string(),
-            total: snap.items.1.to_string(),
-        });
-        process_bar_cb.set_position(snap.bytes.0);
-        process_bar_cb.set_total(snap.bytes.1);
     }));
     // Fetch feedback: a multi-candidate chain can serve a different member
     // than the resolve phase predicted (HTTP failure or `.sha256` mismatch
@@ -504,6 +528,7 @@ pub(super) async fn fetch_and_import_tool_payload(
         }
     };
     process_bar.finish_success();
+    cas_bar.finish_success();
 
     // Both phases report non-fatal problems through the same channel: the
     // fetch's covered candidates, the process phase's skipped archive entries,

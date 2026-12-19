@@ -16,7 +16,6 @@ use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_roo
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 use mediapm_conductor::keyed_hash::KeyedHash;
-use mediapm_conductor::provision::ProvisionedTool;
 use mediapm_conductor::runtime_env::{ensure_runtime_env_files, extend_runtime_gitignore};
 use mediapm_conductor::state::versions::decode_state_json_with_cas;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
@@ -1316,8 +1315,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let terminal = sync_progress_terminal(overrides, no_progress);
 
         // This entry point runs the tool phase and nothing after it, so no step
-        // ever executes from the payloads the phase materialized and the guards
-        // end with it.
+        // ever executes from a payload this phase materialized.
         self.sync_tools_from_document(
             &effective_paths,
             &merged,
@@ -1327,7 +1325,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             None,
         )
         .await
-        .map(|(summary, _payload_guards)| summary)
     }
 
     /// Internal tool-sync implementation that reconciles desired tools from
@@ -1344,10 +1341,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// Returns [`MediaPmError::Io`] if document loading fails, or
     /// [`MediaPmError::Conductor`] if reconciliation fails.
     ///
-    /// Answers the summary together with the provision guards for the payloads
-    /// this phase materialized. A caller that runs no later phase taking a
-    /// payload drops them; a caller that does keeps them until that phase
-    /// returns.
+    /// Answers the summary. Payloads are materialized on demand when a step
+    /// resolves a tool, so the phase hands no guards to its caller.
     async fn sync_tools_from_document(
         &mut self,
         effective_paths: &MediaPmPaths,
@@ -1356,7 +1351,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         terminal: &ProgressTerminal,
         repin_tools: bool,
         deadline: Option<PhaseDeadline>,
-    ) -> Result<(ToolsSyncSummary, Vec<ProvisionedTool>), MediaPmError> {
+    ) -> Result<ToolsSyncSummary, MediaPmError> {
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // conductor load so ${env.*} step-input references resolve.
         export_payload_env(effective_paths)?;
@@ -1479,19 +1474,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &reuse_evidence,
         )?;
 
-        Ok((
-            ToolsSyncSummary {
-                added_tools: report.tools_added,
-                updated_tools: report.tools_updated,
-                pruned_tools: report.pruned_tools,
-                removed_tools: report.tools_removed,
-                unchanged_tools: report.tools_skipped,
-                failed_tools: report.tools_failed,
-                github_account: report.github_account,
-                warnings: report.warnings,
-            },
-            outcome.payload_guards,
-        ))
+        Ok(ToolsSyncSummary {
+            added_tools: report.tools_added,
+            updated_tools: report.tools_updated,
+            pruned_tools: report.pruned_tools,
+            removed_tools: report.tools_removed,
+            unchanged_tools: report.tools_skipped,
+            failed_tools: report.tools_failed,
+            github_account: report.github_account,
+            warnings: report.warnings,
+        })
     }
 
     /// Validates and normalizes a source URI, returning a [`MediaPackage`].
@@ -1878,14 +1870,13 @@ impl MediaPmService<FileSystemCas> {
         // 2. Sync tools, when selected. The phase derives its screen from the
         // sync's terminal, so the user's `--no-progress` flag reaches it through
         // the terminal rather than through a separate flag.
-        let mut payload_guards = Vec::new();
         let tools_report = if run_tools {
             let tools_deadline = tools_timeout.map(phase_deadline).transpose()?;
             // The deadline is enforced inside the phase, around the provisioning
             // pool, so the download cache the phase opens is always shut down
             // before a timeout returns. Cancelling the phase from outside would
             // drop an open loop-starting cache, whose `Drop` panics.
-            let (report, guards) = self
+            let report = self
                 .sync_tools_from_document(
                     &effective_paths,
                     &merged,
@@ -1895,19 +1886,10 @@ impl MediaPmService<FileSystemCas> {
                     tools_deadline,
                 )
                 .await?;
-            payload_guards = guards;
             Some(report)
         } else {
             None
         };
-        // The guards hold every provisioned payload for the rest of this run:
-        // the workflow phase executes managed tools and the materializer writes
-        // their outputs, and `in_place` runs a step out of the very directory a
-        // guard holds. Binding them here — not inside the tool phase, which has
-        // already returned — is what keeps a prune or an expiry sweep from
-        // removing a payload a live step is executing out of.
-        let _payload_guards = payload_guards;
-
         if let Some(tools_report) = &tools_report {
             // Tool-phase notices lead the list: that phase runs first, so the
             // summary reads in run order.
