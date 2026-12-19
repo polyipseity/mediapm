@@ -606,10 +606,13 @@ fn parity_conductor_tool_version_is_optional_and_non_empty_in_nickel() {
 /// would fail the contract on the next read, so the encoder cannot emit either.
 /// `runtime` is serialized unconditionally and sorts after `version`, so the
 /// first `version` key in the emitted source is the tool's and the envelope's own
-/// `version = 8` comes last.
+/// marker comes last. That marker is read from
+/// `mediapm_conductor::config::versions::latest_version`, the same constant
+/// the encoder stamps, so a schema bump cannot leave it stale.
 #[test]
 fn parity_undeclared_tool_version_serializes_away() {
     let encoded = encode_to_string(document_with_declared_version("probe_tool", None));
+    let envelope_version = mediapm_conductor::config::versions::latest_version();
 
     assert_eq!(
         encoded.matches("version").count(),
@@ -618,8 +621,9 @@ fn parity_undeclared_tool_version_serializes_away() {
          version, got: {encoded}"
     );
     assert!(
-        encoded.contains("version = 8"),
-        "the one version entry must be the envelope's schema marker, got: {encoded}"
+        encoded.contains(&format!("version = {envelope_version}")),
+        "the one version entry must be the envelope's schema marker \
+         (version = {envelope_version}), got: {encoded}"
     );
 
     let decoded =
