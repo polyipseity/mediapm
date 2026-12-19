@@ -272,6 +272,11 @@ fn is_temporary_suffix(tail: &str) -> bool {
 /// reuses it; on POSIX the clear is a no-op and a real denial merely pays the
 /// backoff before the original error returns.
 ///
+/// The attribute is cleared again before every retry, not only after the first
+/// failure: a handle that re-protects the target between two attempts would
+/// otherwise make the remaining attempts fail for a reason the earlier clear
+/// had already addressed.
+///
 /// A retry that clears the attribute and then fails leaves the target writable.
 /// The alternative is to clear before the first attempt, which would widen the
 /// mode of every protected document on a save that never lands.
@@ -281,34 +286,45 @@ fn is_temporary_suffix(tail: &str) -> bool {
 /// Returns whatever `rename` returns: the first error when it is not
 /// `PermissionDenied`, the error from clearing the attribute when that fails,
 /// or the last `PermissionDenied` once the bounded attempts run out.
-pub fn replace_with_retry<F>(path: &Path, mut rename: F) -> io::Result<()>
+pub fn replace_with_retry<F>(path: &Path, rename: F) -> io::Result<()>
 where
     F: FnMut() -> io::Result<()>,
+{
+    replace_with_retry_clearing(path, rename, clear_read_only_attribute)
+}
+
+/// [`replace_with_retry`] with the attribute clear as a parameter.
+///
+/// The clear is a no-op on POSIX, so a test on such a host cannot observe it
+/// through a real rename. Taking it as an argument lets the test count the
+/// clears and so prove that every retry clears again.
+fn replace_with_retry_clearing<F, C>(path: &Path, mut rename: F, mut clear: C) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+    C: FnMut(&Path) -> io::Result<()>,
 {
     const ATTEMPTS: usize = 6;
     const BACKOFF_MS: u64 = 40;
 
-    match rename() {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            clear_read_only_attribute(path)?;
-            let mut last_error = error;
-            for attempt in 0..ATTEMPTS {
-                match rename() {
-                    Ok(()) => return Ok(()),
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        last_error = error;
-                        if attempt + 1 < ATTEMPTS {
-                            std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS));
-                        }
-                    }
-                    Err(error) => return Err(error),
+    let mut last_error = match rename() {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => error,
+        Err(error) => return Err(error),
+    };
+    for attempt in 0..ATTEMPTS {
+        clear(path)?;
+        match rename() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                last_error = error;
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS));
                 }
             }
-            Err(last_error)
+            Err(error) => return Err(error),
         }
-        Err(error) => Err(error),
     }
+    Err(last_error)
 }
 
 /// Renames `temporary` over `path` with [`replace_with_retry`].
@@ -693,6 +709,40 @@ mod tests {
 
         assert_eq!(attempts.get(), 7, "the retry budget must stay bounded");
         assert_eq!(error.to_string(), "denied on attempt 7", "the last error must survive");
+        drop(root);
+    }
+
+    /// Every retry clears the target again.
+    ///
+    /// A target re-protected between two attempts must not stay protected for
+    /// the next one. The injected clear stands in for the Windows attribute
+    /// clear, which is a no-op on POSIX, so the count is what proves the policy.
+    #[test]
+    fn a_target_is_cleared_before_every_retry() {
+        let root = crate::temp::output_dir().expect("artifact dir");
+        let target = root.path().join("state.json");
+        let attempts = std::cell::Cell::new(0);
+        let clears = std::cell::Cell::new(0);
+
+        replace_with_retry_clearing(
+            &target,
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() < 3 {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                std::fs::write(&target, b"fresh")
+            },
+            |_| {
+                clears.set(clears.get() + 1);
+                Ok(())
+            },
+        )
+        .expect("the rename succeeds once the target stays writable");
+
+        assert_eq!(attempts.get(), 3, "the retry must stop at the first success");
+        assert_eq!(clears.get(), 2, "each retry must clear the target again");
+        assert_eq!(std::fs::read(&target).expect("read the document"), b"fresh");
         drop(root);
     }
 
