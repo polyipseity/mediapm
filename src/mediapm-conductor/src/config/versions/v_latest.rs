@@ -19,13 +19,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     CaptureKind, ConfigPayloadStaging, DEFAULT_TOOL_MAX_RETRIES, InstanceKeySecretConfig,
-    NickelDocument, OutputCaptureSpec, PayloadStaging, SaveMode, ToolInputKind, ToolInputSpec,
-    ToolKindSpec, ToolRuntime, ToolSpec, VerifyStrategy, WorkflowSpec, WorkflowStepSpec,
+    NickelDocument, OutputCaptureSpec, PayloadStaging, SaveMode, StepOutputPolicy, ToolInputKind,
+    ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, VerifyStrategy, WorkflowSpec,
+    WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 8;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 9;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -369,6 +370,80 @@ impl From<InstanceKeySecretConfig> for InstanceKeySecretConfigLatest {
     }
 }
 
+/// Latest persisted retention for step-output run directories.
+///
+/// The three states are distinct on the wire: an absent field keeps the
+/// default, `null` means "never expire", and a number is a count of seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RetentionSecondsLatest {
+    /// The document states no retention, so the default applies.
+    #[default]
+    Unstated,
+    /// The document states `null`: written directories never expire.
+    Never,
+    /// The document states a number of seconds.
+    Seconds(u64),
+}
+
+impl RetentionSecondsLatest {
+    const fn is_unstated(&self) -> bool {
+        matches!(self, Self::Unstated)
+    }
+}
+
+impl<'de> Deserialize<'de> for RetentionSecondsLatest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // `Option<u64>` maps `null` to `None`; absence never reaches here
+        // because the field is `#[serde(default)]`.
+        Ok(match Option::<u64>::deserialize(deserializer)? {
+            None => RetentionSecondsLatest::Never,
+            Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
+        })
+    }
+}
+
+impl Serialize for RetentionSecondsLatest {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            RetentionSecondsLatest::Unstated | RetentionSecondsLatest::Never => {
+                serializer.serialize_none()
+            }
+            RetentionSecondsLatest::Seconds(seconds) => serializer.serialize_u64(*seconds),
+        }
+    }
+}
+
+/// Latest persisted step-output policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StepOutputPolicyLatest {
+    /// Whether a successful run's captured outputs are written.
+    #[serde(default = "default_step_output_save_latest")]
+    pub(crate) save: bool,
+    /// Retention for written run directories.
+    #[serde(default, skip_serializing_if = "RetentionSecondsLatest::is_unstated")]
+    pub(crate) retention_seconds: RetentionSecondsLatest,
+}
+
+const fn default_step_output_save_latest() -> bool {
+    crate::defaults::DEFAULT_STEP_OUTPUT_SAVE
+}
+
+impl Default for StepOutputPolicyLatest {
+    fn default() -> Self {
+        Self {
+            save: crate::defaults::DEFAULT_STEP_OUTPUT_SAVE,
+            retention_seconds: RetentionSecondsLatest::Unstated,
+        }
+    }
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct ConductorRuntimeConfigLatest {
@@ -384,6 +459,10 @@ pub(crate) struct ConductorRuntimeConfigLatest {
     /// policy, which resolves to the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
+    /// Step-output policy. `None` means the document states no policy, which
+    /// resolves to the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) step_output: Option<StepOutputPolicyLatest>,
     /// Verify-on-read triggers. `None` means the document states no policy,
     /// which resolves to modified plus a one-in-a-hundred sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -420,6 +499,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                 let mut environment = RuntimePlatformEnvConfigLatest::default();
                 let mut payload_staging = None;
                 let mut instance_key_secret = None;
+                let mut step_output = None;
                 let mut verify_on_read: Option<Vec<VerifyStrategy>> = None;
                 let mut verify_on_read_sample_denominator = None;
                 let mut verify_on_read_stale_timeout_secs = None;
@@ -451,6 +531,9 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                         "instance_key_secret" => {
                             instance_key_secret = Some(map.next_value()?);
                         }
+                        "step_output" => {
+                            step_output = Some(map.next_value()?);
+                        }
                         "verify_on_read" => {
                             // A Nickel string reaches the enum field as a
                             // bare string, which serde's enum reader refuses
@@ -476,6 +559,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                                     "payload_staging",
                                     "platform_inherited_env_vars",
                                     "instance_key_secret",
+                                    "step_output",
                                     "verify_on_read",
                                     "verify_on_read_sample_denominator",
                                     "verify_on_read_stale_timeout_secs",
@@ -495,6 +579,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
                     environment,
                     payload_staging,
                     instance_key_secret,
+                    step_output,
                     verify_on_read,
                     verify_on_read_sample_denominator,
                     verify_on_read_stale_timeout_secs,
@@ -991,6 +1076,18 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
             instance_key_secret: rt
                 .instance_key_secret
                 .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
+            step_output: rt.step_output.map_or_else(StepOutputPolicy::default, |policy| {
+                StepOutputPolicy {
+                    save: policy.save,
+                    retention_seconds: match policy.retention_seconds {
+                        RetentionSecondsLatest::Unstated => {
+                            crate::defaults::default_step_output_retention_seconds()
+                        }
+                        RetentionSecondsLatest::Never => None,
+                        RetentionSecondsLatest::Seconds(seconds) => Some(seconds),
+                    },
+                }
+            }),
             verify_on_read: rt
                 .verify_on_read
                 .unwrap_or_else(crate::defaults::default_verify_on_read),
@@ -1020,6 +1117,22 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
             // writing it would restate the contract's default.
             instance_key_secret: (rt.instance_key_secret != InstanceKeySecretConfig::default())
                 .then(|| InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
+            // An all-default policy is already what an absent field means.
+            step_output: (rt.step_output != StepOutputPolicy::default()).then_some(
+                StepOutputPolicyLatest {
+                    save: rt.step_output.save,
+                    retention_seconds: match rt.step_output.retention_seconds {
+                        None => RetentionSecondsLatest::Never,
+                        Some(seconds)
+                            if Some(seconds)
+                                == crate::defaults::default_step_output_retention_seconds() =>
+                        {
+                            RetentionSecondsLatest::Unstated
+                        }
+                        Some(seconds) => RetentionSecondsLatest::Seconds(seconds),
+                    },
+                },
+            ),
             // The default policy is already what an absent field means, so
             // writing it would restate the contract's default.
             verify_on_read: (rt.verify_on_read != crate::defaults::default_verify_on_read())

@@ -39,6 +39,7 @@ use super::versions::V5_NCL_SOURCE;
 use super::versions::V6_NCL_SOURCE;
 use super::versions::V7_NCL_SOURCE;
 use super::versions::V8_NCL_SOURCE;
+use super::versions::V9_NCL_SOURCE;
 use super::versions::latest_version;
 use super::versions::resolve_version_contract;
 
@@ -182,6 +183,7 @@ where
     let v6_path = workspace.path().join("v6.ncl");
     let v7_path = workspace.path().join("v7.ncl");
     let v8_path = workspace.path().join("v8.ncl");
+    let v9_path = workspace.path().join("v9.ncl");
     let input_path = workspace.path().join("document_input.ncl");
     let wrapper_path = workspace.path().join("decode_document.ncl");
 
@@ -194,6 +196,7 @@ where
     write_nickel_file(&v6_path, V6_NCL_SOURCE, "writing temporary Nickel v6.ncl helper")?;
     write_nickel_file(&v7_path, V7_NCL_SOURCE, "writing temporary Nickel v7.ncl helper")?;
     write_nickel_file(&v8_path, V8_NCL_SOURCE, "writing temporary Nickel v8.ncl helper")?;
+    write_nickel_file(&v9_path, V9_NCL_SOURCE, "writing temporary Nickel v9.ncl helper")?;
     write_nickel_file(&input_path, source, "writing temporary Nickel input document")?;
 
     let wrapper_source = format!(

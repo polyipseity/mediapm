@@ -182,6 +182,8 @@ struct MergeState {
     runtime_platform_source: Option<PathBuf>,
     /// Path of the first document that explicitly set the staging default.
     runtime_staging_source: Option<PathBuf>,
+    /// Path of the first document that explicitly set the step-output policy.
+    runtime_step_output_source: Option<PathBuf>,
     /// Conflicts accumulated while merging.
     conflicts: Vec<MergeConflict>,
 }
@@ -201,6 +203,7 @@ impl MergeState {
 
             runtime_platform_source: None,
             runtime_staging_source: None,
+            runtime_step_output_source: None,
             conflicts: Vec::new(),
         }
     }
@@ -310,6 +313,21 @@ impl MergeState {
             (None, Some(value)) => {
                 self.runtime_staging_source = Some(source.path.clone());
                 self.merged.runtime.payload_staging = Some(value);
+            }
+            _ => {}
+        }
+
+        match (self.runtime_step_output_source.as_ref(), rt.step_output) {
+            (Some(first_path), Some(value)) if self.merged.runtime.step_output != Some(value) => {
+                self.conflicts.push(MergeConflict::ConflictingRuntime {
+                    field: "step_output",
+                    first_path: first_path.clone(),
+                    second_path: source.path.clone(),
+                });
+            }
+            (None, Some(value)) => {
+                self.runtime_step_output_source = Some(source.path.clone());
+                self.merged.runtime.step_output = Some(value);
             }
             _ => {}
         }

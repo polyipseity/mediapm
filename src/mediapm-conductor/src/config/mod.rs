@@ -827,6 +827,31 @@ pub(crate) fn validate_verify_sample_denominator<E: serde::de::Error>(
     Ok(())
 }
 
+/// Policy for the conductor-owned step-output directory.
+///
+/// `save` decides whether a successful run's captured outputs are written, and
+/// `retention_seconds` how long written run directories are kept: `None` never
+/// expires them, and an absent field keeps the seven-day default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepOutputPolicy {
+    /// Whether a successful run's captured outputs are written.
+    #[serde(default = "crate::defaults::default_step_output_save")]
+    pub save: bool,
+    /// Retention for written run directories, in seconds; `None` never expires.
+    #[serde(default = "crate::defaults::default_step_output_retention_seconds")]
+    pub retention_seconds: Option<u64>,
+}
+
+impl Default for StepOutputPolicy {
+    fn default() -> Self {
+        Self {
+            save: crate::defaults::DEFAULT_STEP_OUTPUT_SAVE,
+            retention_seconds: crate::defaults::default_step_output_retention_seconds(),
+        }
+    }
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 ///
 /// This is a serde-deserialization boundary type. Fields with meaningful
@@ -848,6 +873,9 @@ pub struct ConductorRuntimeConfig {
     /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
+    /// Whether and how long captured step outputs are written.
+    #[serde(default)]
+    pub step_output: StepOutputPolicy,
     /// Triggers for CAS integrity verification on cache reads.
     #[serde(default = "crate::defaults::default_verify_on_read")]
     pub verify_on_read: Vec<VerifyStrategy>,
@@ -865,6 +893,7 @@ impl Default for ConductorRuntimeConfig {
             environment: RuntimePlatformEnvConfig::default(),
             payload_staging: PayloadStaging::default(),
             instance_key_secret: InstanceKeySecretConfig::default(),
+            step_output: StepOutputPolicy::default(),
             verify_on_read: crate::defaults::default_verify_on_read(),
             verify_on_read_sample_denominator:
                 crate::defaults::default_verify_on_read_sample_denominator(),
@@ -943,6 +972,9 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                         "instance_key_secret" => {
                             config.instance_key_secret = map.next_value()?;
                         }
+                        "step_output" => {
+                            config.step_output = map.next_value()?;
+                        }
                         "verify_on_read" => {
                             config.verify_on_read = map.next_value()?;
                         }
@@ -960,6 +992,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                                     "payload_staging",
                                     "platform_inherited_env_vars",
                                     "instance_key_secret",
+                                    "step_output",
                                     "verify_on_read",
                                     "verify_on_read_sample_denominator",
                                     "verify_on_read_stale_timeout_secs",

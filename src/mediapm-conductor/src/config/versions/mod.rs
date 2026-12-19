@@ -52,6 +52,8 @@ pub(crate) const V6_NCL_SOURCE: &str = include_str!("v6.ncl");
 pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
 /// Source of the v8 Nickel contract.
 pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
+/// Source of the v9 Nickel contract.
+pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -77,6 +79,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v6.ncl", V6_NCL_SOURCE),
         ("v7.ncl", V7_NCL_SOURCE),
         ("v8.ncl", V8_NCL_SOURCE),
+        ("v9.ncl", V9_NCL_SOURCE),
     ]
 }
 
@@ -86,7 +89,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -102,6 +105,7 @@ pub(super) fn resolve_version_contract(
         6 => Ok("v6.ncl"),
         7 => Ok("v7.ncl"),
         8 => Ok("v8.ncl"),
+        9 => Ok("v9.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -1333,6 +1337,72 @@ mod tests {
         assert!(msg.contains("args"), "error must name input: {msg}");
         assert!(msg.contains("not-json"), "error must include offending text: {msg}");
         assert!(msg.contains("string_list"), "error must name declared kind: {msg}");
+    }
+
+    /// v9 carries the step-output policy: stated fields win, an absent group
+    /// keeps the defaults, and `null` retention means "never expire".
+    #[test]
+    fn v9_step_output_policy_resolves_stated_and_absent_fields() {
+        let stated = r"{
+            version = 9,
+            runtime = { step_output = { save = false, retention_seconds = null } },
+        }";
+        let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
+        assert!(!doc.runtime.step_output.save, "a stated save switch wins");
+        assert_eq!(
+            doc.runtime.step_output.retention_seconds, None,
+            "null retention means never expire"
+        );
+
+        let absent = decode_document(br"{ version = 9 }").expect("bare v9 document must load");
+        assert_eq!(
+            absent.runtime.step_output,
+            crate::config::StepOutputPolicy::default(),
+            "an absent group keeps the documented defaults"
+        );
+
+        let partial = r"{
+            version = 9,
+            runtime = { step_output = { save = false } },
+        }";
+        let doc = decode_document(partial.as_bytes()).expect("partial group must load");
+        assert!(!doc.runtime.step_output.save);
+        assert_eq!(
+            doc.runtime.step_output.retention_seconds,
+            crate::defaults::default_step_output_retention_seconds(),
+            "an absent retention field keeps the default"
+        );
+    }
+
+    /// A v8 document migrates to v9 with the policy group absent (defaults
+    /// apply), and a v9 policy does not survive a downgrade to v8.
+    #[test]
+    fn v8_v9_migration_carries_the_step_output_policy_one_way() {
+        let upgraded: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r"{ version = 8 }",
+                9,
+                "configuration document",
+            )
+            .expect("v8 must migrate to v9");
+        assert_eq!(upgraded["version"].as_f64(), Some(9.0));
+        assert!(
+            upgraded["runtime"].get("step_output").is_none(),
+            "the upgrade leaves the group absent so the defaults apply: {upgraded}"
+        );
+
+        let downgraded: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r"{ version = 9, runtime = { step_output = { save = false } } }",
+                8,
+                "configuration document",
+            )
+            .expect("v9 must migrate down to v8");
+        assert_eq!(downgraded["version"].as_f64(), Some(8.0));
+        assert!(
+            downgraded["runtime"].get("step_output").is_none(),
+            "v8 cannot express the policy, so the hop drops it: {downgraded}"
+        );
     }
 
     #[test]
