@@ -17,8 +17,8 @@ use mediapm_conductor::{
 use mediapm_conductor::tools::helpers::build_os_conditional_selector;
 
 use crate::conductor_bridge::constants::{
-    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
-    OUTPUT_SANDBOX_ARTIFACTS,
+    INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT, INPUT_TRAILING_ARGS,
+    OUTPUT_CONTENT, OUTPUT_SANDBOX_ARTIFACTS,
 };
 use crate::config::MediaStep;
 use crate::config::output_types::ResolvedStepVariantFlow;
@@ -60,8 +60,7 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 ///
 /// ffmpeg extracts analysis audio (metadata stripped). `media-tag-edit` exports tags
 /// and applies the merged ffmetadata back onto the source container, canonicalizing
-/// tag names itself; the retained `sd` steps no longer rewrite casing and are removed
-/// in a later task.
+/// tag names itself; the retained `sd` steps are removed in a later task.
 ///
 /// # Errors
 ///
@@ -271,6 +270,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
+        // Task 8 removes these sd steps; until then they keep valid operands even
+        // though apply already canonicalizes.
         let metadata_rewrite_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
             (
                 INPUT_CONTENT.to_string(),
@@ -280,6 +281,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
             ),
             (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
+            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)REPLAYGAIN_".to_string())),
+            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("replaygain_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {
@@ -300,6 +303,8 @@ pub(crate) fn synthesize_rsgain_step_chain(
             ),
             (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
+            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)R128_".to_string())),
+            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("r128_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {

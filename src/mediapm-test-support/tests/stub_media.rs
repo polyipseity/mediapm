@@ -80,8 +80,8 @@ struct ToolShape {
 /// preset's `--no-progress --no-part` head, the step's option tokens, and the
 /// source URL last; `ffmpeg.rs` renders the input slots, the option tokens
 /// `FFMPEG_STATIC_DEFAULTS` supplies for a step that sets none, and the output
-/// path last; `sd.rs` renders the pattern, the replacement and the staged
-/// ffmetadata file, which sd rewrites in place; `rsgain.rs` renders its
+/// path last; `sd.rs` renders each retained rewrite's pattern and replacement
+/// and the staged ffmetadata file, which sd rewrites in place; `rsgain.rs` renders its
 /// `custom` mode with the demo's loudness options and the staged audio file
 /// last; `deno.rs` renders the provisioned path alone; and
 /// `try_fetch_local_source_metadata_with_ffprobe` in `src/mediapm/src/source_metadata.rs`

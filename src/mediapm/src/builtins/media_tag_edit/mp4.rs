@@ -136,15 +136,25 @@ fn atom_ident_owned(ident: &AtomIdent<'_>) -> AtomIdent<'static> {
     }
 }
 
-/// Removes every atom whose name matches `name` case-insensitively.
+/// Removes every atom whose name matches `name`.
+///
+/// Fourcc ids are case-insensitive aliases, so they match ignoring ASCII case.
+/// Freeform `mean`/`name` are verbatim by contract, so they match exactly.
 fn remove_atoms_matching_name(ilst: &mut Ilst, name: &str) {
     let idents: Vec<AtomIdent<'static>> = (&*ilst)
         .into_iter()
-        .filter(|atom| ident_name(atom.ident()).eq_ignore_ascii_case(name))
+        .filter(|atom| atom_name_matches(atom.ident(), name))
         .map(|atom| atom_ident_owned(atom.ident()))
         .collect();
     for ident in idents {
         ilst.remove(&ident).for_each(drop);
+    }
+}
+
+fn atom_name_matches(ident: &AtomIdent<'_>, name: &str) -> bool {
+    match ident {
+        AtomIdent::Fourcc(_) => ident_name(ident).eq_ignore_ascii_case(name),
+        AtomIdent::Freeform { .. } => ident_name(ident) == name,
     }
 }
 
@@ -157,8 +167,8 @@ fn apply_payload(
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
         // `TagPayload::from_pairs` folds case-variant names keeping the first
-        // spelling, but MP4 atom ids are case-sensitive on disk. Removing every
-        // case-insensitive match before writing the payload spelling keeps a
+        // spelling, but MP4 atom ids are case-sensitive on disk. Removing the
+        // matching atom first (case-insensitively for fourcc aliases) keeps a
         // stale variant (`©Nam` next to `©nam`) from surviving the write.
         remove_atoms_matching_name(ilst, &entry.name);
         if entry.values.is_empty() {
@@ -305,6 +315,56 @@ mod tests {
         assert_eq!(
             mp4::read(&path).expect("read").get("\u{a9}nam"),
             Some(&["New title".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn m4a_freeform_atom_removal_is_exact_not_case_insensitive() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.m4a");
+        write_silent_m4a(&path);
+        let freeform = |name: &str, value: &str| TagPayload {
+            entries: vec![crate::builtins::media_tag_edit::payload::TagEntry {
+                name: name.into(),
+                values: vec![value.into()],
+            }],
+        };
+        mp4::write(
+            &path,
+            &freeform("----:com.apple.iTunes:ReplayGain", "-7.2 dB"),
+            &super::super::DeleteTags::default(),
+        )
+        .expect("seed freeform");
+
+        // Freeform mean/name are verbatim, so a case variant is a distinct atom.
+        mp4::write(
+            &path,
+            &freeform("----:com.apple.iTunes:replaygain", "-8.0 dB"),
+            &super::super::DeleteTags::default(),
+        )
+        .expect("write case variant");
+        let names = on_disk_atom_names(&path);
+        assert!(
+            names.iter().any(|name| name == "----:com.apple.iTunes:ReplayGain"),
+            "the original freeform atom survives: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "----:com.apple.iTunes:replaygain"),
+            "the case variant is written as a distinct atom: {names:?}"
+        );
+
+        // An exact match still replaces the atom instead of duplicating it.
+        mp4::write(
+            &path,
+            &freeform("----:com.apple.iTunes:ReplayGain", "-9.0 dB"),
+            &super::super::DeleteTags::default(),
+        )
+        .expect("rewrite exact freeform");
+        let names = on_disk_atom_names(&path);
+        assert_eq!(
+            names.iter().filter(|name| *name == "----:com.apple.iTunes:ReplayGain").count(),
+            1,
+            "exact freeform names are replaced, not duplicated: {names:?}"
         );
     }
 

@@ -916,7 +916,6 @@ mod tests {
         // Apply the exported document. Names are already canonical (uppercase
         // Vorbis comment names), so no manual case rewriting is needed: apply
         // canonicalizes with the same rule as export.
-        let rewritten = exported;
 
         // Apply merged ffmetadata to the source (media-tag-edit apply_ffmetadata logic).
         let existing = super::read_tag_payload(&source).expect("read source");
@@ -926,7 +925,7 @@ mod tests {
             .flat_map(|entry| entry.values.iter().map(move |v| (entry.name.clone(), v.clone())))
             .collect();
         let mut generated =
-            super::ffmetadata::parse_global_only(&rewritten).expect("parse rewritten");
+            super::ffmetadata::parse_global_only(&exported).expect("parse exported");
         let extra = super::ffmetadata::parse_global_only(
             ";FFMETADATA1\nreplaygain_reference_loudness=89.0 dB\n",
         )
