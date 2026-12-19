@@ -2362,42 +2362,27 @@ pub(crate) async fn open_workspace_cas_store(
     Ok(Arc::new(workspace_cas))
 }
 
-/// Ends the sync's overall bar with the status the run earned.
+/// Ends a bar with the status the work it watched earned.
 ///
 /// Warnings present means `finish_warning()` (a yellow `[W]`), an empty list
-/// means `finish_success()` (green `[S]`). A run that carried a notice is not
-/// a clean run, so the bar must not report green for it — the ending is the
+/// means `finish_success()` (green `[S]`). Work that carried a notice is not
+/// clean work, so the bar must not report green for it — the ending is the
 /// reader's in-flight signal, on the screen below the tool rows, that something
-/// was left un-done.
+/// was left un-done. Both the overall bar and the `[prn]` prune bar end here:
+/// the sweep's warnings are a subset of the run's, and a bar painted green over
+/// a directory that survived its own removal would contradict the summary.
 ///
 /// The list is this phase's own observations, and the library sync copies it into
-/// the run summary's `warnings`. So this bar, the summary icon and the exit status
+/// the run summary's `warnings`. So the bar, the summary icon and the exit status
 /// agree: a run whose only notice was a tool-phase one — a fetch whose first
 /// candidate failed and a later one served it, a payload directory that survived
 /// its own removal — ends yellow, `[W]`, and with the warning status.
 ///
-/// One function rather than the branch at its call site so both endings are
+/// One function rather than the branch at its call sites so both endings are
 /// assertable: the sync path that reaches them needs a mocked provisioning
 /// chain, while this rule needs only a warning list.
-fn finish_overall_bar(bar: &dyn ProgressBarApi, warnings: &[String]) {
+fn finish_bar_with_warnings(bar: &dyn ProgressBarApi, warnings: &[String]) {
     if warnings.is_empty() {
-        bar.finish_success();
-    } else {
-        bar.finish_warning();
-    }
-}
-
-/// Ends the prune bar with the status the sweep earned.
-///
-/// The sweep can finish with entries it wanted gone and could not remove; a
-/// directory that survives its own removal is a notice for the reader, not a
-/// clean run. Finishing green there would leave a bar that is not even full
-/// (the surviving subtree was announced but never removed) painted as success.
-/// Warnings present means `finish_warning()` (a yellow `[W]`), an empty list
-/// means `finish_success()` (green `[S]`), the same rule as
-/// [`finish_overall_bar`].
-fn finish_prune_bar(bar: &dyn ProgressBarApi, sweep_warnings: &[String]) {
-    if sweep_warnings.is_empty() {
         bar.finish_success();
     } else {
         bar.finish_warning();
@@ -2855,7 +2840,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // successfully, everything below -- the cache shutdown, the apply loop,
     // the document and env writes, the prune sweep, the warnings capture -- is
     // finalization, so the overall bar sits full but cyan through it and only
-    // `finish_overall_bar` ends it. A failed or timed-out pool keeps the
+    // `finish_bar_with_warnings` ends it. A failed or timed-out pool keeps the
     // active row and ends red.
     if matches!(&pool_result, Ok(Ok(_))) {
         pb.begin_finalizing();
@@ -3167,7 +3152,7 @@ pub(crate) async fn reconcile_desired_tools_until(
         )
         .await?;
         if let Some(ref bar) = prn_bar {
-            finish_prune_bar(bar.as_ref(), &sweep_warnings);
+            finish_bar_with_warnings(bar.as_ref(), &sweep_warnings);
         }
         report.warnings.extend(sweep_warnings);
 
@@ -3199,7 +3184,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // Finish the overall bar last, once every warning the pass can produce is
     // in: the prune sweep above appends its own warnings, so a run whose only
     // notice is a tool directory that survived removal must not end green.
-    finish_overall_bar(pb.as_ref(), &report.warnings);
+    finish_bar_with_warnings(pb.as_ref(), &report.warnings);
 
     Ok(ToolSyncOutcome { report })
 }

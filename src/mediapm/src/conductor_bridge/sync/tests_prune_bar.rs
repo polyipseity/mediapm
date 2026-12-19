@@ -4,9 +4,7 @@ use crate::output::ProgressScreen;
 use crate::output::{DimensionSource, ProgressTerminal, TestDimensionSource};
 use mediapm_conductor::{ConfigPayloadStaging, NickelDocument, ToolKindSpec, ToolSpec};
 use mediapm_utils::progress::PrefixComponents;
-use mediapm_utils::progress::recording::{
-    ProgressOp, RecordingProgressTracker, RecordingTrackedHandle,
-};
+use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -321,39 +319,6 @@ async fn prune_bar_is_inert_on_a_disabled_screen() {
     );
 }
 
-/// The `[prn]` bar ends yellow when the sweep left an entry behind.
-///
-/// A surviving directory means the sweep announced a subtree it could not
-/// remove, so the bar is not even full; painting that green would report a
-/// clean run for work that did not happen. The same warning list reaches the
-/// overall bar, so both the row and the summary agree.
-#[test]
-fn finish_prune_bar_ends_warning_when_the_sweep_warned() {
-    let bar = RecordingTrackedHandle::new(2);
-
-    finish_prune_bar(&bar, &["a payload directory survived its own removal".to_string()]);
-
-    assert_eq!(
-        bar.ops(),
-        vec![ProgressOp::FinishWarning],
-        "a sweep with a surviving entry must end the prune bar with `finish_warning` ([W])"
-    );
-}
-
-/// The other half of the same rule: a clean sweep ends the `[prn]` bar green.
-#[test]
-fn finish_prune_bar_ends_success_without_warnings() {
-    let bar = RecordingTrackedHandle::new(2);
-
-    finish_prune_bar(&bar, &[]);
-
-    assert_eq!(
-        bar.ops(),
-        vec![ProgressOp::FinishSuccess],
-        "a warning-free sweep must end the prune bar with `finish_success` ([S])"
-    );
-}
-
 /// The `[prn]` bar is Finalizing while the filesystem sweep runs, and its
 /// position never exceeds its total.
 ///
@@ -454,17 +419,65 @@ fn the_sweep_grows_the_prune_bar_by_the_entries_it_removes() {
     assert_eq!(position, total, "the bar ends full: {ops:?}");
 }
 
+/// The `[prn]` bar ends yellow when the sweep leaves an entry behind.
+///
+/// Sync-level, because the ending is decided where the sweep's warnings are
+/// handed back: the bar's own rule is shared with the overall bar, but a call
+/// site that passed no warnings, or finished green, would still pass a unit
+/// test of that rule. The stale entry's `lock` is a directory, so it can never
+/// be opened and the sweep reports it on any account; a permission-blocked
+/// tree would be removed by root, which would make this test pass for the
+/// wrong reason. The same warning list reaches the overall bar, so the row and
+/// the summary agree.
+#[test]
+fn the_prune_bar_ends_warning_when_the_sweep_leaves_an_entry_behind() {
+    let mut sync = BlockedTailSync::start_with_stale_entry(|stale| {
+        std::fs::remove_file(stale.join("lock")).expect("remove the seeded lock");
+        std::fs::create_dir(stale.join("lock")).expect("seed a directory named lock");
+    });
+
+    sync.release_and_join();
+
+    let prune_ops = prune_bar_ops(&sync);
+    assert_eq!(
+        prune_ops.last(),
+        Some(&ProgressOp::FinishWarning),
+        "a sweep that could not remove an entry must end the `[prn]` bar yellow ([W]), not \
+         green: {prune_ops:?}"
+    );
+    assert!(
+        !prune_ops.contains(&ProgressOp::FinishSuccess),
+        "the prune bar must not finish green as well: {prune_ops:?}"
+    );
+    let overall_ops = overall_bar_ops(&sync);
+    assert_eq!(
+        overall_ops.last(),
+        Some(&ProgressOp::FinishWarning),
+        "the overall bar reports the sweep's warning too: {overall_ops:?}"
+    );
+}
+
 /// The recorded ops of the `[prn]` bar, in order.
 fn prune_bar_ops(sync: &BlockedTailSync) -> Vec<ProgressOp> {
+    bar_ops(sync, "pruning [prn]")
+}
+
+/// The recorded ops of the overall `syncing tools` bar, in order.
+fn overall_bar_ops(sync: &BlockedTailSync) -> Vec<ProgressOp> {
+    bar_ops(sync, "syncing tools")
+}
+
+/// The recorded ops of the bar registered under `label`, in order.
+fn bar_ops(sync: &BlockedTailSync, label: &str) -> Vec<ProgressOp> {
     let recorded = sync.recorded();
-    let prune = recorded
+    let bar = recorded
         .iter()
         .find_map(|entry| match &entry.op {
-            ProgressOp::AddBar { label, .. } if label == "pruning [prn]" => Some(entry.bar),
+            ProgressOp::AddBar { label: added, .. } if added == label => Some(entry.bar),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("the `[prn]` bar is registered: {recorded:?}"));
-    recorded.iter().filter(|entry| entry.bar == prune).map(|entry| entry.op.clone()).collect()
+        .unwrap_or_else(|| panic!("the `{label}` bar is registered: {recorded:?}"));
+    recorded.iter().filter(|entry| entry.bar == bar).map(|entry| entry.op.clone()).collect()
 }
 
 /// Replays a bar's ops, asserting the position never exceeds the total, and

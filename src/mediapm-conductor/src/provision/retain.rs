@@ -221,9 +221,9 @@ fn remove_current_lock_entry(
 /// The removal matches what `fs::remove_dir_all` would have done on the same
 /// platform, which is what this replaced: on Windows a directory symlink or
 /// junction is unlinked as a directory (never followed into its target) and a
-/// read-only file has its attribute cleared first, because `remove_file`
-/// refuses one there. On POSIX a symlink is removed as a file, and the
-/// containing directory's write permission is all a removal needs.
+/// read-only entry has its attribute cleared first, because `remove_file` and
+/// `remove_dir` refuse one there. On POSIX a symlink is removed as a file, and
+/// the containing directory's write permission is all a removal needs.
 ///
 /// # Errors
 /// The I/O failure that stopped the removal. Entries removed before it stay
@@ -244,7 +244,7 @@ fn remove_entry_counted_inner(
     progress: &mut impl FnMut(RetainEvent),
     announce_self: bool,
 ) -> std::io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = removal_metadata(path)?;
     // On Windows a directory symlink or junction is a reparse point: `is_dir`
     // is false for it, `remove_file` refuses it, and `remove_dir` unlinks the
     // reparse point itself without touching its target -- exactly what
@@ -255,6 +255,7 @@ fn remove_entry_counted_inner(
         if announce_self {
             progress(RetainEvent::Expected(1));
         }
+        clear_read_only_before_removal(path, &metadata)?;
         fs::remove_dir(path)?;
         progress(RetainEvent::Removed);
         return Ok(());
@@ -270,22 +271,35 @@ fn remove_entry_counted_inner(
         for child in children {
             remove_entry_counted_inner(&child, progress, false)?;
         }
+        clear_read_only_before_removal(path, &metadata)?;
         fs::remove_dir(path)?;
         progress(RetainEvent::Removed);
     } else {
-        clear_read_only_before_removal(path)?;
+        clear_read_only_before_removal(path, &metadata)?;
         fs::remove_file(path)?;
         progress(RetainEvent::Removed);
     }
     Ok(())
 }
 
-/// Clears a file's read-only attribute so Windows will remove it.
+/// The metadata a removal decides from: the entry's own, never its target's.
 ///
-/// `remove_dir_all` does this for every file it deletes; `remove_file` does
-/// not, so a payload file a user protected would make the whole entry survive
-/// its own removal. On POSIX the containing directory's write permission
-/// governs the removal, so nothing is changed there.
+/// A link's attributes belong to the link. Following the link would decide
+/// about the target instead: a read-only target would have the sweep clear an
+/// attribute it is not removing, and a dangling link would fail the whole
+/// removal with `NotFound` even though unlinking it works.
+fn removal_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
+    fs::symlink_metadata(path)
+}
+
+/// Clears a read-only attribute so Windows will remove the entry.
+///
+/// `metadata` is the entry's own, from [`removal_metadata`]. `remove_dir_all`
+/// does this for every entry it deletes, files and directories alike;
+/// `remove_file` and `remove_dir` do not, so a payload a user protected would
+/// make the whole entry survive its own removal. On POSIX the containing
+/// directory's write permission governs the removal, so nothing is changed
+/// there.
 #[cfg_attr(
     not(windows),
     expect(
@@ -300,10 +314,9 @@ fn remove_entry_counted_inner(
         reason = "Windows refuses to remove a read-only file, so the attribute is cleared before the removal; the entry is going away, so there is no mode left to preserve"
     )
 )]
-fn clear_read_only_before_removal(path: &Path) -> std::io::Result<()> {
+fn clear_read_only_before_removal(path: &Path, metadata: &fs::Metadata) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let metadata = fs::metadata(path)?;
         if !metadata.permissions().readonly() {
             return Ok(());
         }
@@ -314,7 +327,7 @@ fn clear_read_only_before_removal(path: &Path) -> std::io::Result<()> {
 
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, metadata);
         Ok(())
     }
 }
@@ -825,6 +838,46 @@ mod tests {
         assert!(
             target.path().join("keep").exists(),
             "the target is outside the entry and survives: the sweep does not follow the link"
+        );
+    }
+
+    /// The removal's attribute decision reads the entry's own metadata, never
+    /// its target's.
+    ///
+    /// This is the part of the Windows read-only handling a POSIX host can
+    /// prove: [`removal_metadata`] must answer for the link itself. Following
+    /// it would decide about the target -- here a read-only file, all of whose
+    /// write bits are gone, so following metadata would ask to clear an
+    /// attribute the removal does not touch -- and a dangling link would fail
+    /// the whole removal with `NotFound` even though unlinking it works.
+    #[cfg(unix)]
+    #[test]
+    fn removal_metadata_does_not_follow_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = output_dir().expect("temp dir");
+        let target = dir.path().join("target");
+        fs::write(&target, b"bytes").expect("target file");
+        let mut permissions = fs::metadata(&target).expect("target metadata").permissions();
+        permissions.set_mode(0o444);
+        fs::set_permissions(&target, permissions).expect("make the target read-only");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("link to the target");
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).expect("dangling link");
+
+        let link_metadata = removal_metadata(&link).expect("a link has metadata of its own");
+        assert!(
+            !link_metadata.permissions().readonly(),
+            "a link's own permissions are not its target's"
+        );
+        assert!(
+            fs::metadata(&link).expect("target metadata").permissions().readonly(),
+            "the target is read-only, so following metadata would say otherwise"
+        );
+        assert!(
+            removal_metadata(&dangling).is_ok(),
+            "a dangling link still has metadata; following it would fail the removal"
         );
     }
 

@@ -255,12 +255,12 @@ fn overall_progress_advances_once_per_entry() {
 /// the library sync copies this list into the summary's `warnings`: a tool-phase
 /// warning such as the prune sweep's surviving directory turns this bar yellow,
 /// the summary icon yellow, and the exit status into the warning one. Swapping the
-/// two branches of `finish_overall_bar` fails this test.
+/// two branches of `finish_bar_with_warnings` fails this test.
 #[test]
-fn finish_overall_bar_ends_warning_when_warnings_present() {
+fn finish_bar_with_warnings_ends_warning_when_warnings_present() {
     let bar = RecordingTrackedHandle::new(3);
 
-    finish_overall_bar(&bar, &["a payload directory survived its own removal".to_string()]);
+    finish_bar_with_warnings(&bar, &["a payload directory survived its own removal".to_string()]);
 
     assert_eq!(
         bar.ops(),
@@ -273,12 +273,12 @@ fn finish_overall_bar_ends_warning_when_warnings_present() {
 ///
 /// The other half of the same rule: an empty warning list is a clean run, so
 /// the bar ends `[S]` and not `[W]`. Swapping the two branches of
-/// `finish_overall_bar` fails this test.
+/// `finish_bar_with_warnings` fails this test.
 #[test]
-fn finish_overall_bar_ends_success_without_warnings() {
+fn finish_bar_with_warnings_ends_success_without_warnings() {
     let bar = RecordingTrackedHandle::new(3);
 
-    finish_overall_bar(&bar, &[]);
+    finish_bar_with_warnings(&bar, &[]);
 
     assert_eq!(
         bar.ops(),
@@ -740,6 +740,13 @@ impl BlockedTailSync {
     /// Seeds one prune candidate, starts the sync, and returns once the sync
     /// thread is parked at the `[prn]` finalizing seam.
     pub(super) fn start() -> Self {
+        Self::start_with_stale_entry(|_stale| {})
+    }
+
+    /// [`start`], with `seed` run on the stale entry directory before the sync
+    /// starts: a test that needs the sweep to fail on that entry seeds the
+    /// failure here, while the sync is still parked at the seam.
+    pub(super) fn start_with_stale_entry(seed: impl FnOnce(&std::path::Path)) -> Self {
         let workspace = mediapm_utils::temp::output_dir().expect("workspace temp dir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache temp dir");
         let paths = MediaPmPaths::from_root(workspace.path());
@@ -754,7 +761,10 @@ impl BlockedTailSync {
         std::fs::write(stale.join("payload").join("nested").join("file"), b"bytes")
             .expect("seed a stale payload file");
         std::fs::write(stale.join("lock"), b"").expect("seed the stale entry's lock file");
+        // Counted before the seed: a seed that makes the entry unremovable may
+        // also make it unreadable, and the count is of the tree as seeded.
         let stale_tree_entries = count_entries(&stale);
+        seed(&stale);
 
         // A manual tool in the generated document is a prune candidate: it
         // registers the `[prn]` bar whose finalizing begins the sweep.
@@ -890,7 +900,7 @@ fn count_entries(path: &std::path::Path) -> u64 {
 /// The tail seam parks the sync after the provisioning pool, while the prune
 /// sweep is pending; at that point the overall bar has declared finalization
 /// and no terminal op has run for it yet. Only after the tail returns does
-/// `finish_overall_bar` end it.
+/// `finish_bar_with_warnings` end it.
 #[test]
 fn overall_bar_is_finalizing_while_the_tail_runs() {
     let mut sync = BlockedTailSync::start();
