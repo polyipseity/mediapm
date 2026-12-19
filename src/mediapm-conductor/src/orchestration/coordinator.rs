@@ -189,8 +189,11 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
         names.extend(step.outputs.keys().cloned());
     }
 
-    let re =
-        regex::Regex::new(r"\$\{step_output\.(.+)\.([^.}]+)\}").expect("valid step output regex");
+    // The step id may contain dots, so the last dot inside one reference is
+    // the output separator. Both groups stop at `}`, so a second reference in
+    // the same string cannot be swallowed into the first match.
+    let re = regex::Regex::new(r"\$\{step_output\.([^}]+)\.([^.}]+)\}")
+        .expect("valid step output regex");
 
     for step in steps {
         for value in step.inputs.values() {
@@ -1928,6 +1931,52 @@ mod tests {
             required["1.1-yt-dlp-video"]
         );
         assert!(!required.contains_key("1"), "the step id must not be split at its first dot");
+    }
+
+    /// Two references in one string are recorded separately.
+    ///
+    /// A greedy step-id group would match once across both references and
+    /// record neither `a.x` nor `b.y`.
+    #[test]
+    fn compute_required_outputs_records_each_reference_in_one_string() {
+        let steps = vec![
+            WorkflowStepSpec {
+                id: "a".to_string(),
+                tool: "echo".to_string(),
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: Vec::new(),
+            },
+            WorkflowStepSpec {
+                id: "b".to_string(),
+                tool: "echo".to_string(),
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: Vec::new(),
+            },
+            WorkflowStepSpec {
+                id: "join".to_string(),
+                tool: "echo".to_string(),
+                inputs: BTreeMap::from([(
+                    "message".to_string(),
+                    crate::config::InputBinding::String(
+                        "join:${step_output.a.x}+${step_output.b.y}".to_string(),
+                    ),
+                )]),
+                outputs: BTreeMap::new(),
+                runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                depends_on: vec!["a".to_string(), "b".to_string()],
+            },
+        ];
+
+        let required = compute_required_outputs(&steps);
+
+        assert!(required["a"].contains("x"), "first reference: {:?}", required["a"]);
+        assert!(required["b"].contains("y"), "second reference: {:?}", required["b"]);
+        assert_eq!(required["a"].len(), 1);
+        assert_eq!(required["b"].len(), 1);
     }
 
     /// A step with no dependents still requires the names it declares itself.

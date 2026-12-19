@@ -591,8 +591,10 @@ pub(crate) fn resolve_input_variant_producer<'a>(
 /// list, which is what `media invalidate` selects by; the second counts the
 /// conductor steps one media step synthesizes, in emission order, so a fan-out
 /// (one step per mapping, or several legs per mapping) stays unique and
-/// deterministic. A description is added only when it disambiguates steps that
-/// would otherwise share the tool and variant tokens.
+/// deterministic. A description is an optional caller-supplied discriminator
+/// appended as its own token: a tool that emits several legs per mapping names
+/// each one (`metadata`, `apply`, `extract`), and a single-step tool passes
+/// none.
 #[derive(Debug, Clone)]
 pub(crate) struct StepIdAllocator {
     /// One-based media step position.
@@ -641,8 +643,9 @@ impl StepIdAllocator {
 /// `{mediapm_step}.{conductor_step}-…`. Parsing the id is how a step index
 /// selects its steps: one media step can synthesize several conductor steps, so
 /// the index is not an ordinal position in the workflow. The numeric levels are
-/// matched as whole tokens, so `1.1-…` never matches `1.10-…`, and an id with a
-/// third numeric level (`1.2.3-…`) belongs to nobody.
+/// parsed as whole tokens: `1.1-…` and `1.10-…` are both media step 1 (they
+/// differ only in the conductor step), `11.1-…` is media step 11 and not media
+/// step 1, and an id with a third numeric level (`1.2.3-…`) belongs to nobody.
 ///
 /// `None` means the id was not produced by the allocator — a user-authored step,
 /// which `media invalidate` has no business touching.
@@ -1862,6 +1865,12 @@ mod tests {
     fn step_index_of_does_not_confuse_indexes_with_the_same_prefix() {
         assert_eq!(step_index_of("11.1-ffmpeg-media"), Some(10));
         assert_ne!(step_index_of("11.1-ffmpeg-media"), Some(1));
+        assert_eq!(step_index_of("1.1-ffmpeg-media"), Some(0));
+        assert_eq!(
+            step_index_of("1.10-ffmpeg-media"),
+            Some(0),
+            "a two-digit conductor step still belongs to media step 1"
+        );
     }
 
     /// Ids this module did not build belong to nobody.
@@ -2263,6 +2272,60 @@ mod tests {
             writer_output.capture.to_token(),
             "file:output/tagged",
             "the writer keeps the source container by writing the source-extension output file"
+        );
+    }
+
+    /// The variant binding must name a step-output pair synthesis declared.
+    ///
+    /// The materializer looks the binding up in the generated workflow, so a
+    /// binding that points at another step's output (or at a name the step does
+    /// not capture) fails every materialization of the variant.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_variant_binding_names_the_synthesized_writer_output() {
+        let document = media_document(
+            "tag-a",
+            media_source(
+                "",
+                vec![("default", AAA_HASH)],
+                vec![media_step(
+                    MediaStepTool::MediaTagger,
+                    vec!["default"],
+                    vec![("tagged", generic_output_variant("output_content"))],
+                    vec![],
+                )],
+            ),
+        );
+        let generated_doc = tools_document(&[
+            "ffmpeg",
+            "media-tagger",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+        ]);
+        let plan = build_plan(&document, &generated_doc).expect("plan");
+        let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
+        let source = document.media.get("tag-a").expect("source");
+
+        let binding =
+            super::variant_binding::resolve_media_variant_output_binding(source, "tagged")
+                .expect("binding resolves")
+                .expect("tagged has a producer");
+
+        assert_eq!(binding.step_id, "1.2-media-tag-edit-tagged-apply");
+        assert_eq!(binding.output_name, "content");
+        let producer =
+            workflow.steps.iter().find(|step| step.id == binding.step_id).unwrap_or_else(|| {
+                panic!(
+                    "binding names step '{}' but synthesis emitted {:?}",
+                    binding.step_id,
+                    workflow.steps.iter().map(|step| step.id.as_str()).collect::<Vec<_>>()
+                )
+            });
+        assert!(
+            producer.outputs.contains_key(&binding.output_name),
+            "binding names output '{}' but step '{}' captures {:?}",
+            binding.output_name,
+            producer.id,
+            producer.outputs.keys().collect::<Vec<_>>()
         );
     }
 
@@ -2941,7 +3004,11 @@ mod tests {
             None,
             "the primary download step must not skip its download"
         );
-        assert_eq!(string_input(sidecars, "sub_langs"), Some("all"));
+        assert_eq!(
+            string_input(sidecars, "sub_langs"),
+            Some("en"),
+            "an unconstrained subtitle variant must not widen an explicit 'en' selection to 'all'"
+        );
         assert_eq!(string_input(sidecars, "write_description"), Some("true"));
         assert_eq!(string_input(sidecars, "write_info_json"), Some("true"));
         assert_eq!(string_input(sidecars, "write_thumbnail"), Some("true"));
@@ -3036,6 +3103,27 @@ mod tests {
             }),
             Some("false")
         );
+    }
+
+    /// Variant names become step-output names, so a dot is ambiguous.
+    ///
+    /// A reference separates the step id from the output name at its last dot,
+    /// so a variant named `video.v2` would be read as step `…-video` output
+    /// `v2` instead of step `…-video-v2` output `video.v2`.
+    #[test]
+    fn output_variant_names_must_not_contain_dots() {
+        let step = media_step(
+            MediaStepTool::Import,
+            vec![],
+            vec![("video.v2", generic_output_variant("primary"))],
+            vec![("hash", ZERO_HASH)],
+        );
+
+        let error =
+            resolve_step_variant_flow(&step).expect_err("a dotted variant name is ambiguous");
+
+        assert!(error.contains("video.v2"), "{error}");
+        assert!(error.contains("must not contain '.'"), "{error}");
     }
 
     #[test]

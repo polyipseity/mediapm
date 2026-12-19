@@ -99,7 +99,6 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
         match step.tool {
             MediaStepTool::Import => {
                 register_import_variant_producers(
-                    step_index,
                     step.tool,
                     &mappings,
                     &mut ids,
@@ -131,7 +130,6 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
                 // there is no producer to register.
                 #[cfg(feature = "media-tagger")]
                 register_media_tagger_variant_producers(
-                    step_index,
                     step.tool,
                     &mappings,
                     &mut ids,
@@ -181,13 +179,11 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
     reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
 )]
 fn register_import_variant_producers(
-    step_index: usize,
     tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
     ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    let _ = step_index;
     for mapping in mappings {
         let step_id = ids.allocate(tool.as_str(), &mapping.output, None);
         variant_producers.insert(
@@ -281,13 +277,11 @@ fn register_yt_dlp_variant_producers(
     reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
 )]
 fn register_media_tagger_variant_producers(
-    step_index: usize,
     _tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
     ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
-    let _ = step_index;
     for mapping in mappings {
         let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output).apply;
         let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();

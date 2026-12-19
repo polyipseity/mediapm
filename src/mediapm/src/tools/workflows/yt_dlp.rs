@@ -192,14 +192,34 @@ fn unique_capture_name(base: &str, variant: &str, used: &mut BTreeSet<String>) -
 /// Boolean flags are the union of what the grouped variants need: a flag one
 /// variant turns on stays on, and the flags such a step would otherwise inherit
 /// as `true` from the tool defaults are written `false` when no variant needs
-/// them. `sub_langs` is the union of the selected language tags (`all` wins when
-/// any variant selects every language), and every other value keeps the first
-/// non-empty setting in mapping order.
+/// them.
+///
+/// `sub_langs` is the union of the explicit step option and every variant's
+/// selected language tags (`all` wins when any selection covers every
+/// language). A variant that selects no language is unconstrained and adds
+/// nothing: the step option, or the tool default when there is none, still
+/// applies.
+///
+/// Every other option is shared by the single yt-dlp invocation the merged step
+/// runs, so the grouped variants must agree on it. Equal values collapse, and a
+/// disagreement is an error naming the option and the two values instead of
+/// silently keeping the first one.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when two merged variants set one option to
+/// different non-flag values.
 fn merge_yt_dlp_sidecar_inputs(
+    step_index: usize,
     configs: &[&crate::config::YtDlpOutputVariantConfig],
-) -> BTreeMap<String, InputBinding> {
+    explicit_sub_langs: Option<&str>,
+) -> Result<BTreeMap<String, InputBinding>, MediaPmError> {
     let mut merged: BTreeMap<String, InputBinding> = BTreeMap::new();
     let mut languages: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(langs) = explicit_sub_langs {
+        languages.extend(split_language_tags(langs));
+    }
 
     for flag in ["write_thumbnail", "write_subs", "write_link", "write_comments", "split_chapters"]
     {
@@ -207,22 +227,13 @@ fn merge_yt_dlp_sidecar_inputs(
     }
 
     for config in configs {
-        if matches!(config.kind, YtDlpOutputKind::Subtitles) && config.langs.trim().is_empty() {
-            languages.insert("all".to_string());
-        }
         for (key, value) in yt_dlp_variant_inputs(config) {
             if key == "skip_download" {
                 continue;
             }
             if key == "sub_langs" {
                 if let InputBinding::String(langs) = &value {
-                    languages.extend(
-                        langs
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|tag| !tag.is_empty())
-                            .map(ToString::to_string),
-                    );
+                    languages.extend(split_language_tags(langs));
                 }
                 continue;
             }
@@ -231,11 +242,20 @@ fn merge_yt_dlp_sidecar_inputs(
                     merged.insert(key, value);
                 }
                 Some(InputBinding::String(existing)) => {
-                    if existing == "false"
-                        && matches!(&value, InputBinding::String(text) if text == "true")
-                    {
-                        merged.insert(key, value);
+                    let InputBinding::String(incoming) = &value else {
+                        continue;
+                    };
+                    if existing == incoming || (existing == "true" && incoming == "false") {
+                        // Flags union: an enabled flag stays enabled.
+                        continue;
                     }
+                    if existing == "false" && incoming == "true" {
+                        merged.insert(key, value);
+                        continue;
+                    }
+                    return Err(MediaPmError::Workflow(format!(
+                        "step #{step_index} merges yt-dlp sidecar variants that disagree on '{key}' ('{existing}' vs '{incoming}'); one --skip-download step runs a single yt-dlp invocation, so give the variants the same value or split them into separate steps"
+                    )));
                 }
                 Some(_) => {}
             }
@@ -251,7 +271,12 @@ fn merge_yt_dlp_sidecar_inputs(
         merged.insert("sub_langs".to_string(), InputBinding::String(langs));
     }
     merged.insert("skip_download".to_string(), InputBinding::String("true".to_string()));
-    merged
+    Ok(merged)
+}
+
+/// Splits a comma-separated language selection into trimmed, non-empty tags.
+fn split_language_tags(langs: &str) -> impl Iterator<Item = String> + '_ {
+    langs.split(',').map(str::trim).filter(|tag| !tag.is_empty()).map(ToString::to_string)
 }
 
 /// Synthesizes yt-dlp workflow steps from one media step definition.
@@ -325,7 +350,11 @@ pub(crate) fn synthesize_yt_dlp_step(
                 inputs.extend(yt_dlp_variant_inputs(config));
             }
         } else {
-            inputs.extend(merge_yt_dlp_sidecar_inputs(&configs));
+            inputs.extend(merge_yt_dlp_sidecar_inputs(
+                step_index,
+                &configs,
+                step_option_scalar(step, "sub_langs"),
+            )?);
         }
 
         let mut outputs = BTreeMap::new();
@@ -1421,5 +1450,89 @@ mod tests {
 
         // Sanity: the step still produces a real primary output capture.
         assert_eq!(step_spec.outputs.get("primary").map(|o| o.save), Some(SaveMode::True));
+    }
+
+    fn subtitles_config(
+        langs: &str,
+        convert: &str,
+        sub_format: &str,
+    ) -> crate::config::YtDlpOutputVariantConfig {
+        crate::config::YtDlpOutputVariantConfig {
+            kind: YtDlpOutputKind::Subtitles,
+            langs: langs.to_string(),
+            convert: convert.to_string(),
+            sub_format: sub_format.to_string(),
+            ..crate::config::YtDlpOutputVariantConfig::default()
+        }
+    }
+
+    fn string_input<'a>(inputs: &'a BTreeMap<String, InputBinding>, key: &str) -> Option<&'a str> {
+        match inputs.get(key) {
+            Some(InputBinding::String(value)) => Some(value.as_str()),
+            _ => None,
+        }
+    }
+
+    /// An empty subtitle language selection is unconstrained, not `all`.
+    ///
+    /// The tool default is `all`, so writing `all` here would override an
+    /// explicit step option; adding nothing lets the option (or the default)
+    /// decide.
+    #[test]
+    fn sidecar_merge_leaves_languages_unset_when_no_selection_exists() {
+        let configs = [subtitles_config("", "", "")];
+        let refs: Vec<&_> = configs.iter().collect();
+
+        let merged = merge_yt_dlp_sidecar_inputs(0, &refs, None).expect("merge");
+
+        assert_eq!(string_input(&merged, "sub_langs"), None);
+    }
+
+    /// The explicit step option survives an empty subtitle language selection.
+    #[test]
+    fn sidecar_merge_seeds_languages_from_the_step_option() {
+        let configs = [subtitles_config("", "", "")];
+        let refs: Vec<&_> = configs.iter().collect();
+
+        let merged = merge_yt_dlp_sidecar_inputs(0, &refs, Some("en")).expect("merge");
+
+        assert_eq!(string_input(&merged, "sub_langs"), Some("en"));
+    }
+
+    /// Explicit variant selections union with the step option.
+    #[test]
+    fn sidecar_merge_unions_language_selections() {
+        let configs = [subtitles_config("en", "", ""), subtitles_config("de", "", "")];
+        let refs: Vec<&_> = configs.iter().collect();
+
+        let merged = merge_yt_dlp_sidecar_inputs(0, &refs, Some("en")).expect("merge");
+
+        assert_eq!(string_input(&merged, "sub_langs"), Some("de,en"));
+    }
+
+    /// One value for every variant is kept once.
+    #[test]
+    fn sidecar_merge_keeps_an_agreed_single_valued_option() {
+        let configs = [subtitles_config("", "", "srt"), subtitles_config("", "", "srt")];
+        let refs: Vec<&_> = configs.iter().collect();
+
+        let merged = merge_yt_dlp_sidecar_inputs(0, &refs, None).expect("merge");
+
+        assert_eq!(string_input(&merged, "sub_format"), Some("srt"));
+    }
+
+    /// Disagreeing single-valued options are refused, not silently shared.
+    #[test]
+    fn sidecar_merge_rejects_conflicting_single_valued_options() {
+        let configs = [subtitles_config("", "srt", ""), subtitles_config("", "ass", "")];
+        let refs: Vec<&_> = configs.iter().collect();
+
+        let error = merge_yt_dlp_sidecar_inputs(3, &refs, None)
+            .expect_err("one yt-dlp invocation cannot convert to two formats")
+            .to_string();
+
+        assert!(error.contains("step #3"), "{error}");
+        assert!(error.contains("convert_subs"), "{error}");
+        assert!(error.contains("srt") && error.contains("ass"), "{error}");
     }
 }

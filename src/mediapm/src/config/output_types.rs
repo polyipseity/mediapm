@@ -355,15 +355,20 @@ pub fn decode_output_variant_policy(
 /// # Errors
 ///
 /// Returns a message naming the offending entry when an output or input variant
-/// name is empty after trimming, when a source-ingest tool declares input
-/// variants, when a non-source-ingest tool declares no input variant, when
-/// `output_variants` is empty, or when the input and output counts cannot be
-/// paired.
+/// name is empty after trimming, when an output variant name contains `.`, when
+/// a source-ingest tool declares input variants, when a non-source-ingest tool
+/// declares no input variant, when `output_variants` is empty, or when the
+/// input and output counts cannot be paired.
 pub fn resolve_step_variant_flow(step: &MediaStep) -> Result<Vec<ResolvedStepVariantFlow>, String> {
     for output in step.output_variants.keys() {
         let output = output.trim();
         if output.is_empty() {
             return Err("contains an empty output variant".to_string());
+        }
+        if output.contains('.') {
+            return Err(format!(
+                "output variant '{output}' must not contain '.'; a step-output reference separates the step id from the output name at the last dot, so a dotted variant name would be ambiguous"
+            ));
         }
     }
 
