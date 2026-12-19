@@ -141,6 +141,7 @@ fn apply_payload(
     payload: &TagPayload,
     report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
+    let payload = super::TagNameRule::Mp4Atom.canonicalize(payload);
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
         if entry.values.is_empty() {

@@ -153,6 +153,7 @@ fn apply_deletions(tag: &mut VorbisComments, delete_tags: &super::DeleteTags) {
 }
 
 fn apply_payload(tag: &mut VorbisComments, payload: &TagPayload, report: &mut TagEditReport) {
+    let payload = super::TagNameRule::VorbisComment.canonicalize(payload);
     for entry in &payload.entries {
         // Replace existing values for this name, then insert every value as a
         // repeated Vorbis comment (xiph 5.2.2.1).

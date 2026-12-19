@@ -208,7 +208,7 @@ fn album_level_tag_index(tags: &[TagElement]) -> anyhow::Result<Option<usize>> {
     Ok(None)
 }
 
-fn normalize_assigned_name(name: &str) -> String {
+pub(super) fn normalize_assigned_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -706,6 +706,10 @@ fn apply_payload_with_deletions(
     delete_stream_tags: &super::DeleteStreamTags,
     report: &mut TagEditReport,
 ) -> anyhow::Result<()> {
+    // Canonicalize once so aliases that normalize to the same on-disk name
+    // ("replaygain track gain" and "REPLAYGAIN_TRACK_GAIN") merge into one
+    // entry instead of writing duplicate SimpleTags.
+    let payload = super::TagNameRule::MatroskaSimpleTag.canonicalize(payload);
     // Stream-tag deletion first (block-level operations), then global deletion,
     // then payload application (delete-then-write).
     if !delete_stream_tags.is_empty() {

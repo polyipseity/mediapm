@@ -387,7 +387,8 @@ pub struct ExportedFfmetadata {
 /// Returns an error if the file cannot be read, its container is unsupported,
 /// or the document would exceed [`ffmetadata::MAX_FFMETADATA_ENTRIES`].
 pub fn export_ffmetadata(input: &Path) -> anyhow::Result<ExportedFfmetadata> {
-    let payload = read_tag_payload(input)?;
+    let rule = TagNameRule::for_kind(container_kind(input)?);
+    let payload = rule.canonicalize(&read_tag_payload(input)?);
     let pairs: Vec<(String, String)> = payload
         .entries
         .iter()
@@ -405,6 +406,84 @@ enum ContainerKind {
     Id3,
     Mp4,
     Matroska,
+}
+
+/// Canonical tag-name spelling for one container family.
+///
+/// This is the single normalization point shared by the export path and every
+/// writer: the same rule that spells a name on export also spells it on apply,
+/// so an exported document round trips through `apply_ffmetadata` unchanged.
+///
+/// Rules and their edge cases:
+///
+/// - [`Self::VorbisComment`]: Vorbis comment field names are ASCII
+///   case-insensitive, so the canonical spelling is uppercase. Passthrough /
+///   unknown names are uppercased too; that is lossless because the container
+///   itself compares names case-insensitively.
+/// - [`Self::Id3FrameId`]: ID3v2 frame ids are four uppercase ASCII characters,
+///   so names are uppercased. A passthrough token that is not a valid frame id
+///   is still uppercased and handed to the ID3 writer, which rejects invalid ids
+///   instead of silently storing them.
+/// - [`Self::Mp4Atom`]: MP4 atom ids are case-sensitive four-character codes
+///   (`©nam` is not `©Nam`), and freeform atoms keep `mean`/`name` verbatim
+///   (`----:com.apple.iTunes:replaygain_track_gain`). Names are therefore kept
+///   exactly as given. Case-variant aliases were already folded, keeping the
+///   first-seen spelling, when the payload was built by
+///   [`payload::TagPayload::from_pairs`]; this rule never re-cases them.
+/// - [`Self::MatroskaSimpleTag`]: Matroska `SimpleTag` names use uppercase ASCII
+///   alphanumerics with every other character replaced by `_` (the Matroska
+///   tagging form). `TargetTypeValue` is a `Targets` element, not a `SimpleTag`
+///   name, so it is never normalized here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagNameRule {
+    VorbisComment,
+    Id3FrameId,
+    Mp4Atom,
+    MatroskaSimpleTag,
+}
+
+impl TagNameRule {
+    fn for_kind(kind: ContainerKind) -> Self {
+        match kind {
+            ContainerKind::Vorbis => Self::VorbisComment,
+            ContainerKind::Id3 => Self::Id3FrameId,
+            ContainerKind::Mp4 => Self::Mp4Atom,
+            ContainerKind::Matroska => Self::MatroskaSimpleTag,
+        }
+    }
+
+    /// Returns the canonical spelling of one tag name.
+    fn canonical(self, name: &str) -> String {
+        match self {
+            Self::VorbisComment | Self::Id3FrameId => name.to_ascii_uppercase(),
+            Self::Mp4Atom => name.to_owned(),
+            Self::MatroskaSimpleTag => matroska::normalize_assigned_name(name),
+        }
+    }
+
+    /// Canonicalizes every entry name and folds entries that collide.
+    ///
+    /// Colliding aliases are merged deterministically: entries keep first-seen
+    /// order, a merged entry keeps the first entry's position, and values keep
+    /// emission order with later aliases appended. A value already present in
+    /// the merged entry is not added again (the same rule
+    /// [`payload::TagPayload::insert`] uses), so no distinct value is lost.
+    fn canonicalize(self, payload: &TagPayload) -> TagPayload {
+        let mut entries: Vec<payload::TagEntry> = Vec::new();
+        for entry in &payload.entries {
+            let name = self.canonical(&entry.name);
+            if let Some(target) = entries.iter_mut().find(|target| target.name == name) {
+                for value in &entry.values {
+                    if !target.values.contains(value) {
+                        target.values.push(value.clone());
+                    }
+                }
+            } else {
+                entries.push(payload::TagEntry { name, values: entry.values.clone() });
+            }
+        }
+        TagPayload { entries }
+    }
 }
 
 fn container_kind(path: &Path) -> anyhow::Result<ContainerKind> {
@@ -467,8 +546,8 @@ pub(crate) mod testutil {
 #[cfg(test)]
 mod tests {
     use super::{
-        MediaTagEditOptions, TagNamePolicy, cover_art, payload, run_media_tag_edit, testutil,
-        vorbis,
+        MediaTagEditOptions, TagNamePolicy, TagNameRule, cover_art, payload, run_media_tag_edit,
+        testutil, vorbis,
     };
 
     /// An export above the transport entry ceiling fails loudly instead of
@@ -506,6 +585,153 @@ mod tests {
             message.contains(&super::ffmetadata::MAX_FFMETADATA_ENTRIES.to_string()),
             "the error names the entry limit: {message}"
         );
+    }
+
+    /// One rule canonicalizes every container family by its own contract.
+    #[test]
+    fn tag_name_rules_canonicalize_each_container() {
+        let cases = [
+            (TagNameRule::VorbisComment, "replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"),
+            (TagNameRule::VorbisComment, "R128_TRACK_GAIN", "R128_TRACK_GAIN"),
+            (TagNameRule::VorbisComment, "Title", "TITLE"),
+            (TagNameRule::VorbisComment, "some custom name", "SOME CUSTOM NAME"),
+            (TagNameRule::Id3FrameId, "tpe1", "TPE1"),
+            (TagNameRule::Id3FrameId, "tit2", "TIT2"),
+            (TagNameRule::Mp4Atom, "\u{a9}nam", "\u{a9}nam"),
+            (TagNameRule::Mp4Atom, "\u{a9}ART", "\u{a9}ART"),
+            (
+                TagNameRule::Mp4Atom,
+                "----:com.apple.iTunes:replaygain_track_gain",
+                "----:com.apple.iTunes:replaygain_track_gain",
+            ),
+            (TagNameRule::MatroskaSimpleTag, "title", "TITLE"),
+            (TagNameRule::MatroskaSimpleTag, "ReplayGain Track Gain", "REPLAYGAIN_TRACK_GAIN"),
+            (TagNameRule::MatroskaSimpleTag, "replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"),
+        ];
+        for (rule, input, expected) in cases {
+            assert_eq!(rule.canonical(input), expected, "{rule:?} canonicalizes {input:?}");
+        }
+    }
+
+    /// Aliases that canonicalize to one name merge deterministically: first-seen
+    /// entry order, emission-order values, duplicate values not repeated.
+    #[test]
+    fn tag_name_rules_merge_aliases_without_losing_values() {
+        let payload = payload::TagPayload::from_pairs(vec![
+            ("replaygain track gain".into(), "-7.20 dB".into()),
+            ("REPLAYGAIN_TRACK_GAIN".into(), "-7.20 dB".into()),
+            ("ReplayGain Track Gain".into(), "-1.00 dB".into()),
+            ("artist".into(), "A".into()),
+            ("ARTIST".into(), "B".into()),
+        ]);
+        let merged = TagNameRule::MatroskaSimpleTag.canonicalize(&payload);
+        assert_eq!(merged.entries.len(), 2, "two canonical names: {merged:?}");
+        assert_eq!(merged.entries[0].name, "REPLAYGAIN_TRACK_GAIN");
+        assert_eq!(
+            merged.entries[0].values,
+            vec!["-7.20 dB".to_string(), "-1.00 dB".to_string()],
+            "first-seen value order, duplicate value not repeated"
+        );
+        assert_eq!(merged.entries[1].name, "ARTIST");
+        assert_eq!(merged.entries[1].values, vec!["A".to_string(), "B".to_string()]);
+    }
+
+    /// Every container writes canonical names, reports the write, and survives
+    /// an export -> apply -> export round trip.
+    #[tokio::test]
+    async fn strict_names_round_trip_through_export_and_apply_for_every_container() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        // (label, extension, fixture, mixed-case aliases, canonical name, merged values)
+        let cases: [(&str, &str, fn(&std::path::Path), Vec<(&str, &str)>, &str, &[&str]); 4] = [
+            (
+                "vorbis",
+                "flac",
+                testutil::write_silent_flac,
+                vec![
+                    ("replaygain_track_gain", "-7.20 dB"),
+                    ("REPLAYGAIN_TRACK_GAIN", "-7.20 dB"),
+                    ("ReplayGain_Track_Gain", "-1.00 dB"),
+                ],
+                "REPLAYGAIN_TRACK_GAIN",
+                &["-7.20 dB", "-1.00 dB"],
+            ),
+            (
+                "id3",
+                "mp3",
+                testutil::write_silent_mp3,
+                vec![("tpe1", "A"), ("TPE1", "A"), ("Tpe1", "B")],
+                "TPE1",
+                &["A", "B"],
+            ),
+            (
+                "mp4",
+                "m4a",
+                testutil::write_silent_m4a,
+                vec![("\u{a9}ART", "A"), ("\u{a9}ART", "A"), ("\u{a9}ART", "B")],
+                "\u{a9}ART",
+                &["A", "B"],
+            ),
+            (
+                "matroska",
+                "mkv",
+                testutil::write_silent_mkv,
+                vec![
+                    ("replaygain track gain", "-7.20 dB"),
+                    ("REPLAYGAIN_TRACK_GAIN", "-7.20 dB"),
+                    ("ReplayGain Track Gain", "-1.00 dB"),
+                ],
+                "REPLAYGAIN_TRACK_GAIN",
+                &["-7.20 dB", "-1.00 dB"],
+            ),
+        ];
+
+        for (label, extension, make_fixture, aliases, canonical, expected) in cases {
+            let input = dir.path().join(format!("{label}.{extension}"));
+            make_fixture(&input);
+            let payload = payload::TagPayload::from_pairs(
+                aliases
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .collect(),
+            );
+            let report = run_media_tag_edit(
+                MediaTagEditOptions { input: input.clone(), payload, ..Default::default() },
+                &[],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{label}: write failed: {error:#}"));
+            assert_eq!(report.written, expected.len(), "{label}: every value is written");
+            assert_eq!(report.repeated, vec![canonical.to_owned()], "{label}: repeats reported");
+            assert!(report.joined.is_empty(), "{label}: no container joins by default");
+            assert!(report.dropped.is_empty(), "{label}: no value is dropped");
+
+            let read_back = super::read_tag_payload(&input).expect("read back");
+            let values = read_back
+                .get_canonical(canonical)
+                .unwrap_or_else(|| panic!("{label}: {canonical} missing: {read_back:?}"));
+            assert_eq!(values, expected, "{label}: container holds the merged aliases");
+
+            let first = super::export_ffmetadata(&input).expect("export").document;
+            let pairs = super::ffmetadata::parse_global_only(&first).expect("parse export");
+            assert!(
+                pairs.iter().any(|(name, _)| name == canonical),
+                "{label}: export carries canonical {canonical}: {first}"
+            );
+
+            let reapplied = payload::TagPayload::from_pairs(pairs);
+            run_media_tag_edit(
+                MediaTagEditOptions {
+                    input: input.clone(),
+                    payload: reapplied,
+                    ..Default::default()
+                },
+                &[],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{label}: reapply failed: {error:#}"));
+            let second = super::export_ffmetadata(&input).expect("re-export").document;
+            assert_eq!(first, second, "{label}: export -> apply -> export is stable");
+        }
     }
 
     #[test]
@@ -675,9 +901,10 @@ mod tests {
         let exported =
             super::export_ffmetadata(&rsgain_output).expect("export ffmetadata").document;
 
-        // sd rewrites (same patterns as the rsgain workflow): REPLAYGAIN_ lowercased;
-        // R128_ stays canonical.
-        let rewritten = exported.replace("REPLAYGAIN_", "replaygain_");
+        // Apply the exported document. Names are already canonical (uppercase
+        // Vorbis comment names), so no manual case rewriting is needed: apply
+        // canonicalizes with the same rule as export.
+        let rewritten = exported;
 
         // Apply merged ffmetadata to the source (media-tag-edit apply_ffmetadata logic).
         let existing = super::read_tag_payload(&source).expect("read source");
@@ -725,11 +952,11 @@ mod tests {
             "engineer list must survive"
         );
         assert_eq!(written.get("TITLE"), Some(&["Eternal Triangle".to_string()][..]));
-        assert_eq!(written.get("replaygain_TRACK_GAIN"), Some(&["-7.20 dB".to_string()][..]));
-        assert_eq!(written.get("replaygain_TRACK_PEAK"), Some(&["0.987654".to_string()][..]));
+        assert_eq!(written.get("REPLAYGAIN_TRACK_GAIN"), Some(&["-7.20 dB".to_string()][..]));
+        assert_eq!(written.get("REPLAYGAIN_TRACK_PEAK"), Some(&["0.987654".to_string()][..]));
         assert_eq!(written.get("R128_TRACK_GAIN"), Some(&["123".to_string()][..]));
         assert_eq!(
-            written.get("replaygain_reference_loudness"),
+            written.get("REPLAYGAIN_REFERENCE_LOUDNESS"),
             Some(&["89.0 dB".to_string()][..])
         );
     }

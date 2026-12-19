@@ -172,6 +172,7 @@ fn apply_payload(
     version: Id3Version,
     report: &mut TagEditReport,
 ) {
+    let payload = super::TagNameRule::Id3FrameId.canonicalize(payload);
     for entry in &payload.entries {
         let id = FrameId::Valid(Cow::Owned(entry.name.clone()));
         tag.remove(&id).for_each(drop);
