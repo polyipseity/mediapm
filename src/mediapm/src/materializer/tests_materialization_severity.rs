@@ -5,7 +5,7 @@ use crate::config::hierarchy_types::HierarchyPath;
 use mediapm_utils::progress::recording::{ProgressOp, RecordingProgressTracker};
 
 use super::tests_common::{
-    FOLDER_PATH, FOLDER_VARIANT, PLAYLIST_PATH, folder_only_document,
+    FOLDER_PATH, FOLDER_VARIANT, PLAYLIST_PATH, finish_of_bar_opened_as, folder_only_document,
     folder_without_variants_document, overall_finish, playlist_document, resolvable_media_document,
     single_media_document, zip_payload,
 };
@@ -179,13 +179,20 @@ async fn zip_member_occupied_by_a_directory_is_an_error() {
     let resident = occupied.join("resident.bin");
     std::fs::write(&resident, b"not ours").unwrap();
 
-    let (result, _recording, _overall) = sync_with_tracker(&paths, &document, &cas).await;
+    let (result, recording, _overall) = sync_with_tracker(&paths, &document, &cas).await;
     let error = result.expect_err("a directory at a member path cannot be cleared");
     assert!(
         error.to_string().contains("already a directory"),
         "the error must name the conflict: {error}"
     );
     assert_eq!(std::fs::read(&resident).unwrap(), b"not ours", "the directory must survive");
+    assert_eq!(
+        finish_of_bar_opened_as(&recording, FOLDER_VARIANT),
+        Some(ProgressOp::FinishError),
+        "the variant sub-row opened for the archive must end with a terminal error when a member \
+         cannot be written; got {ops:?}",
+        ops = recording.recorded(),
+    );
 }
 
 /// A playlist whose path is already a directory is an error.

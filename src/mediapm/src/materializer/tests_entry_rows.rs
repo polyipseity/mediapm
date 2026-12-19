@@ -35,6 +35,7 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     let bar =
         EntryRowBar::create(Some(Arc::new(tracker.clone())), "Music/album", "album-id", "", 1);
     bar.finish("F");
+    bar.finish_error();
 
     let ops = tracker.ops();
     assert!(
@@ -47,6 +48,42 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
         rendered_prefixes(&tracker),
         vec!["album-id".to_string(), "\x1b[31m[F]\x1b[0m album-id".to_string(),],
         "a row opens on its identity and the finish puts the marker on it; got {ops:?}",
+    );
+}
+
+/// A row dropped before any terminal call still reports one, as an error;
+/// a row that finished keeps its own ending.
+///
+/// Every arm that returns through `?` after opening its row relies on this,
+/// so the guard's two halves are pinned here: the abandoned row ends red, and
+/// the finished row is not finished a second time.
+#[test]
+fn a_dropped_row_finishes_error_and_a_finished_row_is_left_alone() {
+    let tracker = RecordingProgressTracker::new();
+    {
+        let _abandoned =
+            EntryRowBar::create(Some(Arc::new(tracker.clone())), "gone", "gone-id", "", 1);
+    }
+    {
+        let finished =
+            EntryRowBar::create(Some(Arc::new(tracker.clone())), "kept", "kept-id", "", 1);
+        finished.finish_success();
+    }
+
+    let terminals: Vec<ProgressOp> = tracker
+        .ops()
+        .into_iter()
+        .filter(|op| {
+            matches!(
+                op,
+                ProgressOp::FinishSuccess | ProgressOp::FinishWarning | ProgressOp::FinishError
+            )
+        })
+        .collect();
+    assert_eq!(
+        terminals,
+        vec![ProgressOp::FinishError, ProgressOp::FinishSuccess],
+        "an abandoned row ends red exactly once and a finished row is not finished again",
     );
 }
 
@@ -64,6 +101,7 @@ fn a_media_row_carries_its_resolved_variant() {
         EntryRowBar::create(Some(Arc::new(tracker.clone())), "song.mkv", "song-id", "", 1);
     bar.set_variant("remaster");
     bar.finish("W");
+    bar.finish_warning();
 
     assert_eq!(
         rendered_prefixes(&tracker),
@@ -89,9 +127,11 @@ fn a_media_row_carries_its_resolved_variant() {
 #[test]
 fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
     let tracker = RecordingProgressTracker::new();
-    let _parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
-    let _sub_bar =
+    let parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
+    let sub_bar =
         EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "links", 3);
+    parent.finish_success();
+    sub_bar.finish_success();
 
     let ops = tracker.ops();
     let seeds: Vec<(u64, String)> = ops
@@ -125,13 +165,16 @@ fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
 #[test]
 fn no_row_render_carries_a_phase_tag() {
     let tracker = RecordingProgressTracker::new();
-    let _parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
-    let _sub_bar =
+    let parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
+    let sub_bar =
         EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "links", 3);
     let mut media =
         EntryRowBar::create(Some(Arc::new(tracker.clone())), "song.mkv", "song-id", "", 1);
     media.set_variant("remaster");
     media.finish("W");
+    media.finish_warning();
+    parent.finish_success();
+    sub_bar.finish_success();
 
     for prefix in rendered_prefixes(&tracker) {
         for tag in ["stg", "vrf", "cmt", "wrt"] {

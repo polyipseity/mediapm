@@ -2964,16 +2964,60 @@ pub(crate) async fn reconcile_desired_tools_until(
         resolved_keys.contains(key) || builtin_ids.contains(key) || builtin_names.contains(key)
     };
 
+    // Refresh deployments after apply so live resolution/stamping/materialization
+    // sees newly active keys, not pre-sync ones. Read before the prune bar
+    // because the sweep's pre-check needs the active set, and the rewrite below
+    // cannot change it: only provisioned tools are looked up, and a provisioned
+    // tool's key is never a prune candidate.
+    let deployments = {
+        let records: Vec<ToolRegistryEntry> =
+            live_state.values().flat_map(|records| records.iter().cloned()).collect();
+        ToolDeployments::from_records(&records)
+    };
+
+    // The run's own record of what it provisioned, resolved through the
+    // document. Derived rather than carried: a second map holding the same
+    // runtimes is a second copy that can disagree with the document a step reads.
+    let provisioned: Vec<String> =
+        report.tool_records.iter().map(|record| record.tool_id.clone()).collect();
+    let live_keys: Vec<String> =
+        live_tool_specs(&generated_doc, &deployments, &provisioned).into_keys().collect();
+    let active_conductor_ids: HashSet<String> = live_keys.iter().cloned().collect();
+
     // [prn] Bar: count the document entries the rewrite will drop. The
     // filesystem sweep that follows grows this total by the entries it
     // discovers, so the bar shows actual prune progress and its position never
     // exceeds its total.
     let prune_candidates =
         generated_doc.tools.iter().filter(|(key, spec)| !keeps_entry(key.as_str(), spec)).count();
+    // The document rewrite is not the only prune work: the filesystem sweep
+    // always runs, and it removes any top-level entry no active tool claims
+    // even when the document named nothing to drop. Reading the sweep's own
+    // rule here (one listing of the tools root, compared by the sanitized name
+    // an entry is stored under) is what keeps that removal from happening
+    // invisibly under the overall row's Finalizing state. A true no-op still
+    // opens no row.
+    let sweep_has_work = {
+        let active_sanitized: HashSet<String> = active_conductor_ids
+            .iter()
+            .map(|id| mediapm_conductor::provision::sanitize_tool_id(id))
+            .collect();
+        std::fs::read_dir(&paths.tools_dir).is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| !active_sanitized.contains(name))
+            })
+        })
+    };
     // The prune bar belongs to the screen that is driving the sync. It is
     // registered after the provisioning loop, so the screen must still be live
-    // here — the caller joins it only once this function returns.
-    let prn_bar: Option<Arc<dyn ProgressBarApi>> = if prune_candidates > 0 {
+    // here — the caller joins it only once this function returns. It starts at
+    // the document candidate count (zero when only the sweep has work) and the
+    // sweep grows it through `RetainEvent::Expected`.
+    let prn_bar: Option<Arc<dyn ProgressBarApi>> = if prune_candidates > 0 || sweep_has_work {
         Some(progress_group.add_bar(prune_candidates as u64, "pruning [prn]"))
     } else {
         None
@@ -3037,23 +3081,6 @@ pub(crate) async fn reconcile_desired_tools_until(
             .or_insert(ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved });
     }
     generated_doc.external_data = rebuilt;
-
-    // Refresh deployments after apply so live resolution/stamping/materialization
-    // sees newly active keys, not pre-sync ones.
-    let deployments = {
-        let records: Vec<ToolRegistryEntry> =
-            live_state.values().flat_map(|records| records.iter().cloned()).collect();
-        ToolDeployments::from_records(&records)
-    };
-
-    // The run's own record of what it provisioned, resolved through the
-    // document. Derived rather than carried: a second map holding the same
-    // runtimes is a second copy that can disagree with the document a step reads.
-    let provisioned: Vec<String> =
-        report.tool_records.iter().map(|record| record.tool_id.clone()).collect();
-    let live_keys: Vec<String> =
-        live_tool_specs(&generated_doc, &deployments, &provisioned).into_keys().collect();
-    let active_conductor_ids: HashSet<String> = live_keys.iter().cloned().collect();
 
     // 4-6. Everything the tail of the pass writes: the tools runtime directory,
     // the materialized payloads, the generated env file and document, and the

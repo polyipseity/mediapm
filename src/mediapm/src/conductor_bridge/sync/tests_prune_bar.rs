@@ -457,6 +457,84 @@ fn the_prune_bar_ends_warning_when_the_sweep_leaves_an_entry_behind() {
     );
 }
 
+/// A stale tool directory alone opens the `[prn]` bar, grows it, and finishes it.
+///
+/// The sweep runs whether or not the document had anything to prune, so a stale
+/// entry with no candidate used to be removed under the overall row's
+/// Finalizing state with no row of its own. The bar opens on the sweep's
+/// pre-check, starts at zero because the rewrite dropped nothing, and takes its
+/// whole total from `RetainEvent::Expected`.
+#[tokio::test]
+async fn a_stale_tool_dir_alone_opens_grows_and_finishes_the_prune_bar() {
+    let tmp = mediapm_utils::temp::output_dir().unwrap();
+    let cache_root = mediapm_utils::temp::cache_dir().unwrap();
+    let paths = MediaPmPaths::from_root(tmp.path());
+    // A provisioned entry no active tool claims: the payload tree the sweep
+    // walks and the lock file it probes.
+    let stale_entry = paths.tools_dir.join("stale-tool@somehash");
+    std::fs::create_dir_all(stale_entry.join("payload")).expect("seed the stale payload dir");
+    std::fs::write(stale_entry.join("payload").join("file"), b"bytes").expect("seed a stale file");
+    std::fs::write(stale_entry.join("lock"), b"").expect("seed the stale lock");
+
+    let tracker = RecordingProgressTracker::new();
+    let state = MediaPmState::default();
+    let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let result = reconcile_desired_tools(
+        workspace_cas,
+        &paths,
+        TEST_SECRET_POLICY,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &state,
+        Some(cache_root.path()),
+        None,
+        &tracker,
+        None,
+    )
+    .await
+    .map(ToolSyncOutcome::into_report);
+    assert!(result.is_ok(), "reconcile_desired_tools failed: {:?}", result.err());
+
+    let recorded = tracker.recorded();
+    let (bar, initial_total) = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::AddBar { total, label } if label == "pruning [prn]" => {
+                Some((entry.bar, *total))
+            }
+            _ => None,
+        })
+        .expect("a stale tool directory must open the `[prn]` bar");
+    assert_eq!(initial_total, 0, "with no document candidate the bar starts at zero");
+    let ops: Vec<ProgressOp> =
+        recorded.iter().filter(|entry| entry.bar == bar).map(|entry| entry.op.clone()).collect();
+    let grown_to = ops
+        .iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetTotal { total } => Some(*total),
+            _ => None,
+        })
+        .next_back()
+        .expect("the sweep announces the entries it is about to remove");
+    assert!(grown_to > initial_total, "the bar grows by the swept entries: {ops:?}");
+    let advanced: u64 = ops
+        .iter()
+        .filter_map(|op| match op {
+            ProgressOp::Advance { delta } => Some(*delta),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(advanced, grown_to, "every announced entry is advanced once: {ops:?}");
+    assert_eq!(
+        ops.last(),
+        Some(&ProgressOp::FinishSuccess),
+        "the sweep ends the bar green: {ops:?}"
+    );
+    assert!(!stale_entry.exists(), "the stale tree the bar counted is gone");
+}
+
 /// The recorded ops of the `[prn]` bar, in order.
 fn prune_bar_ops(sync: &BlockedTailSync) -> Vec<ProgressOp> {
     bar_ops(sync, "pruning [prn]")

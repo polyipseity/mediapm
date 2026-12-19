@@ -51,7 +51,7 @@ mod provisioner;
 mod retain;
 mod types;
 
-pub use helpers::{link_to_sandbox, link_to_sandbox_filtered};
+pub use helpers::{link_to_sandbox, link_to_sandbox_filtered, sanitize_tool_id};
 pub use provisioner::ProvisionCache;
 pub use retain::{RetainEvent, retain_only_tool_dirs, retain_only_tool_dirs_with_progress};
 pub use types::ProvisionedTool;

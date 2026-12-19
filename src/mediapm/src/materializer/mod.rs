@@ -15,6 +15,7 @@ mod resolve;
 // tests below this one write a ZIP archive.
 mod zip_reader;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -713,6 +714,10 @@ struct EntryRowBar<'a> {
     variant: String,
     /// Basename half of the hierarchy-relative path.
     entry_name: &'a str,
+    /// Whether a terminal method already ran. The drop guard finishes an
+    /// abandoned row as an error, and this keeps a finished row from being
+    /// finished twice.
+    finished: Cell<bool>,
 }
 
 impl<'a> EntryRowBar<'a> {
@@ -749,7 +754,13 @@ impl<'a> EntryRowBar<'a> {
             }));
             bar
         });
-        EntryRowBar { handle, media_id, variant: variant.to_string(), entry_name }
+        EntryRowBar {
+            handle,
+            media_id,
+            variant: variant.to_string(),
+            entry_name,
+            finished: Cell::new(false),
+        }
     }
 
     /// Install the effective variant this row writes.
@@ -772,6 +783,7 @@ impl<'a> EntryRowBar<'a> {
 
     /// Finish the row as a success, or do nothing without a screen.
     fn finish_success(&self) {
+        self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_success();
         }
@@ -779,6 +791,7 @@ impl<'a> EntryRowBar<'a> {
 
     /// Finish the row as a warning, or do nothing without a screen.
     fn finish_warning(&self) {
+        self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_warning();
         }
@@ -786,6 +799,7 @@ impl<'a> EntryRowBar<'a> {
 
     /// Finish the row as an error, or do nothing without a screen.
     fn finish_error(&self) {
+        self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_error();
         }
@@ -813,6 +827,22 @@ impl<'a> EntryRowBar<'a> {
             entry_name: self.entry_name.to_string(),
             status_marker: status_marker.to_string(),
         }));
+    }
+}
+
+impl Drop for EntryRowBar<'_> {
+    /// Every error path that returns from an arm after its row opened leaves
+    /// the row animating, and the screen join would then discard it without a
+    /// terminal state. Finishing it red here makes the row report the failure
+    /// the run is already propagating, on every path rather than only the ones
+    /// that remember to call a finish. A row that already finished is left
+    /// alone, so the success and warning paths keep their own ending.
+    fn drop(&mut self) {
+        if self.finished.get() {
+            return;
+        }
+        self.finish("F");
+        self.finish_error();
     }
 }
 
@@ -900,21 +930,11 @@ async fn prepare_hierarchy_entry(
                 .await
                 .map_err(|error| with_library_target(error, &relative_path))?;
 
-            if let Err(error) = refuse_occupied_directory(
+            refuse_occupied_directory(
                 &target_path,
                 format!("media '{media_id}' variant '{effective_variant}'"),
             )
-            .await
-            {
-                // The row opened above is already animating, and this error
-                // returns without going through `finish_entry_row`. Finish it
-                // here so the screen does not leave a row running under a
-                // failed run.
-                entry_bar.advance(1);
-                entry_bar.finish("F");
-                entry_bar.finish_error();
-                return Err(error);
-            }
+            .await?;
 
             if let Some(hash) = hash {
                 // A variant bound to a ZIP member writes one member extracted

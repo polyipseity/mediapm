@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests_common::{
-    open_hierarchy_cas, resolvable_media_document, run_sync, single_media_document,
+    finish_of_bar_opened_as, open_hierarchy_cas, resolvable_media_document, run_sync,
+    single_media_document,
 };
 
 use super::*;
@@ -180,6 +181,46 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
             ProgressOp::FinishError,
         ],
         "\nops mismatch — expected the overall bar plus the failed entry row",
+    );
+}
+
+/// A media entry that fails after its row opened still finishes that row.
+///
+/// The failure is a read of a resolved hash the store does not hold: it
+/// returns through `?` from inside the arm, not through the arm's finish.
+/// The row must report a terminal state anyway, or the screen join discards a
+/// live row and a reader sees an animating entry beside a failed run.
+#[tokio::test]
+async fn a_media_entry_failing_after_its_row_opens_finishes_the_row() {
+    let root = mediapm_utils::temp::output_dir().unwrap();
+    let paths = MediaPmPaths::from_root(root.path());
+    let cas = open_hierarchy_cas(&paths).await;
+    let absent = Hash::from_content(b"a-variant-nobody-stored");
+    let document = resolvable_media_document(&absent.to_string());
+
+    let (recording, overall) = RecordingProgressTracker::with_overall("materializing", 1);
+    let result = sync_hierarchy(
+        &paths,
+        &document,
+        &mut MediaPmState::default(),
+        &cas,
+        true,
+        &ConductorState::new_empty(),
+        &NickelDocument::default(),
+        &crate::conductor_bridge::sync::ToolDeployments::empty(),
+        Some(Arc::new(recording.clone())),
+        Some(Arc::new(overall)),
+        None,
+        crate::child_env::default_host_inherited_env_pairs(),
+    )
+    .await;
+
+    assert!(result.is_err(), "a resolved hash with no bytes must fail the run: {result:?}");
+    assert_eq!(
+        finish_of_bar_opened_as(&recording, "song"),
+        Some(ProgressOp::FinishError),
+        "the entry row opened for the failed entry must end with a terminal error; got {ops:?}",
+        ops = recording.recorded(),
     );
 }
 

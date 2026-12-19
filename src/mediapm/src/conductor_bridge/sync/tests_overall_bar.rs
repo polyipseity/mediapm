@@ -39,9 +39,9 @@ async fn reconcile_desired_tools_records_progress_ops() {
     // Both bars the sync creates are registered through the tracker: the
     // overall "syncing tools" bar, and the `[prn]` prune bar — which this
     // fixture must NOT create, because nothing in the empty generated doc
-    // is a prune candidate (the documented zero-bar guard). Each bar is
-    // asserted by label, not by count: a count would also pass if the
-    // overall bar vanished and two prune bars appeared in its place.
+    // is a prune candidate and the tools directory holds no stale entry.
+    // Each bar is asserted by label, not by count: a count would also pass
+    // if the overall bar vanished and two prune bars appeared in its place.
     let add_bars: Vec<(usize, &ProgressOp)> =
         ops.iter().enumerate().filter(|(_, op)| matches!(op, ProgressOp::AddBar { .. })).collect();
     let label_of = |op: &ProgressOp| match op {
@@ -296,8 +296,9 @@ fn finish_bar_with_warnings_ends_success_without_warnings() {
 /// the caller is about to commit (`service.rs` returns before joining it).
 ///
 /// This fixture registers no `[prn]` prune bar: it desires and generates no
-/// tools, so the rewrite has no prune candidate and the zero-candidate guard
-/// skips the bar entirely. The case where the bar does exist is
+/// tools, so the rewrite has no prune candidate, and the planted file where the
+/// tools directory belongs makes the sweep's pre-check find nothing to remove.
+/// The case where the bar does exist is
 /// `reconcile_desired_tools_finish_prune_bar_red_when_tail_fails`.
 #[tokio::test]
 async fn reconcile_desired_tools_finish_overall_bar_red_when_tail_fails() {
@@ -371,10 +372,10 @@ async fn reconcile_desired_tools_finish_overall_bar_red_when_tail_fails() {
 /// each ending is asserted per bar, by recording identity: a shared count of
 /// terminal ops would also pass if one bar finished twice and the other never.
 ///
-/// The fixture seeds one prune candidate, because the bar exists only when the
-/// rewrite found something to prune — the candidate-less case is
-/// `reconcile_desired_tools_finish_overall_bar_red_when_tail_fails`. Removing
-/// the prune bar's `finish_error` from the tail's error arm fails this test.
+/// The fixture seeds one prune candidate, because the bar exists when the
+/// rewrite found something to prune (the sweep's pre-check can open it too).
+/// Removing the prune bar's `finish_error` from the tail's error arm fails this
+/// test.
 #[tokio::test]
 async fn reconcile_desired_tools_finish_prune_bar_red_when_tail_fails() {
     let tmp = mediapm_utils::temp::output_dir().unwrap();
@@ -625,9 +626,10 @@ impl ProgressBarApi for BlockingPruneHandle {
     fn begin_finalizing(&self) {
         let position = self.position.load(Ordering::Acquire);
         let total = self.total.load(Ordering::Acquire);
-        // The bar exists only when the rewrite found candidates, and it has
-        // counted all of them by now; the sweep that follows grows the total as
-        // it discovers entries, so nothing is overrun at the seam either.
+        // The bar exists when the rewrite found candidates or the sweep's
+        // pre-check found a stale directory, and it has counted all of the
+        // former by now; the sweep that follows grows the total as it
+        // discovers entries, so nothing is overrun at the seam either.
         assert!(
             position <= total,
             "the prune bar never overruns when the sweep begins: {position}/{total}"
