@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use mediapm_utils::fs::replace_with_retry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::error::CasError;
@@ -55,12 +56,15 @@ impl Checkpoint {
         // Atomic write: write to .tmp, then rename. Staging and the rename
         // share one lease so a gate close cannot split the pair and leave a
         // committed checkpoint behind after the store's directory is removed.
+        // The rename replaces a live checkpoint, so it goes through the shared
+        // bounded retry: Windows refuses it while the target is read-only or a
+        // reader holds the old checkpoint open.
         let tmp_path = self.path.with_extension("tmp");
         let final_path = self.path.clone();
         self.io_gate
             .run(move || {
                 std::fs::write(&tmp_path, &data)?;
-                std::fs::rename(&tmp_path, &final_path)
+                replace_with_retry(&final_path, || std::fs::rename(&tmp_path, &final_path))
             })
             .await
             .map_err(CasError::Io)?;
@@ -182,15 +186,24 @@ impl ActiveSegment {
         mut self,
         journal_dir: &Path,
         last_pos: WalPosition,
+        io_gate: &Arc<CasIoGate>,
     ) -> Result<SealedSegment, CasError> {
         self.flush().await?;
         drop(self.file); // Close the file.
 
         let src = ActiveSegment::path(journal_dir);
         let dst = journal_dir.join(sealed_filename(self.first_pos, last_pos));
-        tokio::fs::rename(&src, &dst).await.map_err(CasError::Io)?;
+        let sealed_path = dst.clone();
+        // A crashed seal can leave the sealed name behind beside the active
+        // segment, and a reader can hold it open, so this rename replaces a
+        // possibly-live target: use the same bounded policy as every other CAS
+        // replacement. The lease keeps it inside the store lifetime.
+        io_gate
+            .run(move || replace_with_retry(&dst, || std::fs::rename(&src, &dst)))
+            .await
+            .map_err(CasError::Io)?;
 
-        Ok(SealedSegment { first_pos: self.first_pos, last_pos, path: dst })
+        Ok(SealedSegment { first_pos: self.first_pos, last_pos, path: sealed_path })
     }
 }
 
@@ -521,7 +534,7 @@ impl FileWal {
         }
 
         let active = state.active.take().unwrap();
-        let sealed_seg = active.seal(&inner.journal_dir, last_pos).await?;
+        let sealed_seg = active.seal(&inner.journal_dir, last_pos, &inner.io_gate).await?;
 
         // Add to sealed list.
         inner.sealed.lock().unwrap().push(sealed_seg);
