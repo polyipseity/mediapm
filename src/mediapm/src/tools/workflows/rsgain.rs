@@ -20,8 +20,6 @@ use crate::conductor_bridge::constants::{
     INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
     OUTPUT_SANDBOX_ARTIFACTS,
 };
-#[cfg(feature = "media-tag-edit")]
-use crate::conductor_bridge::constants::{INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT};
 use crate::config::MediaStep;
 use crate::config::output_types::ResolvedStepVariantFlow;
 #[cfg(feature = "media-tag-edit")]
@@ -58,11 +56,12 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 ];
 
 /// Expands one `rsgain` config step into ffmpeg extract → rsgain → metadata export →
-/// sd rewrite → tag apply.
+/// sd steps → tag apply.
 ///
-/// ffmpeg extracts analysis audio (metadata stripped). `sd` normalizes `ReplayGain`
-/// tag names in the exported ffmetadata. `media-tag-edit` exports tags and applies
-/// the merged ffmetadata back onto the source container.
+/// ffmpeg extracts analysis audio (metadata stripped). `media-tag-edit` exports tags
+/// and applies the merged ffmetadata back onto the source container, canonicalizing
+/// tag names itself; the retained `sd` steps no longer rewrite casing and are removed
+/// in a later task.
 ///
 /// # Errors
 ///
@@ -281,8 +280,6 @@ pub(crate) fn synthesize_rsgain_step_chain(
             ),
             (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)REPLAYGAIN_".to_string())),
-            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("replaygain_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {
@@ -303,8 +300,6 @@ pub(crate) fn synthesize_rsgain_step_chain(
             ),
             (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
             (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)R128_".to_string())),
-            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("R128_".to_string())),
         ]);
 
         workflow.steps.push(WorkflowStepSpec {

@@ -14,7 +14,7 @@ applyTo: "src/mediapm-utils/src/progress/mod.rs, src/mediapm-utils/src/progress/
 ## Layout
 
 - Constants `MIN/MAX_PREFIX_WIDTH=0/40`, `MIN/MAX_SUFFIX_WIDTH=0/65`, `FRAME_OVERHEAD_COLUMNS=4`, `MIN_BAR_WIDTH=1`.
-- `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, whole suffix by default), then suffix, no wrap; `fill_w = max(MIN_BAR_WIDTH, cols - (FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w))`. Every live row draws a bar; labels and timing yield before it. Five columns is the minimum.
+- `settle_layout`: `label_columns = cols - (FRAME_OVERHEAD_COLUMNS + MIN_BAR_WIDTH)`; prefix first, up to `label_columns` minus the widest suffix reservation (`BarLabelTruncation::suffix_reserved_width`, whole suffix by default), then suffix, no wrap; `fill_w = max(MIN_BAR_WIDTH, cols - (FRAME_OVERHEAD_COLUMNS + prefix_w + suffix_w))`. Every live row draws a bar; labels and timing yield before it.
 - Row template `{spinner} {prefix} {fill} {message}` adds the separators. `render_suffix_components` joins fields with single spaces, no leading one; `render_prefix_components` adds none, except the marker's own trailing space before a label (`[W] [idle]`); otherwise one space sits on each side of the bar.
 - No row wraps or empties: label, count/timing, or timing-only fallback. With client truncation, measure slot from rendered output (`settle_layout` at ceiling for client labels, markers for built-ins).
 

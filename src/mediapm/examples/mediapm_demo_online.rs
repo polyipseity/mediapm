@@ -1192,10 +1192,11 @@ fn assert_second_sync_did_no_work(
             second.workflow.executed
         ));
     }
-    if second.workflow.cached != first.workflow.executed {
+    if second.workflow.cached != first.workflow.executed + first.workflow.cached {
         problems.push(format!(
-            "cached_steps={} (expected {}: the first run's executed steps)",
-            second.workflow.cached, first.workflow.executed
+            "cached_steps={} (expected {}: every step the first run executed or reused)",
+            second.workflow.cached,
+            first.workflow.executed + first.workflow.cached
         ));
     }
     if second.materialize.paths != 0 {

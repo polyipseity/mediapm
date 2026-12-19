@@ -420,10 +420,10 @@ enum ContainerKind {
 ///   case-insensitive, so the canonical spelling is uppercase. Passthrough /
 ///   unknown names are uppercased too; that is lossless because the container
 ///   itself compares names case-insensitively.
-/// - [`Self::Id3FrameId`]: ID3v2 frame ids are four uppercase ASCII characters,
-///   so names are uppercased. A passthrough token that is not a valid frame id
-///   is still uppercased and handed to the ID3 writer, which rejects invalid ids
-///   instead of silently storing them.
+/// - [`Self::Id3FrameId`]: `ID3v2` frame ids are four uppercase ASCII
+///   alphanumeric characters, so names are uppercased. The ID3 writer validates
+///   that shape and rejects any other name with an error naming it, so an
+///   invalid id is never stored as malformed frame bytes.
 /// - [`Self::Mp4Atom`]: MP4 atom ids are case-sensitive four-character codes
 ///   (`©nam` is not `©Nam`), and freeform atoms keep `mean`/`name` verbatim
 ///   (`----:com.apple.iTunes:replaygain_track_gain`). Names are therefore kept
@@ -640,9 +640,17 @@ mod tests {
     /// an export -> apply -> export round trip.
     #[tokio::test]
     async fn strict_names_round_trip_through_export_and_apply_for_every_container() {
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            fn(&std::path::Path),
+            Vec<(&'a str, &'a str)>,
+            &'a str,
+            &'a [&'a str],
+        );
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         // (label, extension, fixture, mixed-case aliases, canonical name, merged values)
-        let cases: [(&str, &str, fn(&std::path::Path), Vec<(&str, &str)>, &str, &[&str]); 4] = [
+        let cases: [Case<'_>; 4] = [
             (
                 "vorbis",
                 "flac",
@@ -706,6 +714,10 @@ mod tests {
             assert!(report.dropped.is_empty(), "{label}: no value is dropped");
 
             let read_back = super::read_tag_payload(&input).expect("read back");
+            assert!(
+                read_back.entries.iter().any(|entry| entry.name == canonical),
+                "{label}: on-disk spelling is exactly {canonical}: {read_back:?}"
+            );
             let values = read_back
                 .get_canonical(canonical)
                 .unwrap_or_else(|| panic!("{label}: {canonical} missing: {read_back:?}"));
@@ -848,9 +860,9 @@ mod tests {
         assert_eq!(read_back, report, "the step output must round-trip faithfully");
     }
 
-    /// I9: the export -> sd-style rewrite -> apply-ffmetadata chain preserves
-    /// multi-value tags. The real ffmetadata export/apply code runs; the sd
-    /// rewrite is the same text substitution the chain configures.
+    /// I9: the export -> apply-ffmetadata chain preserves multi-value tags.
+    /// The real ffmetadata export/apply code runs, and apply canonicalizes names
+    /// with the same rule as export, so no text rewrite is needed in between.
     #[tokio::test]
     async fn i9_rsgain_tag_chain_preserves_multi_value_tags_end_to_end() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");

@@ -221,9 +221,6 @@ pub(super) fn normalize_assigned_name(name: &str) -> String {
 }
 
 fn assigned_tag_name(name: &str, policy: super::TagNamePolicy, is_new: bool) -> String {
-    if name.eq_ignore_ascii_case("title") {
-        return "TITLE".to_owned();
-    }
     match (policy, is_new) {
         (super::TagNamePolicy::Strict, _) | (super::TagNamePolicy::Preserve, true) => {
             normalize_assigned_name(name)
@@ -3353,7 +3350,7 @@ mod tests {
         let preserve_path = dir.path().join("preserve.mkv");
         let fixture = mkv_stream(
             Some(&info_body(Some("Old"), true)),
-            Some(&tags_with(&[("album", "Old Album"), ("artist", "Artist")])),
+            Some(&tags_with(&[("album", "Old Album"), ("artist", "Artist"), ("Title", "Mixed")])),
         );
         write_fixture(&strict_path, &fixture);
         write_fixture(&preserve_path, &fixture);
@@ -3382,13 +3379,20 @@ mod tests {
 
         assert!(strict.entries.iter().any(|e| e.name == "ALBUM"));
         assert!(strict.entries.iter().any(|e| e.name == "DATE"));
+        assert!(strict.entries.iter().any(|e| e.name == "TITLE"));
         assert!(!strict.entries.iter().any(|e| e.name == "album"));
         assert!(!strict.entries.iter().any(|e| e.name == "date"));
+        assert!(!strict.entries.iter().any(|e| e.name == "Title"));
 
         assert!(preserve.entries.iter().any(|e| e.name == "album"));
         assert!(preserve.entries.iter().any(|e| e.name == "DATE"));
+        assert!(
+            preserve.entries.iter().any(|e| e.name == "Title"),
+            "preserve keeps an existing mixed-case name: {preserve:?}"
+        );
         assert!(!preserve.entries.iter().any(|e| e.name == "ALBUM"));
         assert!(!preserve.entries.iter().any(|e| e.name == "date"));
+        assert!(!preserve.entries.iter().any(|e| e.name == "TITLE"));
     }
 
     /// A ffmetadata ALBUM key must land as a Matroska `SimpleTag` named ALBUM.

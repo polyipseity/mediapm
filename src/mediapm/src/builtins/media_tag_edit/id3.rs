@@ -64,7 +64,7 @@ pub fn write_versioned(
     let mut tag = read_or_create_id3v2(path)?;
     let mut report = TagEditReport::default();
     apply_deletions(&mut tag, delete_tags);
-    apply_payload(&mut tag, payload, version, &mut report);
+    apply_payload(&mut tag, payload, version, &mut report)?;
     let write_options = write_options_for_version(version);
     tag.save_to_path(path, write_options)
         .with_context(|| format!("failed to write id3 tag to {}", path.display()))?;
@@ -166,14 +166,30 @@ fn apply_deletions(tag: &mut Id3v2Tag, delete_tags: &super::DeleteTags) {
     }
 }
 
+/// Returns true when `id` is a well-formed `ID3v2` frame id: four ASCII
+/// uppercase alphanumeric bytes.
+///
+/// Lofty accepts any string as a frame id and writes it verbatim, so an id such
+/// as `T:GA` would produce malformed frame bytes on disk. The writer validates
+/// the shape itself instead of trusting the library.
+fn is_valid_frame_id(id: &str) -> bool {
+    id.len() == 4 && id.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
 fn apply_payload(
     tag: &mut Id3v2Tag,
     payload: &TagPayload,
     version: Id3Version,
     report: &mut TagEditReport,
-) {
+) -> anyhow::Result<()> {
     let payload = super::TagNameRule::Id3FrameId.canonicalize(payload);
     for entry in &payload.entries {
+        if !is_valid_frame_id(&entry.name) {
+            bail!(
+                "invalid ID3v2 frame id '{}': expected four uppercase ASCII alphanumeric characters",
+                entry.name
+            );
+        }
         let id = FrameId::Valid(Cow::Owned(entry.name.clone()));
         tag.remove(&id).for_each(drop);
 
@@ -209,6 +225,7 @@ fn apply_payload(
             report.written += entry.values.len();
         }
     }
+    Ok(())
 }
 
 fn write_options_for_version(version: Id3Version) -> WriteOptions {
@@ -262,6 +279,25 @@ mod tests {
             id3::read(&path).expect("read").get("TPE1"),
             Some(&["Sonny Rollins".to_string(), "Sonny Stitt".to_string()][..])
         );
+    }
+
+    /// A name that is not a well-formed frame id fails before anything is
+    /// written: lofty would otherwise store it as malformed frame bytes.
+    #[test]
+    fn id3_rejects_a_name_that_is_not_a_frame_id() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("invalid.mp3");
+        write_silent_mp3(&path);
+        let payload = TagPayload::from_pairs(vec![("performer:guitar".into(), "X".into())]);
+        let before = id3::read(&path).expect("read before");
+        let error = id3::write(&path, &payload, &super::super::DeleteTags::default())
+            .expect_err("an invalid frame id is rejected");
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid ID3v2 frame id") && message.contains("PERFORMER:GUITAR"),
+            "the error names the id and the expected shape: {message}"
+        );
+        assert_eq!(id3::read(&path).expect("read after"), before, "a rejected id writes nothing");
     }
 
     #[test]

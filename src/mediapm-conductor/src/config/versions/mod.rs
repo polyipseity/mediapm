@@ -173,6 +173,7 @@ pub(crate) fn into_boundary(
 /// Replaces direct use of the `NICKEL_VERSION_LATEST` constant outside
 /// `versions/`, so the marker is read through the version module rather than
 /// imported from it.
+#[must_use]
 pub fn latest_version() -> u32 {
     v_latest::NICKEL_VERSION_LATEST
 }

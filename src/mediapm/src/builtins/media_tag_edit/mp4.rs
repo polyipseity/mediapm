@@ -136,6 +136,18 @@ fn atom_ident_owned(ident: &AtomIdent<'_>) -> AtomIdent<'static> {
     }
 }
 
+/// Removes every atom whose name matches `name` case-insensitively.
+fn remove_atoms_matching_name(ilst: &mut Ilst, name: &str) {
+    let idents: Vec<AtomIdent<'static>> = (&*ilst)
+        .into_iter()
+        .filter(|atom| ident_name(atom.ident()).eq_ignore_ascii_case(name))
+        .map(|atom| atom_ident_owned(atom.ident()))
+        .collect();
+    for ident in idents {
+        ilst.remove(&ident).for_each(drop);
+    }
+}
+
 fn apply_payload(
     ilst: &mut Ilst,
     payload: &TagPayload,
@@ -144,9 +156,13 @@ fn apply_payload(
     let payload = super::TagNameRule::Mp4Atom.canonicalize(payload);
     for entry in &payload.entries {
         let ident = atom_ident(&entry.name)?;
+        // `TagPayload::from_pairs` folds case-variant names keeping the first
+        // spelling, but MP4 atom ids are case-sensitive on disk. Removing every
+        // case-insensitive match before writing the payload spelling keeps a
+        // stale variant (`©Nam` next to `©nam`) from surviving the write.
+        remove_atoms_matching_name(ilst, &entry.name);
         if entry.values.is_empty() {
             // Match vorbis/id3: an empty value list removes the tag instead of erroring.
-            ilst.remove(&ident).for_each(drop);
             continue;
         }
         if entry.values.len() > 1 {
@@ -257,6 +273,52 @@ mod tests {
             read_back.get("\u{a9}gen"),
             Some(&["Jazz".to_string(), "Bebop".to_string()][..])
         );
+    }
+
+    #[test]
+    fn m4a_mixed_case_atom_is_replaced_not_left_stale() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("t.m4a");
+        write_silent_m4a(&path);
+        // Seed the mixed-case spelling directly: `from_pairs` would fold it.
+        let seed = TagPayload {
+            entries: vec![crate::builtins::media_tag_edit::payload::TagEntry {
+                name: "\u{a9}Nam".into(),
+                values: vec!["Old title".into()],
+            }],
+        };
+        mp4::write(&path, &seed, &super::super::DeleteTags::default()).expect("seed mixed case");
+
+        let payload = TagPayload::from_pairs(vec![("\u{a9}nam".into(), "New title".into())]);
+        mp4::write(&path, &payload, &super::super::DeleteTags::default()).expect("write canonical");
+
+        let names = on_disk_atom_names(&path);
+        assert!(
+            names.iter().filter(|name| name.eq_ignore_ascii_case("\u{a9}nam")).count() == 1,
+            "exactly one title atom remains: {names:?}"
+        );
+        assert!(names.iter().any(|name| name == "\u{a9}nam"), "canonical spelling wins: {names:?}");
+        assert!(
+            !names.iter().any(|name| name == "\u{a9}Nam"),
+            "the mixed-case atom is removed, not left stale: {names:?}"
+        );
+        assert_eq!(
+            mp4::read(&path).expect("read").get("\u{a9}nam"),
+            Some(&["New title".to_string()][..])
+        );
+    }
+
+    /// Every atom ident on disk, in file order, without payload folding.
+    fn on_disk_atom_names(path: &std::path::Path) -> Vec<String> {
+        use lofty::config::ParseOptions;
+        use lofty::file::AudioFile as _;
+        use lofty::mp4::Mp4File;
+        use lofty::probe::Probe;
+
+        let mut reader =
+            Probe::open(path).expect("open").guess_file_type().expect("type").into_inner();
+        let file = Mp4File::read_from(&mut reader, ParseOptions::default()).expect("read mp4");
+        file.ilst().into_iter().flatten().map(|atom| super::ident_name(atom.ident())).collect()
     }
 
     #[test]
