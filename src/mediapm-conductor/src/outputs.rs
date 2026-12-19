@@ -308,10 +308,12 @@ async fn write_run_outputs<Cas: CasApi + ?Sized>(
             source: std::io::Error::other(source),
         })?;
     encoded.push(b'\n');
-    std::fs::write(&manifest_path, encoded).map_err(|source| StepOutputError::Io {
-        operation: "write the step-output manifest",
-        path: manifest_path,
-        source,
+    mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded).map_err(|source| {
+        StepOutputError::Io {
+            operation: "write the step-output manifest",
+            path: manifest_path,
+            source,
+        }
     })
 }
 
@@ -345,10 +347,8 @@ async fn write_one_output<Cas: CasApi + ?Sized>(
             source,
         })?;
     }
-    std::fs::write(&path, text).map_err(|source| StepOutputError::Io {
-        operation: "write a step output",
-        path: path.clone(),
-        source,
+    mediapm_utils::fs::write_bytes_atomically(&path, text.as_bytes()).map_err(|source| {
+        StepOutputError::Io { operation: "write a step output", path: path.clone(), source }
     })?;
     Ok(Some(path_to_manifest_name(&relative)))
 }
@@ -359,6 +359,10 @@ async fn write_one_output<Cas: CasApi + ?Sized>(
 /// candidates: a user's own file or an unrelated directory under `outputs/` is
 /// never deleted. The run just written is kept even if its clock is odd, and a
 /// folder stamped in the future is not "old" (the subtraction saturates).
+///
+/// A missing root is the ordinary state of a first run, but any other failure
+/// to read, inspect, or remove an entry is a warning: retention that silently
+/// stops working would let the directory grow without bound.
 fn prune_run_dirs(
     outputs_root: &Path,
     now_ms: u64,
@@ -366,17 +370,43 @@ fn prune_run_dirs(
     current_run: Option<&Path>,
     warnings: &mut Vec<String>,
 ) {
-    let Ok(entries) = std::fs::read_dir(outputs_root) else {
-        return;
+    let entries = match std::fs::read_dir(outputs_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            warnings.push(format!(
+                "step outputs: reading '{}' for pruning failed: {error}",
+                outputs_root.display()
+            ));
+            return;
+        }
     };
     let retention_ms = retention_seconds.saturating_mul(1000);
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!(
+                    "step outputs: reading an entry of '{}' for pruning failed: {error}",
+                    outputs_root.display()
+                ));
+                continue;
+            }
+        };
         let path = entry.path();
         if current_run == Some(path.as_path()) {
             continue;
         }
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                warnings.push(format!(
+                    "step outputs: inspecting '{}' for pruning failed: {error}",
+                    path.display()
+                ));
+                continue;
+            }
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
@@ -890,5 +920,187 @@ mod tests {
         assert_eq!(outcome.warnings.len(), 1);
         assert!(outcome.warnings[0].contains("pruning"), "{:?}", outcome.warnings);
         assert!(expired.exists());
+    }
+
+    /// A root that cannot be read for pruning is a warning, not a silent no-op:
+    /// retention that quietly stopped working would let the directory grow.
+    #[tokio::test]
+    async fn an_unreadable_outputs_root_for_pruning_becomes_a_warning() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        std::fs::write(&outputs_root, b"a file where the root should be").expect("block root");
+        let cas = InMemoryCas::new();
+
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &ConductorState::new_empty(),
+            &names("w"),
+            false,
+            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            10_000,
+        )
+        .await;
+
+        assert_eq!(outcome.dir, None);
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(outcome.warnings[0].contains("pruning"), "{:?}", outcome.warnings);
+    }
+
+    /// Every capture selector keeps the extension a reader expects, and JSON
+    /// content is written as readable text rather than only hashed.
+    #[tokio::test]
+    async fn capture_kinds_map_to_readable_file_extensions() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        let cas = InMemoryCas::new();
+        let text = cas.put(bytes::Bytes::from_static(b"text")).await.expect("store text");
+        let report =
+            cas.put(bytes::Bytes::from_static(br#"{"written":2}"#)).await.expect("store report");
+        let state = state_with_outputs(
+            "w",
+            "s",
+            [
+                ("stdout", "stdout", Some(text), true),
+                ("stderr", "stderr", Some(text), true),
+                ("code", "process_code", Some(text), true),
+                ("regex", "file_regex:output/.*", Some(text), true),
+                ("folder", "folder:output/dir", Some(text), true),
+                ("flat", "folder_flat:output/dir", Some(text), true),
+                ("report", "file:output/report.json", Some(report), true),
+                ("plain", "file:output/notes", Some(text), true),
+            ],
+        );
+
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &state,
+            &names("w"),
+            false,
+            default_policy(),
+            3,
+        )
+        .await;
+
+        let dir = outcome.dir.expect("dir");
+        assert_eq!(outcome.warnings.len(), 0, "{:?}", outcome.warnings);
+        let base = dir.join("w").join("s");
+        for (name, extension) in [
+            ("stdout", "stdout.txt"),
+            ("stderr", "stderr.txt"),
+            ("code", "code.txt"),
+            ("regex", "list.txt"),
+            ("folder", "list.txt"),
+            ("flat", "list.txt"),
+            ("report", "json"),
+            ("plain", "out"),
+        ] {
+            let path = base.join(format!("{name}.{extension}"));
+            assert!(path.is_file(), "{name} must be written as {}", path.display());
+        }
+        assert_eq!(
+            std::fs::read_to_string(base.join("report.json")).expect("report file"),
+            r#"{"written":2}"#,
+            "JSON content is readable text, not only a hash"
+        );
+    }
+
+    /// Two output names differing only in case are written to distinct files.
+    ///
+    /// `Report.stdout.txt` and `report.stdout.txt` are one file on APFS and
+    /// NTFS, so the manifest would list two rows for one written file and the
+    /// second write would silently replace the first. The case-folded key makes
+    /// the collision visible on every platform, and the first path keeps its
+    /// original spelling.
+    #[tokio::test]
+    async fn case_differing_names_get_distinct_files() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        let cas = InMemoryCas::new();
+        let upper = cas.put(bytes::Bytes::from_static(b"upper")).await.expect("store");
+        let lower = cas.put(bytes::Bytes::from_static(b"lower")).await.expect("store");
+        let state = state_with_outputs(
+            "w",
+            "s",
+            [("Report", "stdout", Some(upper), true), ("report", "stdout", Some(lower), true)],
+        );
+
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &state,
+            &names("w"),
+            false,
+            default_policy(),
+            4,
+        )
+        .await;
+
+        let dir = outcome.dir.expect("dir");
+        let manifest = manifest(&dir);
+        let rows = manifest["outputs"].as_array().expect("rows");
+        let files: Vec<&str> = rows.iter().filter_map(|row| row["file"].as_str()).collect();
+        assert_eq!(files.len(), 2, "both outputs are written");
+        assert_eq!(files[0], "w/s/Report.stdout.txt", "the first path keeps its spelling");
+        assert_ne!(
+            files[0].to_ascii_lowercase(),
+            files[1].to_ascii_lowercase(),
+            "the two rows must not name one case-insensitive file: {files:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(files[0])).expect("first"), "upper");
+        assert_eq!(std::fs::read_to_string(dir.join(files[1])).expect("second"), "lower");
+    }
+
+    /// Components stay inside one path segment and stay creatable on Windows.
+    #[test]
+    fn components_are_safe_and_windows_portable() {
+        assert_eq!(step_output_component("../a"), ".._a", "a separator becomes one character");
+        assert_eq!(step_output_component("a/b"), "a_b");
+        assert_eq!(step_output_component("..."), "_");
+        assert_eq!(step_output_component("name."), "name", "Windows drops a trailing dot");
+        assert_eq!(step_output_component("CON"), "_CON", "a device name is reserved");
+        assert_eq!(step_output_component("con.txt"), "_con.txt");
+    }
+
+    /// The text limit is inclusive: exactly 1 MiB is written, one byte more is
+    /// left in the CAS and named by hash only.
+    #[tokio::test]
+    async fn text_limit_boundary_is_inclusive() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        let cas = InMemoryCas::new();
+        let limit = usize::try_from(STEP_OUTPUT_TEXT_LIMIT_BYTES).expect("limit fits usize");
+        let at_limit = cas.put(bytes::Bytes::from(vec![b'a'; limit])).await.expect("store");
+        let over_limit = cas.put(bytes::Bytes::from(vec![b'b'; limit + 1])).await.expect("store");
+        let state = state_with_outputs(
+            "w",
+            "s",
+            [("at", "stdout", Some(at_limit), true), ("over", "stdout", Some(over_limit), true)],
+        );
+
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &state,
+            &names("w"),
+            false,
+            default_policy(),
+            6,
+        )
+        .await;
+
+        let dir = outcome.dir.expect("dir");
+        let written = dir.join("w/s/at.stdout.txt");
+        assert_eq!(
+            std::fs::metadata(&written).expect("at-limit file").len(),
+            STEP_OUTPUT_TEXT_LIMIT_BYTES,
+            "exactly at the limit is written"
+        );
+        let manifest = manifest(&dir);
+        let rows = manifest["outputs"].as_array().expect("rows");
+        let over = rows.iter().find(|row| row["name"] == "over").expect("over row");
+        assert_eq!(over["file"], serde_json::Value::Null, "one byte over stays in the CAS");
+        assert_eq!(over["cas_hash"], over_limit.to_string());
     }
 }

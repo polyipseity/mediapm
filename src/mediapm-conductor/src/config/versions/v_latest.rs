@@ -444,6 +444,27 @@ impl Default for StepOutputPolicyLatest {
     }
 }
 
+impl StepOutputPolicyLatest {
+    /// The policy this entry resolves to, with an unstated retention replaced
+    /// by the documented default.
+    ///
+    /// Two documents can state the same effective policy differently
+    /// (`{ save }` versus `{ save, retention_seconds = 604800 }`), so merge and
+    /// resolution compare this value rather than the wire shape.
+    pub(crate) fn resolved(self) -> StepOutputPolicy {
+        StepOutputPolicy {
+            save: self.save,
+            retention_seconds: match self.retention_seconds {
+                RetentionSecondsLatest::Unstated => {
+                    crate::defaults::default_step_output_retention_seconds()
+                }
+                RetentionSecondsLatest::Never => None,
+                RetentionSecondsLatest::Seconds(seconds) => Some(seconds),
+            },
+        }
+    }
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct ConductorRuntimeConfigLatest {
@@ -1076,18 +1097,9 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
             instance_key_secret: rt
                 .instance_key_secret
                 .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
-            step_output: rt.step_output.map_or_else(StepOutputPolicy::default, |policy| {
-                StepOutputPolicy {
-                    save: policy.save,
-                    retention_seconds: match policy.retention_seconds {
-                        RetentionSecondsLatest::Unstated => {
-                            crate::defaults::default_step_output_retention_seconds()
-                        }
-                        RetentionSecondsLatest::Never => None,
-                        RetentionSecondsLatest::Seconds(seconds) => Some(seconds),
-                    },
-                }
-            }),
+            step_output: rt
+                .step_output
+                .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
             verify_on_read: rt
                 .verify_on_read
                 .unwrap_or_else(crate::defaults::default_verify_on_read),
@@ -1752,6 +1764,43 @@ mod tests {
         let resolved: crate::config::ConductorRuntimeConfig = latest.into();
         assert!(!resolved.instance_key_secret.use_secret);
         assert!(resolved.instance_key_secret.require_generated_format);
+    }
+
+    /// The three retention states stay distinct on the wire and resolve to
+    /// their three meanings: absent keeps the default, `null` never expires,
+    /// and a number is that many seconds.
+    #[test]
+    fn step_output_retention_states_round_trip() {
+        let encode = |policy: StepOutputPolicyLatest| {
+            serde_json::to_value(policy).expect("policy serializes")
+        };
+
+        let unstated = StepOutputPolicyLatest {
+            save: true,
+            retention_seconds: RetentionSecondsLatest::Unstated,
+        };
+        assert_eq!(encode(unstated), serde_json::json!({ "save": true }));
+        assert_eq!(
+            unstated.resolved().retention_seconds,
+            crate::defaults::default_step_output_retention_seconds(),
+            "an unstated retention resolves to the default"
+        );
+
+        let never =
+            StepOutputPolicyLatest { save: true, retention_seconds: RetentionSecondsLatest::Never };
+        assert_eq!(encode(never), serde_json::json!({ "save": true, "retention_seconds": null }));
+        assert_eq!(never.resolved().retention_seconds, None, "null never expires");
+
+        let seconds = StepOutputPolicyLatest {
+            save: false,
+            retention_seconds: RetentionSecondsLatest::Seconds(60),
+        };
+        assert_eq!(encode(seconds), serde_json::json!({ "save": false, "retention_seconds": 60 }));
+        assert_eq!(seconds.resolved().retention_seconds, Some(60));
+
+        let decoded: StepOutputPolicyLatest =
+            serde_json::from_value(encode(never)).expect("a null retention decodes back to never");
+        assert_eq!(decoded.retention_seconds, RetentionSecondsLatest::Never);
     }
 
     /// Documents that a boundary `ConductorRuntimeConfigLatest` with no

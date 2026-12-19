@@ -1,4 +1,4 @@
-# ||| Schema version 8 — Unified conductor config document (v8).
+# ||| Schema version 9 — Unified conductor config document (v9).
 # |||
 # ||| This contract validates the Nickel envelope shape that Rust deserializes
 # ||| into `v_latest::NickelEnvelopeLatest`. Keep fields and their types in
@@ -387,7 +387,7 @@ let RejectBuiltinEnvVarsV6 =
         (std.record.fields tools))
 in
 
-# ||| Top-level persisted Nickel document envelope for schema version 8.
+# ||| Top-level persisted Nickel document envelope for schema version 9.
 # ||| Closed record: unknown top-level fields are rejected (S-A1).
 let NickelDocumentV6 = {
   version | VersionNineV9,

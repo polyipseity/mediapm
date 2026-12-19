@@ -37,7 +37,7 @@ use crate::error::ConductorError;
 
 use super::v_latest::{
     ConductorRuntimeConfigLatest, InstanceKeySecretConfigLatest, NICKEL_VERSION_LATEST,
-    NickelEnvelopeLatest, OutputPolicyLatest, WorkflowSpecLatest,
+    NickelEnvelopeLatest, OutputPolicyLatest, StepOutputPolicyLatest, WorkflowSpecLatest,
 };
 
 /// Reads and evaluates one `.ncl` file into a presence-preserving source
@@ -318,7 +318,14 @@ impl MergeState {
         }
 
         match (self.runtime_step_output_source.as_ref(), rt.step_output) {
-            (Some(first_path), Some(value)) if self.merged.runtime.step_output != Some(value) => {
+            // Compare resolved policies: `{ save }` and
+            // `{ save, retention_seconds = 604800 }` are the same effective
+            // policy, so the wire difference between an unstated retention and
+            // the default must not read as a conflict.
+            (Some(first_path), Some(value))
+                if self.merged.runtime.step_output.map(StepOutputPolicyLatest::resolved)
+                    != Some(value.resolved()) =>
+            {
                 self.conflicts.push(MergeConflict::ConflictingRuntime {
                     field: "step_output",
                     first_path: first_path.clone(),
@@ -567,6 +574,63 @@ mod tests {
             message.contains("payload_staging")
                 && message.contains("copy.ncl")
                 && message.contains("hard.ncl"),
+            "the conflict must name the field and both documents: {message}",
+        );
+    }
+
+    /// Two documents stating the same effective step-output policy in
+    /// different wire shapes merge cleanly, while a real difference conflicts.
+    ///
+    /// An absent retention means the default, so `{ save = true }` and
+    /// `{ save = true, retention_seconds = 604800 }` are one policy; comparing
+    /// the raw wire values would reject a perfectly consistent pair.
+    #[test]
+    fn merge_runtime_step_output_compares_resolved_policies() {
+        use crate::config::versions::v_latest::RetentionSecondsLatest;
+
+        let stated = |policy: StepOutputPolicyLatest| {
+            let mut document = envelope();
+            document.runtime.step_output = Some(policy);
+            document
+        };
+        let implicit_retention = StepOutputPolicyLatest {
+            save: true,
+            retention_seconds: RetentionSecondsLatest::Unstated,
+        };
+        let explicit_default = StepOutputPolicyLatest {
+            save: true,
+            retention_seconds: RetentionSecondsLatest::Seconds(
+                crate::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS,
+            ),
+        };
+
+        let merged = merge_documents(&[
+            source("implicit.ncl", stated(implicit_retention)),
+            source("explicit.ncl", stated(explicit_default)),
+        ])
+        .expect("the same effective policy in two wire shapes must merge");
+        assert_eq!(
+            merged.runtime.step_output,
+            crate::config::StepOutputPolicy::default(),
+            "the merged document resolves to the one policy both stated",
+        );
+
+        let err = merge_documents(&[
+            source(
+                "short.ncl",
+                stated(StepOutputPolicyLatest {
+                    save: true,
+                    retention_seconds: RetentionSecondsLatest::Seconds(60),
+                }),
+            ),
+            source("long.ncl", stated(explicit_default)),
+        ])
+        .expect_err("different retentions must conflict");
+        let message = format!("{err}");
+        assert!(
+            message.contains("step_output")
+                && message.contains("short.ncl")
+                && message.contains("long.ncl"),
             "the conflict must name the field and both documents: {message}",
         );
     }

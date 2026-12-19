@@ -1374,6 +1374,31 @@ mod tests {
         );
     }
 
+    /// The v9 contract refuses a retention that is negative or fractional: the
+    /// Rust side stores whole unsigned seconds, so a value it cannot represent
+    /// must fail at the schema instead of being truncated or wrapped.
+    #[test]
+    fn v9_step_output_retention_must_be_a_whole_non_negative_number() {
+        for (case, source) in [
+            (
+                "negative",
+                r"{ version = 9, runtime = { step_output = { retention_seconds = -1 } } }",
+            ),
+            (
+                "fractional",
+                r"{ version = 9, runtime = { step_output = { retention_seconds = 1.5 } } }",
+            ),
+        ] {
+            let err = decode_document(source.as_bytes())
+                .expect_err("an unrepresentable retention must be rejected");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("retention_seconds"),
+                "{case}: the error must name the field: {msg}"
+            );
+        }
+    }
+
     /// A v8 document migrates to v9 with the policy group absent (defaults
     /// apply), and a v9 policy does not survive a downgrade to v8.
     #[test]

@@ -258,8 +258,8 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     let summary = conductor.run_workflow(workflow_name, options).await?;
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
-    if let Some(dir) = &summary.step_outputs_dir {
-        println!("Step outputs: {}", dir.display());
+    if let Some(line) = step_outputs_line(&summary) {
+        println!("{line}");
     }
     for warning in &summary.warnings {
         eprintln!("warning: {warning}");
@@ -285,6 +285,16 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
 /// reason the line folds them: they never ran because an ancestor failed.
 fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
     (summary.failed_steps + summary.blocked_steps > 0).then_some(1)
+}
+
+/// Renders the `Step outputs:` line for a run that wrote a directory, or
+/// `None` when it wrote nothing.
+///
+/// Pure so the printed line is asserted rather than only compiled: one line
+/// per written run directory, and no line at all for a failed, unsaved, or
+/// empty run.
+fn step_outputs_line(summary: &RunSummary) -> Option<String> {
+    summary.step_outputs_dir.as_ref().map(|dir| format!("Step outputs: {}", dir.display()))
 }
 
 /// Renders the one line `conductor run` prints for a finished workflow run.
@@ -655,7 +665,7 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, change_instance_invalidation, gc_summary_line, marker_change_message,
-        set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
+        set_instance_invalidation, step_outputs_line, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1291,6 +1301,24 @@ mod tests {
         for (case, summary, expected) in cases {
             assert_eq!(workflow_run_line("default", &summary), expected, "{case}");
         }
+    }
+
+    /// The step-output line appears exactly when a run wrote a directory.
+    #[test]
+    fn step_outputs_line_reports_only_a_written_directory() {
+        assert_eq!(
+            step_outputs_line(&RunSummary::default()),
+            None,
+            "a run that wrote nothing prints no line"
+        );
+
+        let dir = std::path::PathBuf::from("outputs").join("1000");
+        let written = RunSummary { step_outputs_dir: Some(dir.clone()), ..RunSummary::default() };
+        assert_eq!(
+            step_outputs_line(&written),
+            Some(format!("Step outputs: {}", dir.display())),
+            "a written directory prints its path"
+        );
     }
 
     /// The process status agrees with the printed `✗`: a run with failed or

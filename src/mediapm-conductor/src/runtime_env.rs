@@ -536,12 +536,17 @@ pub fn ensure_runtime_gitignore(conductor_dir: &Path) -> Result<(), ConductorErr
 /// Appends extra entries to the conductor runtime root `.gitignore`.
 ///
 /// Deduplicates per line: each non-empty line `extra` names that the file
-/// already holds is skipped, and only missing lines are appended (each
+/// already holds is skipped, and only missing lines are added (each
 /// terminated by a newline). Per-line rather than per-block, because a
 /// caller's block may repeat an entry the file already lists beside entries
 /// it does not (a mediapm construction extend carrying the example line next
 /// to new cache entries), where a block-level containment check would append
 /// the whole block and duplicate the shared line.
+///
+/// The merged entry block stays sorted: a root written before an entry
+/// existed gets it in its sorted place rather than at the end, and extending
+/// the same block twice leaves the file byte-identical. Comment lines are kept
+/// ahead of the sorted entries; empty lines are dropped.
 ///
 /// # Errors
 ///
@@ -555,23 +560,23 @@ pub fn extend_runtime_gitignore(conductor_dir: &Path, extra: &str) -> Result<(),
         path: gitignore_path.clone(),
         source,
     })?;
-    let mut missing: Vec<&str> = Vec::new();
-    for line in extra.lines().filter(|line| !line.is_empty()) {
-        if missing.contains(&line) {
-            continue;
+    let mut comments: Vec<&str> = Vec::new();
+    let mut entries: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in content.lines().filter(|line| !line.is_empty()) {
+        if line.starts_with('#') {
+            comments.push(line);
+        } else {
+            entries.insert(line.to_string());
         }
-        if content.lines().any(|existing| existing == line) {
-            continue;
-        }
-        missing.push(line);
     }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let mut new_content = content;
-    for line in missing {
+    entries.extend(extra.lines().filter(|line| !line.is_empty()).map(ToOwned::to_owned));
+    let mut new_content = String::new();
+    for line in comments.into_iter().chain(entries.iter().map(String::as_str)) {
         new_content.push_str(line);
         new_content.push('\n');
+    }
+    if new_content == content {
+        return Ok(());
     }
     mediapm_utils::fs::write_bytes_atomically(&gitignore_path, new_content.as_bytes()).map_err(
         |source| ConductorError::Io {
@@ -868,6 +873,35 @@ mod tests {
         assert_eq!(
             tools_count, 1,
             "/tools/ should appear exactly once, got {tools_count}\ncontent:\n{content}"
+        );
+    }
+
+    /// An upgraded root gets a new entry in its sorted place, not at the end,
+    /// and a repeated extend leaves the file byte-identical.
+    #[test]
+    fn extend_runtime_gitignore_keeps_entries_sorted_on_an_upgraded_root() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = dir.path().join(".conductor");
+        fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let gitignore = conductor_dir.join(".gitignore");
+        // A root written before `/outputs/` existed, in the old order.
+        fs::write(&gitignore, "/.env\n/.env.example\n/.env.generated\n/instance-key-secret.hex\n")
+            .expect("seed an upgraded .gitignore");
+
+        extend_runtime_gitignore(&conductor_dir, CONDUCTOR_GITIGNORE_CONTENT)
+            .expect("extend upgraded root");
+        let content = fs::read_to_string(&gitignore).expect("read .gitignore");
+        assert_eq!(
+            content, CONDUCTOR_GITIGNORE_CONTENT,
+            "the merge must insert the missing entry in sorted order"
+        );
+
+        extend_runtime_gitignore(&conductor_dir, CONDUCTOR_GITIGNORE_CONTENT)
+            .expect("re-extend upgraded root");
+        assert_eq!(
+            fs::read_to_string(&gitignore).expect("read .gitignore"),
+            content,
+            "a repeated extend must not rewrite or reorder the file"
         );
     }
 

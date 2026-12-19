@@ -1563,6 +1563,80 @@ mod tests {
         conductor.shutdown().await.expect("conductor shutdown");
     }
 
+    /// A successful run with captured outputs reports the run directory on its
+    /// summary and leaves it on disk with its manifest.
+    ///
+    /// This is the only wiring that turns the export outcome into summary
+    /// fields, so it is asserted through a real run rather than a unit call.
+    #[tokio::test]
+    async fn a_capturing_run_reports_its_step_outputs_directory() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_capturing_workflow_config(dir.path());
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let summary = conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("workflow run");
+
+        let outputs =
+            summary.step_outputs_dir.expect("a capturing run reports its output directory");
+        assert!(
+            outputs.starts_with(conductor.storage_paths().conductor_dir.join("outputs")),
+            "the directory lives under the conductor outputs root: {}",
+            outputs.display()
+        );
+        assert!(outputs.join("manifest.json").is_file(), "the manifest must be on disk");
+        assert!(
+            outputs.join("default").join("step-echo").join("out.stdout.txt").is_file(),
+            "the captured text must be readable in the run directory"
+        );
+        assert!(
+            summary.warnings.is_empty(),
+            "a clean export warns nothing: {:?}",
+            summary.warnings
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// A retention failure becomes a warning on the summary and the run stays
+    /// `Ok`: output housekeeping never fails the workflow.
+    #[tokio::test]
+    async fn a_step_output_prune_failure_is_a_summary_warning() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        // A file where the outputs root belongs makes pruning's directory read
+        // fail without touching any workflow state.
+        std::fs::write(paths.conductor_dir.join("outputs"), b"not a directory")
+            .expect("block the outputs root");
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let summary = conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("housekeeping problems must not fail the run");
+
+        assert!(summary.step_outputs_dir.is_none(), "nothing was written");
+        assert!(
+            summary.warnings.iter().any(|warning| warning.contains("pruning")),
+            "the prune failure must reach the summary: {:?}",
+            summary.warnings
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
     /// Explicit config-doc paths are used as-is (existing files only), in
     /// order; missing explicit paths are skipped.
     #[test]
@@ -1862,6 +1936,55 @@ mod tests {
             workflows: vec![crate::config::WorkflowSpec {
                 name: workflow.to_string(),
                 ..crate::config::WorkflowSpec::default()
+            }],
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            dir.join("conductor.ncl"),
+            versions::encode_document(doc).expect("encode config"),
+        )
+        .expect("write config");
+    }
+
+    /// Builds a one-step workflow that captures the echo builtin's stdout, at
+    /// the location standalone discovery reads.
+    fn write_capturing_workflow_config(dir: &Path) {
+        use crate::config::{
+            CaptureKind, InputBinding, OutputCaptureSpec, SaveMode, ToolKindSpec, ToolSpec,
+            WorkflowSpec, WorkflowStepSpec,
+        };
+
+        let doc = NickelDocument {
+            tools: BTreeMap::from([(
+                "echo@v1".to_string(),
+                ToolSpec {
+                    kind: ToolKindSpec::Builtin { builtin_id: "echo@v1".to_string() },
+                    name: "echo".to_string(),
+                    ..ToolSpec::default()
+                },
+            )]),
+            workflows: vec![WorkflowSpec {
+                name: "default".to_string(),
+                steps: vec![WorkflowStepSpec {
+                    id: "step-echo".to_string(),
+                    tool: "echo@v1".to_string(),
+                    inputs: BTreeMap::from([(
+                        "text".to_string(),
+                        InputBinding::String("captured".to_string()),
+                    )]),
+                    outputs: BTreeMap::from([(
+                        "out".to_string(),
+                        OutputCaptureSpec {
+                            name: "out".to_string(),
+                            capture: CaptureKind::parse_token("stdout").expect("capture"),
+                            save: SaveMode::True,
+                            allow_empty: false,
+                        },
+                    )]),
+                    runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
+                    depends_on: Vec::new(),
+                }],
+                ..WorkflowSpec::default()
             }],
             ..NickelDocument::default()
         };
