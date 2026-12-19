@@ -19,7 +19,7 @@ clippy-pkg = ["clippy", "--all-targets", "--all-features", "-p"]
 test-pkg = ["run", "--package", "cargo-bin", "--", "cargo-nextest", "run", "--all-targets", "--all-features", "-p"]
 
 [env]
-# Nickel's migration ladder rebuilds deeply nested records; the production
+# Nickel's recursive migration ladder rebuilds deeply nested records; the production
 # binaries reserve a 32 MiB stack for it (src/*/main.rs). Test harnesses run
 # each test on a libtest thread with std's default stack, and documents written
 # by older versions walk several migration hops before decoding, so unit and

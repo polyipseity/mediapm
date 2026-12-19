@@ -213,9 +213,8 @@ async fn step_outputs_render_one_line_per_run_directory() -> Result<(), MediaPmE
             stdout_rows.iter().filter_map(|row| row["step"].as_str()).collect();
         assert_eq!(steps.len(), 2, "both steps captured stdout: {rows:?}");
         for row in stdout_rows {
-            if let Some(file) = row["file"].as_str() {
-                assert!(directory.join(file).is_file(), "{file} must exist under the run folder");
-            }
+            let file = row["file"].as_str().expect("a text stdout capture names its file");
+            assert!(directory.join(file).is_file(), "{file} must exist under the run folder");
         }
     }
 

@@ -963,6 +963,11 @@ mod tests {
             resolved.environment.profiler_enabled,
             crate::config::defaults::default_profiler_enabled()
         );
+        assert_eq!(resolved.step_output.save, crate::config::defaults::default_step_output_save());
+        assert_eq!(
+            resolved.step_output.retention_seconds,
+            crate::config::defaults::default_step_output_retention_seconds()
+        );
         assert_eq!(
             resolved.auth.auto_refresh,
             crate::config::defaults::default_auth_auto_refresh()
@@ -1232,6 +1237,8 @@ mod tests {
         assert!(boundary.caching.reconstructed_cache_ttl_seconds.is_some());
         assert!(boundary.lifecycle.instance_ttl_seconds.is_some());
         assert!(boundary.environment.profiler_enabled.is_some());
+        assert!(boundary.step_output.save.is_some());
+        assert!(boundary.step_output.retention_seconds.is_some());
 
         assert!(
             boundary.materialization.payload_staging.is_none(),

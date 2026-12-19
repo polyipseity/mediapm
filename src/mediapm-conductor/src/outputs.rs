@@ -308,13 +308,22 @@ async fn write_run_outputs<Cas: CasApi + ?Sized>(
             source: std::io::Error::other(source),
         })?;
     encoded.push(b'\n');
-    mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded).map_err(|source| {
-        StepOutputError::Io {
+    if let Err(source) = mediapm_utils::fs::write_bytes_atomically(&manifest_path, &encoded) {
+        // The directory is only useful with its manifest: remove what this run
+        // wrote rather than leave an unindexed folder for retention to age out.
+        if let Err(cleanup) = std::fs::remove_dir_all(directory) {
+            warnings.push(format!(
+                "step outputs: removing incomplete '{}' failed: {cleanup}",
+                directory.display()
+            ));
+        }
+        return Err(StepOutputError::Io {
             operation: "write the step-output manifest",
             path: manifest_path,
             source,
-        }
-    })
+        });
+    }
+    Ok(())
 }
 
 /// Writes one captured output when it is small UTF-8 text.
@@ -752,6 +761,8 @@ mod tests {
         let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
         let captured_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
         let empty = ConductorState::new_empty();
+        let stale = outputs_root.join("100");
+        std::fs::create_dir_all(&stale).expect("stale dir");
 
         let unsaved = export_step_outputs(
             &cas,
@@ -764,6 +775,7 @@ mod tests {
         )
         .await;
         assert_eq!(unsaved.dir, None);
+        assert!(!stale.exists(), "retention prunes even when save is false");
 
         let nothing = export_step_outputs(
             &cas,
@@ -779,6 +791,25 @@ mod tests {
         assert!(
             !outputs_root.exists() || std::fs::read_dir(&outputs_root).expect("root").count() == 0
         );
+    }
+
+    /// A manifest write failure removes the run directory it had created.
+    ///
+    /// A directory named like the manifest blocks the atomic manifest write;
+    /// the half-written run must not survive as an unindexed folder.
+    #[tokio::test]
+    async fn manifest_write_failure_removes_the_incomplete_run_dir() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let directory = root.path().join("run");
+        std::fs::create_dir_all(directory.join(STEP_OUTPUT_MANIFEST_FILE))
+            .expect("block the manifest path with a directory");
+        let cas = InMemoryCas::new();
+        let mut warnings = Vec::new();
+
+        let result = write_run_outputs(&cas, &directory, &[], &mut warnings).await;
+
+        assert!(result.is_err(), "a blocked manifest path must fail the write");
+        assert!(!directory.exists(), "the incomplete run directory must be removed");
     }
 
     /// Retention keeps a directory exactly at the boundary and removes one

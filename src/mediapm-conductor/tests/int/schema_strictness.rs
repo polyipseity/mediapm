@@ -11,7 +11,9 @@
 use mediapm_conductor::ConfigPayloadStaging;
 use mediapm_conductor::NickelDocument;
 use mediapm_conductor::PayloadStaging;
-use mediapm_conductor::config::versions::{decode_document, encode_document, validate_v1_document};
+use mediapm_conductor::config::versions::{
+    decode_document, encode_document, latest_version, validate_v1_document,
+};
 use mediapm_conductor::config::{
     ConductorRuntimeConfig, OutputCaptureSpec, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec,
     WorkflowSpec, WorkflowStepSpec,
@@ -790,7 +792,11 @@ fn regression_a_v4_document_round_trips_byte_for_byte() {
 
     let first = encode_document(doc).expect("encode");
     let text = String::from_utf8(first.clone()).expect("encoded document is UTF-8");
-    assert!(text.contains("version = 9"), "the encoder writes the active schema marker: {text}");
+    let active = latest_version();
+    assert!(
+        text.contains(&format!("version = {active}")),
+        "the encoder writes the active schema marker: {text}"
+    );
     assert!(
         text.contains("payload_staging = \"hard_link\""),
         "the encoder has to write a strategy the default does not already give: {text}"
@@ -832,7 +838,11 @@ fn regression_a_v7_payload_root_is_dropped_on_migration_to_v8() {
 
     let encoded = encode_document(doc).expect("encode");
     let text = String::from_utf8(encoded).expect("encoded document is UTF-8");
-    assert!(text.contains("version = 9"), "the migration stamps the active schema: {text}");
+    let active = latest_version();
+    assert!(
+        text.contains(&format!("version = {active}")),
+        "the migration stamps the active schema: {text}"
+    );
     assert!(!text.contains("payload_root"), "the recorded host path is gone: {text}");
     assert!(
         text.contains("payload_staging = \"hard_link\""),

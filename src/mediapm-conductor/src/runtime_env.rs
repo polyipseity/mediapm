@@ -543,10 +543,13 @@ pub fn ensure_runtime_gitignore(conductor_dir: &Path) -> Result<(), ConductorErr
 /// to new cache entries), where a block-level containment check would append
 /// the whole block and duplicate the shared line.
 ///
-/// The merged entry block stays sorted: a root written before an entry
-/// existed gets it in its sorted place rather than at the end, and extending
-/// the same block twice leaves the file byte-identical. Comment lines are kept
-/// ahead of the sorted entries; empty lines are dropped.
+/// The merged managed entry block stays sorted: a root written before an
+/// entry existed gets it in its sorted place rather than at the end, and
+/// extending the same block twice leaves the file byte-identical. Only entries
+/// this function manages are reordered: every other line, including comments,
+/// blank lines, and a user's negation patterns, keeps its place and order,
+/// because `.gitignore` order is semantic (a negation only overrides what
+/// precedes it).
 ///
 /// # Errors
 ///
@@ -560,20 +563,38 @@ pub fn extend_runtime_gitignore(conductor_dir: &Path, extra: &str) -> Result<(),
         path: gitignore_path.clone(),
         source,
     })?;
-    let mut comments: Vec<&str> = Vec::new();
-    let mut entries: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for line in content.lines().filter(|line| !line.is_empty()) {
-        if line.starts_with('#') {
-            comments.push(line);
+    // Entries this function owns: the canonical block plus the caller's block.
+    // Any other line belongs to the user and is never rewritten.
+    let managed: std::collections::BTreeSet<&str> = CONDUCTOR_GITIGNORE_CONTENT
+        .lines()
+        .chain(extra.lines())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut entries: std::collections::BTreeSet<String> =
+        content.lines().filter(|line| managed.contains(line)).map(ToOwned::to_owned).collect();
+    entries.extend(managed.iter().map(|entry| (*entry).to_owned()));
+
+    let mut new_content = String::new();
+    let mut wrote_entries = false;
+    for line in content.lines() {
+        if managed.contains(line) {
+            if !wrote_entries {
+                for entry in &entries {
+                    new_content.push_str(entry);
+                    new_content.push('\n');
+                }
+                wrote_entries = true;
+            }
         } else {
-            entries.insert(line.to_string());
+            new_content.push_str(line);
+            new_content.push('\n');
         }
     }
-    entries.extend(extra.lines().filter(|line| !line.is_empty()).map(ToOwned::to_owned));
-    let mut new_content = String::new();
-    for line in comments.into_iter().chain(entries.iter().map(String::as_str)) {
-        new_content.push_str(line);
-        new_content.push('\n');
+    if !wrote_entries {
+        for entry in &entries {
+            new_content.push_str(entry);
+            new_content.push('\n');
+        }
     }
     if new_content == content {
         return Ok(());
@@ -902,6 +923,45 @@ mod tests {
             fs::read_to_string(&gitignore).expect("read .gitignore"),
             content,
             "a repeated extend must not rewrite or reorder the file"
+        );
+    }
+
+    /// A user's own lines and negation patterns keep their place and order;
+    /// only the managed block is sorted and deduplicated.
+    #[test]
+    fn extend_runtime_gitignore_leaves_user_lines_and_negations_in_place() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = dir.path().join(".conductor");
+        fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        ensure_runtime_gitignore(&conductor_dir).expect("ensure_runtime_gitignore");
+        let gitignore = conductor_dir.join(".gitignore");
+        let user_block = "/local-notes/\n!/local-notes/keep.txt\n";
+        let mut seeded = fs::read_to_string(&gitignore).expect("read .gitignore");
+        seeded.push_str(user_block);
+        fs::write(&gitignore, seeded).expect("seed user lines");
+
+        extend_runtime_gitignore(&conductor_dir, "/auth.json\n/cache/\n")
+            .expect("extend with mediapm entries");
+        let content = fs::read_to_string(&gitignore).expect("read .gitignore");
+        let expected = concat!(
+            "/.env\n",
+            "/.env.example\n",
+            "/.env.generated\n",
+            "/auth.json\n",
+            "/cache/\n",
+            "/instance-key-secret.hex\n",
+            "/outputs/\n",
+            "/local-notes/\n",
+            "!/local-notes/keep.txt\n",
+        );
+        assert_eq!(content, expected, "user lines must survive in place and order");
+
+        extend_runtime_gitignore(&conductor_dir, "/auth.json\n/cache/\n")
+            .expect("re-extend with mediapm entries");
+        assert_eq!(
+            fs::read_to_string(&gitignore).expect("read .gitignore"),
+            content,
+            "a repeated extend must leave the file byte-identical"
         );
     }
 
