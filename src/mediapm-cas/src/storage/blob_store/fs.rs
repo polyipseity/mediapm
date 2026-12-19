@@ -432,7 +432,9 @@ impl FileSystemBlobStore {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
-                std::fs::rename(&tmp_path, &final_path)?;
+                mediapm_utils::fs::replace_with_retry(&final_path, || {
+                    std::fs::rename(&tmp_path, &final_path)
+                })?;
                 if sync
                     && let Some(parent) = final_path.parent()
                     && let Ok(directory) = std::fs::File::open(parent)
@@ -483,6 +485,27 @@ impl FileSystemBlobStore {
             return Ok(());
         }
         std::fs::set_permissions(path, with_owner_write(metadata.permissions()))
+    }
+
+    /// Replaces `path` with `temporary`, retrying a transient permission failure.
+    ///
+    /// The rename runs on the blocking pool because the shared retry policy in
+    /// [`mediapm_utils::fs::replace_with_retry`] is synchronous and may sleep
+    /// between attempts. Windows reports both a read-only target and a
+    /// destination a concurrent reader still holds open as `PermissionDenied`
+    /// (os error 5); the policy clears the attribute and retries those, bounded,
+    /// and returns the last error unchanged.
+    async fn replace_file(&self, temporary: &Path, path: &Path) -> Result<(), CasError> {
+        let temporary = temporary.to_path_buf();
+        let target = path.to_path_buf();
+        self.io_gate
+            .run(move || {
+                mediapm_utils::fs::replace_with_retry(&target, || {
+                    std::fs::rename(&temporary, &target)
+                })
+            })
+            .await
+            .map_err(CasError::Io)
     }
 
     /// Clears the read-only attribute so `path` can be replaced or removed.
@@ -769,7 +792,7 @@ impl BlobStore for FileSystemBlobStore {
         let staged = fs::metadata(&tmp_path).await.map_err(CasError::Io)?.permissions();
         fs::set_permissions(&tmp_path, without_write_bits(staged)).await.map_err(CasError::Io)?;
         Self::clear_read_only(&path)?;
-        fs::rename(&tmp_path, &path).await.map_err(CasError::Io)?;
+        self.replace_file(&tmp_path, &path).await?;
         // Seed mtime for verify-on-read tracking.
         if let Ok(meta) = fs::metadata(&path).await {
             self.verify_evaluator.record_verification(&hash, meta.modified().ok());
@@ -907,7 +930,7 @@ impl BlobStore for FileSystemBlobStore {
         let staged = fs::metadata(&tmp_path).await.map_err(CasError::Io)?.permissions();
         fs::set_permissions(&tmp_path, without_write_bits(staged)).await.map_err(CasError::Io)?;
         Self::clear_read_only(&final_path)?;
-        fs::rename(&tmp_path, &final_path).await.map_err(CasError::Io)?;
+        self.replace_file(&tmp_path, &final_path).await?;
         staging.disarm();
         // Seed mtime for verify-on-read tracking.
         if let Ok(meta) = fs::metadata(&final_path).await {
@@ -1924,6 +1947,36 @@ mod tests {
 
         assert_eq!(store.read(&other_hash).await.expect("read back"), other);
         assert!(is_read_only(&other_object), "the reader-committed object must be read-only");
+    }
+
+    /// A commit replaces a read-only object, the mode every committed blob
+    /// carries, and the replacement keeps that mode.
+    ///
+    /// Windows refuses the rename over a read-only target, and a concurrent
+    /// reader holding the old object open makes it fail with a sharing
+    /// violation (os error 5) even after the attribute is cleared. The bounded
+    /// replacement retry is what lets the second commit of one object land
+    /// instead of surfacing `Access is denied`.
+    #[tokio::test]
+    async fn regression_a_commit_replaces_a_read_only_object() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let store = FileSystemBlobStore::create(dir.path().to_path_buf(), Vec::new())
+            .await
+            .expect("blob store");
+        let data = Bytes::from_static(b"an object committed twice");
+        let hash = Hash::from_content(&data);
+
+        store.write(hash, ObjectEncoding::Full, data.clone()).await.expect("first commit");
+        let object_path = hash_to_path(dir.path(), &hash);
+        assert!(is_read_only(&object_path), "a committed object must be read-only");
+
+        store
+            .write(hash, ObjectEncoding::Full, data.clone())
+            .await
+            .expect("a commit must replace a read-only object");
+
+        assert_eq!(store.read(&hash).await.expect("read back"), data);
+        assert!(is_read_only(&object_path), "the replacement must keep the object read-only");
     }
 
     /// Deleting a hash must not make a hardlinked library file writable.

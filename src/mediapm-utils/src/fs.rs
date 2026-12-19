@@ -251,64 +251,69 @@ fn is_temporary_suffix(tail: &str) -> bool {
     digits(process_id) && digits(sequence)
 }
 
-/// Renames `temporary` over `path`, clearing a read-only target on Windows.
+/// Renames over `path` through `rename`, clearing a read-only target and
+/// retrying transient permission failures.
 ///
-/// Windows refuses the rename when the target carries the read-only attribute,
-/// so the failure a protected document produces is retried once the attribute is
-/// cleared. POSIX replaces the target with the directory's write permission
-/// alone; a permission error there is reported unchanged, because the retry
-/// clears nothing and fails the same way.
+/// The caller supplies the rename so one retry policy serves both the
+/// synchronous document publisher in this module and the asynchronous CAS
+/// commits, which run their rename on the blocking pool.
+///
+/// Windows refuses a rename when the target carries the read-only attribute,
+/// so a `PermissionDenied` clears it and retries with a small bounded backoff.
+/// The same retry covers the other Windows `PermissionDenied` (os error 5): a
+/// rename over a destination a concurrent reader still holds open. CI run
+/// 45393133364 (Windows, job 138441789530) hit both shapes, in
+/// `mediapm::builtins::media_tagger::cover_art::tests::index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader`
+/// as `replacing media-tagger cache index ... Access is denied. (os error 5)`.
+///
+/// Only `PermissionDenied` is retried, and the last one is returned unchanged
+/// once the attempts run out, so a genuine permission error is reported as
+/// itself rather than masked. The retry runs on every platform because the CAS
+/// reuses it; on POSIX the clear is a no-op and a real denial merely pays the
+/// backoff before the original error returns.
 ///
 /// A retry that clears the attribute and then fails leaves the target writable.
 /// The alternative is to clear before the first attempt, which would widen the
 /// mode of every protected document on a save that never lands.
 ///
-/// On Windows a rename over an open destination can also fail with
-/// `PermissionDenied` (os error 5) while a concurrent reader holds a handle.
-/// CI run 45393133364 (Windows, job 138441789530) hit this in
-/// `mediapm::builtins::media_tagger::cover_art::tests::index_rewrite_never_hides_a_live_row_from_a_fresh_cache_reader`
-/// as `replacing media-tagger cache index ... Access is denied. (os error 5)`.
-/// The extra bounded retries cover that transient sharing case without masking a
-/// genuine permission error, because the same small backoff budget is the only
-/// cost a real denial pays.
+/// # Errors
 ///
-/// The POSIX `PermissionDenied` path is not retried: a directory-permission error
-/// there is not transient. The read-only clear retry is exercised on POSIX by
-/// `a_publish_replaces_a_read_only_target` only as unreachable code in
-/// practice, and on Windows through `test-all`.
-fn replace(temporary: &Path, path: &Path) -> io::Result<()> {
-    match std::fs::rename(temporary, path) {
+/// Returns whatever `rename` returns: the first error when it is not
+/// `PermissionDenied`, the error from clearing the attribute when that fails,
+/// or the last `PermissionDenied` once the bounded attempts run out.
+pub fn replace_with_retry<F>(path: &Path, mut rename: F) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+{
+    const ATTEMPTS: usize = 6;
+    const BACKOFF_MS: u64 = 40;
+
+    match rename() {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             clear_read_only_attribute(path)?;
-            #[cfg(windows)]
-            {
-                const ATTEMPTS: usize = 6;
-                const BACKOFF_MS: u64 = 40;
-                let mut last_error = None;
-                for attempt in 0..ATTEMPTS {
-                    match std::fs::rename(temporary, path) {
-                        Ok(()) => return Ok(()),
-                        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                            let retryable = attempt + 1 < ATTEMPTS;
-                            last_error = Some(error);
-                            if !retryable {
-                                break;
-                            }
+            let mut last_error = error;
+            for attempt in 0..ATTEMPTS {
+                match rename() {
+                    Ok(()) => return Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        last_error = error;
+                        if attempt + 1 < ATTEMPTS {
                             std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS));
                         }
-                        Err(error) => return Err(error),
                     }
+                    Err(error) => return Err(error),
                 }
-                Err(last_error.expect("the retry loop records its last PermissionDenied"))
             }
-            #[cfg(not(windows))]
-            {
-                std::fs::rename(temporary, path)
-            }
+            Err(last_error)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Renames `temporary` over `path` with [`replace_with_retry`].
+fn replace(temporary: &Path, path: &Path) -> io::Result<()> {
+    replace_with_retry(path, || std::fs::rename(temporary, path))
 }
 
 /// Clears the read-only attribute so `path` can be replaced.
@@ -638,6 +643,74 @@ mod tests {
         let mode =
             std::fs::metadata(&path).expect("read the document").permissions().mode() & 0o777;
         assert_eq!(mode, 0o400, "the POSIX path rewrote the document's mode");
+        drop(root);
+    }
+
+    /// A transient permission failure is retried until the rename succeeds.
+    ///
+    /// Windows reports both a read-only target and a destination a concurrent
+    /// reader holds open as `PermissionDenied`, and both go away on a later
+    /// attempt. The injected closure stands in for that rename so the retry is
+    /// exercised on every platform.
+    #[test]
+    fn a_transient_permission_failure_is_retried() {
+        let root = crate::temp::output_dir().expect("artifact dir");
+        let target = root.path().join("state.json");
+        let attempts = std::cell::Cell::new(0);
+
+        replace_with_retry(&target, || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < 3 {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            std::fs::write(&target, b"fresh")
+        })
+        .expect("the rename succeeds once the sharing violation clears");
+
+        assert_eq!(attempts.get(), 3, "the retry must stop at the first success");
+        assert_eq!(std::fs::read(&target).expect("read the document"), b"fresh");
+        drop(root);
+    }
+
+    /// A permission failure that never clears returns the last error unchanged.
+    ///
+    /// One initial attempt plus the six bounded retries, and the error the
+    /// caller sees is the last one rather than the first or a wrapper.
+    #[test]
+    fn a_persistent_permission_failure_returns_the_last_error() {
+        let root = crate::temp::output_dir().expect("artifact dir");
+        let target = root.path().join("state.json");
+        let attempts = std::cell::Cell::new(0);
+
+        let error = replace_with_retry(&target, || {
+            attempts.set(attempts.get() + 1);
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("denied on attempt {}", attempts.get()),
+            ))
+        })
+        .expect_err("a permission failure that never clears must be reported");
+
+        assert_eq!(attempts.get(), 7, "the retry budget must stay bounded");
+        assert_eq!(error.to_string(), "denied on attempt 7", "the last error must survive");
+        drop(root);
+    }
+
+    /// Errors other than `PermissionDenied` are not retried.
+    #[test]
+    fn another_error_is_not_retried() {
+        let root = crate::temp::output_dir().expect("artifact dir");
+        let target = root.path().join("state.json");
+        let attempts = std::cell::Cell::new(0);
+
+        let error = replace_with_retry(&target, || {
+            attempts.set(attempts.get() + 1);
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        })
+        .expect_err("the rename error must be reported");
+
+        assert_eq!(attempts.get(), 1, "a non-permission error must not be retried");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
         drop(root);
     }
 
