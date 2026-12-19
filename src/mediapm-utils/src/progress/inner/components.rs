@@ -1047,7 +1047,7 @@ mod tests {
 /// The finalizing marker sits after elapsed and before custom, and it is
 /// cyan whatever colour the row's tally uses.
 #[test]
-fn finalizing_word_renders_after_elapsed_and_before_custom() {
+fn finalizing_marker_renders_after_elapsed_and_before_custom() {
     let parts = SuffixComponents {
         count: "2".into(),
         total: "5".into(),
@@ -1067,7 +1067,7 @@ fn finalizing_word_renders_after_elapsed_and_before_custom() {
 /// count/total go as one unit, and the finalizing marker survives every step
 /// until the fallback hard truncate.
 #[test]
-fn finalizing_word_survives_truncation_until_the_fallback() {
+fn finalizing_marker_survives_truncation_until_the_fallback() {
     let parts = SuffixComponents {
         count: "2".into(),
         total: "5".into(),

@@ -1007,10 +1007,10 @@ mod allocation_policy_tests {
         assert_eq!(label.truncate_prefix(usize::MAX), "default s1 v9.9.9");
     }
 
-    /// The word reaches a client label's suffix directly: both the step and
+    /// The marker reaches a client label's suffix directly: both the step and
     /// the worker label surface it, not only the materializer's path.
     #[test]
-    fn step_and_worker_labels_surface_the_finalizing_word() {
+    fn step_and_worker_labels_surface_the_finalizing_marker() {
         let step = StepBarLabel {
             status_marker: String::new(),
             workflow_id: String::new(),
@@ -1041,7 +1041,7 @@ mod allocation_policy_tests {
     /// keep `5s`, while the built-in ladder keeps `2/5 …` and removes elapsed
     /// first.
     #[test]
-    fn step_and_worker_labels_keep_the_word_when_timing_yields() {
+    fn step_and_worker_labels_keep_the_marker_when_timing_yields() {
         let step = StepBarLabel {
             status_marker: String::new(),
             workflow_id: String::new(),

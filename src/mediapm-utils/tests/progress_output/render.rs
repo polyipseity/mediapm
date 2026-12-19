@@ -575,11 +575,16 @@ fn one_space_separates_every_field_around_the_bar() {
 }
 
 /// A finalizing row keeps its dedicated `…` status marker and drops rate and
-/// eta, at every width. Colour is asserted at the plan level
-/// (`finalizing_row_renders_cyan_and_never_green`): a captured frame is plain
-/// text.
+/// eta at every sampled width, with the marker cyan and green nowhere. The
+/// plain-text frame cannot tell cyan from green, so the colour assertions read
+/// the encoded frame through `contents_formatted`.
 #[test]
-fn finalizing_rows_keep_the_word_and_drop_rate_and_eta_at_every_width() {
+fn finalizing_rows_keep_the_marker_and_drop_rate_and_eta_at_every_width() {
+    assert_eq!(
+        mediapm_utils::progress::visible_width("…"),
+        1,
+        "the marker occupies exactly one visible column"
+    );
     for width in [20u16, 30, 40, 60, 80, 120] {
         let ts = Arc::new(TestTimeSource::new());
         let (terminal, term) = mk_with_capacity_and_ts(5, width, 4, &ts);
@@ -592,20 +597,31 @@ fn finalizing_rows_keep_the_word_and_drop_rate_and_eta_at_every_width() {
         child.begin_finalizing();
         overall.begin_finalizing();
         ts.advance(Duration::from_secs(2));
+        let was_enabled = console::colors_enabled();
+        console::set_colors_enabled(true);
         screen.tick();
         let contents = term.contents();
+        let formatted =
+            String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+        console::set_colors_enabled(was_enabled);
         let mut rows = 0;
-        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+        for line in formatted
+            .lines()
+            .filter(|line| !mediapm_utils::progress::strip_ansi(line).trim().is_empty())
+        {
             rows += 1;
             assert_eq!(
                 line.matches('…').count(),
                 1,
                 "finalizing marker missing or repeated at width {width}: {line:?}"
             );
-            assert_eq!(
-                mediapm_utils::progress::visible_width("…"),
-                1,
-                "the marker occupies exactly one visible column"
+            assert!(
+                line.contains("\x1b[36m…"),
+                "the finalizing marker is cyan at width {width}: {line:?}"
+            );
+            assert!(
+                !line.contains("\x1b[32m"),
+                "a finalizing row is never green at width {width}: {line:?}"
             );
             assert!(
                 !line.contains("/s") && !line.contains("/d"),

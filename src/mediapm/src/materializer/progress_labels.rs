@@ -637,7 +637,7 @@ mod finalizing_tests {
     /// its tally, the child row before its entry name so width pressure
     /// cannot drop the status first.
     #[test]
-    fn finalizing_word_reaches_overall_and_child_labels() {
+    fn finalizing_marker_reaches_overall_and_child_labels() {
         let overall =
             MaterializationBarLabel { entry_name: OVERALL_LABEL.into(), ..Default::default() };
         let suffix = SuffixComponents {
@@ -647,7 +647,7 @@ mod finalizing_tests {
             ..Default::default()
         };
         let out = overall.truncate_suffix(80, &suffix);
-        assert!(out.contains('…'), "overall row lost the marker: {out:?}");
+        assert!(out.contains("\x1b[36m…"), "overall row lost the cyan marker: {out:?}");
         assert!(out.contains("2/5"), "overall row lost the tally: {out:?}");
 
         let child = MaterializationBarLabel {
@@ -656,7 +656,7 @@ mod finalizing_tests {
             ..Default::default()
         };
         let out = child.truncate_suffix(80, &suffix);
-        assert!(out.contains('…'), "child row lost the marker: {out:?}");
+        assert!(out.contains("\x1b[36m…"), "child row lost the cyan marker: {out:?}");
         assert!(out.contains("song.mkv"), "child row lost its entry name: {out:?}");
     }
 }
