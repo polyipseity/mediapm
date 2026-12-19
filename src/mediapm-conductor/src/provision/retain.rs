@@ -10,6 +10,25 @@ use super::helpers::sanitize_tool_id;
 use super::types::Metadata;
 use super::{LEGACY_LOCK_FILE_NAME, LOCK_FILE_NAME, METADATA_FILE_NAME, TTL_SECONDS, VERSION};
 
+/// One step of the retain sweep, for a caller that shows its progress.
+///
+/// The sweep reports what it is about to remove before removing it, so a
+/// caller's total is always an upper bound it has already been told about, and
+/// then one event per entry that actually went. An entry the sweep skips (an
+/// active directory, or one another process holds) reports nothing at all, and
+/// an entry whose removal fails reports no `Removed` for itself: the counts are
+/// removals, not attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetainEvent {
+    /// `entries` filesystem entries (files, symlinks, and directories) were
+    /// found under a directory the sweep is removing. The `Removed` events
+    /// that follow for that directory add up to at most this many, so a total
+    /// may grow by it now and the position catches up as the removals arrive.
+    Expected(u64),
+    /// One filesystem entry was removed.
+    Removed,
+}
+
 /// Removes all provisioned tool directories under `tools_dir` whose sanitized
 /// names are not present in `active_tool_ids`.
 ///
@@ -32,12 +51,35 @@ pub async fn retain_only_tool_dirs(
     tools_dir: PathBuf,
     active_tool_ids: HashSet<String>,
 ) -> Result<Vec<String>, ConductorError> {
+    retain_only_tool_dirs_with_progress(tools_dir, active_tool_ids, |_event| {}).await
+}
+
+/// [`retain_only_tool_dirs`], reporting each removal to `progress` as it happens.
+///
+/// `progress` runs on the blocking thread that does the sweep, once per
+/// [`RetainEvent`], so a caller can turn the sweep's real removals into a
+/// counted progress bar instead of one opaque blocking unit. See [`RetainEvent`]
+/// for what is and is not counted.
+///
+/// # Errors
+/// Same as [`retain_only_tool_dirs`].
+#[expect(clippy::implicit_hasher, reason = "public API uses a concrete HashSet")]
+pub async fn retain_only_tool_dirs_with_progress<F>(
+    tools_dir: PathBuf,
+    active_tool_ids: HashSet<String>,
+    mut progress: F,
+) -> Result<Vec<String>, ConductorError>
+where
+    F: FnMut(RetainEvent) + Send + 'static,
+{
     let active: HashSet<String> =
         active_tool_ids.into_iter().map(|id| sanitize_tool_id(&id)).collect();
     let warnings =
-        tokio::task::spawn_blocking(move || do_retain_only(&tools_dir, &active)).await.map_err(
-            |join_err| ConductorError::Internal(format!("retain-only task panicked: {join_err}")),
-        )??;
+        tokio::task::spawn_blocking(move || do_retain_only(&tools_dir, &active, &mut progress))
+            .await
+            .map_err(|join_err| {
+                ConductorError::Internal(format!("retain-only task panicked: {join_err}"))
+            })??;
     // Logged as well as returned: this sweep is called both from a sync a person
     // is watching and from maintenance nobody waits for, and the log is the only
     // record the second caller leaves. A caller with a user-facing channel
@@ -53,6 +95,7 @@ pub async fn retain_only_tool_dirs(
 fn do_retain_only(
     tools_dir: &Path,
     active_sanitized: &HashSet<String>,
+    progress: &mut impl FnMut(RetainEvent),
 ) -> Result<Vec<String>, ConductorError> {
     let mut warnings = Vec::new();
     if !tools_dir.exists() {
@@ -84,7 +127,7 @@ fn do_retain_only(
         // as it exists. It is not in the active set, so reclaim it — unless the
         // build that wrote it still holds its lock, which is the one signal that
         // says its payload may be executing right now.
-        match remove_legacy_lock_entry(&path) {
+        match remove_legacy_lock_entry(&path, progress) {
             Ok(LegacyLockEntry::Absent) => {}
             Ok(LegacyLockEntry::Removed) => continue,
             Ok(LegacyLockEntry::InUse) => {
@@ -97,7 +140,9 @@ fn do_retain_only(
             }
         }
 
-        if let Some(warning) = remove_current_lock_entry(&path, "an inactive provisioned entry") {
+        if let Some(warning) =
+            remove_current_lock_entry(&path, "an inactive provisioned entry", progress)
+        {
             warnings.push(warning);
         }
     }
@@ -126,7 +171,11 @@ fn removal_warning(path: &Path, what: &str, source: &std::io::Error) -> String {
 /// sweep is the only thing that removes these directories, so silence leaves one
 /// for the life of the store with nothing saying why it survived, while the
 /// pre-rename branch beside it already warns about the same kind of leftover.
-fn remove_current_lock_entry(entry_dir: &Path, what: &str) -> Option<String> {
+fn remove_current_lock_entry(
+    entry_dir: &Path,
+    what: &str,
+    progress: &mut impl FnMut(RetainEvent),
+) -> Option<String> {
     let lock_path = entry_dir.join(LOCK_FILE_NAME);
     let lock_file = match std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
         Ok(lock_file) => lock_file,
@@ -153,7 +202,59 @@ fn remove_current_lock_entry(entry_dir: &Path, what: &str) -> Option<String> {
     #[cfg(windows)]
     drop(lock_file);
 
-    fs::remove_dir_all(entry_dir).err().map(|source| removal_warning(entry_dir, what, &source))
+    remove_entry_counted(entry_dir, progress)
+        .err()
+        .map(|source| removal_warning(entry_dir, what, &source))
+}
+
+/// Removes `path` and everything under it, reporting what is removed.
+///
+/// A directory reports its children as [`RetainEvent::Expected`] before
+/// touching any of them, then removes each child in turn, and only reports
+/// itself as removed once `remove_dir` succeeds. A child directory is already
+/// covered by its parent's count and only reports its own children. That
+/// ordering is what keeps a caller's position at or below its total and lets it
+/// reach the total: every `Removed` was announced exactly once, and an entry
+/// whose removal fails is never counted. A file or symlink is removed as
+/// itself; its parent's `Expected` already covered it.
+///
+/// # Errors
+/// The I/O failure that stopped the removal. Entries removed before it stay
+/// counted, so the caller's counts remain the truth about the disk.
+fn remove_entry_counted(
+    path: &Path,
+    progress: &mut impl FnMut(RetainEvent),
+) -> std::io::Result<()> {
+    remove_entry_counted_inner(path, progress, true)
+}
+
+/// [`remove_entry_counted`] with `announce_self` saying whether the caller's
+/// `Expected` already covered this entry. A child is announced by its parent's
+/// count, so only the root announces itself; announcing it again would make the
+/// total larger than the tree and leave the bar permanently short of its end.
+fn remove_entry_counted_inner(
+    path: &Path,
+    progress: &mut impl FnMut(RetainEvent),
+    announce_self: bool,
+) -> std::io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        // Collected first: removing entries while their directory is being
+        // read is not portable, and the count has to be known before the first
+        // removal to be useful as a total.
+        let children: Vec<PathBuf> = fs::read_dir(path)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<Result<_, _>>()?;
+        progress(RetainEvent::Expected(children.len() as u64 + u64::from(announce_self)));
+        for child in children {
+            remove_entry_counted_inner(&child, progress, false)?;
+        }
+        fs::remove_dir(path)?;
+        progress(RetainEvent::Removed);
+    } else {
+        fs::remove_file(path)?;
+        progress(RetainEvent::Removed);
+    }
+    Ok(())
 }
 
 /// What the sweep found when it looked at a directory for the pre-rename lock
@@ -198,7 +299,10 @@ enum LegacyLockEntry {
 /// the only thing that will ever remove it, so silence here means it stays for
 /// the life of the store. The caller reports it and carries on with the other
 /// entries, which is why this answers the failure instead of raising it.
-fn remove_legacy_lock_entry(entry_dir: &Path) -> Result<LegacyLockEntry, std::io::Error> {
+fn remove_legacy_lock_entry(
+    entry_dir: &Path,
+    progress: &mut impl FnMut(RetainEvent),
+) -> Result<LegacyLockEntry, std::io::Error> {
     let legacy_lock_path = entry_dir.join(LEGACY_LOCK_FILE_NAME);
     if !legacy_lock_path.exists() || entry_dir.join(LOCK_FILE_NAME).exists() {
         return Ok(LegacyLockEntry::Absent);
@@ -229,7 +333,7 @@ fn remove_legacy_lock_entry(entry_dir: &Path) -> Result<LegacyLockEntry, std::io
 
     // Everywhere else the binding's lifetime is the removal's: it is not dropped
     // above, so the lock is still held while the directory goes.
-    fs::remove_dir_all(entry_dir)?;
+    remove_entry_counted(entry_dir, progress)?;
     Ok(LegacyLockEntry::Removed)
 }
 
@@ -347,7 +451,7 @@ pub(crate) fn prune_expired_entries(
 
         // An expired entry from before the lock rename cannot be locked
         // through the current name and would otherwise never be reclaimed.
-        match remove_legacy_lock_entry(&path) {
+        match remove_legacy_lock_entry(&path, &mut |_event| {}) {
             Ok(LegacyLockEntry::Absent) => {}
             Ok(LegacyLockEntry::Removed) => continue,
             Ok(LegacyLockEntry::InUse) => {
@@ -364,7 +468,7 @@ pub(crate) fn prune_expired_entries(
             }
         }
 
-        if let Some(warning) = remove_current_lock_entry(&path, "expired") {
+        if let Some(warning) = remove_current_lock_entry(&path, "expired", &mut |_event| {}) {
             warnings.push(warning);
         }
     }
@@ -374,6 +478,8 @@ pub(crate) fn prune_expired_entries(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use mediapm_utils::temp::output_dir;
 
     use super::*;
@@ -485,6 +591,139 @@ mod tests {
             !tools_dir.path().join("legacy-in-use").exists(),
             "once nothing holds the old lock, the sweep reclaims the directory"
         );
+    }
+
+    /// The number of filesystem entries under `path`, counting the root
+    /// itself: the same unit [`RetainEvent`] counts in.
+    fn count_entries(path: &Path) -> u64 {
+        let metadata = fs::symlink_metadata(path).expect("entry metadata");
+        if metadata.is_dir() {
+            1 + fs::read_dir(path)
+                .expect("read entry dir")
+                .map(|entry| count_entries(&entry.expect("entry").path()))
+                .sum::<u64>()
+        } else {
+            1
+        }
+    }
+
+    /// The events a sweep reports, replayed into `(announced, removed)`.
+    fn replayed(events: &[RetainEvent]) -> (u64, u64) {
+        events.iter().fold((0, 0), |(announced, removed), event| match event {
+            RetainEvent::Expected(entries) => (announced + entries, removed),
+            RetainEvent::Removed => (announced, removed + 1),
+        })
+    }
+
+    /// The sweep reports every entry it removes, and its announcements cover
+    /// exactly the tree that goes, for both lock generations.
+    ///
+    /// The assertion is against a disk count taken before the sweep, not
+    /// against the events' own arithmetic: a sweep that under-reports both its
+    /// announcements and its removals would still look self-consistent.
+    #[tokio::test]
+    async fn retain_progress_counts_every_removed_entry() {
+        let tools_dir = output_dir().expect("tools dir");
+        seed_entry(tools_dir.path(), "stale-current", LOCK_FILE_NAME, 0);
+        seed_entry(tools_dir.path(), "stale-legacy", LEGACY_LOCK_FILE_NAME, 0);
+        seed_entry(tools_dir.path(), "active", LOCK_FILE_NAME, 0);
+        // Nested entries, so the count covers files and directories at more
+        // than one depth rather than a flat directory.
+        let nested = tools_dir.path().join("stale-current").join("payload").join("nested");
+        fs::create_dir_all(&nested).expect("nested payload dir");
+        fs::write(nested.join("file"), b"bytes").expect("nested payload file");
+
+        let expected = count_entries(&tools_dir.path().join("stale-current"))
+            + count_entries(&tools_dir.path().join("stale-legacy"));
+        let active_entries = count_entries(&tools_dir.path().join("active"));
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&events);
+        retain_only_tool_dirs_with_progress(
+            tools_dir.path().to_path_buf(),
+            HashSet::from(["active".to_string()]),
+            move |event| recorder.lock().expect("event recorder").push(event),
+        )
+        .await
+        .expect("retain");
+
+        let events = events.lock().expect("event recorder").clone();
+        let (announced, removed) = replayed(&events);
+        assert_eq!(
+            removed, expected,
+            "every removed file, directory, and lock file is counted once: {events:?}"
+        );
+        assert_eq!(
+            announced, expected,
+            "the total grows to exactly the tree that is removed, never past it: {events:?}"
+        );
+        assert!(
+            active_entries > 0 && announced < expected + active_entries,
+            "an active directory is kept and contributes nothing to the count: {events:?}"
+        );
+        assert!(!tools_dir.path().join("stale-current").exists());
+        assert!(!tools_dir.path().join("stale-legacy").exists());
+        assert!(tools_dir.path().join("active").exists());
+    }
+
+    /// A directory another process holds is skipped without being counted, and
+    /// the same sweep counts it once the lock is gone.
+    ///
+    /// The lock is the reason the directory survives, so counting it as removed
+    /// would make the bar claim work the sweep refused to do. The second half is
+    /// the non-vacuity check: the count is not zero because the sweep never
+    /// counts anything.
+    #[tokio::test]
+    async fn retain_progress_does_not_count_a_locked_entry() {
+        let tools_dir = output_dir().expect("tools dir");
+        seed_entry(tools_dir.path(), "locked", LOCK_FILE_NAME, 0);
+        let entry = tools_dir.path().join("locked");
+        let expected = count_entries(&entry);
+        let lock_path = entry.join(LOCK_FILE_NAME);
+        // Shared, because that is how a live user of the payload holds it.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open the entry lock as a live user would");
+        held.try_lock_shared().expect("a live user holds the shared lock");
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&events);
+        retain_only_tool_dirs_with_progress(
+            tools_dir.path().to_path_buf(),
+            HashSet::new(),
+            move |event| recorder.lock().expect("event recorder").push(event),
+        )
+        .await
+        .expect("retain");
+
+        assert!(
+            events.lock().expect("event recorder").is_empty(),
+            "a locked directory is skipped without announcing or counting anything: {:?}",
+            events.lock().expect("event recorder")
+        );
+        assert!(entry.exists(), "a live user keeps the directory");
+
+        drop(held);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&events);
+        retain_only_tool_dirs_with_progress(
+            tools_dir.path().to_path_buf(),
+            HashSet::new(),
+            move |event| recorder.lock().expect("event recorder").push(event),
+        )
+        .await
+        .expect("retain");
+
+        let events = events.lock().expect("event recorder").clone();
+        let (announced, removed) = replayed(&events);
+        assert_eq!(
+            removed, expected,
+            "once nothing holds it, the same tree is counted: {events:?}"
+        );
+        assert_eq!(announced, expected, "and announced exactly: {events:?}");
+        assert!(!entry.exists());
     }
 
     /// The retain set is compared by sanitized name, so an active legacy

@@ -966,7 +966,10 @@ async fn fetch_bytes_from_candidates(
                 // The stream ended and the checksum passed: this source's
                 // measured byte work is over. The last source to end flips the
                 // phase to Finalizing for the cache store and collection that
-                // follow.
+                // follow. The decrement sits after the checksum because a
+                // mismatch above retries another candidate; the bytes are final
+                // at the end of the stream, but the source is not done until one
+                // candidate's checksum passes.
                 finish_fetch_measured_work(
                     measured_remaining,
                     completed_sources,
@@ -1982,7 +1985,9 @@ fn fire_fetch_chunk_progress(
 /// The phase state implied by how many sources still do measured work.
 ///
 /// Zero remaining means no further measured byte or item progress can arrive,
-/// so the phase has entered finalization; anything else is still active.
+/// so the phase has entered finalization; anything else is still active. A
+/// source's checksum verification runs while it is still counted as remaining,
+/// so a bar in this state has final bytes, not an unfinished checksum.
 #[cfg(feature = "tool-presets")]
 fn measured_progress_state(measured_remaining: &AtomicU64) -> ProviderProgressState {
     if measured_remaining.load(Ordering::Acquire) == 0 {
@@ -1996,10 +2001,17 @@ fn measured_progress_state(measured_remaining: &AtomicU64) -> ProviderProgressSt
 /// finished and reports the resulting state.
 ///
 /// The last source to finish flips the phase to
-/// [`ProviderProgressState::Finalizing`]: checksum verification, cache stores,
-/// result collection, and sorting may still run, but no downloaded byte can
-/// arrive anymore. Every decrement reports, so the bar also sees the final
-/// item/byte counts.
+/// [`ProviderProgressState::Finalizing`]: cache stores, result collection, and
+/// sorting may still run, but no downloaded byte can arrive anymore. Every
+/// decrement reports, so the bar also sees the final item/byte counts.
+///
+/// The download stream's checksum verification happens before this call, not
+/// after it: a mismatch discards the candidate and retries the chain, so the
+/// source's measured work is not over until one candidate passes. The cache
+/// store for a fetched source runs after it. So the split is: bytes and items
+/// are final once the stream ends, the checksum reads those final bytes, and
+/// the store is finalization. `fetch_progress_monotonic_with_known_sizes`
+/// asserts the final fetch snapshot is `Finalizing` at the full byte total.
 #[cfg(feature = "tool-presets")]
 fn finish_fetch_measured_work(
     measured_remaining: &AtomicU64,
