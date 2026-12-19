@@ -20,8 +20,6 @@ use crate::conductor_bridge::constants::{
     INPUT_CONTENT, INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS, OUTPUT_CONTENT,
     OUTPUT_SANDBOX_ARTIFACTS,
 };
-#[cfg(feature = "media-tag-edit")]
-use crate::conductor_bridge::constants::{INPUT_SD_PATTERN, INPUT_SD_REPLACEMENT};
 use crate::config::MediaStep;
 use crate::config::output_types::ResolvedStepVariantFlow;
 #[cfg(feature = "media-tag-edit")]
@@ -64,23 +62,17 @@ pub(crate) struct RsgainStepIds {
     pub(crate) rsgain: String,
     /// The media-tag-edit ffmetadata export step.
     pub(crate) export_metadata: String,
-    /// The sd `ReplayGain` tag rewrite step.
-    pub(crate) rewrite_metadata: String,
-    /// The sd R128 tag rewrite step.
-    pub(crate) rewrite_r128_metadata: String,
     /// The media-tag-edit apply step.
     pub(crate) apply: String,
 }
 
-/// Allocates the six step ids of one rsgain mapping, in chain order.
+/// Allocates the four step ids of one rsgain mapping, in chain order.
 #[cfg(feature = "media-tag-edit")]
 pub(crate) fn allocate_rsgain_step_ids(ids: &mut StepIdAllocator, variant: &str) -> RsgainStepIds {
     RsgainStepIds {
         extract: ids.allocate("ffmpeg", variant, Some("extract")),
         rsgain: ids.allocate("rsgain", variant, Some("loudness")),
         export_metadata: ids.allocate("media-tag-edit", variant, Some("export-metadata")),
-        rewrite_metadata: ids.allocate("sd", variant, Some("rewrite-metadata")),
-        rewrite_r128_metadata: ids.allocate("sd", variant, Some("rewrite-r128-metadata")),
         apply: ids.allocate("media-tag-edit", variant, Some("apply")),
     }
 }
@@ -92,11 +84,11 @@ const RSGAIN_RUNTIME_INPUT_EXTENSIONS: &[&str] = &[
 ];
 
 /// Expands one `rsgain` config step into ffmpeg extract → rsgain → metadata export →
-/// sd steps → tag apply.
+/// tag apply.
 ///
 /// ffmpeg extracts analysis audio (metadata stripped). `media-tag-edit` exports tags
 /// and applies the merged ffmetadata back onto the source container, canonicalizing
-/// tag names itself; the retained `sd` steps are removed in a later task.
+/// tag names itself.
 ///
 /// # Errors
 ///
@@ -127,7 +119,6 @@ pub(crate) fn synthesize_rsgain_step_chain(
     context: &AutoSaveContext,
 ) -> Result<(), MediaPmError> {
     let ffmpeg_tool_id = resolve_selected_dependency_tool_id("ffmpeg", generated_doc, deployments)?;
-    let sd_tool_id = resolve_selected_dependency_tool_id("sd", generated_doc, deployments)?;
     let media_tag_edit_tool_id =
         resolve_selected_dependency_tool_id(MEDIA_TAG_EDIT_TOOL_ID, generated_doc, deployments)?;
     let rsgain_tool_id = if tool_id.is_empty() {
@@ -153,8 +144,6 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let extract_step_id = allocated.extract;
         let rsgain_step_id = allocated.rsgain;
         let metadata_export_step_id = allocated.export_metadata;
-        let metadata_rewrite_step_id = allocated.rewrite_metadata;
-        let metadata_r128_rewrite_step_id = allocated.rewrite_r128_metadata;
         let apply_step_id = allocated.apply;
 
         let output_variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
@@ -307,53 +296,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
             runtime: None,
         });
 
-        // Task 8 removes these sd steps; until then they keep valid operands even
-        // though apply already canonicalizes.
-        let metadata_rewrite_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
-            (
-                INPUT_CONTENT.to_string(),
-                InputBinding::String(format!(
-                    "${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"
-                )),
-            ),
-            (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)REPLAYGAIN_".to_string())),
-            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("replaygain_".to_string())),
-        ]);
-
-        workflow.steps.push(WorkflowStepSpec {
-            id: metadata_rewrite_step_id.clone(),
-            tool: sd_tool_id.clone(),
-            inputs: metadata_rewrite_inputs,
-            depends_on: vec![metadata_export_step_id.clone()],
-            outputs: BTreeMap::from([(OUTPUT_CONTENT.to_string(), sd_output_capture())]),
-            runtime: None,
-        });
-
-        let metadata_r128_rewrite_inputs: BTreeMap<String, InputBinding> = BTreeMap::from([
-            (
-                INPUT_CONTENT.to_string(),
-                InputBinding::String(format!(
-                    "${{step_output.{metadata_rewrite_step_id}.{OUTPUT_CONTENT}}}"
-                )),
-            ),
-            (INPUT_LEADING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_TRAILING_ARGS.to_string(), InputBinding::Vec(vec![])),
-            (INPUT_SD_PATTERN.to_string(), InputBinding::String("(?i)R128_".to_string())),
-            (INPUT_SD_REPLACEMENT.to_string(), InputBinding::String("r128_".to_string())),
-        ]);
-
-        workflow.steps.push(WorkflowStepSpec {
-            id: metadata_r128_rewrite_step_id.clone(),
-            tool: sd_tool_id.clone(),
-            inputs: metadata_r128_rewrite_inputs,
-            depends_on: vec![metadata_rewrite_step_id.clone()],
-            outputs: BTreeMap::from([(OUTPUT_CONTENT.to_string(), sd_output_capture())]),
-            runtime: None,
-        });
-
-        let mut apply_depends_on = vec![metadata_r128_rewrite_step_id.clone()];
+        let mut apply_depends_on = vec![metadata_export_step_id.clone()];
         if let Some(step_dependency) = input_dependency {
             apply_depends_on.push(step_dependency);
         }
@@ -366,7 +309,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
                 (
                     INPUT_FFMETADATA_CONTENT.to_string(),
                     InputBinding::String(format!(
-                        "${{step_output.{metadata_r128_rewrite_step_id}.{OUTPUT_CONTENT}}}"
+                        "${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"
                     )),
                 ),
                 (
@@ -530,18 +473,6 @@ fn rsgain_workflow_output_capture(output_name: &str) -> OutputCaptureSpec {
         name: output_name.to_string(),
         capture: CaptureKind::parse_token(&format!("file_regex:{}", rsgain_output_file_regex()))
             .expect("valid rsgain workflow output capture token"),
-        save: SaveMode::True,
-        allow_empty: false,
-    }
-}
-
-#[must_use]
-#[cfg(feature = "media-tag-edit")]
-fn sd_output_capture() -> OutputCaptureSpec {
-    OutputCaptureSpec {
-        name: OUTPUT_CONTENT.to_string(),
-        capture: CaptureKind::parse_token("file:inputs/input.ffmeta")
-            .expect("valid rsgain sd output capture token"),
         save: SaveMode::True,
         allow_empty: false,
     }

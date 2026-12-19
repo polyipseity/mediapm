@@ -1424,10 +1424,7 @@ fn configure_document_for_online_demo(
             "rsgain".to_string(),
             ToolRequirement {
                 version_spec: ConfigVersionSpec::Latest,
-                dependencies: BTreeMap::from([
-                    ("ffmpeg".to_string(), ConfigVersionSpec::Inherit),
-                    ("sd".to_string(), ConfigVersionSpec::Inherit),
-                ]),
+                dependencies: BTreeMap::from([("ffmpeg".to_string(), ConfigVersionSpec::Inherit)]),
                 recheck_seconds: mediapm::config::ToolRecheck::Always,
                 payload_staging: ConfigPayloadStaging::Inherit,
                 ..ToolRequirement::default()
@@ -7342,7 +7339,7 @@ mod tests {
             .expect("the manifest lists the chain invocations");
         let invoked =
             |tool: &str| chain_invocations.iter().any(|entry| entry.as_str() == Some(tool));
-        for tool in ["yt-dlp", "ffmpeg", "ffprobe", "rsgain", "sd"] {
+        for tool in ["yt-dlp", "ffmpeg", "ffprobe", "rsgain"] {
             assert!(
                 invoked(tool),
                 "the offline run must reach the chain's '{tool}', recorded: {chain_invocations:?}"

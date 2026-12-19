@@ -14,17 +14,14 @@ use crate::config::{MediaSourceSpec, MediaStep, MediaStepTool};
 use crate::error::MediaPmError;
 
 #[cfg(feature = "media-tagger")]
-use super::ffmpeg::ffmpeg_output_capture_name;
-#[cfg(feature = "media-tagger")]
 use super::media_tagger::allocate_media_tagger_step_ids;
+#[cfg(feature = "media-tag-edit")]
+use super::resolve_input_variant_producer;
 #[cfg(feature = "media-tag-edit")]
 use super::rsgain::allocate_rsgain_step_ids;
 use super::yt_dlp::plan_yt_dlp_steps;
 use super::yt_dlp_inputs::resolve_step_output_binding;
-use super::{
-    FfmpegSlotLimits, StepIdAllocator, VariantProducer, resolve_input_variant_producer,
-    resolve_step_variant_flow,
-};
+use super::{FfmpegSlotLimits, StepIdAllocator, VariantProducer, resolve_step_variant_flow};
 
 /// Resolved workflow output binding that produces one media variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,8 +289,8 @@ fn register_media_tagger_variant_producers(
 ) -> Result<(), MediaPmError> {
     let _ = step_index;
     for mapping in mappings {
-        let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output).write;
-        let apply_output_name = ffmpeg_output_capture_name(0);
+        let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output).apply;
+        let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();
         variant_producers.insert(
             mapping.output.clone(),
             VariantProducer::StepOutput {

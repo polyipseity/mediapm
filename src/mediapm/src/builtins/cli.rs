@@ -432,15 +432,6 @@ pub async fn run_media_tagger_sandbox(
     }
     set_bool(&mut map, "release_ars", args.release_ars);
     set_bool(&mut map, "track_ars", args.track_ars);
-    if let Some(v) = &args.ffmpeg_bin {
-        set(&mut map, "ffmpeg_bin", v.clone());
-    }
-    if let Some(v) = &args.ffmpeg_version {
-        set(&mut map, "ffmpeg_version", v.clone());
-    }
-    if let Some(v) = &args.output_container {
-        set(&mut map, "output_container", v.clone());
-    }
     if !args.input.is_empty() {
         set(&mut map, crate::conductor_bridge::constants::INPUT_CONTENT, args.input.clone());
     }

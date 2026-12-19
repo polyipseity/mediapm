@@ -663,7 +663,7 @@ pub(crate) fn step_index_of(step_id: &str) -> Option<usize> {
 ///
 /// A media step synthesizes one conductor step per output mapping, and some
 /// builtins fan a single mapping out further — media-tagger has a metadata and
-/// an apply call, rsgain has five — so the answer is a set, not an id. Filtering
+/// a writer call, rsgain has four — so the answer is a set, not an id. Filtering
 /// is by the index encoded in the id, which is why ids must be built by the
 /// constructors this module owns: an id that does not parse belongs to a step no
 /// invalidation may touch, and is skipped.
@@ -883,9 +883,19 @@ fn validate_step_option_inputs(
     step: &MediaStep,
     generated_doc: &NickelDocument,
     deployments: &ToolDeployments,
+    producers: &BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
     if step.options.is_empty() {
         return Ok(());
+    }
+    if step.tool == MediaStepTool::MediaTagger {
+        // The tagger chain's own contract: options that would need a remux are
+        // refused here, with a message naming the option and the alternative.
+        #[cfg(feature = "media-tagger")]
+        media_tagger::validate_media_tagger_options(media_id, step_index, step, producers)?;
+        // Without the tagger feature there is no tagger synthesis to validate.
+        #[cfg(not(feature = "media-tagger"))]
+        let _ = producers;
     }
     let Some((_tool_key, spec)) =
         find_active_tool_spec(generated_doc, deployments, step.tool.as_str())
@@ -953,7 +963,14 @@ fn synthesize_media_steps(
     for (step_index, step) in source.steps.iter().enumerate() {
         let mappings = resolve_step_variant_flow(step)
             .map_err(|reason| MediaPmError::Workflow(format!("step #{step_index} {reason}")))?;
-        validate_step_option_inputs(media_id, step_index, step, generated_doc, deployments)?;
+        validate_step_option_inputs(
+            media_id,
+            step_index,
+            step,
+            generated_doc,
+            deployments,
+            variant_producers,
+        )?;
         let producer_snapshot = variant_producers.clone();
         let mut ids = StepIdAllocator::new(step_index);
 
@@ -1789,15 +1806,15 @@ mod tests {
 
     /// One index resolves to every id a fan-out wrote for it.
     ///
-    /// A media-tagger step emits a metadata and an apply call under one index,
-    /// rsgain emits five. Resolving a single id would leave the other calls
+    /// A media-tagger step emits a metadata and a writer call under one index,
+    /// rsgain emits four. Resolving a single id would leave the other calls
     /// cached and re-tag half a library, so the set shape is the contract, not an
     /// implementation detail.
     #[test]
     fn step_ids_for_index_collects_every_id_a_fan_out_wrote() {
         let ids = [
             "1.1-media-tagger-media-metadata".to_string(),
-            "1.2-media-tagger-media-apply".to_string(),
+            "1.2-media-tag-edit-media-apply".to_string(),
             "2.1-import-media".to_string(),
             "11.1-import-media".to_string(),
         ];
@@ -1806,7 +1823,7 @@ mod tests {
             step_ids_for_index(ids.iter().cloned(), 0),
             vec![
                 "1.1-media-tagger-media-metadata".to_string(),
-                "1.2-media-tagger-media-apply".to_string(),
+                "1.2-media-tag-edit-media-apply".to_string(),
             ],
             "both calls of the step are selected, and nothing from another index",
         );
@@ -2068,11 +2085,11 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
+        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("remote-a")];
 
-        assert_eq!(workflow.steps.len(), 8);
+        assert_eq!(workflow.steps.len(), 6);
         let download = &workflow.steps[0];
         let ffmpeg_step = &workflow.steps[1];
         let rsgain_export = workflow
@@ -2105,10 +2122,19 @@ mod tests {
             }),
             Some("apply_ffmetadata")
         );
-        assert!(
-            rsgain_apply.depends_on.iter().any(|dep| dep.ends_with("-rewrite-r128-metadata")),
-            "apply step should depend on sd metadata rewrite: {:?}",
+        assert_eq!(
+            rsgain_apply.depends_on.iter().filter(|dep| **dep == rsgain_export.id).count(),
+            1,
+            "apply step should depend on the metadata export step: {:?}",
             rsgain_apply.depends_on
+        );
+        assert_eq!(
+            rsgain_apply.inputs.get("ffmetadata_content"),
+            Some(&mediapm_conductor::InputBinding::String(format!(
+                "${{step_output.{}.content}}",
+                rsgain_export.id
+            ))),
+            "apply reads the exported metadata directly, with no rewrite step in between"
         );
         assert_eq!(
             ffmpeg_step.inputs.get("output_path_0").and_then(|v| match v {
@@ -2135,11 +2161,11 @@ mod tests {
                 )],
             ),
         );
-        let generated_doc = tools_document(&["ffmpeg", "rsgain", "sd", "media-tag-edit"]);
+        let generated_doc = tools_document(&["ffmpeg", "rsgain", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("rg-a")];
 
-        assert_eq!(workflow.steps.len(), 6);
+        assert_eq!(workflow.steps.len(), 4);
         assert!(workflow.steps.iter().any(|step| step.id.ends_with("-export-metadata")));
         assert!(
             workflow.steps.iter().any(|step| step.id.ends_with("-media-tag-edit-normalized-apply"))
@@ -2182,7 +2208,7 @@ mod tests {
 
     #[cfg(feature = "media-tagger")]
     #[test]
-    fn media_tagger_step_expands_to_metadata_apply_and_media_tag_edit_steps() {
+    fn media_tagger_step_expands_to_metadata_and_media_tag_edit_steps() {
         let document = media_document(
             "tag-a",
             media_source(
@@ -2192,57 +2218,31 @@ mod tests {
                     MediaStepTool::MediaTagger,
                     vec!["default"],
                     vec![("tagged", generic_output_variant("output_content"))],
-                    vec![("ffmpeg_version", "global"), ("output_container", "mp4")],
+                    vec![],
                 )],
             ),
         );
         let generated_doc = tools_document(&[
             "media-tagger",
-            "ffmpeg",
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
 
-        assert_eq!(workflow.steps.len(), 3);
+        assert_eq!(workflow.steps.len(), 2, "metadata plus one writer, no remux");
         let metadata = &workflow.steps[0];
-        let apply = &workflow.steps[1];
-        let writer = &workflow.steps[2];
+        let writer = &workflow.steps[1];
         assert_eq!(metadata.id, "1.1-media-tagger-tagged-metadata");
         assert_eq!(metadata.tool, "media-tagger");
-        assert_eq!(apply.id, "1.2-ffmpeg-tagged-apply");
-        assert_eq!(apply.tool, "ffmpeg");
-        assert_eq!(writer.id, "1.3-media-tag-edit-tagged-write");
+        assert_eq!(writer.id, "1.2-media-tag-edit-tagged-apply");
         assert_eq!(writer.tool, crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID);
 
         let metadata_output = metadata.outputs.get("content").expect("metadata content output");
         assert_eq!(metadata_output.save, SaveMode::Full);
         assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
-        assert_eq!(
-            metadata.inputs.get("ffmpeg_bin").and_then(|v| match v {
-                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                mediapm_conductor::InputBinding::Vec(_) => None,
-            }),
-            Some("ffmpeg")
-        );
-        assert!(!metadata.inputs.contains_key("ffmpeg_version"));
-        assert!(!metadata.inputs.contains_key("output_container"));
 
-        assert!(apply.depends_on.is_empty(), "remux depends on workflow predecessor, not metadata");
-        assert!(!apply.inputs.contains_key("ffmetadata_content"));
-        assert_eq!(
-            apply.inputs.get("container").and_then(|v| match v {
-                mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
-                mediapm_conductor::InputBinding::Vec(_) => None,
-            }),
-            Some("mp4")
-        );
-        let apply_output = apply.outputs.get("primary").expect("apply primary output");
-        assert_eq!(apply_output.save, SaveMode::True);
-
-        assert_eq!(writer.depends_on, vec![metadata.id.clone(), apply.id.clone()]);
+        assert_eq!(writer.depends_on, vec![metadata.id.clone()]);
         let expected_ffmetadata = format!("${{step_output.{}.content}}", metadata.id);
-        let expected_content = format!("${{step_output.{}.primary}}", apply.id);
         assert_eq!(
             writer.inputs.get("ffmetadata_content"),
             Some(&mediapm_conductor::InputBinding::from(expected_ffmetadata.as_str()))
@@ -2250,10 +2250,147 @@ mod tests {
         assert!(!writer.inputs.contains_key("tag_payload_content"));
         assert_eq!(
             writer.inputs.get("input_content"),
-            Some(&mediapm_conductor::InputBinding::from(expected_content.as_str()))
+            Some(&mediapm_conductor::InputBinding::from(
+                format!("${{external_data.{AAA_HASH}}}").as_str()
+            )),
+            "the writer applies metadata to the original source media, not a remux"
         );
+        assert!(writer.inputs.contains_key("cover_art_content"));
         let writer_output = writer.outputs.get("content").expect("writer content output");
         assert_eq!(writer_output.save, SaveMode::True);
+        assert_eq!(
+            writer_output.capture.to_token(),
+            "file:output/tagged",
+            "the writer keeps the source container by writing the source-extension output file"
+        );
+    }
+
+    /// Options that would need a remux are refused at plan build.
+    ///
+    /// The tagger chain is metadata + writer on the untouched source, so an
+    /// option only a remux could honor must fail loudly instead of being
+    /// silently ignored.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_rejects_options_the_writer_cannot_honor() {
+        for (option, value, expected) in [
+            ("output_container", "mp4", "output_container"),
+            ("preserve_existing_images", "false", "preserve_existing_images"),
+            ("delete_stream_tags", "all", "delete_stream_tags"),
+        ] {
+            let document = media_document(
+                "tag-a",
+                media_source(
+                    "",
+                    vec![("default", AAA_HASH)],
+                    vec![media_step(
+                        MediaStepTool::MediaTagger,
+                        vec!["default"],
+                        vec![("tagged", generic_output_variant("output_content"))],
+                        vec![(option, value)],
+                    )],
+                ),
+            );
+            let generated_doc = tools_document(&[
+                "media-tagger",
+                crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+            ]);
+            let error = build_plan(&document, &generated_doc)
+                .expect_err("the option must be refused")
+                .to_string();
+            assert!(
+                error.contains(expected) && error.contains("tag-a"),
+                "error for {option}={value} must name the option and media: {error}"
+            );
+        }
+    }
+
+    /// Named Matroska stream-tag deletion stays supported and reaches the writer.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_forwards_named_matroska_stream_deletion_to_the_writer() {
+        let document = media_document(
+            "tag-a",
+            media_source(
+                "",
+                vec![("default", AAA_HASH)],
+                vec![
+                    media_step(
+                        MediaStepTool::Ffmpeg,
+                        vec!["default"],
+                        vec![(
+                            "audio",
+                            json!({ "kind": "primary", "save": true, "extension": "mkv" }),
+                        )],
+                        vec![],
+                    ),
+                    media_step(
+                        MediaStepTool::MediaTagger,
+                        vec!["audio"],
+                        vec![("tagged", generic_output_variant("output_content"))],
+                        vec![("delete_stream_tags", "TITLE"), ("preserve_existing_images", "true")],
+                    ),
+                ],
+            ),
+        );
+        let generated_doc = tools_document(&[
+            "ffmpeg",
+            "media-tagger",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+        ]);
+        let plan = build_plan(&document, &generated_doc).expect("named stream deletion plans");
+        let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
+        let writer = workflow
+            .steps
+            .iter()
+            .find(|step| step.id.ends_with("-media-tag-edit-tagged-apply"))
+            .expect("writer step");
+        assert_eq!(
+            writer.inputs.get("delete_stream_tags"),
+            Some(&mediapm_conductor::InputBinding::from("TITLE"))
+        );
+    }
+
+    /// Stream-tag deletion on a non-Matroska source is refused at plan build.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_rejects_stream_deletion_for_a_non_matroska_input() {
+        let document = media_document(
+            "tag-a",
+            media_source(
+                "",
+                vec![("default", AAA_HASH)],
+                vec![
+                    media_step(
+                        MediaStepTool::Ffmpeg,
+                        vec!["default"],
+                        vec![(
+                            "audio",
+                            json!({ "kind": "primary", "save": true, "extension": "mp3" }),
+                        )],
+                        vec![],
+                    ),
+                    media_step(
+                        MediaStepTool::MediaTagger,
+                        vec!["audio"],
+                        vec![("tagged", generic_output_variant("output_content"))],
+                        vec![("delete_stream_tags", "TITLE")],
+                    ),
+                ],
+            ),
+        );
+        let generated_doc = tools_document(&[
+            "ffmpeg",
+            "media-tagger",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+        ]);
+        let error = build_plan(&document, &generated_doc)
+            .expect_err("non-Matroska stream deletion must fail")
+            .to_string();
+        assert!(
+            error.contains("delete_stream_tags") && error.contains("Matroska"),
+            "error must explain the Matroska restriction: {error}"
+        );
     }
 
     #[test]
@@ -2588,11 +2725,11 @@ mod tests {
                 ],
             ),
         );
-        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "sd", "media-tag-edit"]);
+        let generated_doc = tools_document(&["yt-dlp", "ffmpeg", "rsgain", "media-tag-edit"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("normalized-a")];
 
-        let apply_step_id = "3.6-media-tag-edit-normalized-apply";
+        let apply_step_id = "3.4-media-tag-edit-normalized-apply";
         let apply_step =
             workflow.steps.iter().find(|step| step.id == apply_step_id).expect("rsgain apply step");
         assert!(apply_step.outputs.contains_key("content"));

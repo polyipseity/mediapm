@@ -685,15 +685,6 @@ pub struct InternalMediaTaggerArgs {
     /// International Standard Musical Work Code.
     #[arg(long)]
     pub iswc: Option<String>,
-    /// `FFmpeg` executable path (passed by the workflow; the sandbox resolves ffmpeg itself).
-    #[arg(long)]
-    pub ffmpeg_bin: Option<String>,
-    /// `FFmpeg` version string (passed by the workflow).
-    #[arg(long)]
-    pub ffmpeg_version: Option<String>,
-    /// Output container format hint.
-    #[arg(long)]
-    pub output_container: Option<String>,
 }
 
 /// Arguments for `tool media-tag-edit`.

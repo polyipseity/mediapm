@@ -1272,9 +1272,6 @@ async fn regression_the_payload_tagger_uses_the_exported_credential_path() {
         isrc: None,
         discid: None,
         iswc: None,
-        ffmpeg_bin: None,
-        ffmpeg_version: None,
-        output_container: None,
     };
 
     // Production path: the top-level --auth-file is resolved by main into
@@ -1425,9 +1422,6 @@ async fn regression_the_payload_tagger_uses_the_inherited_auth_file_env() {
         isrc: None,
         discid: None,
         iswc: None,
-        ffmpeg_bin: None,
-        ffmpeg_version: None,
-        output_container: None,
     };
 
     // Env is present (mirrors inherited env); the resolved host path is wrong.
