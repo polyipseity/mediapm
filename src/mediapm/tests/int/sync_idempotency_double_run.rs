@@ -319,29 +319,67 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         StatusIcon::NoChange,
         "the re-run wrote nothing: {second:?}"
     );
-    // The step-output line is not a step line: the re-run executed nothing, so
-    // the three step lines are no-change, but the cached steps' captured
-    // outputs still exist and are exported once. Assert the directory is real
-    // first, so a field that silently became `None` cannot pass this.
-    let step_outputs_dir = second
-        .step_outputs_dir
-        .as_deref()
-        .expect("cached steps still export their captured outputs");
+    // The step-output lines are not step lines: the re-run executed nothing,
+    // so the three step lines are no-change, but cached steps' captured outputs
+    // are written again into fresh conductor run folders. Assert the folders
+    // are real and under the conductor's `outputs/` first, so a field that
+    // silently became empty cannot pass this.
     assert!(
-        step_outputs_dir.is_dir(),
-        "the printed step-output directory must exist: {}",
-        step_outputs_dir.display()
+        !second.step_outputs_dirs.is_empty(),
+        "cached steps still write their captured outputs: {second:?}"
     );
-    let step_outputs = format!("  \u{2192} Step outputs: {}\n", step_outputs_dir.display());
+    let outputs_root = second
+        .step_outputs_dirs
+        .first()
+        .and_then(|dir| dir.parent())
+        .expect("a written run folder has a parent");
+    assert_eq!(
+        outputs_root.file_name().and_then(|name| name.to_str()),
+        Some("outputs"),
+        "run folders live under the conductor's outputs dir: {second:?}"
+    );
+    for directory in &second.step_outputs_dirs {
+        assert_eq!(
+            directory.parent(),
+            Some(outputs_root),
+            "every run folder shares the conductor outputs root"
+        );
+        assert!(
+            directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.chars().all(|c| c.is_ascii_digit())),
+            "a run folder is named by unix milliseconds: {}",
+            directory.display()
+        );
+        assert!(
+            directory.is_dir(),
+            "the printed step-output directory must exist: {}",
+            directory.display()
+        );
+        assert!(
+            directory.join("manifest.json").is_file(),
+            "every run folder carries its manifest: {}",
+            directory.display()
+        );
+    }
+    let mut step_output_lines = String::new();
+    for dir in &second.step_outputs_dirs {
+        std::fmt::Write::write_fmt(
+            &mut step_output_lines,
+            format_args!("  \u{2192} Step outputs: {}\n", dir.display()),
+        )
+        .expect("writing to a String cannot fail");
+    }
     assert_eq!(
         render_sync_report(second),
         format!(
             "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n\
              \u{2013} workflow     executed=0 cached={} failed=0\n\
-             \u{2013} materialize  written=0 unchanged={} removed=0\n{step_outputs}",
+             \u{2013} materialize  written=0 unchanged={} removed=0\n{step_output_lines}",
             first.workflow.executed, first.materialize.paths,
         ),
-        "the second sync is three no-change step lines"
+        "the second sync is three no-change step lines plus one line per run folder"
     );
     assert_eq!(
         sync_outcome(second),

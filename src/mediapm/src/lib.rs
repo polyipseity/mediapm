@@ -251,14 +251,14 @@ pub struct SyncSummary {
     /// request needed one. A rejected credential leaves this `None` too (the
     /// request falls back to anonymous) and reports the cause as a warning.
     pub github_account: Option<String>,
-    /// Directory this run exported captured step outputs to, when the workflow
-    /// phase captured at least one output.
+    /// Conductor-written step-output directories, one per managed workflow
+    /// that wrote a run folder.
     ///
-    /// The final summary prints it once as `Step outputs: <dir>`; `None`
-    /// prints nothing, so a run with no captured outputs adds no line. The
-    /// directory holds one readable file per text output plus a manifest that
-    /// names every captured output by CAS hash.
-    pub step_outputs_dir: Option<PathBuf>,
+    /// The final summary prints one `Step outputs: <dir>` line per directory;
+    /// an empty list prints nothing, so a run with no captured outputs adds no
+    /// line. Each directory holds one readable file per text output plus a
+    /// manifest that names every captured output by CAS hash.
+    pub step_outputs_dirs: Vec<PathBuf>,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.
     pub warnings: Vec<String>,

@@ -1498,13 +1498,15 @@ mod tests {
         );
         // The report's three step lines all read as no-change on the re-run,
         // the same glyph rule the sync summary unit tests pin. The step-output
-        // path line is not a step line: cached steps still have captured
-        // outputs, so exactly one `Step outputs:` line follows them.
-        let step_outputs_dir = second
-            .step_outputs_dir
-            .as_deref()
-            .expect("cached steps still export their captured outputs");
-        assert!(step_outputs_dir.is_dir(), "the printed directory must exist");
+        // lines are not step lines: cached steps still have captured outputs,
+        // so one `Step outputs:` line per written run folder follows them.
+        assert!(
+            !second.step_outputs_dirs.is_empty(),
+            "cached steps still write their captured outputs"
+        );
+        for directory in &second.step_outputs_dirs {
+            assert!(directory.is_dir(), "the printed directory must exist");
+        }
         let second_report = mediapm::output::render_sync_report(&second);
         let mut report_lines = second_report.lines();
         let step_lines: Vec<&str> = report_lines.by_ref().take(3).collect();
@@ -1516,12 +1518,18 @@ mod tests {
             );
         }
         let trailing: Vec<&str> = report_lines.collect();
-        assert_eq!(trailing.len(), 1, "one path line after the step lines: {second_report}");
         assert_eq!(
-            trailing[0],
-            format!("  \u{2192} Step outputs: {}", step_outputs_dir.display()),
-            "the only trailing line is the one step-output path"
+            trailing.len(),
+            second.step_outputs_dirs.len(),
+            "one path line per run folder after the step lines: {second_report}"
         );
+        for (line, directory) in trailing.iter().zip(&second.step_outputs_dirs) {
+            assert_eq!(
+                *line,
+                format!("  \u{2192} Step outputs: {}", directory.display()),
+                "the trailing line names its run folder"
+            );
+        }
 
         let generated_after = std::fs::read(&generated_ncl).expect("re-read generated doc");
         assert_eq!(

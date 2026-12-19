@@ -496,10 +496,10 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         writeln!(rendered, "  {} GitHub account: {account}", style("\u{2192}").cyan().bold())
             .expect("writing to a String cannot fail");
     }
-    // One line for the whole run, never one per step: the directory is where a
-    // reader looks, and the manifest inside indexes the rest. Printed only when
-    // the run exported something, so an empty run says nothing.
-    if let Some(dir) = &summary.step_outputs_dir {
+    // One line per written run folder, never one per step: each directory is
+    // where a reader looks, and the manifest inside indexes the rest. Printed
+    // only when the conductor wrote one, so an empty run says nothing.
+    for dir in &summary.step_outputs_dirs {
         writeln!(rendered, "  {} Step outputs: {}", style("\u{2192}").cyan().bold(), dir.display())
             .expect("writing to a String cannot fail");
     }
@@ -581,16 +581,20 @@ mod tests {
         );
     }
 
-    /// The exported step-output directory is one line, and only when it exists.
+    /// The conductor-written step-output directories are one line each, and
+    /// only when they exist.
     ///
-    /// Many steps still yield one line: the report names the directory, and the
-    /// manifest inside indexes every output. A run that captured nothing adds
-    /// no line at all, which is why the empty case is asserted on the whole
-    /// rendered report rather than on a substring.
+    /// Many steps still yield one line per run folder: the report names the
+    /// directories, and each manifest inside indexes every output. A run that
+    /// captured nothing adds no line at all, which is why the empty case is
+    /// asserted on the whole rendered report rather than on a substring.
     #[test]
     fn sync_report_prints_the_step_output_directory_once() {
         let summary = SyncSummary {
-            step_outputs_dir: Some(std::path::PathBuf::from("/tmp/mediapm-step-output")),
+            step_outputs_dirs: vec![
+                std::path::PathBuf::from("/tmp/mediapm-outputs/1000"),
+                std::path::PathBuf::from("/tmp/mediapm-outputs/2000"),
+            ],
             ..SyncSummary::default()
         };
         assert_eq!(
@@ -599,9 +603,10 @@ mod tests {
                 "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
                 "\u{2013} workflow     executed=0 cached=0 failed=0\n",
                 "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
-                "  \u{2192} Step outputs: /tmp/mediapm-step-output\n",
+                "  \u{2192} Step outputs: /tmp/mediapm-outputs/1000\n",
+                "  \u{2192} Step outputs: /tmp/mediapm-outputs/2000\n",
             ),
-            "one directory line below the step lines"
+            "one directory line per written run folder, in summary order"
         );
         assert_eq!(
             render_sync_report(&SyncSummary::default()),

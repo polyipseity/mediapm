@@ -2124,7 +2124,7 @@ mod tests {
             materialize: mediapm::MaterializeStep::default(),
             steps: vec![],
             github_account: None,
-            step_outputs_dir: None,
+            step_outputs_dirs: vec![],
             warnings: vec![],
         }
     }
