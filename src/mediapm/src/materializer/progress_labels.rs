@@ -647,7 +647,7 @@ mod finalizing_tests {
             ..Default::default()
         };
         let out = overall.truncate_suffix(80, &suffix);
-        assert!(out.contains("finalizing"), "overall row lost the word: {out:?}");
+        assert!(out.contains('…'), "overall row lost the marker: {out:?}");
         assert!(out.contains("2/5"), "overall row lost the tally: {out:?}");
 
         let child = MaterializationBarLabel {
@@ -656,7 +656,7 @@ mod finalizing_tests {
             ..Default::default()
         };
         let out = child.truncate_suffix(80, &suffix);
-        assert!(out.contains("finalizing"), "child row lost the word: {out:?}");
+        assert!(out.contains('…'), "child row lost the marker: {out:?}");
         assert!(out.contains("song.mkv"), "child row lost its entry name: {out:?}");
     }
 }

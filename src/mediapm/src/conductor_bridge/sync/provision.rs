@@ -1174,7 +1174,7 @@ mod tests {
                 .to_string()
         };
         // `console` turns colour off when stdout is not a TTY, as under a test
-        // harness, so the coloured status word is only rendered with the
+        // harness, so the coloured status marker is only rendered with the
         // process-wide switch on. The guard restores the previous value.
         let _colours = RestoreColours(console::colors_enabled());
         console::set_colors_enabled(true);
@@ -1185,8 +1185,8 @@ mod tests {
             String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
         let blocked = process_row(&blocked_grid);
         assert!(
-            blocked.contains("\x1b[36mfinalizing"),
-            "a blocked CAS import renders the cyan finalizing word: {blocked:?}"
+            blocked.contains("\x1b[36m…"),
+            "a blocked CAS import renders the cyan finalizing marker: {blocked:?}"
         );
         assert!(!blocked.contains("\x1b[32m"), "a finalizing row is never green: {blocked:?}");
         assert!(
@@ -1204,8 +1204,8 @@ mod tests {
             String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
         let finished = process_row(&finished_grid);
         assert!(
-            !finished.contains("finalizing"),
-            "a finished row drops the finalizing word: {finished:?}"
+            !finished.contains('…'),
+            "a finished row drops the finalizing marker: {finished:?}"
         );
         assert!(
             finished.contains("2/2"),

@@ -521,11 +521,11 @@ fn custom_suffix_segment(suffix: &SuffixComponents) -> Option<Segment> {
     (!suffix.custom.is_empty()).then(|| Segment::elastic(suffix.custom.clone()))
 }
 
-/// Fit suffix segments to `max_width`, reserving the cyan `finalizing` word
+/// Fit suffix segments to `max_width`, reserving the cyan finalizing marker
 /// for as long as the width can hold it.
 ///
 /// [`fit_segments`] reclaims width from the tail of the display order, so the
-/// word (a middle `Keep` segment) would be dropped before `elapsed` and the
+/// marker (a middle `Keep` segment) would be dropped before `elapsed` and the
 /// tally. The built-in suffix keeps it through every removal step, so it is
 /// reserved first here: the segments before it take what they can from the
 /// remainder, and the segments after it get only what is left, so they yield
@@ -1036,10 +1036,10 @@ mod allocation_policy_tests {
         assert_eq!(worker.truncate_suffix(80, &suffix), expected);
     }
 
-    /// The word survives at least as long as the built-in suffix keeps it.
-    /// `2/5 5s finalizing` is 17 columns; at 14 a tail-first fit would drop
-    /// the word to keep `5s`, while the built-in ladder keeps
-    /// `2/5 finalizing` and removes elapsed first.
+    /// The marker survives at least as long as the built-in suffix keeps it.
+    /// `2/5 5s …` is 8 columns; at 7 a tail-first fit would drop the marker to
+    /// keep `5s`, while the built-in ladder keeps `2/5 …` and removes elapsed
+    /// first.
     #[test]
     fn step_and_worker_labels_keep_the_word_when_timing_yields() {
         let step = StepBarLabel {
@@ -1063,8 +1063,8 @@ mod allocation_policy_tests {
         let suffix =
             SuffixComponents { elapsed: "5s".into(), finalizing: true, ..Default::default() };
         let expected = format!("2/5 {}", render_finalizing_word());
-        assert_eq!(step.truncate_suffix(14, &suffix), expected);
-        assert_eq!(worker.truncate_suffix(14, &suffix), expected);
+        assert_eq!(step.truncate_suffix(7, &suffix), expected);
+        assert_eq!(worker.truncate_suffix(7, &suffix), expected);
     }
 }
 
