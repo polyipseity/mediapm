@@ -153,8 +153,8 @@ pub(crate) fn validate_media_tagger_options(
 /// # Errors
 ///
 /// Returns `MediaPmError::Workflow` when the input variant has no producer,
-/// the `media-tag-edit` dependency tool is not active, or the output
-/// variant is missing.
+/// the `media-tag-edit` or `ffmpeg` dependency tool is not active, or the
+/// output variant is missing.
 #[expect(
     clippy::too_many_arguments,
     reason = "media-tagger synthesis creates a dependent metadata and writer step while preserving explicit planning inputs and tool resolution state"
@@ -184,6 +184,9 @@ pub(crate) fn synthesize_media_tagger_step(
         generated_doc,
         deployments,
     )?;
+    // The metadata step probes the source with ffmpeg/ffprobe, so ffmpeg must
+    // be active even though this chain synthesizes no ffmpeg step of its own.
+    super::resolve_selected_dependency_tool_id("ffmpeg", generated_doc, deployments)?;
 
     let mut pending_variant_updates = Vec::new();
 

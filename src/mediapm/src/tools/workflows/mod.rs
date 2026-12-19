@@ -2223,6 +2223,7 @@ mod tests {
             ),
         );
         let generated_doc = tools_document(&[
+            "ffmpeg",
             "media-tagger",
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ]);
@@ -2262,6 +2263,37 @@ mod tests {
             writer_output.capture.to_token(),
             "file:output/tagged",
             "the writer keeps the source container by writing the source-extension output file"
+        );
+    }
+
+    /// The metadata step probes with ffmpeg, so the dependency must be active
+    /// even though the chain synthesizes no ffmpeg step.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_requires_the_ffmpeg_dependency() {
+        let document = media_document(
+            "tag-a",
+            media_source(
+                "",
+                vec![("default", AAA_HASH)],
+                vec![media_step(
+                    MediaStepTool::MediaTagger,
+                    vec!["default"],
+                    vec![("tagged", generic_output_variant("output_content"))],
+                    vec![],
+                )],
+            ),
+        );
+        let generated_doc = tools_document(&[
+            "media-tagger",
+            crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
+        ]);
+        let error = build_plan(&document, &generated_doc)
+            .expect_err("a tagger step without ffmpeg must not plan")
+            .to_string();
+        assert!(
+            error.contains("ffmpeg") && error.contains("not active"),
+            "error must name the inactive ffmpeg dependency: {error}"
         );
     }
 

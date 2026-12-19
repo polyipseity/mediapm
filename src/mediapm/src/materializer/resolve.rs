@@ -1427,8 +1427,8 @@ mod tests {
             step_outputs.keys().collect::<Vec<_>>()
         );
         assert!(
-            step_outputs.contains_key("4.2-ffmpeg-audio-apply"),
-            "expected media-tagger apply step outputs, got: {:?}",
+            step_outputs.contains_key("4.2-media-tag-edit-audio-apply"),
+            "expected media-tag-edit apply step outputs, got: {:?}",
             step_outputs.keys().collect::<Vec<_>>()
         );
     }

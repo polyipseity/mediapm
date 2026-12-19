@@ -2173,29 +2173,60 @@ fn assert_yt_dlp_retry_policy(
     Ok(0)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the shape check keeps every required stage and the preview discriminator beside the workflow it validates"
+)]
 fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String, usize)> {
     fn tool_order_text(media_tool_ids: &[String]) -> String {
         media_tool_ids.join(" -> ")
     }
 
-    fn find_next_tool_index(
+    fn find_next_stage_index(
         workflow_id: &str,
+        steps: &[mediapm_conductor::WorkflowStepSpec],
         media_tool_ids: &[String],
         expected_tool: &str,
+        expected_extension: Option<&str>,
         start_at: usize,
     ) -> ExampleResult<usize> {
-        media_tool_ids
+        steps
             .iter()
+            .zip(media_tool_ids)
             .enumerate()
             .skip(start_at)
-            .find_map(|(index, actual)| (actual == expected_tool).then_some(index))
+            .find_map(|(index, (step, tool))| {
+                (tool == expected_tool
+                    && expected_extension
+                        .is_none_or(|extension| step_writes_extension(step, extension)))
+                .then_some(index)
+            })
             .ok_or_else(|| {
+                let expected = expected_extension.map_or_else(
+                    || format!("tool '{expected_tool}'"),
+                    |extension| {
+                        format!("tool '{expected_tool}' writing a .{extension} output")
+                    },
+                );
                 format!(
-                    "managed workflow '{workflow_id}' is missing required tool '{expected_tool}' at/after step #{start_at}; observed order: {}",
+                    "managed workflow '{workflow_id}' is missing required {expected} at/after step #{start_at}; observed order: {}",
                     tool_order_text(media_tool_ids)
                 )
                 .into()
             })
+    }
+
+    /// Whether a step writes its first output slot with `extension`.
+    ///
+    /// Both ffmpeg stages synthesize the same `-ffmpeg-media` id, and rsgain's
+    /// extract step is an ffmpeg step too, so the tool name alone cannot tell
+    /// the remux from the preview; the declared output path can.
+    fn step_writes_extension(step: &mediapm_conductor::WorkflowStepSpec, extension: &str) -> bool {
+        matches!(
+            step.inputs.get("output_path_0"),
+            Some(mediapm_conductor::InputBinding::String(path))
+                if path.rsplit('.').next() == Some(extension)
+        )
     }
 
     let workflow_id = format!("mediapm.media.{DEMO_MEDIA_ID}");
@@ -2248,13 +2279,29 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     }
 
     // Require core online-demo stage ordering while allowing synthesis to
-    // insert additional helper steps between these stages over time.
-    let required_order = ["yt-dlp", "ffmpeg", "media-tagger", "ffmpeg", "rsgain"];
+    // insert additional helper steps between these stages over time. The
+    // ffmpeg stages are told apart by what they write: the remux writes the mkv
+    // the tagger consumes and the preview writes the mp4 nothing links, while
+    // rsgain's extract step is also an ffmpeg step. Matching the tool name
+    // alone would therefore still pass with the preview removed.
+    let required_order = [
+        ("yt-dlp", None),
+        ("ffmpeg", Some("mkv")),
+        ("ffmpeg", Some("mp4")),
+        ("media-tagger", None),
+        ("rsgain", None),
+    ];
 
     let mut cursor = 0usize;
-    for required_tool in required_order {
-        let found_index =
-            find_next_tool_index(&workflow_id, &media_tool_ids, required_tool, cursor)?;
+    for (required_tool, required_extension) in required_order {
+        let found_index = find_next_stage_index(
+            &workflow_id,
+            &workflow.steps,
+            &media_tool_ids,
+            required_tool,
+            required_extension,
+            cursor,
+        )?;
         cursor = found_index + 1;
     }
 
