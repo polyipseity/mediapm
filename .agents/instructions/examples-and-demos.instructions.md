@@ -8,10 +8,10 @@ applyTo: "src/**/examples/**/*.rs, src/mediapm/src/demo_hierarchy_spec.rs, src/m
 
 ## Example execution policy
 
-Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]`.
+Each example has `#[cfg(test)]` calling `super::main()`; `#[tokio::main]` uses plain `#[test]`.
 
-- Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, with no env route inside `main`.
-- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses the offline stub before tool resolve, naming `--release`. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); an expired phase fails with `MediaPmError::PhaseTimeout`.
+- Deterministic: full path in tests, no CI detection or reduced mode. Nondeterministic: argv route parsed once in `main`; `--online` uses real upstream, no env route inside `main`.
+- `mediapm_demo_online`: offline/hermetic stub chain default (mocked upstream/MusicBrainz); `--online` real providers/binaries/MusicBrainz, no gate reaches it. Release refuses the offline stub before tool resolve, naming `--release` (which still runs `--online`); dev optimizes the hash crates, so CAS import is fast. One sync call carries all three phase budgets (`SyncPhaseTimeouts`: tools 600 s, workflow 300 s, materialize 30 s); an expired phase fails with `MediaPmError::PhaseTimeout`.
 - Offline deselects `include_user_genres`, `include_user_ratings`, `include_user_collections`, `include_user_tags`, so gates need no credentials. `--online` keeps defaults; user data needs the logins below and stays owner/manual.
 - Assertions: real ffprobe streams, tags, ReplayGain, and media-root name online; offline reads the materialized file via `mediapm_test_support::read_matroska_facts`.
 
@@ -21,7 +21,7 @@ Every `src/*/examples/` example has `#[cfg(test)]` calling `super::main()`; `#[t
 
 | Flag | Effect |
 | --- | --- |
-| `--workspace-root` | Workspace root; else `MEDIAPM_EXAMPLE_OUTPUT_ROOT` or the example default (`mediapm_demo_online`: `src/mediapm/examples/outputs/demo-online/`; others: a temp root) |
+| `--workspace-root` | Workspace root; else `MEDIAPM_EXAMPLE_OUTPUT_ROOT` or the example default (`mediapm_demo_online`: `src/mediapm/examples/outputs/demo-online/`; else temp) |
 | `--cache-root` | Cache root; else `MEDIAPM_EXAMPLE_CACHE_ROOT` or a temp root |
 | `--auth-file` | Credentials; else `MEDIAPM_AUTH_FILE` or repo default |
 | `--keep` | Retains and prints only created roots |
@@ -30,7 +30,7 @@ Unset temp roots are removed on exit unless `--keep`; caller-supplied roots stay
 
 ## Network-bound tests
 
-One shared assertion + one hermetic mock for CI/`test-all`/pre-push. Real upstream only via manual `-- --online`/`online` workflow; no ignored twin. `mediapm-test-support` owns mocks (dev-dep of `mediapm`, `mediapm-conductor`).
+One shared assertion + hermetic mock for CI/`test-all`/pre-push. Real upstream only via manual `-- --online`/`online` workflow; no ignored twin. `mediapm-test-support` owns mocks (dev-dep of `mediapm`, `mediapm-conductor`).
 
 ## Debug-only upstream seams
 
@@ -47,8 +47,8 @@ One shared assertion + one hermetic mock for CI/`test-all`/pre-push. Real upstre
 
 Mediapm names use `${media.metadata.artist} - ${media.metadata.title}` from tagged `video` first; only yt-dlp sidecars keep upstream titles. Folder-variant ZIP members drop `downloads/`/`__mediapm__`; sidecar basenames stay unchanged. Offline playlists carry shorthand, absolute, and relative references.
 
-- `demo_hierarchy_spec` owns `online_demo_sidecar_link_filename(ext)` and `online_demo_root_link_filename(ext)`. Live sidecars use raw id, extension, and normalized-prefix title; roots use `[{media_id}].link.{ext}` and `expected_demo_media_root_name()`. Require `url`/`webloc`/`desktop` in both locations, not `*.link.*` globs in `required_files`; assert tags separately.
-- Hermetic content matches seeded CAS bytes (`assert_materialized_content_matches_seeds()`). Both routes check magic/format; online adds ffprobe, offline compares `assert_fixture_media_facts` (`read_matroska_facts`) with fixture codec, size, and duration.
+- `demo_hierarchy_spec` owns `online_demo_sidecar_link_filename(ext)` and `online_demo_root_link_filename(ext)`. Live sidecars use raw id, extension, normalized-prefix title; roots use `[{media_id}].link.{ext}` and `expected_demo_media_root_name()`. Require `url`/`webloc`/`desktop` in both, not `*.link.*` globs in `required_files`; assert tags separately.
+- Hermetic content matches seeded CAS bytes (`assert_materialized_content_matches_seeds()`). Both routes check magic/format; online adds ffprobe, offline compares `assert_fixture_media_facts` (`read_matroska_facts`) with fixture codec, size, duration.
 - Keep sidecar and root names distinct: root keeps `${media.metadata.artist}`, sidecars do not. Coverage changes: `demo_hierarchy_spec.rs`, golden JSON, `golden_fixture_link_paths_match_helpers`, live check; commit fixtures with the linkage test. One unlinked variant uses `save = false`; `assert_demo_saves_what_the_hierarchy_materializes` pins counts.
 
 ## Manifest rule
@@ -57,8 +57,8 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
 
 ## Picard parity and online assertions
 
-- Reference: Picard 3.0.4. Behavior matches Picard for same tags/sources; defaults may diverge only to store more, never drop. D20 allow-list test: `builtins::media_tagger::divergences`.
-- Ambiguity: arbitrary selection reports `warn` when it could produce a wrong tag, `info` when safe but non-obvious; silent discard is a bug.
+- Reference: Picard 3.0.4. Matches Picard for same tags/sources; defaults diverge only to store more, never drop. D20 allow-list test: `builtins::media_tagger::divergences`.
+- Ambiguity: arbitrary selection reports `warn` on a possible wrong tag, `info` when safe but non-obvious; silent discard is a bug.
 - D17 kept divergences (mediapm / Picard; rationale: store more, never drop):
 
   | Setting | mediapm | Picard |

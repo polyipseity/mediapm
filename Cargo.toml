@@ -113,3 +113,12 @@ similar = "3.1"
 cargo-binstall = { version = "1.19.1" }
 cargo-nextest = { version = "0.9.146", locked = true, default-features = false }
 rumdl = { version = "0.2.0" }
+
+# Hash crates dominate CAS import in dev builds: the address (blake3) and the
+# payload digest (sha256) stream over every imported byte, so an unoptimized
+# build of these two crates alone caps import throughput far below disk speed.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
