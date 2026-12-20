@@ -1455,7 +1455,7 @@ mod tests {
                     name = "t",
                     command = [
                         "tool",
-                        "${step_output.2.1/ffmpeg/media.primary:zip(track.en.vtt)}",
+                        "${step_output.2.1/ffmpeg/media/transcode.primary:zip(track.en.vtt)}",
                         "\\${step_output.literal.out}",
                         "plain",
                         "${inputs.flag ? step_output.q.r | ''}",
@@ -1491,7 +1491,8 @@ mod tests {
         let command = &migrated["tools"]["t"]["command"];
         assert_eq!(command[0], "tool", "plain argv entries are untouched");
         assert_eq!(
-            command[1], "${step_output[\"2.1/ffmpeg/media\"][\"primary\"]:zip(track.en.vtt)}",
+            command[1],
+            "${step_output[\"2.1/ffmpeg/media/transcode\"][\"primary\"]:zip(track.en.vtt)}",
             "the last dot splits id and output, the selector stays attached"
         );
         assert_eq!(

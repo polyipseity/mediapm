@@ -76,7 +76,8 @@ pub(crate) struct YtDlpStepPlan {
 /// with it because a standalone archive step would run before the download and
 /// capture nothing. Ids are allocated in mapping order, so the plan is
 /// deterministic and both synthesis and variant-binding resolution can rebuild
-/// it.
+/// it. The sidecar variants are collected before the merged step is allocated,
+/// because its id names all of them.
 ///
 /// # Errors
 ///
@@ -90,6 +91,26 @@ pub(crate) fn plan_yt_dlp_steps(
     let mut steps: Vec<YtDlpPlannedStep> = Vec::new();
     let mut sidecar_step: Option<usize> = None;
     let mut sidecar_names = BTreeSet::new();
+
+    // The merged sidecar step is allocated on its first mapping, but its id
+    // names every sidecar variant, so collect them first. The main loop below
+    // still validates each mapping; this pass only partitions.
+    let sidecar_variants: Vec<&str> = mappings
+        .iter()
+        .filter(|mapping| {
+            step.output_variants.get(&mapping.output).is_some_and(|value| {
+                matches!(
+                    value,
+                    OutputVariantValue::YtDlp(config)
+                        if !matches!(
+                            config.kind,
+                            YtDlpOutputKind::Archive | YtDlpOutputKind::Primary
+                        )
+                )
+            })
+        })
+        .map(|mapping| mapping.output.as_str())
+        .collect();
 
     for mapping in mappings {
         let variant_value = step.output_variants.get(&mapping.output).ok_or_else(|| {
@@ -118,19 +139,21 @@ pub(crate) fn plan_yt_dlp_steps(
         )?;
 
         if matches!(config.kind, YtDlpOutputKind::Primary) {
-            let step_id = ids.allocate(&mapping.output, None);
+            let mut variants = vec![mapping.output.as_str()];
             let mut captures = vec![YtDlpPlannedCapture {
                 variant: mapping.output.clone(),
                 output_name: output_binding.output_name,
                 zip_member: output_binding.zip_member,
             }];
             if step.output_variants.contains_key("archive") {
+                variants.push("archive");
                 captures.push(YtDlpPlannedCapture {
                     variant: "archive".to_string(),
                     output_name: OUTPUT_YT_DLP_ARCHIVE_FILE.to_string(),
                     zip_member: None,
                 });
             }
+            let step_id = ids.allocate(&variants, "download")?;
             steps.push(YtDlpPlannedStep {
                 step_id,
                 primary: true,
@@ -143,7 +166,7 @@ pub(crate) fn plan_yt_dlp_steps(
         let index = if let Some(index) = sidecar_step {
             index
         } else {
-            let step_id = ids.allocate("sidecars", None);
+            let step_id = ids.allocate(&sidecar_variants, "sidecars")?;
             steps.push(YtDlpPlannedStep {
                 step_id,
                 primary: false,

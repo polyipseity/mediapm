@@ -25,6 +25,19 @@ use super::{
     resolve_variant_save, step_option_input_bindings,
 };
 
+/// Allocates the id of the one aggregated ffmpeg step.
+///
+/// The step covers every mapping of the media step, so its variants segment
+/// names every mapping output rather than a single stand-in. Synthesis and
+/// variant-binding resolution both call this, so the two cannot drift.
+pub(crate) fn allocate_ffmpeg_step_id(
+    ids: &mut StepIdAllocator,
+    mappings: &[ResolvedStepVariantFlow],
+) -> Result<String, MediaPmError> {
+    let variants: Vec<&str> = mappings.iter().map(|mapping| mapping.output.as_str()).collect();
+    ids.allocate(&variants, "transcode")
+}
+
 /// Synthesizes the single aggregated ffmpeg workflow step from one media step
 /// definition.
 ///
@@ -63,9 +76,7 @@ pub(crate) fn synthesize_ffmpeg_step(
     ffmpeg_slot_limits: FfmpegSlotLimits,
     context: &AutoSaveContext,
 ) -> Result<(), MediaPmError> {
-    // The step aggregates every mapping of this media step, so it has no single
-    // output variant to name; `media` is the stable stand-in.
-    let step_id = ids.allocate("media", None);
+    let step_id = allocate_ffmpeg_step_id(ids, mappings)?;
     let mut depends_on = Vec::new();
     let mut seen_depends_on = BTreeSet::new();
     let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();

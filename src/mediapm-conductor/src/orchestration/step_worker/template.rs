@@ -1906,20 +1906,20 @@ mod tests {
     #[test]
     fn parse_base_ref_keeps_dotted_step_ids_whole() {
         assert_eq!(
-            parse_base_ref("step_output[\"1.1/yt-dlp/video\"][\"primary\"]")
+            parse_base_ref("step_output[\"1.1/yt-dlp/video/download\"][\"primary\"]")
                 .expect("dotted step id"),
             BaseRef::StepOutput {
-                step_id: "1.1/yt-dlp/video".to_string(),
+                step_id: "1.1/yt-dlp/video/download".to_string(),
                 output: "primary".to_string(),
             }
         );
         assert_eq!(
             parse_base_ref(
-                "step_output[\"1.2/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]"
+                "step_output[\"1.2/yt-dlp/subtitles-en/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]"
             )
             .expect("dotted step id and compound output name"),
             BaseRef::StepOutput {
-                step_id: "1.2/yt-dlp/sidecars".to_string(),
+                step_id: "1.2/yt-dlp/subtitles-en/sidecars".to_string(),
                 output: "yt_dlp_subtitle_artifacts-subtitles-en".to_string(),
             }
         );
@@ -1931,8 +1931,8 @@ mod tests {
     fn parse_base_ref_rejects_malformed_step_output_references() {
         for malformed in [
             "step_output[\"\"][\"primary\"]",
-            "step_output[\"1.1/yt-dlp/video\"][\"\"]",
-            "step_output.1.1/yt-dlp/video.primary",
+            "step_output[\"1.1/yt-dlp/video/download\"][\"\"]",
+            "step_output.1.1/yt-dlp/video/download.primary",
         ] {
             assert!(parse_base_ref(malformed).is_err(), "'{malformed}' must be rejected");
         }

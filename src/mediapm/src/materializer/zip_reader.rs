@@ -470,18 +470,19 @@ mod tests {
     /// Bracket keys keep a dotted, slashed step id whole.
     #[test]
     fn parse_step_output_reference_keeps_dotted_step_ids_whole() {
-        let reference =
-            parse_step_output_reference("${step_output[\"1.1/yt-dlp/video\"][\"primary\"]}")
-                .expect("dotted step id parses");
-        assert_eq!(reference.step_id, "1.1/yt-dlp/video");
+        let reference = parse_step_output_reference(
+            "${step_output[\"1.1/yt-dlp/video/download\"][\"primary\"]}",
+        )
+        .expect("dotted step id parses");
+        assert_eq!(reference.step_id, "1.1/yt-dlp/video/download");
         assert_eq!(reference.output_name, "primary");
         assert_eq!(reference.zip_member, None);
 
         let reference = parse_step_output_reference(
-            "${step_output[\"1.2/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]:zip(track.en.vtt)}",
+            "${step_output[\"1.2/yt-dlp/subtitles-en/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]:zip(track.en.vtt)}",
         )
         .expect("compound output name and zip member parse");
-        assert_eq!(reference.step_id, "1.2/yt-dlp/sidecars");
+        assert_eq!(reference.step_id, "1.2/yt-dlp/subtitles-en/sidecars");
         assert_eq!(reference.output_name, "yt_dlp_subtitle_artifacts-subtitles-en");
         assert_eq!(reference.zip_member, Some("track.en.vtt"));
     }
@@ -491,11 +492,11 @@ mod tests {
     #[test]
     fn parse_step_output_reference_rejects_malformed_references() {
         for malformed in [
-            "${step_output.1.1/yt-dlp/video.primary}",
+            "${step_output.1.1/yt-dlp/video/download.primary}",
             "${step_output[\"\"][\"primary\"]}",
-            "${step_output[\"1.1/yt-dlp/video\"][\"\"]}",
-            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]:zip(../escape)}",
-            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]:zip()}",
+            "${step_output[\"1.1/yt-dlp/video/download\"][\"\"]}",
+            "${step_output[\"1.1/yt-dlp/video/download\"][\"primary\"]:zip(../escape)}",
+            "${step_output[\"1.1/yt-dlp/video/download\"][\"primary\"]:zip()}",
         ] {
             assert!(
                 parse_step_output_reference(malformed).is_none(),

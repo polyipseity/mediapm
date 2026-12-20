@@ -640,19 +640,33 @@ pub(crate) fn resolve_input_variant_producer<'a>(
     producer_snapshot.get(input_variant)
 }
 
+/// Allocates the step id of one import mapping.
+///
+/// Import emits one step per mapping and captures exactly that mapping's output
+/// variant, so the id names it under the `ingest` description. Synthesis and
+/// variant-binding resolution both call this, so the two cannot drift.
+pub(crate) fn allocate_import_step_id(
+    ids: &mut StepIdAllocator,
+    output_variant: &str,
+) -> Result<String, MediaPmError> {
+    ids.allocate(&[output_variant], "ingest")
+}
+
 /// Allocates the conductor step ids of one media step.
 ///
-/// An id is `<mediapm_step>.<substep>/<mediapm tool>/<variant>[/<action>]`: two
-/// numeric levels, each counting from 1, followed by slash-separated sanitized
+/// An id is `<mediapm_step>.<substep>/<mediapm tool>/<variants>/<description>`:
+/// two numeric levels, each counting from 1, followed by slash-separated
 /// segments. The first level is the media step's position in the media's step
 /// list, which is what `media invalidate` selects by; the second counts the
 /// conductor steps one media step synthesizes, in emission order, so a fan-out
 /// (one step per mapping, or several legs per mapping) stays unique and
 /// deterministic. The tool segment is the media step's own tool, not the tool a
 /// leg happens to run: rsgain's extract leg runs ffmpeg and still belongs to the
-/// rsgain step. An action is an optional caller-supplied discriminator appended
-/// as its own segment: a tool that emits several legs per mapping names each one
-/// (`metadata`, `apply`, `extract`), and a single-step tool passes none.
+/// rsgain step. The variants segment names every output variant the step
+/// captures, sanitized, sorted, and joined by `+`. The description is required
+/// and says what the step does (`ingest`, `transcode`, `download`, `sidecars`,
+/// `metadata`, `apply`, `extract`, `loudness`, `export-metadata`): a tool that
+/// emits several legs per mapping names each one.
 ///
 /// The segments after the numeric prefix never contain a dot, so a template
 /// parser can split the `N.M` prefix once and treat the rest as opaque.
@@ -664,59 +678,123 @@ pub(crate) struct StepIdAllocator {
     tool: MediaStepTool,
     /// One-based conductor step counter within the media step.
     next_conductor_step: usize,
+    /// Suffixes already allocated, as `(tool, variants, description)`.
+    allocated_suffixes: BTreeSet<(String, String, String)>,
 }
 
 impl StepIdAllocator {
     /// Starts an allocator for one zero-based media step index and its tool.
     #[must_use]
-    pub(crate) const fn new(step_index: usize, tool: MediaStepTool) -> Self {
-        Self { mediapm_step: step_index + 1, tool, next_conductor_step: 0 }
+    pub(crate) fn new(step_index: usize, tool: MediaStepTool) -> Self {
+        Self {
+            mediapm_step: step_index + 1,
+            tool,
+            next_conductor_step: 0,
+            allocated_suffixes: BTreeSet::new(),
+        }
     }
 
     /// Allocates the next conductor step id.
     ///
-    /// `variant` is the output variant (or a stable stand-in such as
-    /// `sidecars`), and `description` an optional discriminator for a second
-    /// step of the same variant. Every segment, the tool's included, goes
+    /// `variants` names every output variant the step captures; each is
+    /// sanitized with [`sanitize_step_id_segment`], deduplicated, sorted, and
+    /// joined with `+`. `description` is required, lowercase words separated by
+    /// `-` (one to three words). Every segment, the tool's included, goes
     /// through [`sanitize_step_id_segment`]: the current tool ids are already
     /// safe, and sanitizing them keeps `step_index_of`'s no-dot invariant true
     /// for any future tool id.
-    pub(crate) fn allocate(&mut self, variant: &str, description: Option<&str>) -> String {
-        self.next_conductor_step += 1;
-        let mut id = format!(
-            "{}.{}/{}/{}",
-            self.mediapm_step,
-            self.next_conductor_step,
-            sanitize_step_id_segment(self.tool.as_str()),
-            sanitize_step_id_segment(variant),
-        );
-        if let Some(description) = description {
-            id.push('/');
-            id.push_str(&sanitize_step_id_segment(description));
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaPmError::Workflow`] when `variants` is empty, the
+    /// description is empty or malformed, or this allocator already emitted a
+    /// step with the same tool, variants, and description (a duplicate id
+    /// suffix would make two steps indistinguishable).
+    pub(crate) fn allocate(
+        &mut self,
+        variants: &[&str],
+        description: &str,
+    ) -> Result<String, MediaPmError> {
+        let description = validate_step_description(description)?;
+        let variant_segment = join_step_variants(variants)?;
+        let tool = sanitize_step_id_segment(self.tool.as_str());
+        let suffix = (tool.clone(), variant_segment.clone(), description.to_string());
+        if !self.allocated_suffixes.insert(suffix.clone()) {
+            return Err(MediaPmError::Workflow(format!(
+                "media step {} would emit two conductor steps with the same id suffix '{}/{}/{}': give each step distinct output variants or a distinct description",
+                self.mediapm_step, suffix.0, suffix.1, suffix.2
+            )));
         }
-        id
+        self.next_conductor_step += 1;
+        Ok(format!(
+            "{}.{}/{}/{}/{}",
+            self.mediapm_step, self.next_conductor_step, tool, variant_segment, description,
+        ))
     }
+}
+
+/// Joins the output variants of one step into the id's variants segment.
+///
+/// Each variant is sanitized first, so a configured `+` collapses into `-` and
+/// can never masquerade as the separator. The sanitized tokens are deduplicated
+/// and sorted, which keeps the segment stable regardless of mapping order.
+fn join_step_variants(variants: &[&str]) -> Result<String, MediaPmError> {
+    if variants.is_empty() {
+        return Err(MediaPmError::Workflow(
+            "conductor step id needs at least one output variant".to_string(),
+        ));
+    }
+    let tokens: BTreeSet<String> =
+        variants.iter().map(|variant| sanitize_step_id_segment(variant)).collect();
+    Ok(tokens.into_iter().collect::<Vec<_>>().join("+"))
+}
+
+/// Validates one step-id description and returns it trimmed.
+///
+/// A description is one to three lowercase words joined by `-` (`ingest`,
+/// `export-metadata`). It is required: an id without one cannot say what its
+/// step does, and the parser rejects it.
+fn validate_step_description(description: &str) -> Result<&str, MediaPmError> {
+    let trimmed = description.trim();
+    let words: Vec<&str> = trimmed.split('-').collect();
+    let valid = !trimmed.is_empty()
+        && words.len() <= 3
+        && words.iter().all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+        });
+    if !valid {
+        return Err(MediaPmError::Workflow(format!(
+            "step id description '{description}' must be one to three lowercase hyphen-separated words"
+        )));
+    }
+    Ok(trimmed)
 }
 
 /// Returns the media step index encoded in a managed step id.
 ///
 /// The inverse of [`StepIdAllocator::allocate`], which writes
-/// `{mediapm_step}.{conductor_step}/{tool}/…`. Parsing the id is how a step index
-/// selects its steps: one media step can synthesize several conductor steps, so
-/// the index is not an ordinal position in the workflow. The numeric levels are
-/// parsed as whole tokens: `1.1/…` and `1.10/…` are both media step 1 (they
-/// differ only in the conductor step), `11.1/…` is media step 11 and not media
-/// step 1, and an id with a third numeric level (`1.2.3/…`) belongs to nobody.
+/// `{mediapm_step}.{conductor_step}/{tool}/{variants}/{description}`. Parsing the
+/// id is how a step index selects its steps: one media step can synthesize
+/// several conductor steps, so the index is not an ordinal position in the
+/// workflow. The numeric levels are parsed as whole tokens: `1.1/…` and
+/// `1.10/…` are both media step 1 (they differ only in the conductor step),
+/// `11.1/…` is media step 11 and not media step 1, and an id with a third
+/// numeric level (`1.2.3/…`) belongs to nobody.
 ///
-/// The prefix must be exactly `N.M/<tool>/<variant>` or
-/// `N.M/<tool>/<variant>/<action>` with canonical decimal levels (digits only,
-/// no leading zero, positive); every segment is non-empty and there are no
-/// further segments. A dot after the prefix is rejected too, because the
+/// The prefix must be exactly `N.M/<tool>/<variants>/<description>` with
+/// canonical decimal levels (digits only, no leading zero, positive); every
+/// segment is non-empty and there are no further segments. The variants segment
+/// accepts `+`-joined tokens and the description `-`-joined words; both may
+/// carry `_` and `-` too. A dot after the prefix is rejected, because the
 /// allocator never writes one and a template parser relies on that to split the
 /// prefix once.
 ///
-/// `None` means the id was not produced by the allocator — a user-authored step,
-/// which `media invalidate` has no business touching.
+/// `None` means the id was not produced by the allocator — a user-authored step
+/// or a legacy three-segment id, which `media invalidate` has no business
+/// touching.
 #[must_use]
 pub(crate) fn step_index_of(step_id: &str) -> Option<usize> {
     let (mediapm_step, rest) = step_id.split_once('.')?;
@@ -725,11 +803,11 @@ pub(crate) fn step_index_of(step_id: &str) -> Option<usize> {
     parse_canonical_level(conductor_step)?;
     let mut segments = tail.split('/');
     let tool = segments.next()?;
-    let variant = segments.next()?;
-    let action = segments.next();
+    let variants = segments.next()?;
+    let description = segments.next()?;
     if tool.is_empty()
-        || variant.is_empty()
-        || action.is_some_and(str::is_empty)
+        || variants.is_empty()
+        || description.is_empty()
         || segments.next().is_some()
         || tail.contains('.')
     {
@@ -937,7 +1015,7 @@ fn synthesize_import_step(
     let mut pending_variant_updates = Vec::new();
 
     for mapping in mappings {
-        let step_id = ids.allocate(&mapping.output, None);
+        let step_id = allocate_import_step_id(ids, &mapping.output)?;
 
         let mut inputs = BTreeMap::new();
         // The import builtin's `cas_hash` arm reads its payload under the
@@ -1751,9 +1829,9 @@ mod tests {
     /// different prefix would make `media invalidate` match nothing.
     #[test]
     fn step_index_of_reads_back_both_managed_id_shapes() {
-        assert_eq!(step_index_of("1.1/ffmpeg/media"), Some(0));
-        assert_eq!(step_index_of("4.3/ffmpeg/media"), Some(3));
-        assert_eq!(step_index_of("13.2/import/primary"), Some(12));
+        assert_eq!(step_index_of("1.1/ffmpeg/media/transcode"), Some(0));
+        assert_eq!(step_index_of("4.3/ffmpeg/media/transcode"), Some(3));
+        assert_eq!(step_index_of("13.2/import/primary/ingest"), Some(12));
     }
 
     /// A bracket key carries no escape mechanism, so a step-output binding
@@ -1776,9 +1854,9 @@ mod tests {
         };
 
         for (step_id, output_name, offending) in [
-            ("1.1/ffmpeg/media", "a\"b", "a\"b"),
-            ("1.1/ffmpeg/media", "a\\b", "a\\b"),
-            ("1.1/ffmpeg/a\"b", "primary", "1.1/ffmpeg/a\"b"),
+            ("1.1/ffmpeg/media/transcode", "a\"b", "a\"b"),
+            ("1.1/ffmpeg/media/transcode", "a\\b", "a\\b"),
+            ("1.1/ffmpeg/a\"b/transcode", "primary", "1.1/ffmpeg/a\"b/transcode"),
         ] {
             let error = producer(step_id, output_name)
                 .to_binding()
@@ -1789,10 +1867,11 @@ mod tests {
             );
         }
 
-        let (binding, dependency) =
-            producer("1.1/ffmpeg/media", "primary").to_binding().expect("a plain name binds");
-        assert_eq!(binding, "${step_output[\"1.1/ffmpeg/media\"][\"primary\"]}");
-        assert_eq!(dependency.as_deref(), Some("1.1/ffmpeg/media"));
+        let (binding, dependency) = producer("1.1/ffmpeg/media/transcode", "primary")
+            .to_binding()
+            .expect("a plain name binds");
+        assert_eq!(binding, "${step_output[\"1.1/ffmpeg/media/transcode\"][\"primary\"]}");
+        assert_eq!(dependency.as_deref(), Some("1.1/ffmpeg/media/transcode"));
     }
 
     /// A ZIP-member selector is scanned by every reader of the template, so
@@ -1808,7 +1887,7 @@ mod tests {
     #[test]
     fn step_output_binding_refuses_zip_members_the_selector_cannot_carry() {
         let producer = |zip_member: &str| VariantProducer::StepOutput {
-            step_id: "1.1/ffmpeg/media".to_string(),
+            step_id: "1.1/ffmpeg/media/transcode".to_string(),
             output_name: "primary".to_string(),
             zip_member: Some(zip_member.to_string()),
             extension: None,
@@ -1827,7 +1906,10 @@ mod tests {
         }
 
         let (binding, _) = producer("track.en.vtt").to_binding().expect("a plain member binds");
-        assert_eq!(binding, "${step_output[\"1.1/ffmpeg/media\"][\"primary\"]:zip(track.en.vtt)}");
+        assert_eq!(
+            binding,
+            "${step_output[\"1.1/ffmpeg/media/transcode\"][\"primary\"]:zip(track.en.vtt)}"
+        );
     }
 
     /// The dependency resolver returns the generated-document map key (R37),
@@ -2052,8 +2134,8 @@ mod tests {
         let ids = [
             "1.1/media-tagger/media/metadata".to_string(),
             "1.2/media-tagger/media/apply".to_string(),
-            "2.1/import/media".to_string(),
-            "11.1/import/media".to_string(),
+            "2.1/import/media/ingest".to_string(),
+            "11.1/import/media/ingest".to_string(),
         ];
 
         assert_eq!(
@@ -2066,7 +2148,7 @@ mod tests {
         );
         assert_eq!(
             step_ids_for_index(ids.iter().cloned(), 1),
-            vec!["2.1/import/media".to_string()],
+            vec!["2.1/import/media/ingest".to_string()],
             "index 1 must not pick up index 10",
         );
         assert!(
@@ -2079,16 +2161,76 @@ mod tests {
     #[test]
     fn allocated_step_ids_are_safe_multi_segment_paths() {
         let mut ids = StepIdAllocator::new(4, MediaStepTool::YtDlp);
-        let first = ids.allocate("../video_untagged/..", Some("side car"));
-        let second = ids.allocate("video", None);
+        let first = ids.allocate(&["../video_untagged/.."], "side-car").expect("allocate first");
+        let second = ids.allocate(&["video"], "download").expect("allocate second");
 
         assert_eq!(first, "5.1/yt-dlp/video_untagged/side-car");
-        assert_eq!(second, "5.2/yt-dlp/video");
+        assert_eq!(second, "5.2/yt-dlp/video/download");
         for id in [&first, &second] {
             assert!(!id.contains('\\'), "'{id}' must not carry a Windows separator");
             assert!(!id.split('/').any(|part| part == ".."), "'{id}' must not traverse");
             assert_eq!(id.matches('.').count(), 1, "'{id}' must have exactly two numeric levels");
         }
+    }
+
+    /// Several variants become one sorted, deduplicated `+` segment.
+    #[test]
+    fn allocated_step_ids_sort_and_deduplicate_variants() {
+        let mut ids = StepIdAllocator::new(0, MediaStepTool::Ffmpeg);
+        let id = ids
+            .allocate(&["video_untagged", "audio", "video_untagged"], "transcode")
+            .expect("allocate multi-variant id");
+        assert_eq!(id, "1.1/ffmpeg/audio+video_untagged/transcode");
+    }
+
+    /// A configured `+` is sanitized away, so it never reads as the separator.
+    #[test]
+    fn allocated_step_ids_keep_the_plus_separator_unambiguous() {
+        let mut ids = StepIdAllocator::new(0, MediaStepTool::Ffmpeg);
+        let id = ids.allocate(&["a+b", "c"], "transcode").expect("allocate sanitized id");
+        assert_eq!(id, "1.1/ffmpeg/a-b+c/transcode");
+    }
+
+    /// An allocator refuses an empty variant list, a malformed description, and
+    /// a duplicate suffix.
+    #[test]
+    fn allocated_step_ids_reject_incomplete_or_duplicate_suffixes() {
+        let mut ids = StepIdAllocator::new(0, MediaStepTool::Ffmpeg);
+        assert!(ids.allocate(&[], "transcode").is_err(), "no output variant");
+        assert!(ids.allocate(&["media"], "").is_err(), "empty description");
+        assert!(ids.allocate(&["media"], "  ").is_err(), "whitespace description");
+        assert!(ids.allocate(&["media"], "Too Loud").is_err(), "uppercase and space");
+        assert!(ids.allocate(&["media"], "a-b-c-d").is_err(), "four words");
+        ids.allocate(&["media"], "transcode").expect("first allocation");
+        assert!(
+            ids.allocate(&["media"], "transcode").is_err(),
+            "the same tool, variants, and description would duplicate the suffix"
+        );
+    }
+
+    /// rsgain allocates its four legs in chain order with the ruled
+    /// descriptions.
+    #[cfg(feature = "media-tag-edit")]
+    #[test]
+    fn rsgain_helper_names_every_leg() {
+        let mut ids = StepIdAllocator::new(2, MediaStepTool::Rsgain);
+        let legs =
+            rsgain::allocate_rsgain_step_ids(&mut ids, "audio").expect("allocate rsgain legs");
+        assert_eq!(legs.extract, "3.1/rsgain/audio/extract");
+        assert_eq!(legs.rsgain, "3.2/rsgain/audio/loudness");
+        assert_eq!(legs.export_metadata, "3.3/rsgain/audio/export-metadata");
+        assert_eq!(legs.apply, "3.4/rsgain/audio/apply");
+    }
+
+    /// media-tagger allocates its metadata and writer calls in order.
+    #[cfg(feature = "media-tagger")]
+    #[test]
+    fn media_tagger_helper_names_both_calls() {
+        let mut ids = StepIdAllocator::new(0, MediaStepTool::MediaTagger);
+        let calls = media_tagger::allocate_media_tagger_step_ids(&mut ids, "video")
+            .expect("allocate tagger ids");
+        assert_eq!(calls.metadata, "1.1/media-tagger/video/metadata");
+        assert_eq!(calls.apply, "1.2/media-tagger/video/apply");
     }
 
     /// The index is the whole token, not a prefix of it.
@@ -2097,11 +2239,11 @@ mod tests {
     /// invalidate work the operator did not name.
     #[test]
     fn step_index_of_does_not_confuse_indexes_with_the_same_prefix() {
-        assert_eq!(step_index_of("11.1/ffmpeg/media"), Some(10));
-        assert_ne!(step_index_of("11.1/ffmpeg/media"), Some(1));
-        assert_eq!(step_index_of("1.1/ffmpeg/media"), Some(0));
+        assert_eq!(step_index_of("11.1/ffmpeg/media/transcode"), Some(10));
+        assert_ne!(step_index_of("11.1/ffmpeg/media/transcode"), Some(1));
+        assert_eq!(step_index_of("1.1/ffmpeg/media/transcode"), Some(0));
         assert_eq!(
-            step_index_of("1.10/ffmpeg/media"),
+            step_index_of("1.10/ffmpeg/media/transcode"),
             Some(0),
             "a two-digit conductor step still belongs to media step 1"
         );
@@ -2113,31 +2255,40 @@ mod tests {
         assert_eq!(step_index_of("import-step-0"), None);
         assert_eq!(step_index_of("step-"), None);
         assert_eq!(step_index_of("step-abc-ffmpeg"), None);
-        assert_eq!(step_index_of("1.2.3/ffmpeg/media"), None);
-        assert_eq!(step_index_of("0.1/ffmpeg/media"), None);
-        assert_eq!(step_index_of("1.0/ffmpeg/media"), None);
+        assert_eq!(step_index_of("1.2.3/ffmpeg/media/transcode"), None);
+        assert_eq!(step_index_of("0.1/ffmpeg/media/transcode"), None);
+        assert_eq!(step_index_of("1.0/ffmpeg/media/transcode"), None);
         assert_eq!(step_index_of(""), None);
         assert_eq!(step_index_of("1.1-ffmpeg-media"), None, "the superseded hyphen layout");
-        assert_eq!(step_index_of("1.1/ffmpeg"), None, "a missing variant");
-        assert_eq!(step_index_of("1.1//media"), None, "an empty tool");
-        assert_eq!(step_index_of("1.1/ffmpeg/"), None, "an empty variant");
-        assert_eq!(step_index_of("1.1/ffmpeg/video.extra"), None, "a dot after the numeric prefix");
-        assert_eq!(step_index_of("01.1/ffmpeg/media"), None, "a leading zero in the media step");
+        assert_eq!(step_index_of("1.1/ffmpeg/media"), None, "a legacy three-segment id");
+        assert_eq!(step_index_of("1.1/ffmpeg"), None, "a missing variants segment");
+        assert_eq!(step_index_of("1.1//media/transcode"), None, "an empty tool");
+        assert_eq!(step_index_of("1.1/ffmpeg//transcode"), None, "an empty variants segment");
+        assert_eq!(step_index_of("1.1/ffmpeg/media/"), None, "an empty description");
         assert_eq!(
-            step_index_of("1.01/ffmpeg/media"),
+            step_index_of("1.1/ffmpeg/video.extra/transcode"),
+            None,
+            "a dot after the numeric prefix"
+        );
+        assert_eq!(
+            step_index_of("01.1/ffmpeg/media/transcode"),
+            None,
+            "a leading zero in the media step"
+        );
+        assert_eq!(
+            step_index_of("1.01/ffmpeg/media/transcode"),
             None,
             "a leading zero in the conductor step"
         );
-        assert_eq!(step_index_of("1.1/ffmpeg/media/"), None, "an empty action");
         assert_eq!(
             step_index_of("1.1/ffmpeg/media/apply/extra"),
             None,
             "more segments than the allocator writes"
         );
         assert_eq!(
-            step_index_of("1.1/ffmpeg/media/apply"),
+            step_index_of("1.1/ffmpeg/media+archive/download"),
             Some(0),
-            "one action segment is the deepest shape the allocator writes"
+            "`+` and `-` are valid inside the tail"
         );
     }
     use serde_json::{Value, json};
@@ -2355,6 +2506,7 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("remote-a")];
 
         assert_eq!(workflow.steps.len(), 6);
+        assert_step_id_shape(&workflow.steps);
         let download = &workflow.steps[0];
         let ffmpeg_step = &workflow.steps[1];
         let rsgain_export = workflow
@@ -2367,8 +2519,8 @@ mod tests {
             .iter()
             .find(|step| step.id.ends_with("/apply"))
             .expect("rsgain apply step");
-        assert_eq!(download.id, "1.1/yt-dlp/default");
-        assert_eq!(ffmpeg_step.id, "2.1/ffmpeg/media");
+        assert_eq!(download.id, "1.1/yt-dlp/default/download");
+        assert_eq!(ffmpeg_step.id, "2.1/ffmpeg/aac/transcode");
         assert_eq!(download.depends_on.len(), 0, "the download step is the workflow's first");
         assert_eq!(ffmpeg_step.depends_on, vec![download.id.clone()]);
         assert_eq!(rsgain_export.tool, "media-tag-edit");
@@ -2494,6 +2646,7 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("tag-a")];
 
         assert_eq!(workflow.steps.len(), 2, "metadata plus one writer, no remux");
+        assert_step_id_shape(&workflow.steps);
         let metadata = &workflow.steps[0];
         let writer = &workflow.steps[1];
         assert_eq!(metadata.id, "1.1/media-tagger/tagged/metadata");
@@ -2762,8 +2915,9 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("local-a")];
 
         assert_eq!(workflow.steps.len(), 1);
+        assert_step_id_shape(&workflow.steps);
         let step = &workflow.steps[0];
-        assert_eq!(step.id, "1.1/import/source");
+        assert_eq!(step.id, "1.1/import/source/ingest");
         assert_eq!(step.tool, "import@v1");
         assert_eq!(
             step.inputs.get("hash").and_then(|v| match v {
@@ -3031,17 +3185,17 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("remote-b")];
 
-        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/downloaded");
+        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/downloaded/download");
         assert!(workflow.steps[0].outputs.contains_key("primary"));
-        assert_eq!(workflow.steps[1].id, "1.2/yt-dlp/sidecars");
+        assert_eq!(workflow.steps[1].id, "1.2/yt-dlp/subtitles/sidecars");
         assert!(workflow.steps[1].outputs.contains_key("yt_dlp_subtitle_artifacts"));
-        assert_eq!(workflow.steps[2].id, "2.1/ffmpeg/media");
+        assert_eq!(workflow.steps[2].id, "2.1/ffmpeg/video_144p/transcode");
         assert_eq!(
             workflow.steps[2].inputs.get("input_content_0").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
-            Some("${step_output[\"1.1/yt-dlp/downloaded\"][\"primary\"]}")
+            Some("${step_output[\"1.1/yt-dlp/downloaded/download\"][\"primary\"]}")
         );
     }
 
@@ -3150,7 +3304,7 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let step = &plan.workflows[&managed_workflow_name("desc-a")].steps[0];
 
-        assert_eq!(step.id, "1.1/yt-dlp/sidecars");
+        assert_eq!(step.id, "1.1/yt-dlp/description/sidecars");
         let output = step.outputs.get("yt_dlp_description_file").expect("description output");
         assert_eq!(
             output.capture.to_token(),
@@ -3182,7 +3336,7 @@ mod tests {
         let workflow = &plan.workflows[&managed_workflow_name("sidecar-a")];
 
         let step = workflow.steps.first().expect("merged sidecar step");
-        assert_eq!(step.id, "1.1/yt-dlp/sidecars");
+        assert_eq!(step.id, "1.1/yt-dlp/description+info_json/sidecars");
         assert_eq!(workflow.steps.len(), 1, "all sidecar variants share one step");
         assert_eq!(
             step.inputs.get("write_description").and_then(|v| match v {
@@ -3249,8 +3403,11 @@ mod tests {
         assert_eq!(workflow.steps.len(), 2, "one sidecars step and one download step");
         let sidecars = &workflow.steps[0];
         let video = &workflow.steps[1];
-        assert_eq!(sidecars.id, "1.1/yt-dlp/sidecars");
-        assert_eq!(video.id, "1.2/yt-dlp/video");
+        assert_eq!(
+            sidecars.id,
+            "1.1/yt-dlp/description+info_json+links+subtitles+subtitles_en+thumbnails/sidecars"
+        );
+        assert_eq!(video.id, "1.2/yt-dlp/archive+video/download");
 
         assert_eq!(string_input(sidecars, "skip_download"), Some("true"));
         assert_eq!(
@@ -3307,23 +3464,32 @@ mod tests {
         assert_step_id_shape(&workflow.steps);
     }
 
-    /// Asserts every step id is `N.M` plus slash-separated segments, with exactly
-    /// two numeric levels.
+    /// Asserts every step id matches the managed id grammar.
+    ///
+    /// Shape: `N.M/<tool>/<variants>/<description>`, where the tool is one of
+    /// the media tools, the variants are `+`-joined, sorted, unique lowercase
+    /// tokens, and the description is one to three lowercase hyphen-separated
+    /// words. The numeric levels are canonical (no leading zero).
     fn assert_step_id_shape(steps: &[mediapm_conductor::WorkflowStepSpec]) {
-        let shape = regex::Regex::new(r"^\d+\.\d+/[a-z0-9_-]+/[a-z0-9_-]+(?:/[a-z0-9_-]+)*$")
-            .expect("valid id regex");
-        let three_levels = regex::Regex::new(r"^\d+\.\d+\.\d+").expect("valid regex");
+        let shape = regex::Regex::new(
+            r"^[1-9]\d*\.[1-9]\d*/(?:import|ffmpeg|yt-dlp|media-tagger|rsgain)/[a-z0-9_-]+(?:\+[a-z0-9_-]+)*/[a-z0-9]+(?:-[a-z0-9]+){0,2}$",
+        )
+        .expect("valid id regex");
         for step in steps {
             assert!(
                 shape.is_match(&step.id),
-                "step id '{}' must be N.M plus slash-separated segments",
+                "step id '{}' must be N.M/<tool>/<variants>/<description>",
                 step.id
             );
-            assert!(
-                !three_levels.is_match(&step.id),
-                "step id '{}' must not have a third numeric level",
-                step.id
-            );
+            let tail = step.id.split_once('/').expect("numeric prefix").1;
+            let mut segments = tail.split('/');
+            let _tool = segments.next();
+            let variants = segments.next().expect("variants segment");
+            let tokens: Vec<&str> = variants.split('+').collect();
+            let mut sorted = tokens.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(tokens, sorted, "step id '{}' variants must be sorted and unique", step.id);
         }
     }
 
@@ -3346,7 +3512,7 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let step = &plan.workflows[&managed_workflow_name("thumb-a")].steps[0];
 
-        assert_eq!(step.id, "1.1/yt-dlp/sidecars");
+        assert_eq!(step.id, "1.1/yt-dlp/thumbnails/sidecars");
         assert_eq!(
             step.inputs.get("write_thumbnail").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
@@ -3455,10 +3621,9 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("scoped-b")];
 
-        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/sidecars");
-        assert_eq!(workflow.steps[1].id, "2.1/ffmpeg/media");
-        let expected =
-            "${step_output[\"1.1/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]}";
+        assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/subtitles+subtitles-en/sidecars");
+        assert_eq!(workflow.steps[1].id, "2.1/ffmpeg/aac/transcode");
+        let expected = "${step_output[\"1.1/yt-dlp/subtitles+subtitles-en/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]}";
         assert_eq!(
             workflow.steps[1].inputs.get("input_content_0"),
             Some(&mediapm_conductor::InputBinding::from(expected))
@@ -3487,7 +3652,7 @@ mod tests {
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let step = &plan.workflows[&managed_workflow_name("scoped-sub-a")].steps[0];
 
-        assert_eq!(step.id, "1.1/yt-dlp/sidecars");
+        assert_eq!(step.id, "1.1/yt-dlp/subtitles-en/sidecars");
         assert_eq!(
             step.inputs.get("write_subs").and_then(|v| match v {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
@@ -3865,11 +4030,12 @@ mod tests {
         let generated_doc = tools_document(&["ffmpeg"]);
         let plan = build_plan(&document, &generated_doc).expect("plan");
         let workflow = &plan.workflows[&managed_workflow_name("keep-media")];
+        assert_step_id_shape(&workflow.steps);
 
         let first_step = workflow
             .steps
             .iter()
-            .find(|step| step.id == "1.1/ffmpeg/media")
+            .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the first media step synthesizes one ffmpeg call");
         assert_eq!(
             first_step.outputs.get("primary").map(|output| output.save),
@@ -3885,7 +4051,7 @@ mod tests {
         let final_step = workflow
             .steps
             .iter()
-            .find(|step| step.id == "2.1/ffmpeg/media")
+            .find(|step| step.id == "2.1/ffmpeg/final/transcode")
             .expect("the second media step synthesizes one ffmpeg call");
         assert_eq!(
             final_step.outputs.get("primary").map(|output| output.save),
@@ -3936,7 +4102,7 @@ mod tests {
         let first_step = workflow
             .steps
             .iter()
-            .find(|step| step.id == "1.1/ffmpeg/media")
+            .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the first media step synthesizes one ffmpeg call");
 
         assert_eq!(
@@ -4035,7 +4201,7 @@ mod tests {
         let step = workflow
             .steps
             .iter()
-            .find(|step| step.id == "1.1/ffmpeg/media")
+            .find(|step| step.id == "1.1/ffmpeg/keep+scratch/transcode")
             .expect("the media step synthesizes one ffmpeg call");
 
         assert_eq!(

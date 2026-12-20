@@ -35,6 +35,8 @@ Register in `src/mediapm/src/tools/provider/mod.rs`: add `mod <tool_name>;` and 
 
 Create or extend tests in `src/mediapm/src/tools/preset/<tool_name>.rs` or `src/mediapm/src/tools/workflows/<tool_name>.rs`: `apply_preset()` output for the new tool's preset spec, workflow step synthesis if applicable.
 
+Allocate conductor step ids through `StepIdAllocator::allocate(variants, description)`. The shape is `<N.M>/<mediapm tool>/<sorted '+'-joined output variants>/<description>`: the variants are every output variant the step captures, and the description is required (one to three lowercase hyphenated words, e.g. `ingest`, `transcode`, `download`, `sidecars`, `metadata`, `apply`, `extract`, `loudness`, `export-metadata`).
+
 ## 5. Implement preset
 
 Create `src/mediapm/src/tools/preset/<tool_name>.rs` or `src/mediapm/src/tools/workflows/<tool_name>.rs`: define the preset spec builder and workflow step synthesis (if the tool participates in a workflow). Register in `src/mediapm/src/tools/preset/mod.rs`: add the module declaration and an `apply_preset()` dispatch arm.

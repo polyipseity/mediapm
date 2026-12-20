@@ -67,14 +67,22 @@ pub(crate) struct RsgainStepIds {
 }
 
 /// Allocates the four step ids of one rsgain mapping, in chain order.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when an allocation is rejected (empty
+/// variant, malformed description, or a duplicate suffix).
 #[cfg(feature = "media-tag-edit")]
-pub(crate) fn allocate_rsgain_step_ids(ids: &mut StepIdAllocator, variant: &str) -> RsgainStepIds {
-    RsgainStepIds {
-        extract: ids.allocate(variant, Some("extract")),
-        rsgain: ids.allocate(variant, Some("loudness")),
-        export_metadata: ids.allocate(variant, Some("export-metadata")),
-        apply: ids.allocate(variant, Some("apply")),
-    }
+pub(crate) fn allocate_rsgain_step_ids(
+    ids: &mut StepIdAllocator,
+    variant: &str,
+) -> Result<RsgainStepIds, MediaPmError> {
+    Ok(RsgainStepIds {
+        extract: ids.allocate(&[variant], "extract")?,
+        rsgain: ids.allocate(&[variant], "loudness")?,
+        export_metadata: ids.allocate(&[variant], "export-metadata")?,
+        apply: ids.allocate(&[variant], "apply")?,
+    })
 }
 
 /// File extensions the provisioned `rsgain` binary accepts for in-place tagging.
@@ -140,7 +148,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
         let extract_codec_copy = !rsgain_input_extension.eq_ignore_ascii_case("flac");
 
         let (input_binding, input_dependency) = producer.to_binding()?;
-        let allocated = allocate_rsgain_step_ids(ids, &mapping.output);
+        let allocated = allocate_rsgain_step_ids(ids, &mapping.output)?;
         let extract_step_id = allocated.extract;
         let rsgain_step_id = allocated.rsgain;
         let metadata_export_step_id = allocated.export_metadata;

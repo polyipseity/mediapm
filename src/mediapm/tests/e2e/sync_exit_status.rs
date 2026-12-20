@@ -695,7 +695,7 @@ async fn sync_binary_prints_failed_step_detail_and_keeps_exit_four() {
         "the error must make the R53 abort-before-materialization explicit: {stderr}"
     );
     let step_detail = "workflow 'mediapm.media.failed-import-step' step \
-         '1.1/import/primary' failed: import kind='cas_hash' invalid hash 'x'";
+         '1.1/import/primary/ingest' failed: import kind='cas_hash' invalid hash 'x'";
     assert!(
         stderr.contains(step_detail),
         "the error must print the workflow, step id and error together: {stderr}"
@@ -729,7 +729,7 @@ fn sync_binary_prints_materialization_reason_for_unproduced_variant() {
     assert!(
         stderr.contains(
             "workflow 'mediapm.media.exit-status-media' step \
-             '1.1/import/primary' failed:"
+             '1.1/import/primary/ingest' failed:"
         ),
         "{}",
         describe("the root-cause step failure must be named in the error", &output)
@@ -761,7 +761,7 @@ fn sync_tracing_names_the_workflow_of_a_failed_step() {
     assert!(
         stdout.contains(
             "workflow 'mediapm.media.exit-status-media' step \
-             '1.1/import/primary' failed"
+             '1.1/import/primary/ingest' failed"
         ),
         "{}",
         describe("the failed-step log has to name its workflow", &output)

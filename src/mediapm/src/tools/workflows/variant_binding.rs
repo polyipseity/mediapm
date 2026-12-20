@@ -13,6 +13,7 @@ use crate::config::output_types::{OutputVariantValue, ResolvedStepVariantFlow};
 use crate::config::{MediaSourceSpec, MediaStep, MediaStepTool};
 use crate::error::MediaPmError;
 
+use super::ffmpeg::allocate_ffmpeg_step_id;
 #[cfg(feature = "media-tagger")]
 use super::media_tagger::allocate_media_tagger_step_ids;
 #[cfg(feature = "media-tag-edit")]
@@ -21,7 +22,10 @@ use super::resolve_input_variant_producer;
 use super::rsgain::allocate_rsgain_step_ids;
 use super::yt_dlp::plan_yt_dlp_steps;
 use super::yt_dlp_inputs::resolve_step_output_binding;
-use super::{FfmpegSlotLimits, StepIdAllocator, VariantProducer, resolve_step_variant_flow};
+use super::{
+    FfmpegSlotLimits, StepIdAllocator, VariantProducer, allocate_import_step_id,
+    resolve_step_variant_flow,
+};
 
 /// Resolved workflow output binding that produces one media variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +189,7 @@ fn register_import_variant_producers(
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
     for mapping in mappings {
-        let step_id = ids.allocate(&mapping.output, None);
+        let step_id = allocate_import_step_id(ids, &mapping.output)?;
         variant_producers.insert(
             mapping.output.clone(),
             VariantProducer::StepOutput {
@@ -224,7 +228,7 @@ fn register_ffmpeg_variant_producers(
         }
     }
 
-    let step_id = ids.allocate("media", None);
+    let step_id = allocate_ffmpeg_step_id(ids, mappings)?;
     for mapping in mappings {
         let output_binding = resolve_step_output_binding(
             MediaStepTool::Ffmpeg,
@@ -283,7 +287,7 @@ fn register_media_tagger_variant_producers(
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
     for mapping in mappings {
-        let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output).apply;
+        let apply_step_id = allocate_media_tagger_step_ids(ids, &mapping.output)?.apply;
         let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();
         variant_producers.insert(
             mapping.output.clone(),
@@ -341,7 +345,7 @@ fn register_rsgain_variant_producers(
             )));
         }
 
-        let apply_step_id = allocate_rsgain_step_ids(ids, &mapping.output).apply;
+        let apply_step_id = allocate_rsgain_step_ids(ids, &mapping.output)?.apply;
         let apply_output_name = crate::conductor_bridge::constants::OUTPUT_CONTENT.to_string();
         variant_producers.insert(
             mapping.output.clone(),

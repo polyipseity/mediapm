@@ -1721,7 +1721,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
       name = "mediapm.media.demo.local.dQw4w9WgXcQ",
       steps = [
         {
-          id = "1.1/import/video_untagged",
+          id = "1.1/import/video_untagged/ingest",
           inputs = {
             hash = "blake3:1f88e0efabb673588e0fb93bc882bca077eb4e8ecb1f77c3240b630ede2312ac",
             kind = "cas_hash",
@@ -1737,12 +1737,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "1.1/import/video_untagged",
+            "1.1/import/video_untagged/ingest",
           ],
-          id = "2.1/ffmpeg/media",
+          id = "2.1/ffmpeg/audio/transcode",
           inputs = {
             container = "mp4",
-            input_content_0 = "${step_output[\"1.1/import/video_untagged\"][\"video_untagged\"]}",
+            input_content_0 = "${step_output[\"1.1/import/video_untagged/ingest\"][\"video_untagged\"]}",
             output_path_0 = "output-0.m4a",
             vn = "true",
           },
@@ -1757,11 +1757,11 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "2.1/ffmpeg/media",
+            "2.1/ffmpeg/audio/transcode",
           ],
           id = "3.1/rsgain/audio/loudness",
           inputs = {
-            input_content = "${step_output[\"2.1/ffmpeg/media\"][\"primary\"]}",
+            input_content = "${step_output[\"2.1/ffmpeg/audio/transcode\"][\"primary\"]}",
             input_extension = "m4a",
           },
           max_retries = 0,

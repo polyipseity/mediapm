@@ -385,12 +385,12 @@ mod tests {
     fn resolve_step_output_refs_accepts_dotted_step_ids() {
         let mut step_outputs = StepOutputs::new();
         step_outputs.insert(
-            "1.1/yt-dlp/video".to_string(),
+            "1.1/yt-dlp/video/download".to_string(),
             BTreeMap::from([("primary".to_string(), mediapm_cas::Hash::from_bytes([2; 32]))]),
         );
 
         let resolved = resolve_step_output_refs(
-            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]}",
+            "${step_output[\"1.1/yt-dlp/video/download\"][\"primary\"]}",
             &step_outputs,
         )
         .expect("dotted step id resolves");

@@ -1314,12 +1314,12 @@ mod tests {
 
     /// The demo workflow's import step, which the shared-instance tests
     /// duplicate.
-    const IMPORT_STEP_ID: &str = "1.1/import/video_untagged";
+    const IMPORT_STEP_ID: &str = "1.1/import/video_untagged/ingest";
 
     /// Id of the step the shared-instance tests add beside [`IMPORT_STEP_ID`]:
     /// one step more than the fixture's instances, which is what a second step
     /// sharing the import instance's work leaves behind.
-    const DUPLICATED_IMPORT_STEP_ID: &str = "1.2/import/copy";
+    const DUPLICATED_IMPORT_STEP_ID: &str = "1.2/import/copy/ingest";
 
     /// Loads the demo workflow owned, so a test can add a step to it.
     fn load_demo_workflow(generated: &NickelDocument) -> mediapm_conductor::WorkflowSpec {
@@ -1422,7 +1422,7 @@ mod tests {
         .expect("expected step outputs");
 
         assert!(
-            step_outputs.contains_key("2.1/ffmpeg/media"),
+            step_outputs.contains_key("2.1/ffmpeg/audio/transcode"),
             "expected ffmpeg step outputs, got: {:?}",
             step_outputs.keys().collect::<Vec<_>>()
         );
@@ -1808,15 +1808,18 @@ mod tests {
             .iter()
             .find(|workflow| workflow.name == "mediapm.media.demo.local.dQw4w9WgXcQ")
             .expect("demo workflow");
-        let ffmpeg_step =
-            workflow.steps.iter().find(|step| step.id == "2.1/ffmpeg/media").expect("ffmpeg step");
+        let ffmpeg_step = workflow
+            .steps
+            .iter()
+            .find(|step| step.id == "2.1/ffmpeg/audio/transcode")
+            .expect("ffmpeg step");
         let cas_root = mediapm_utils::temp::output_dir().expect("temp cas dir");
         let cas = FileSystemCas::open(cas_root.path()).await.expect("open cas");
 
         let import_step = workflow
             .steps
             .iter()
-            .find(|step| step.id == "1.1/import/video_untagged")
+            .find(|step| step.id == "1.1/import/video_untagged/ingest")
             .expect("import step");
         let import_instance = state
             .tool_call_instances
@@ -2749,7 +2752,7 @@ mod tests {
             .await
             .expect_err("a re-keyed instance must fail the oracle");
         assert!(
-            error.contains("1.1/import/video_untagged"),
+            error.contains("1.1/import/video_untagged/ingest"),
             "the diagnostic must name the step: {error}",
         );
         assert!(error.contains("import@v1"), "the diagnostic must name the tool: {error}");
@@ -3632,7 +3635,7 @@ mod tests {
     }
 
     /// The id of the step the relaxed-resolution tests resolve.
-    const INFOJSON_STEP_ID: &str = "1.1/yt-dlp/sidecars";
+    const INFOJSON_STEP_ID: &str = "1.1/yt-dlp/infojson/sidecars";
 
     /// Records `payload` in `cas` and returns the hash it was stored under.
     ///
@@ -3903,7 +3906,7 @@ mod tests {
 
         let media_id = "local.empty";
         let workflow_name = managed_workflow_name(media_id);
-        let step_id = "1.1/yt-dlp/sidecars";
+        let step_id = "1.1/yt-dlp/infojson/sidecars";
 
         let workflow = allow_empty_infojson_workflow_spec(&workflow_name, step_id);
         let generated_doc = allow_empty_infojson_generated_doc(workflow);
@@ -5013,7 +5016,7 @@ mod tests {
             display_name: None,
             impure: true,
             steps: vec![WorkflowStepSpec {
-                id: "1.1/yt-dlp/sidecars".to_string(),
+                id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
                 inputs: BTreeMap::from([
                     (
@@ -5071,7 +5074,7 @@ mod tests {
                 last_referenced_at_nk: Timestamp::from_unix_nanos(1),
                 step_ids_nk: BTreeSet::from([mediapm_conductor::StepRef {
                     workflow_id: managed_workflow_name("youtube.dQw4w9WgXcQ").clone(),
-                    step_id: "1.1/yt-dlp/sidecars".to_string(),
+                    step_id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 }]),
             },
         );
@@ -5225,7 +5228,7 @@ mod tests {
                 last_referenced_at_nk: Timestamp::from_unix_nanos(2),
                 step_ids_nk: BTreeSet::from([mediapm_conductor::StepRef {
                     workflow_id: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
-                    step_id: "1.1/yt-dlp/sidecars".to_string(),
+                    step_id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 }]),
             },
         );
@@ -5241,7 +5244,7 @@ mod tests {
             description: None,
             impure: true,
             steps: vec![WorkflowStepSpec {
-                id: "1.1/yt-dlp/sidecars".to_string(),
+                id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
                 inputs: BTreeMap::from([
                     (
@@ -5301,7 +5304,8 @@ mod tests {
         .expect("resolve workflow outputs")
         .expect("expected workflow step outputs");
 
-        let outputs = step_outputs.get("1.1/yt-dlp/sidecars").expect("infojson step outputs");
+        let outputs =
+            step_outputs.get("1.1/yt-dlp/infojson/sidecars").expect("infojson step outputs");
         assert_eq!(
             outputs.get("yt_dlp_infojson_file"),
             Some(&Some(infojson_hash)),
@@ -5378,7 +5382,7 @@ mod tests {
                 last_referenced_at_nk: Timestamp::from_unix_nanos(1),
                 step_ids_nk: BTreeSet::from([mediapm_conductor::StepRef {
                     workflow_id: "mediapm.media.youtube.dQw4w9WgXcQ".to_string(),
-                    step_id: "1.1/yt-dlp/sidecars".to_string(),
+                    step_id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 }]),
             },
         );
@@ -5389,7 +5393,7 @@ mod tests {
             description: None,
             impure: true,
             steps: vec![WorkflowStepSpec {
-                id: "1.1/yt-dlp/sidecars".to_string(),
+                id: "1.1/yt-dlp/infojson/sidecars".to_string(),
                 tool: "yt-dlp".to_string(),
                 inputs: BTreeMap::new(),
                 outputs: BTreeMap::from([(
@@ -5420,7 +5424,8 @@ mod tests {
         .expect("resolve workflow outputs")
         .expect("expected workflow step outputs");
 
-        let outputs = step_outputs.get("1.1/yt-dlp/sidecars").expect("infojson step outputs");
+        let outputs =
+            step_outputs.get("1.1/yt-dlp/infojson/sidecars").expect("infojson step outputs");
         assert_eq!(
             outputs.get("yt_dlp_infojson_file"),
             Some(&Some(infojson_hash)),
@@ -5435,7 +5440,7 @@ mod tests {
     const PINNED_MEDIA_ID: &str = "demo.local.dQw4w9WgXcQ";
 
     /// Variant the fixture declares as a folder pack holding [`PINNED_MEMBER`].
-    const PINNED_VARIANT: &str = "packed";
+    const PINNED_VARIANT: &str = "audio";
 
     /// Member the fixture's binding asks the extraction to pull out of the pack.
     ///
@@ -5445,7 +5450,7 @@ mod tests {
 
     /// The ffmpeg step the demo workflow records, which the fixture's binding
     /// has to name for the arm to resolve an output hash at all.
-    const PINNED_FFMPEG_STEP_ID: &str = "2.1/ffmpeg/media";
+    const PINNED_FFMPEG_STEP_ID: &str = "2.1/ffmpeg/audio/transcode";
 
     /// Returns the demo fixtures' source spec, declaring one variant that the
     /// workflow records as a pack and materializes one member out of.

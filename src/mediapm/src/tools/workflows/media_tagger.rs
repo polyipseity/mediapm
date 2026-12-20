@@ -46,14 +46,19 @@ pub(crate) struct MediaTaggerStepIds {
 }
 
 /// Allocates the two step ids of one media-tagger mapping.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when either allocation is rejected
+/// (empty variant, malformed description, or a duplicate suffix).
 pub(crate) fn allocate_media_tagger_step_ids(
     ids: &mut StepIdAllocator,
     variant: &str,
-) -> MediaTaggerStepIds {
-    MediaTaggerStepIds {
-        metadata: ids.allocate(variant, Some("metadata")),
-        apply: ids.allocate(variant, Some("apply")),
-    }
+) -> Result<MediaTaggerStepIds, MediaPmError> {
+    Ok(MediaTaggerStepIds {
+        metadata: ids.allocate(&[variant], "metadata")?,
+        apply: ids.allocate(&[variant], "apply")?,
+    })
 }
 
 /// Fixed sandbox output file path for the ffmetadata artifact.
@@ -200,7 +205,7 @@ pub(crate) fn synthesize_media_tagger_step(
         };
         let (input_binding, input_dependency) = producer.to_binding()?;
 
-        let allocated = allocate_media_tagger_step_ids(ids, &mapping.output);
+        let allocated = allocate_media_tagger_step_ids(ids, &mapping.output)?;
         let metadata_step_id = allocated.metadata;
         let writer_step_id = allocated.apply;
         let output_binding = resolve_step_output_binding(
