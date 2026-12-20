@@ -88,7 +88,6 @@ async fn main() -> ExampleResult<()> {
     let cli = if cfg!(test) { AddSourcesCli::default() } else { AddSourcesCli::parse() };
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
 
     run_add_sources_example(&roots).await?;
 

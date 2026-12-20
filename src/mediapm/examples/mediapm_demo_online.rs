@@ -543,8 +543,6 @@ fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> Media
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DemoRunPaths {
     output_root: PathBuf,
-    workspace_root: PathBuf,
-    manifest_path: PathBuf,
 }
 
 fn unix_timestamp_seconds() -> u64 {
@@ -623,10 +621,9 @@ fn cap_timeouts_to_remaining(timeouts: DemoTimeouts, remaining: Duration) -> Dem
 
 /// Rounds `duration` up to the next whole second.
 ///
-/// The phase budgets are whole-second values and the demo prints them with
-/// `as_secs`, so a sub-second remainder would otherwise scale the nominal
-/// first sync down by a second in the display. The overshoot is under one
-/// second.
+/// The phase budgets are whole-second values, so a sub-second remainder would
+/// otherwise scale the nominal first sync down by a second. The overshoot is
+/// under one second.
 fn ceil_seconds(duration: Duration) -> Duration {
     let whole = duration.as_secs();
     if duration.subsec_nanos() == 0 {
@@ -685,9 +682,6 @@ fn set_demo_conductor_executable_timeout(phase_timeout: Duration) {
     unsafe {
         std::env::set_var(DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV, computed.to_string());
     }
-    emit_notice(&format!(
-        "conductor exec timeout: {computed}s ({DEMO_CONDUCTOR_EXECUTABLE_TIMEOUT_SECS_ENV})"
-    ));
 }
 
 /// Exports the conductor RPC timeout for `phase_timeout` unless the caller
@@ -706,9 +700,6 @@ fn set_demo_conductor_rpc_timeout(phase_timeout: Duration) {
     unsafe {
         std::env::set_var(DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV, computed.to_string());
     }
-    emit_notice(&format!(
-        "conductor rpc timeout: {computed}s ({DEMO_CONDUCTOR_RPC_TIMEOUT_SECONDS_ENV})"
-    ));
 }
 
 /// Applies conductor budgets for a phase unless the caller owns the knob.
@@ -793,11 +784,6 @@ fn demo_sync_error(context: &str, error: mediapm::MediaPmError) -> Box<dyn Error
         timeout @ mediapm::MediaPmError::PhaseTimeout { .. } => Box::new(timeout),
         other => format!("{context}: {other}").into(),
     }
-}
-
-fn emit_notice(message: &str) {
-    eprintln!();
-    eprintln!("{message}");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1991,9 +1977,7 @@ fn configure_document_for_online_demo(
         // Write every platform so the document can be synced from any host; the
         // stub env names are present on all platforms for offline runs.
         inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
-        // Enable conductor profiling so every sync run produces a per-step
-        // timing profile at `.mediapm/profile.json` for latency investigation.
-        profiler_enabled: Some(true),
+        ..RuntimeBoundaryDeviations::default()
     });
 
     save_mediapm_document(&mediapm_ncl, &document)?;
@@ -4427,15 +4411,6 @@ async fn run_online_demo(
             format!("overall timeout {}s is too large to represent", timeouts.overall.as_secs())
         })?;
         let sync_timeouts = timeouts_for_sync(timeouts, overall_deadline, "first")?;
-        eprintln!(
-            "[demo_online] sync in '{}' (budgets: tools {}s, workflow {}s, materialize {}s, \
-             overall cap {}s)",
-            workspace_root.display(),
-            sync_timeouts.tool_sync.as_secs(),
-            sync_timeouts.workflow.as_secs(),
-            sync_timeouts.materialize.as_secs(),
-            sync_timeouts.overall.as_secs(),
-        );
         {
             let _env_lock = example_isolation::lock_process_env();
             apply_demo_conductor_budgets(
@@ -4453,7 +4428,6 @@ async fn run_online_demo(
 
         mediapm::output::print_sync_summary(&summary);
 
-        eprintln!("[demo_online] running post-sync verification and artifact summary...");
         let machine = load_machine(&sync_service.paths().conductor_generated_ncl)?;
         let tool_binaries = resolve_tool_binaries(&machine, &logical_tool_ids)?;
         configure_demo_ffprobe_command(&machine, &tool_binaries)?;
@@ -4496,9 +4470,6 @@ async fn run_online_demo(
         // shows the guarantee rather than claiming it. The materialized file set
         // is snapshotted before and after, so a re-materialization (even one that
         // rewrote identical bytes) fails the run.
-        eprintln!();
-        eprintln!("re-running sync: it must do nothing");
-        eprintln!();
         let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
         let second_timeouts = timeouts_for_sync(timeouts, overall_deadline, "idempotency")?;
         let second_options = demo_sync_options(second_timeouts, true);
@@ -4557,7 +4528,7 @@ async fn run_online_demo(
         let manifest_path = root.join("manifest.json");
         write_json_file(&manifest_path, &manifest)?;
 
-        let paths = DemoRunPaths { output_root: root, workspace_root, manifest_path };
+        let paths = DemoRunPaths { output_root: root };
         let probe_cache_file =
             sync_service.paths().workspace_mediapm_cache_dir().join("metadata.json");
         Ok((paths, probe_cache_file))
@@ -4795,10 +4766,6 @@ async fn run_auth_command(
     Ok(())
 }
 
-/// The one line every offline run opens with, naming the flag that leaves it.
-const OFFLINE_START_NOTICE: &str =
-    "offline demo (stub chain): pass --online to run against the real upstream";
-
 /// Resolves and preflights the online route's credentials, returning the path
 /// the service must use.
 ///
@@ -4917,7 +4884,6 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     }
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -4925,16 +4891,15 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
     // provisioner's own hard error instead. The env lock serializes the write
     // against other examples.
-    let preflight = {
+    {
         let _env_lock = example_isolation::lock_process_env();
         mediapm_example_support::platform_binaries::ensure_self_binaries(
             &roots.cache_root,
             mediapm_example_support::platform_binaries::PreflightOptions::from_flag(
                 args.no_cross_build,
             ),
-        )?
-    };
-    mediapm_example_support::platform_binaries::print_preflight_report(&preflight);
+        )?;
+    }
 
     // The route has exactly one selector now: `--online`. A bare invocation is
     // the stub chain, so a run has to ask for the real upstream by name
@@ -4952,12 +4917,6 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     // The online route resolves, preflights, and installs one credentials path
     // inside `run_online_demo`; the offline route never reads it.
     // `args.skip_auth_preflight` is carried there unchanged.
-
-    // The offline route says so before any work starts, and names the flag
-    // that leaves it.
-    if !route.is_online() {
-        mediapm::output::print_warning(OFFLINE_START_NOTICE);
-    }
 
     // Budgets resolve before the route branch so a bad `--timeout-secs` fails
     // fast everywhere. Caller-set conductor knobs are detected once and left
@@ -5016,8 +4975,6 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
     let paths = outcome?;
 
     println!("generated outputs root: {}", paths.output_root.display());
-    println!("generated workspace root: {}", paths.workspace_root.display());
-    println!("manifest: {}", paths.manifest_path.display());
     println!("sync executed: true");
 
     Ok(())
@@ -6500,21 +6457,6 @@ mod tests {
             .to_string();
         assert!(text.contains("--help"), "the message must name the argument it refused: {text}");
         assert!(text.contains("`--online`"), "the message must list the valid flags: {text}");
-    }
-
-    /// Every offline run opens by naming the flag that leaves it.
-    #[test]
-    fn offline_notice_names_the_route_flag() {
-        assert!(
-            super::OFFLINE_START_NOTICE.contains("--online"),
-            "the notice must name the flag: {}",
-            super::OFFLINE_START_NOTICE
-        );
-        assert!(
-            super::OFFLINE_START_NOTICE.contains("offline"),
-            "the notice must say which route the reader is on: {}",
-            super::OFFLINE_START_NOTICE
-        );
     }
 
     /// Seeds a complete, hermetic auth file at a temp path the demo never otherwise uses.

@@ -127,23 +127,6 @@ pub fn ensure_self_binaries(root: &Path, opts: PreflightOptions) -> io::Result<P
     Ok(report)
 }
 
-/// Prints one line per staged platform to stderr.
-///
-/// stderr, not stdout: the progress examples print their transcript on stdout,
-/// and a redirected capture must stay byte-for-byte comparable.
-pub fn print_preflight_report(report: &PreflightReport) {
-    for platform in PLATFORMS {
-        let state = if report.real.contains(&platform) {
-            "real"
-        } else if report.shimmed.contains(&platform) {
-            "shim"
-        } else {
-            continue;
-        };
-        eprintln!("self-binary {}: {state}", platform.release_name());
-    }
-}
-
 /// The matrix entry this process runs on, or `None` outside the matrix.
 fn host_platform() -> Option<Platform> {
     mediapm_platforms::host(&PLATFORMS).copied()

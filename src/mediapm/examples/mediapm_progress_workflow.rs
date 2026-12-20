@@ -87,12 +87,9 @@ fn main() {
     } else {
         support::cli::parse_process_args()
     };
-    let roots =
+    let _roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))
             .expect("resolve example roots");
-    // stdout is the transcript; root information belongs on stderr so a
-    // redirected capture stays byte-for-byte comparable.
-    eprintln!("workspace root: {}", roots.workspace_root.display());
 
     let scenario = workflow::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
     let config = support::cli::screen_config(&args, &scenario);

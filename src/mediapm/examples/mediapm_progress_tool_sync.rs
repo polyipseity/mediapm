@@ -78,13 +78,10 @@ fn main() {
     let roots =
         ExampleRoots::resolve_without_auth(&args.example, Path::new(env!("CARGO_MANIFEST_DIR")))
             .expect("resolve example roots");
-    // stdout is the transcript; root information belongs on stderr so a
-    // redirected capture stays byte-for-byte comparable.
-    eprintln!("workspace root: {}", roots.workspace_root.display());
 
     // Stage the self-binary payload set the same way the syncing examples do,
     // so this screen stays reproducible on a host with no cross toolchain.
-    let preflight = {
+    {
         let _env_lock = mediapm::example_isolation::lock_process_env();
         mediapm_example_support::platform_binaries::ensure_self_binaries(
             &roots.cache_root,
@@ -92,9 +89,8 @@ fn main() {
                 args.no_cross_build,
             ),
         )
-        .expect("stage platform binaries")
-    };
-    mediapm_example_support::platform_binaries::print_preflight_report(&preflight);
+        .expect("stage platform binaries");
+    }
 
     let scenario = tool_sync::scenario(args.scenario.unwrap_or(ScenarioName::Baseline));
     let config = support::cli::screen_config(&args, &scenario);

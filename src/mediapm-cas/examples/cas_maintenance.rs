@@ -27,8 +27,7 @@ fn example_args() -> ExampleArgs {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = example_args();
-    let roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
+    let _roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
     let cas = new_in_memory_cas();
 

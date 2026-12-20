@@ -75,7 +75,6 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
         None,
     );
 
-    println!("=== First run ===");
     // Hold each terminal for the rest of `run_demo`: a terminal owns the draw
     // target its screen draws into, so dropping it early would finalize the
     // workflow screen while the conductor still writes to it.
@@ -83,7 +82,6 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     let first_summary = conductor.run_workflow("demo_workflow", first_options).await?;
     println!("First run summary: {first_summary:?}");
 
-    println!("=== Second run (cache reuse) ===");
     let (second_options, _second_terminal) = run_options_with_progress();
     let second_summary = conductor.run_workflow("demo_workflow", second_options).await?;
     println!("Second run summary: {second_summary:?}");
@@ -112,7 +110,6 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
 
     conductor.shutdown().await?;
 
-    println!("Done.");
     Ok(())
 }
 
@@ -146,7 +143,6 @@ fn run_options_with_progress() -> (RunWorkflowOptions, ()) {
 async fn main() -> ExampleResult<()> {
     let args = example_args();
     let roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
     run_demo(&roots).await
 }
 

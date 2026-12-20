@@ -198,7 +198,6 @@ async fn main() -> ExampleResult<()> {
     let cli = if cfg!(test) { AddToolsCli::default() } else { AddToolsCli::parse() };
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -206,20 +205,16 @@ async fn main() -> ExampleResult<()> {
     // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
     // provisioner's own hard error instead. The env lock serializes the write
     // against other examples.
-    let preflight = {
+    {
         let _env_lock = mediapm::example_isolation::lock_process_env();
         platform_binaries::ensure_self_binaries(
             &roots.cache_root,
             PreflightOptions::from_flag(cli.no_cross_build),
-        )?
-    };
-    platform_binaries::print_preflight_report(&preflight);
+        )?;
+    }
     run_add_tools_example(&roots).await?;
-    let tool_ids = TOOL_NAMES.iter().map(|name| tool_id_for(name)).collect::<Vec<_>>();
 
     println!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display());
-    println!("logical tools: {}", TOOL_NAMES.join(", "));
-    println!("tool ids: {}", tool_ids.join(", "));
 
     Ok(())
 }

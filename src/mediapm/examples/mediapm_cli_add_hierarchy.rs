@@ -118,11 +118,9 @@ async fn main() -> ExampleResult<()> {
     let cli = if cfg!(test) { AddHierarchyCli::default() } else { AddHierarchyCli::parse() };
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
 
     let manifest = run_add_hierarchy_example(&roots).await?;
 
-    println!("manifest: {}", roots.workspace_root.join("manifest.json").display());
     println!("hierarchy node count: {}", manifest.hierarchy_node_count);
 
     Ok(())

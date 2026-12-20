@@ -114,7 +114,6 @@ async fn run_diagnostics_demo(roots: &ExampleRoots) -> ExampleResult<()> {
 async fn main() -> ExampleResult<()> {
     let args = example_args();
     let roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
     run_diagnostics_demo(&roots).await
 }
 

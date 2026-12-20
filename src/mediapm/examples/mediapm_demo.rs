@@ -121,9 +121,9 @@ const IMPORT_KIND_CAS_HASH: &str = "cas_hash";
 /// One offline demo run, summarized.
 ///
 /// Paths are deliberately absent except [`Self::library_root`]: the workspace,
-/// the document, the state file, and the profile all sit at fixed offsets from
-/// the artifact root, and a reader who has the manifest has the root. What stays
-/// is what no other file records for this run: the counters and the sizes.
+/// the document, and the state file all sit at fixed offsets from the artifact
+/// root, and a reader who has the manifest has the root. What stays is what no
+/// other file records for this run: the counters and the sizes.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 struct DemoManifest {
     generated_unix_epoch_seconds: u64,
@@ -187,9 +187,6 @@ fn example_runtime_storage(roots: &ExampleRoots) -> MediaRuntimeStorage {
 #[derive(Debug, Clone)]
 struct DemoRunPaths {
     output_root: PathBuf,
-    workspace_root: PathBuf,
-    manifest_path: PathBuf,
-    library_root: PathBuf,
 }
 
 fn unix_timestamp_seconds() -> u64 {
@@ -704,9 +701,7 @@ fn configure_document_for_local_tool_chain(
         instance_ttl_seconds: Some(3600),
         // Write every platform so the document can be synced from any host.
         inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
-        // Enable conductor profiling so every sync run produces a per-step
-        // timing profile at `.mediapm/profile.json` for latency investigation.
-        profiler_enabled: Some(true),
+        ..RuntimeBoundaryDeviations::default()
     });
 
     save_mediapm_document(&mediapm_ncl, &document)?;
@@ -979,9 +974,6 @@ async fn generate_demo_outputs(
     // the artifact a human inspects shows the no-op guarantee rather than
     // claiming it, and the run refuses to finish if the re-run did work.
     if maybe_summary.is_some() {
-        eprintln!();
-        eprintln!("re-running sync: it must do nothing");
-        eprintln!();
         let second_options = mediapm::SyncLibraryOptions {
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             ..Default::default()
@@ -1035,11 +1027,10 @@ async fn generate_demo_outputs(
     let manifest_path = root.join("manifest.json");
     write_json_file(&manifest_path, &manifest)?;
 
-    let library_root = service.paths().hierarchy_root_dir.clone();
     service.shutdown().await?;
     drop(service);
 
-    Ok(DemoRunPaths { output_root: root, workspace_root, manifest_path, library_root })
+    Ok(DemoRunPaths { output_root: root })
 }
 
 #[tokio::main]
@@ -1049,7 +1040,6 @@ async fn main() -> ExampleResult<()> {
     let cli = if cfg!(test) { DemoCli::default() } else { DemoCli::parse() };
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
 
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
@@ -1057,19 +1047,15 @@ async fn main() -> ExampleResult<()> {
     // root. `--no-cross-build` and `MEDIAPM_SKIP_CROSS_BUILD` restore the
     // provisioner's own hard error instead. The env lock serializes the write
     // against other examples.
-    let preflight = {
+    {
         let _env_lock = mediapm::example_isolation::lock_process_env();
         platform_binaries::ensure_self_binaries(
             &roots.cache_root,
             PreflightOptions::from_flag(cli.no_cross_build),
-        )?
-    };
-    platform_binaries::print_preflight_report(&preflight);
+        )?;
+    }
     let paths = generate_demo_outputs(true, &roots).await?;
     println!("generated outputs root: {}", paths.output_root.display());
-    println!("generated workspace root: {}", paths.workspace_root.display());
-    println!("generated library root: {}", paths.library_root.display());
-    println!("manifest: {}", paths.manifest_path.display());
     println!("sync executed: true");
     Ok(())
 }
@@ -1151,7 +1137,8 @@ mod tests {
         let _isolated = IsolatedExampleRoots::with_cache();
         let roots = test_roots();
         let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
-        let manifest_text = std::fs::read_to_string(&run.manifest_path).expect("read manifest");
+        let manifest_text =
+            std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("manifest JSON");
 
@@ -1205,7 +1192,7 @@ mod tests {
         let roots = test_roots();
         let run =
             super::generate_demo_outputs(false, &roots).await.expect("configure demo outputs");
-        let doc = mediapm::load_mediapm_document(&run.workspace_root.join("mediapm.ncl"))
+        let doc = mediapm::load_mediapm_document(&run.output_root.join("mediapm.ncl"))
             .expect("load mediapm.ncl");
         let envs = doc.runtime.environment.inherited_env_vars.as_ref().expect("inherited env vars");
         for platform in ["windows", "linux", "macos"] {
@@ -1240,10 +1227,11 @@ mod tests {
         let roots = test_roots();
         let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
 
-        assert!(run.manifest_path.exists(), "manifest should be written");
-        assert!(run.workspace_root.exists(), "workspace root should exist");
+        assert!(run.output_root.join("manifest.json").exists(), "manifest should be written");
+        assert!(run.output_root.exists(), "workspace root should exist");
 
-        let manifest_text = std::fs::read_to_string(&run.manifest_path).expect("read manifest");
+        let manifest_text =
+            std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
         let manifest_json: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("manifest JSON");
 
@@ -1289,7 +1277,7 @@ mod tests {
             "full-sync demo should execute managed workflow steps"
         );
 
-        let demo_config_path = run.workspace_root.join("mediapm.ncl");
+        let demo_config_path = run.output_root.join("mediapm.ncl");
         let demo_config =
             std::fs::read_to_string(&demo_config_path).expect("read generated mediapm.ncl");
 
@@ -1319,7 +1307,7 @@ mod tests {
         );
 
         let playlist =
-            std::fs::read_to_string(run.library_root.join("media/playlists/local-demo.m3u8"))
+            std::fs::read_to_string(run.output_root.join("media/playlists/local-demo.m3u8"))
                 .expect("read the demo playlist");
         let entries: Vec<&str> =
             playlist.lines().filter(|line| !line.starts_with('#') && !line.is_empty()).collect();
@@ -1445,7 +1433,8 @@ mod tests {
         let roots = test_roots();
         let run = super::generate_demo_outputs(true, &roots).await.expect("first demo sync");
 
-        let manifest_text = std::fs::read_to_string(&run.manifest_path).expect("read manifest");
+        let manifest_text =
+            std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
         let manifest_json: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("manifest JSON");
         let first_executed = manifest_json
@@ -1463,7 +1452,7 @@ mod tests {
         // CAS lock is released when `generate_demo_outputs` returns, so the
         // second open does not hit store-lock contention.
         let mut second_service = mediapm::MediaPmService::new_fs_at_with_runtime_storage_overrides(
-            &run.workspace_root,
+            &run.output_root,
             super::example_runtime_storage(&test_roots()),
         )
         .await
@@ -1473,9 +1462,9 @@ mod tests {
         // dual-write policy rewrites it only when tool payloads change, so
         // identical bytes after the second sync are the strongest form of
         // "no tool churn" available.
-        let generated_ncl = run.workspace_root.join("mediapm.conductor.generated.ncl");
+        let generated_ncl = run.output_root.join("mediapm.conductor.generated.ncl");
         let generated_before = std::fs::read(&generated_ncl).expect("read generated doc");
-        let state_json = run.workspace_root.join(".mediapm").join("state.json");
+        let state_json = run.output_root.join(".mediapm").join("state.json");
         let state_before: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&state_json).expect("read state.json"))
                 .expect("state.json parses");

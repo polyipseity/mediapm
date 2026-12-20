@@ -28,8 +28,7 @@ fn example_args() -> ExampleArgs {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = example_args();
-    let roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
+    let _roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
     let cas = new_in_memory_cas();
 
@@ -49,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cas.delete(hash).await?;
     let result = cas.get(hash).await;
     assert!(matches!(result, Err(CasError::NotFound(_))));
-    println!("Deleted and confirmed gone.\n");
+    println!("Deleted and confirmed gone.");
 
     // --- empty-content sentinel ---
     let empty = Hash::empty();
@@ -69,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cas.set_constraint(b, bases).await?;
 
     let stored = cas.get_constraint(b).await?;
-    println!("\nConstraint for {b}: {stored:?}");
+    println!("Constraint for {b}: {stored:?}");
 
     // Effective bases intersect with live hashes.
     let live = HashSet::from([a, b]);

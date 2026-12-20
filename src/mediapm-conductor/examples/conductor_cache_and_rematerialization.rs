@@ -207,7 +207,6 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
 async fn main() -> ExampleResult<()> {
     let args = example_args();
     let roots = ExampleRoots::resolve_without_auth(&args, Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    println!("workspace root: {}", roots.workspace_root.display());
     run_cache_and_rematerialization_demo(&roots).await
 }
 
