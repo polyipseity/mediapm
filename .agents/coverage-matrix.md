@@ -412,6 +412,14 @@ Neither demo seeds a stale synced-tools state (generated doc + `state.json`) bef
 | Spec doc in `tool-provisioning.instructions.md` — Identity and composite version                                                                                | This file                                                                                                                                                                           | [by-design]: the matrix is the record, not a check |
 | Coverage matrix updated                                                                                                                 | This file                                                                                                                                                                           | [by-design]: the matrix is the record, not a check |
 
+## No-op sync cost (second sync reports zero work)
+
+| Spec item | Test(s) | Status |
+| --- | --- | --- |
+| A sync evaluates `mediapm.ncl` at most once per phase boundary (one before the workflow phase, one after it), not once per phase or twice per recorded tool | `a_no_op_sync_evaluates_the_document_at_most_twice` (unit, `service.rs`; counts evaluations through the `#[cfg(test)]` thread-local in `config/nickel_io.rs` and also requires the second sync to execute no step and write no path) | [covered] |
+| A repeated contract export publishes nothing: a file already holding the embedded bytes keeps its inode | `a_repeated_contract_export_rewrites_no_file` (unit, `lib.rs`; Unix asserts the inode is unchanged, every platform asserts the content) | [covered] |
+| The demo's immediate second sync reports zero executed steps, zero written paths, and no tool churn | `an_immediate_second_demo_sync_is_fully_cached` (example test, `src/mediapm/examples/mediapm_demo.rs`) | [covered] |
+
 ## Content-map dep inlining (`deps/<mediapm_tool_id>/`)
 
 | Spec item                                                                                                               | Test(s)                                                                                                                                                                                                                                                                                                                            | Status    |
