@@ -236,43 +236,58 @@ let template_reference_text = fun text =>
   final.text
 in
 
-# ||| Index of the `}` closing the expression that starts at index 0 of
-# ||| `text` (the text right after `${`), or -1 when the expression is
-# ||| unclosed. Nested braces and quoted spans do not close it early.
-let expression_close_index = fun text =>
+# ||| Splits one template string into alternating literal and expression
+# ||| texts: `[literal, expression, literal, ..., literal]`.
+# |||
+# ||| The walk is sequential, so quote, backslash and brace state belongs to
+# ||| the expression being read: a `${` inside a quoted literal is text, and a
+# ||| quote in literal text outside any expression is an ordinary character.
+# ||| `\${` is the engine's escape for a literal `${`, so an escaped marker
+# ||| stays in the literal text (a doubled backslash before the marker is
+# ||| treated as an escape too, conservatively). An unclosed expression is
+# ||| left as written, folded into the final literal.
+let split_template_expressions = fun text =>
   let final =
     std.array.fold_left
       (fun state => fun ch =>
-        let current_index = state.index in
-        let current_depth = state.depth in
-        let quoted = state.in_quote in
-        let escaped_backslash = state.backslash in
-        if state.close >= 0 then
-          state
-        else if escaped_backslash then
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close }
+        let in_expr = state.in_expression in
+        let is_quoted = state.quoted in
+        let is_backslash = state.backslash in
+        let brace_depth = state.depth in
+        let literal_text = state.literal in
+        let expression_text = state.expression in
+        if !in_expr then
+          if state.dollar && ch == "{" && !state.escaped_dollar then
+            { pieces = state.pieces, literal = std.string.substring 0 (std.string.length literal_text - 1) literal_text, expression = "", in_expression = true, quoted = false, backslash = false, depth = 1, dollar = false, escaped_dollar = false, last_backslash = false }
+          else
+            { pieces = state.pieces, literal = literal_text ++ ch, expression = expression_text, in_expression = false, quoted = false, backslash = false, depth = 0, dollar = ch == "$", escaped_dollar = ch == "$" && state.last_backslash, last_backslash = ch == "\\" }
+        else if is_backslash then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
         else if ch == "\\" then
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = true, close = state.close }
-        else if quoted then
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = true, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
+        else if is_quoted then
           if ch == "\"" then
-            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = state.close }
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
           else
-            { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = true, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
         else if ch == "\"" then
-          { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = true, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false }
         else if ch == "{" then
-          { index = current_index + 1, depth = current_depth + 1, in_quote = false, backslash = false, close = state.close }
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth + 1, dollar = false, escaped_dollar = false, last_backslash = false }
         else if ch == "}" then
-          if current_depth == 0 then
-            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = index }
+          if brace_depth == 1 then
+            { pieces = state.pieces @ [literal_text, expression_text], literal = "", expression = "", in_expression = false, quoted = false, backslash = false, depth = 0, dollar = false, escaped_dollar = false, last_backslash = false }
           else
-            { index = current_index + 1, depth = current_depth - 1, in_quote = false, backslash = false, close = state.close }
+            { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = false, backslash = false, depth = brace_depth - 1, dollar = false, escaped_dollar = false, last_backslash = false }
         else
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close })
-      { index = 0, depth = 0, in_quote = false, backslash = false, close = -1 }
+          { pieces = state.pieces, literal = literal_text, expression = expression_text ++ ch, in_expression = true, quoted = is_quoted, backslash = false, depth = brace_depth, dollar = false, escaped_dollar = false, last_backslash = false })
+      { pieces = [], literal = "", expression = "", in_expression = false, quoted = false, backslash = false, depth = 0, dollar = false, escaped_dollar = false, last_backslash = false }
       (std.string.characters text)
   in
-  final.close
+  if final.in_expression then
+    final.pieces @ [final.literal ++ "${" ++ final.expression]
+  else
+    final.pieces @ [final.literal]
 in
 
 let TemplateStringV10 =
@@ -286,31 +301,26 @@ let TemplateStringV10 =
       let scanned_value =
         std.string.replace "\\${" "__mediapm_escaped_template_marker__" value
       in
-      # ||| Each piece after the first is one expression (up to its first `}`;
-      # ||| the brace scan below reports nesting problems). The first piece is
-      # ||| literal text and is never inspected, so `He said "hi` or a literal
-      # ||| `step_output.txt` with no `${` stays valid.
+      # ||| Pieces alternate literal and expression text, starting and ending
+      # ||| with a literal, so only the expressions are inspected. A `${`
+      # ||| inside a quoted literal stays in its expression's text, so a
+      # ||| comparison string is never mistaken for an opened expression, and
+      # ||| `He said "hi` or a literal `step_output.txt` stays valid.
       let expression_check =
         std.array.fold_left
           (fun acc => fun piece =>
-            let seen_first = std.array.at 0 acc in
+            let checking = std.array.at 0 acc in
             let error = std.array.at 1 acc in
-            if error != null || !seen_first then
-              [ true, error ]
+            if error != null || !checking then
+              [ !checking, error ]
+            else if (std.string.find "step_output\\." (template_reference_text piece)).index >= 0 then
+              [ false, "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" ]
+            else if valid_expression_shape piece then
+              [ false, null ]
             else
-              let close = (std.string.find "}" piece).index in
-              if close < 0 then
-                acc
-              else
-                let expression = std.string.substring 0 close piece in
-                if (std.string.find "step_output\\." (template_reference_text expression)).index >= 0 then
-                  [ true, "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" ]
-                else if valid_expression_shape expression then
-                  [ true, null ]
-                else
-                  [ true, "unsupported template expression '${%{std.string.trim expression}}'" ])
+              [ false, "unsupported template expression '${%{std.string.trim piece}}'" ])
           [ false, null ]
-          (std.string.split "${" scanned_value)
+          (split_template_expressions scanned_value)
       in
       let scanned =
         std.array.fold_left
@@ -836,34 +846,6 @@ let migrate_v8_to_v7_fn = fun data =>
   (drop_field "version" data) & { version = 7 }
 in
 
-# ||| v8 → v9: the step-output policy is new, so an absent group keeps the
-# ||| defaults the v9 contract documents.
-let migrate_v8_to_v9_fn = fun data =>
-  (drop_field "version" data) & { version = 9 }
-in
-
-# ||| v9 → v8: v8 has no step-output policy, so the hop drops the group rather
-# ||| than leaving a field the v8 contract would reject.
-let migrate_v9_to_v8_fn = fun data =>
-  let strip_step_output = fun runtime => drop_field "step_output" runtime in
-  let base =
-    if std.record.has_field "runtime" data then
-      # ||| `&` merges recursively, which would carry the stripped field back in
-      # ||| from `data`; removing the runtime first keeps the drop.
-      (std.record.remove "runtime" data) & { runtime = strip_step_output data.runtime }
-    else
-      data
-  in
-  (drop_field "version" base) & { version = 8 }
-in
-
-# ||| Whether a string ends with a backslash, i.e. whether the next `${` is
-# ||| escaped literal text (`\${`) rather than a reference.
-let ends_with_backslash = fun s =>
-  s != ""
-  && std.string.substring (std.string.length s - 1) (std.string.length s) s == "\\"
-in
-
 # ||| Length of the `step_output.` reference that starts at index 0 of
 # ||| `text` (the text right after `step_output.`).
 # |||
@@ -1001,41 +983,31 @@ let rewrite_step_output_text = fun text =>
   final.out ++ flushed
 in
 
-# ||| Rewrites every unescaped `${...}` expression in one template string.
+# ||| Rewrites every `${...}` expression in one template string.
+# |||
+# ||| [`split_template_expressions`] walks the string once, so a `${` inside a
+# ||| quoted literal is text: `context.os == "x ${step_output.a.b}"` keeps its
+# ||| literal content instead of being rewritten (and having its quotes
+# ||| unbalanced) by a blind split on `${`. Only the expression texts go
+# ||| through [`rewrite_step_output_text`], which skips quoted spans of its own.
 # |||
 # ||| `\${` is the engine's escape for a literal `${`, so a marker directly
-# ||| after a backslash is left alone: it is text, not a reference, and the
-# ||| migration keeps content. A doubled backslash before the marker is treated
-# ||| as an escape too (conservative): the reference then stays dotted and the
-# ||| v10 contract rejects it, rather than this hop rewriting literal text.
+# ||| after a backslash stays in the literal text: it is not a reference, and
+# ||| the migration keeps content. A doubled backslash before the marker is
+# ||| treated as an escape too (conservative): the reference then stays dotted
+# ||| and the v10 contract rejects it, rather than this hop rewriting literal
+# ||| text.
 let rewrite_step_output_references = fun value =>
-  let pieces = std.string.split "${" value in
-  if std.array.length pieces == 0 then
-    value
-  else
-    let first = std.array.first pieces in
-    let state =
-      std.array.fold_left
-        (fun state => fun piece =>
-          let close = expression_close_index piece in
-          let next_escaped = if piece == "" then false else ends_with_backslash piece in
-          if state.escaped || close < 0 then
-            { out = state.out ++ "${" ++ piece, escaped = next_escaped }
-          else
-            let expression = std.string.substring 0 close piece in
-            let rest =
-              if close >= std.string.length piece then
-                ""
-              else
-                std.string.substring close (std.string.length piece) piece
-            in
-            { out = state.out ++ "${" ++ rewrite_step_output_text expression ++ rest,
-              escaped = next_escaped,
-            })
-        { out = first, escaped = ends_with_backslash first }
-        (std.array.drop_first pieces)
-    in
-    state.out
+  let final =
+    std.array.fold_left
+      (fun state => fun piece =>
+        { out = state.out ++ (if state.is_expression then "${" ++ rewrite_step_output_text piece ++ "}" else piece),
+          is_expression = !state.is_expression,
+        })
+      { out = "", is_expression = false }
+      (split_template_expressions value)
+  in
+  final.out
 in
 
 # ||| Rewrites a scalar or list input binding.
@@ -1139,13 +1111,6 @@ let migrate_v10_to_v9_fn = fun data => (drop_field "version" data) & { version =
 
   # ||| Exposes the v10 envelope contract directly for Rust bridge inspection.
   envelope_contract_v10 = NickelDocumentV10,
-
-  # ||| Migrates a v8 document to schema v9, leaving the step-output group absent
-  # ||| so its documented defaults apply.
-  migrate_v8_to_v9 = migrate_v8_to_v9_fn,
-
-  # ||| Migrates a v9 document back to schema v8, dropping the step-output group.
-  migrate_v9_to_v8 = migrate_v9_to_v8_fn,
 
   # ||| Migrates a v9 document to schema v10.
   migrate_v9_to_v10 = migrate_v9_to_v10_fn,

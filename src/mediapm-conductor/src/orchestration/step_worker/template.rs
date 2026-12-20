@@ -1136,35 +1136,18 @@ fn parse_base_ref(s: &str) -> Result<BaseRef, ConductorError> {
 
 /// Parses one leading `["<value>"]` bracket group.
 ///
-/// Returns the unquoted value and the text after the closing `]`. A backslash
-/// escapes the next byte inside the quotes (`\"` is a quote, `\\` a
-/// backslash); any other escaped byte keeps both characters. `None` means the
-/// text does not start with a well-formed group.
+/// Returns the unquoted value and the text after the closing `]`. The bracket
+/// syntax has no escape mechanism: a quote always ends the value and a
+/// backslash is an ordinary byte. That is how the mediapm reference parser
+/// and the v10 Nickel contract read the same key, so a name carrying a quote
+/// or backslash is refused here instead of decoding three ways.
+/// `None` means the text does not start with a well-formed group.
 fn parse_bracket_string(s: &str) -> Option<(String, &str)> {
     let rest = s.strip_prefix('[')?.strip_prefix('"')?;
-    let mut value = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((index, c)) = chars.next() {
-        match c {
-            '\\' => {
-                let (_, next) = chars.next()?;
-                match next {
-                    '"' => value.push('"'),
-                    '\\' => value.push('\\'),
-                    other => {
-                        value.push('\\');
-                        value.push(other);
-                    }
-                }
-            }
-            '"' => {
-                let after = rest[index + 1..].strip_prefix(']')?;
-                return Some((value, after));
-            }
-            other => value.push(other),
-        }
-    }
-    None
+    let end = rest.find('"')?;
+    let value = rest[..end].to_string();
+    let after = rest[end + 1..].strip_prefix(']')?;
+    Some((value, after))
 }
 
 // ---------------------------------------------------------------------------
@@ -1858,18 +1841,13 @@ mod tests {
         );
     }
 
-    /// A backslash escapes a quote inside a bracket name.
+    /// The bracket syntax has no escape mechanism: a backslash-escaped quote
+    /// does not name a step id, and the reference is rejected rather than
+    /// decoded differently by each parser.
     #[test]
-    fn parse_into_segments_unescapes_a_quoted_name() {
-        let segments =
-            parse_into_segments("${step_output[\"a\\\"b\"][\"out\"]}").expect("escaped quote");
-        let [Segment::Reference(parsed)] = &segments[..] else {
-            panic!("one reference segment");
-        };
-        assert_eq!(
-            parsed.base,
-            Some(BaseRef::StepOutput { step_id: "a\"b".to_string(), output: "out".to_string() })
-        );
+    fn parse_into_segments_rejects_an_escaped_quote() {
+        parse_into_segments("${step_output[\"a\\\"b\"][\"out\"]}")
+            .expect_err("a bracket key ends at its closing quote, with no escapes");
     }
 
     /// The removed dotted form is rejected with a message naming the new form.

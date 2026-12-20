@@ -1458,6 +1458,7 @@ mod tests {
                         "${step_output.s.t ? x | y}",
                         "${context.os == \"macos\" ? step_output.u.v : ''}",
                         "${context.os == \"step_output.a.b\" ? x : y}",
+                        "${context.os == \"x ${step_output.a.b}\" ? y : z}",
                     ],
                     default_inputs = {
                         "one" = "${step_output.a.b} and ${step_output.c.d}",
@@ -1508,6 +1509,11 @@ mod tests {
         assert_eq!(
             command[7], "${context.os == \"step_output.a.b\" ? x : y}",
             "a comparison literal that looks like a reference is quoted text and stays untouched"
+        );
+        assert_eq!(
+            command[8], "${context.os == \"x ${step_output.a.b}\" ? y : z}",
+            "a `${{` nested in a quoted literal is text: the split follows quote context, so the \
+             literal keeps its content and its quotes stay balanced"
         );
         assert_eq!(
             migrated["tools"]["t"]["default_inputs"]["one"],
@@ -1614,6 +1620,20 @@ mod tests {
         let err = decode_document(source.as_bytes())
             .expect_err("the v10 contract must reject the removed dotted form");
         assert!(err.to_string().contains("bracket"), "the error must name the bracket form: {err}");
+    }
+
+    /// The bracket syntax has no escape mechanism, so the persisted contract
+    /// rejects a key that tries to escape its quote.
+    ///
+    /// This is the document-side half of the plan-build refusal in
+    /// `VariantProducer::to_binding`: a reference whose key needed an escape
+    /// cannot round-trip through a document, so mediapm refuses to emit one
+    /// instead of letting the run fail after a successful sync.
+    #[test]
+    fn v10_contract_rejects_an_escaped_bracket_key() {
+        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\\\"]b\"][\"c\"]}"] } } }"#;
+        decode_document(source.as_bytes())
+            .expect_err("a bracket key ends at its closing quote, with no escapes");
     }
 
     /// Literal text outside `${...}` is not a template expression: quotes and
