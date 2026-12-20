@@ -36,7 +36,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 - Pool: `TaskPool` (`src/mediapm-conductor/src/task_pool.rs`) carries the run's cancellation token and CPU parallelism; `spawn_io` futures all start unless `MEDIAPM_TOOL_PROVISION_CONCURRENCY`/`MEDIAPM_SOURCE_FETCH_CONCURRENCY` cap them, `spawn_cpu` closures share one host-sized blocking pool. Archive packing runs through `spawn_cpu` with the source bytes owned (`Bytes`) and a `PackControl` carrying the pool's shared cancellation flag, so several archive sources pack at once. Cancellation is checked per source, member, and 64 KiB chunk; a cancelled run writes no payload member and no CAS object.
 - Archive limits: ZIP members decode in parallel (independent archive views, byte-bounded look-ahead, one ordered writer); tar.gz/tar.xz keep one sequential decoder (the gzip/xz stream is never split) and pipeline member preparation to workers under the same byte bound and ordered sink, streaming a member past the bound at its turn. ZIP decoders and tar preparation workers share one process-wide `ArchiveWorkerSlots` gate, capping overlapping archives at host width.
 - Bars from conductor callbacks, coordinator-owned, error-finish tracked; empty sources `Ok(None)`, no bars beyond resolve.
-- Payload: content map, os exec paths, human/canonical version, provenance.
+- Payload: content map, os exec paths, human/canonical version, provenance; provision cache: conductor id.
 
 ## Provider dispatch
 
@@ -52,7 +52,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 ## Preset dispatch and workflows
 
-- `apply_preset(tool_name, content_map, os_exec_paths, slot_limits)` dispatches case-insensitively to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy only in `ToolSpec.runtime`; `ToolDefinition` derives runtime from it, so presets cannot hide policy from generated doc. Unknown tool panics; call only after provisioning. Workflows in `tools/workflows/`; steps allocate ids only through `StepIdAllocator::allocate(variants, description)`.
+- `apply_preset(tool_name, content_map, os_exec_paths, slot_limits)` dispatches case-insensitively to `tools/preset/` -> `ToolSpec`/`ToolRuntime`. Policy only in `ToolSpec.runtime`; `ToolDefinition` derives runtime from it, so presets cannot hide policy from generated doc. Unknown tool panics (provision first). Workflows in `tools/workflows/`.
 - Mediapm presets build `(ToolSpec, ToolRuntime)` per tool; fetched-tool presets delegate to `workflows::*::build_*_spec()`, and `media_tagger.rs` delegates to `workflows::media_tagger::build_media_tagger_spec()` and declares the gated cross-step dependency. Conductor presets expose `apply()` per file for `sd`, `echo`, `archive`, `export`, `fs`, `import`.
 - Templates `${...}` only (`${context.os == ...}`, `${inputs.<key>}`, `${env.<VAR>}`); no `{tool_dir}`/`{os}`. Content-map keys payload-relative. Capture shape resolver-owned: kind from variant, subtitle selection scopes token for file/folder captures, zip binding only where declared, invalid combos `MPM-E011`.
 - Deps from per-preset `DependencyTypes` (`tools/dependency.rs`), explicit/direct-only; keep impure flags, concurrency/retry defaults; refs `${step_output...}`/`${external_data.<hash>}` declared in plan external data.
@@ -66,7 +66,7 @@ applyTo: "src/mediapm/src/conductor_bridge/sync/**/*.rs, src/mediapm/src/conduct
 
 - User cache (`default_mediapm_user_download_cache_root()`) tiers: content `tools.json` (7d last-use, bytes by URI + resolved identity), metadata `tool_metadata.json` (1d creation TTL, never touch), provision (24h last-use, extracted binaries in workspace tools dir). Workspace `<runtime_root>/tools/` and user cache are never interchangeable.
 - `OnceLock` clients: conductor async (30s connect, 30 min request, shared UA, no-redirect), import blocking (`fetch`, 60s/60s); `MEDIAPM_HTTP_TIMEOUT_SECONDS` min 30s. Call sites keep the HTTP policy docstring.
-- Per-host gate: one process-wide `mediapm_utils::http_gate::HostGate` shared by every HTTP client (async and blocking), keyed by `host:port` from the URL host plus explicit or scheme-default port. `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` sets the limit (positive integer, default 4; zero or invalid falls back to 4), read once per process. A permit spans the response body's lifetime. `send_gated` in `mediapm-conductor/src/http/` is the send entry point; it follows redirects hop by hop so each hop re-acquires against the host serving it.
+- Per-host gate: one process-wide `mediapm_utils::http_gate::HostGate` shared by every HTTP client (async and blocking), keyed by `host:port` from the URL host plus explicit or scheme-default port. `MEDIAPM_HTTP_MAX_CONCURRENT_PER_HOST` sets the limit (positive integer, default 4; zero or invalid falls back to 4), read once per process. A permit spans the response body's lifetime (a streamed body holds its slot until dropped). `send_gated` in `mediapm-conductor/src/http/` is the send entry point; it follows redirects hop by hop so each hop re-acquires against the host serving it.
 - `mediapm-conductor/src/http/` self-contained: no `use crate::`, no `ConductorError`, copy + Cargo.toml extractable (with `http_gate`), errors mapped at call sites, `build.rs` enforces; MediaPM/tagger use shared client.
 
 ## Credentials and login gates

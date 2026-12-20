@@ -40,8 +40,8 @@ Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; active sche
 
 ## Conductor integration
 
-- Composes CAS+Conductor (root `AGENTS.md`); volatile writes under `<mediapm_dir>`; exports Nickel, not JSON schema.
-- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (ids: `<N.M>/<tool>/<sorted variants>/<description>` from `StepIdAllocator`), shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
+- Composes CAS+Conductor (root `AGENTS.md`); bridge owns generated doc/state writes under `<mediapm_dir>`; exports Nickel, not JSON schema.
+- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (`<N.M>/<tool>/<sorted variants>/<description>` via `StepIdAllocator`), shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
 
 ## Output retention and rerun
 

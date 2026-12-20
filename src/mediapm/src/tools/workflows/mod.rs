@@ -1823,12 +1823,12 @@ mod tests {
         );
     }
 
-    /// The index of a step id round-trips through both constructors.
+    /// The index of a step id round-trips through the parser.
     ///
     /// Invalidation selects steps by this parse, so a constructor that wrote a
     /// different prefix would make `media invalidate` match nothing.
     #[test]
-    fn step_index_of_reads_back_both_managed_id_shapes() {
+    fn step_index_of_reads_back_the_managed_id_shape() {
         assert_eq!(step_index_of("1.1/ffmpeg/media/transcode"), Some(0));
         assert_eq!(step_index_of("4.3/ffmpeg/media/transcode"), Some(3));
         assert_eq!(step_index_of("13.2/import/primary/ingest"), Some(12));
