@@ -443,24 +443,6 @@ let ToolInputSpecV6 = {
 }
 in
 
-# ||| Save mode: "false" (do not persist), "true" (persist normally), or "full" (force full persistence).
-let SaveModeV6 =
-  std.contract.any_of [
-    std.contract.from_predicate (fun value => value == "false"),
-    std.contract.from_predicate (fun value => value == "true"),
-    std.contract.from_predicate (fun value => value == "full"),
-  ]
-in
-
-# ||| Output capture specification for workflow steps.
-let OutputCaptureSpecV6 = {
-  name | NonEmptyStringV6,
-  capture | NonEmptyStringV6,
-  save | SaveModeV6 | optional,
-  allow_empty | Bool | optional,
-}
-in
-
 # ||| Save mode (v11): a boolean, or `"full"` to force full persistence.
 # |||
 # ||| A boolean is the ordinary persistence decision (`false` keeps the bytes
@@ -692,7 +674,7 @@ let RejectBuiltinEnvVarsV6 =
         (std.record.fields tools))
 in
 
-# ||| Top-level persisted Nickel document envelope for schema version 9.
+# ||| Top-level persisted Nickel document envelope for schema version 11.
 # ||| Closed record: unknown top-level fields are rejected (S-A1).
 let NickelDocumentV6 = {
   version | VersionElevenV11,

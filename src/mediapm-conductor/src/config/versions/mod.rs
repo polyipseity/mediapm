@@ -1841,6 +1841,12 @@ mod tests {
                         "full" = { name = "full", capture = "stdout", save = "full" },
                     },
                 },
+                "b" = {
+                    kind = "builtin",
+                    name = "b",
+                    builtin_id = "echo@v1",
+                    outputs = { "x" = { name = "x", capture = "stdout", save = true } },
+                },
             },
             workflows = [
                 {
@@ -1866,6 +1872,7 @@ mod tests {
         assert_eq!(downgraded["tools"]["e"]["outputs"]["no"]["save"], "false");
         assert_eq!(downgraded["tools"]["e"]["outputs"]["yes"]["save"], "true");
         assert_eq!(downgraded["tools"]["e"]["outputs"]["full"]["save"], "full");
+        assert_eq!(downgraded["tools"]["b"]["outputs"]["x"]["save"], "true");
         assert_eq!(downgraded["workflows"][0]["steps"][0]["outputs"]["o"]["save"], "false");
     }
 
@@ -1976,6 +1983,16 @@ mod tests {
                 )
                 .expect("a v1 document must migrate back to v11");
             assert_eq!(back["version"].as_f64(), Some(11.0));
+            let returned = &back["workflows"][0]["steps"][0]["outputs"]["stdout"];
+            assert_eq!(
+                returned["capture"], "stdout",
+                "v1 -> v2 rebuilds the capture from the output name"
+            );
+            assert_eq!(returned["name"], "stdout", "the output keeps its name");
+            assert!(
+                returned.get("save").is_none(),
+                "v1 -> v2 rebuilds outputs from names, so the save mode is not carried: {back}"
+            );
         }
     }
 

@@ -1703,7 +1703,19 @@ mod tests {
                     assert!(!text.contains("save = \"false\""), "no legacy word: {text}");
                 }
                 SaveMode::True => {
-                    assert!(!text.contains("save"), "the default save is elided: {text}");
+                    // Narrow to the capture spec's own record: a `save` anywhere
+                    // else in the document would make a whole-text check pass or
+                    // fail for an unrelated reason.
+                    let spec_start =
+                        text.find("o = {").expect("the encoded output spec is present");
+                    let spec_end =
+                        spec_start + text[spec_start..].find('}').expect("the output spec closes");
+                    let spec = &text[spec_start..=spec_end];
+                    assert!(
+                        spec.contains("capture = \"stdout\""),
+                        "the slice is the output capture spec: {spec}"
+                    );
+                    assert!(!spec.contains("save"), "the default save is elided: {spec}");
                 }
                 SaveMode::Full => {
                     assert!(text.contains("save = \"full\""), "full stays a string: {text}");
