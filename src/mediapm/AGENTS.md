@@ -40,8 +40,8 @@ Paths: `temp-and-paths.instructions.md`. Top-level `version` on all; active sche
 
 ## Conductor integration
 
-- Composes CAS+Conductor (root `AGENTS.md`); volatile writes under `<mediapm_dir>`; exports Nickel, not JSON schema. Bridge owns generated doc/state writes.
-- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id, shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
+- Composes CAS+Conductor (root `AGENTS.md`); volatile writes under `<mediapm_dir>`; exports Nickel, not JSON schema.
+- `media invalidate <media> <step-index>` marks recorded instances, `--undo` clears, `sync --force-rerun` current run only; markers select workflow+step id (ids: `<N.M>/<tool>/<sorted variants>/<description>` from `StepIdAllocator`), shared instances affect same-work media (`conductor_bridge/`, `mediapm-conductor/AGENTS.md`).
 
 ## Output retention and rerun
 
@@ -49,8 +49,8 @@ Save policy: `mediapm-architecture.instructions.md`. Tool upgrades keep step ide
 
 ## Managed tool provisioning
 
-- Tool set and identity: `tool-provisioning.instructions.md`. Conductor id is distinct from the tool id; cache keys use it.
-- Companion deps `deps/{mediapm_tool_id}/{os}/{filename}` use `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
+- Tool set and identity: `tool-provisioning.instructions.md`. Conductor id, not the tool id, keys the cache.
+- Companion deps carry the OS: `build_raw_os_conditional_selector`, not `build_os_conditional_selector`.
 
 ## Mediapm builtin: media-tagger
 

@@ -178,10 +178,6 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
     }
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
-)]
 fn register_import_variant_producers(
     _tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
@@ -276,10 +272,6 @@ fn register_yt_dlp_variant_producers(
 }
 
 #[cfg(feature = "media-tagger")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
-)]
 fn register_media_tagger_variant_producers(
     _tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
