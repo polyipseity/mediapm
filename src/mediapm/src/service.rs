@@ -1473,6 +1473,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
+            runtime_storage.step_output,
         )?;
 
         Ok(ToolsSyncSummary {
@@ -1624,11 +1625,15 @@ impl MediaPmService<FileSystemCas> {
             merge_runtime_storage(&resolved_doc_runtime, &runtime_storage_overrides);
 
         // The generated conductor document is machine-owned and optional until
-        // sync applies it. Refresh its two policy booleans from the merged
-        // runtime storage only when the file exists, so a stale generated false
-        // cannot outrank either the user document or a library override. Boot
-        // uses those same merged booleans, which keeps provisioning and the
-        // running conductor on one policy.
+        // sync applies it. Refresh both mirrored policies from the merged runtime
+        // storage only when the file exists, so a stale generated value cannot
+        // outrank either the user document or a library override. Boot never
+        // creates the document: the first sync's write is the creation path, and
+        // it stamps these same resolved policies before saving (see
+        // `reconcile_desired_tools_until` and `reconcile_media_workflows`), so a
+        // fresh workspace cannot run the conductor on its defaults. Boot uses
+        // those merged values too, which keeps provisioning and the running
+        // conductor on one policy.
         let config_policy = MediapmSecretPolicy {
             use_secret: merged_runtime.instance_key_secret.use_secret,
             require_generated_format: merged_runtime.instance_key_secret.require_generated_format,
@@ -2251,8 +2256,16 @@ impl MediaPmService<InMemoryCas> {
             require_generated_format:
                 crate::config::defaults::default_instance_key_secret_require_generated_format(),
         };
+        // This constructor loads no document and takes no overrides, so the
+        // built-in runtime defaults are the policy its conductor runs with; an
+        // existing generated document is refreshed to exactly those values, the
+        // same way the filesystem boot refreshes from its merged document.
         if paths.conductor_generated_ncl.exists() {
             mirror_secret_policy_into_generated_document(&paths, config_policy)?;
+            mirror_step_output_policy_into_generated_document(
+                &paths,
+                MediaRuntimeStorage::default().step_output,
+            )?;
         }
         let policy = restrict_secret_policy(default_secret_policy(), config_policy);
 

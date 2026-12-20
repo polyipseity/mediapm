@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{seed_cas, service_at, sync_library_with_test_terminal};
+use crate::common::{
+    read_generated_doc, seed_cas, service_at, service_with_cache, sync_library_with_test_terminal,
+};
 use bytes::Bytes;
 use mediapm::{
     HierarchyNode, HierarchyNodeKind, HierarchyPath, MediaPmPaths, MediaPmService, MediaSourceSpec,
@@ -123,6 +125,25 @@ fn read_conductor_state(
     })?;
     mediapm_conductor::decode_state_json(&bytes)
         .map_err(|e| mediapm::MediaPmError::Workflow(format!("decoding conductor state: {e}")))
+}
+
+/// Numeric run directories the conductor wrote under `outputs/`.
+///
+/// A missing root is an empty list: no run wrote anything yet. Any other read
+/// error is a real failure and panics rather than reading as "no outputs".
+fn run_output_dirs(paths: &MediaPmPaths) -> Vec<std::path::PathBuf> {
+    let outputs_root = paths.runtime_root.join("outputs");
+    let entries = match std::fs::read_dir(&outputs_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("reading {}: {error}", outputs_root.display()),
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .map(|entry| entry.expect("read step-output entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 /// A full sync runs the synthesized `mediapm.media.*` import workflow through
@@ -554,6 +575,105 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
     );
 
     service.shutdown().await.expect("service shutdown");
+    Ok(())
+}
+
+/// A fresh workspace's first sync writes a disabled step-output policy before
+/// the conductor runs: the run writes no output directory, and the custom
+/// retention still reaches it (a stale run directory is pruned).
+///
+/// Boot never creates the optional generated document, so this first write is
+/// the only carrier of the policy. The policy is supplied as a library runtime
+/// override, the same merged value a `mediapm.ncl` edit resolves to. Saving is
+/// independent of pruning, so the pruned stale directory proves the retention
+/// value travelled too, not just `save`.
+#[tokio::test]
+async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
+-> Result<(), mediapm::MediaPmError> {
+    let (mut service, _root, _cache) = service_with_cache(mediapm::MediaRuntimeStorage {
+        step_output: mediapm::config::RuntimeStepOutputConfig {
+            save: false,
+            retention_seconds: Some(3600),
+        },
+        ..mediapm::MediaRuntimeStorage::default()
+    })
+    .await?;
+    let paths = service.paths().clone();
+    // Two hours old: older than the 3600s retention this workspace states, and
+    // younger than the 604800s default, so only the custom value prunes it.
+    let now_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after the epoch")
+            .as_millis(),
+    )
+    .expect("current time in milliseconds fits in u64");
+    let stale_run = paths.runtime_root.join("outputs").join((now_ms - 7_200_000).to_string());
+    std::fs::create_dir_all(&stale_run).expect("create stale run directory");
+
+    let uri = Url::parse("local:step-output-disabled").expect("url must parse");
+    seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
+    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+    assert!(
+        summary.workflow.executed >= 1,
+        "the workflow must run for this test to prove anything: {summary:?}"
+    );
+
+    let generated = read_generated_doc(&service);
+    assert_eq!(
+        generated.runtime.step_output,
+        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: Some(3600) },
+        "the first written generated document must carry the resolved policy"
+    );
+    assert!(
+        summary.step_outputs_dirs.is_empty(),
+        "a disabled policy must write no run directory: {summary:?}"
+    );
+    assert!(
+        !stale_run.exists(),
+        "the custom retention must reach the run: the stale run directory survived"
+    );
+    assert_eq!(
+        run_output_dirs(&paths),
+        Vec::<std::path::PathBuf>::new(),
+        "no run directory may remain under the outputs root"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    // Dropped explicitly so the service (and its CAS handles) release the
+    // workspace before the temp roots bound above are removed at scope end.
+    drop(service);
+    Ok(())
+}
+
+/// The default enabled policy is written on the same first sync, and the run
+/// writes exactly one output directory that the summary reports.
+#[tokio::test]
+async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory()
+-> Result<(), mediapm::MediaPmError> {
+    let root = mediapm_utils::temp::output_dir().expect("tempdir");
+    let paths = MediaPmPaths::from_root(root.path());
+
+    let mut service = service_at(root.path(), None).await?;
+    let uri = Url::parse("local:step-output-default").expect("url must parse");
+    seed_and_add_import_source(&mut service, &uri, b"step output policy fixture").await?;
+    let summary = sync_library_with_test_terminal(&mut service, false).await?;
+
+    let generated = read_generated_doc(&service);
+    assert_eq!(
+        generated.runtime.step_output,
+        mediapm_conductor::config::StepOutputPolicy::default(),
+        "the first written generated document must carry the default policy"
+    );
+    let dirs = run_output_dirs(&paths);
+    assert_eq!(dirs.len(), 1, "the default policy writes exactly one run directory: {summary:?}");
+    assert_eq!(
+        summary.step_outputs_dirs, dirs,
+        "the summary must report the directory the run wrote"
+    );
+
+    service.shutdown().await.expect("service shutdown");
+    drop(service);
     Ok(())
 }
 

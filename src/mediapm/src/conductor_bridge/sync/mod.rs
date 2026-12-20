@@ -2443,6 +2443,10 @@ pub(crate) fn mirror_secret_policy_into_generated_document(
 /// time, so the generated half must carry mediapm's effective policy before a
 /// boot; the user document stays authoritative for its own edits.
 ///
+/// This refreshes a document that already exists: boot never creates the
+/// optional generated document, so the first sync's write is the creation path
+/// and stamps the policy itself.
+///
 /// # Errors
 ///
 /// Returns a document I/O or encode error when the generated file cannot be
@@ -2501,6 +2505,11 @@ pub(crate) fn stamp_step_output_policy(
 /// when a step resolves its tool, and that step holds the provision guard for
 /// as long as it executes from the payload, so the pass hands none to its
 /// caller.
+///
+/// This is a test-only wrapper (`#[cfg(test)]`) that supplies the default
+/// step-output policy: a test asserting a policy calls
+/// [`reconcile_desired_tools_until`] directly. No production path reaches it,
+/// so its default is never a conductor run's policy.
 ///
 /// # Errors
 ///
@@ -3180,11 +3189,12 @@ pub(crate) async fn reconcile_desired_tools_until(
         // user document that names a hash only the media plan declares; the
         // reader's next attempt succeeds once the second save lands.
         //
-        // The step-output policy is stamped here as well as at boot: this is
-        // the first write of a fresh workspace's generated document, so a
-        // first sync that never found the file would otherwise run the
-        // conductor on its defaults and ignore `mediapm.ncl`'s `save` and
-        // retention.
+        // The step-output policy is stamped on every write of this document.
+        // This is the first write of a fresh workspace's generated document,
+        // and boot never creates one (it only refreshes an existing file), so
+        // without this stamp the first sync would run the conductor on its
+        // defaults and ignore `mediapm.ncl`'s `save` and retention. The media
+        // workflow reconcile that saves again stamps the same value.
         stamp_step_output_policy(&mut generated_doc, step_output_policy);
         save_conductor_generated_document(paths, &generated_doc)?;
 

@@ -35,7 +35,9 @@ use mediapm_conductor::{
 
 use crate::conductor_bridge::constants::{INPUT_LEADING_ARGS, INPUT_TRAILING_ARGS};
 use crate::conductor_bridge::documents::save_conductor_generated_document;
-use crate::conductor_bridge::sync::{ToolDeployments, find_active_tool_spec};
+use crate::conductor_bridge::sync::{
+    ToolDeployments, find_active_tool_spec, stamp_step_output_policy,
+};
 pub(crate) use crate::conductor_bridge::tool_runtime::FfmpegSlotLimits;
 use crate::config::hierarchy_types::{
     hierarchy_consumed_variants, hierarchy_entry_paths_for_variant, validate_media_ids,
@@ -45,7 +47,8 @@ use crate::config::output_types::{ResolvedStepVariantFlow, resolve_step_variant_
 use crate::config::source_types::step_option_scalar;
 use crate::config::{
     GenericOutputVariantConfig, MediaPmDocument, MediaSourceSpec, MediaStep, MediaStepTool,
-    OutputCaptureKind, OutputSaveConfig, OutputVariantValue, TransformInputValue,
+    OutputCaptureKind, OutputSaveConfig, OutputVariantValue, RuntimeStepOutputConfig,
+    TransformInputValue,
 };
 use crate::error::MediaPmError;
 use crate::paths::MediaPmPaths;
@@ -1568,6 +1571,11 @@ fn cleanup_legacy_tool_entries(generated_doc: &mut NickelDocument) {
 /// never re-identified by description: descriptions stay `None` through
 /// processing and the tools-phase reconcile owns the full rebuild.
 ///
+/// `step_output_policy` is mediapm's already-resolved step-output setting.
+/// Every writer of the generated document stamps it, and this reconcile is the
+/// sync's last writer: a later path that skipped the tools-phase save still
+/// cannot leave the conductor run on its own defaults.
+///
 /// # Errors
 ///
 /// Returns `MediaPmError` when a workflow cannot be synthesized (invalid
@@ -1586,6 +1594,7 @@ pub(crate) fn reconcile_media_workflows(
     repin_tools: bool,
     invalidated_steps: &BTreeSet<(String, String)>,
     reuse_evidence: &ReuseEvidence,
+    step_output_policy: RuntimeStepOutputConfig,
 ) -> Result<(), MediaPmError> {
     let pinning = StepPinning {
         previous_workflows: capture_previous_managed_workflows(generated_doc),
@@ -1624,6 +1633,7 @@ pub(crate) fn reconcile_media_workflows(
     }
 
     cleanup_legacy_tool_entries(generated_doc);
+    stamp_step_output_policy(generated_doc, step_output_policy);
     save_conductor_generated_document(paths, generated_doc)
 }
 

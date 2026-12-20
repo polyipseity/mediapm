@@ -349,8 +349,10 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
 /// A first sync stamps the caller's step-output policy even though the
 /// generated document did not exist at boot.
 ///
-/// The boot mirrors the policy only into an existing generated document, so a
-/// fresh workspace's first sync is the write that carries it. This fixture
+/// The invariant: boot never creates the optional generated document, so the
+/// first sync's write is the creation path, and every writer of that document
+/// stamps mediapm's resolved policy before saving. A conductor run therefore
+/// never sees its own defaults for a document mediapm generated. This fixture
 /// deliberately starts without the file and asserts the saved document holds
 /// the caller's non-default policy, not the conductor defaults.
 #[tokio::test]
