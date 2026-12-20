@@ -936,14 +936,6 @@ let rewrite_step_output_reference = fun reference =>
     "step_output[\"%{std.string.join "." (std.array.drop_last pieces)}\"][\"%{std.array.last pieces}\"]%{selector}"
 in
 
-# ||| Rewrites every `step_output.` reference in one `${...}` expression.
-# |||
-# ||| The reference can sit anywhere in the expression: a bare guard
-# ||| (`inputs.x ? step_output.a.b | ''`), a bare branch
-# ||| (`step_output.a.b ? x | y`), or a nested template. Each reference is
-# ||| delimited by [`step_output_reference_length`], so a ternary's guard and
-# ||| branches are rewritten independently and the `?`/`|` text between them
-# ||| is left untouched.
 # ||| Rewrites the `step_output.` references of one unquoted span.
 let rewrite_unquoted_step_output = fun text =>
   let marker = "step_output." in
@@ -970,9 +962,17 @@ let rewrite_unquoted_step_output = fun text =>
     state.out
 in
 
-# ||| Splits `text` into quoted and unquoted spans and rewrites references only
-# ||| in the unquoted ones, so a comparison literal such as
-# ||| `context.os == "step_output.a.b"` is left alone. A backslash escapes the
+# ||| Rewrites every `step_output.` reference in one `${...}` expression.
+# |||
+# ||| The reference can sit anywhere in the expression: a bare guard
+# ||| (`inputs.x ? step_output.a.b | ''`), a bare branch
+# ||| (`step_output.a.b ? x | y`), or a nested template. Each reference is
+# ||| delimited by [`step_output_reference_length`], so a ternary's guard and
+# ||| branches are rewritten independently and the `?`/`|` text between them
+# ||| is left untouched.
+# |||
+# ||| Quoted spans are skipped, so a comparison literal such as
+# ||| `context.os == "step_output.a.b"` is left alone; a backslash escapes the
 # ||| next character, matching the engine's string scanning.
 let rewrite_step_output_text = fun text =>
   let final =
