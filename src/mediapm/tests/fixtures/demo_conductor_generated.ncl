@@ -1742,7 +1742,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           id = "2.1/ffmpeg/media",
           inputs = {
             container = "mp4",
-            input_content_0 = "${step_output.1.1/import/video_untagged.video_untagged}",
+            input_content_0 = "${step_output[\"1.1/import/video_untagged\"][\"video_untagged\"]}",
             output_path_0 = "output-0.m4a",
             vn = "true",
           },
@@ -1761,7 +1761,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           ],
           id = "3.1/rsgain/audio/loudness",
           inputs = {
-            input_content = "${step_output.2.1/ffmpeg/media.primary}",
+            input_content = "${step_output[\"2.1/ffmpeg/media\"][\"primary\"]}",
             input_extension = "m4a",
           },
           max_retries = 0,
@@ -1779,7 +1779,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           ],
           id = "4.1/media-tagger/audio/metadata",
           inputs = {
-            input_content = "${step_output.3.1/rsgain/audio/loudness.output_content}",
+            input_content = "${step_output[\"3.1/rsgain/audio/loudness\"][\"output_content\"]}",
             musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
           },
           max_retries = 0,
@@ -1804,9 +1804,9 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           ],
           id = "4.2/media-tagger/audio/apply",
           inputs = {
-            cover_art_content = "${step_output.4.1/media-tagger/audio/metadata.sandbox_artifacts}",
-            ffmetadata_content = "${step_output.4.1/media-tagger/audio/metadata.content}",
-            input_content = "${step_output.3.1/rsgain/audio/loudness.output_content}",
+            cover_art_content = "${step_output[\"4.1/media-tagger/audio/metadata\"][\"sandbox_artifacts\"]}",
+            ffmetadata_content = "${step_output[\"4.1/media-tagger/audio/metadata\"][\"content\"]}",
+            input_content = "${step_output[\"3.1/rsgain/audio/loudness\"][\"output_content\"]}",
           },
           max_retries = 0,
           outputs = {

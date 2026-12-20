@@ -225,7 +225,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
             (
                 INPUT_CONTENT.to_string(),
                 InputBinding::String(format!(
-                    "${{step_output.{extract_step_id}.{apply_output_capture}}}"
+                    "${{step_output[\"{extract_step_id}\"][\"{apply_output_capture}\"]}}"
                 )),
             ),
             (
@@ -270,7 +270,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
                 (
                     INPUT_CONTENT.to_string(),
                     InputBinding::String(format!(
-                        "${{step_output.{rsgain_step_id}.{}}}",
+                        "${{step_output[\"{rsgain_step_id}\"][\"{}\"]}}",
                         output_binding.output_name
                     )),
                 ),
@@ -309,7 +309,7 @@ pub(crate) fn synthesize_rsgain_step_chain(
                 (
                     INPUT_FFMETADATA_CONTENT.to_string(),
                     InputBinding::String(format!(
-                        "${{step_output.{metadata_export_step_id}.{OUTPUT_CONTENT}}}"
+                        "${{step_output[\"{metadata_export_step_id}\"][\"{OUTPUT_CONTENT}\"]}}"
                     )),
                 ),
                 (

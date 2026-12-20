@@ -387,6 +387,7 @@ impl MergeState {
         doc.validate_external_data_invariant()?;
         doc.validate_payload_staging_invariant()?;
         doc.validate_step_input_bindings()?;
+        doc.validate_template_syntax()?;
         Ok(doc)
     }
 }

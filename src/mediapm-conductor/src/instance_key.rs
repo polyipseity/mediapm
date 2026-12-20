@@ -486,7 +486,7 @@ fn inline_literals(source: &str, literals: &BTreeMap<String, String>) -> String 
 /// binding is keyed by its resolved bytes, which for a literal is the literal
 /// itself.
 fn binding_names_work(raw_binding_source: &str) -> bool {
-    raw_binding_source.contains("step_output.")
+    raw_binding_source.contains("step_output[")
         || raw_binding_source.contains("external_data.")
         || raw_binding_source.contains("inputs.")
 }
@@ -1922,8 +1922,10 @@ mod tests {
         let second_values =
             BTreeMap::from([("source".to_string(), second_hash.to_string().into_bytes())]);
 
-        let bindings =
-            BTreeMap::from([("source".to_string(), "${step_output.step-0.primary}".to_string())]);
+        let bindings = BTreeMap::from([(
+            "source".to_string(),
+            "${step_output[\"step-0\"][\"primary\"]}".to_string(),
+        )]);
         let first = key_material_for_command_parts(
             &parts,
             &first_values,
@@ -2125,7 +2127,7 @@ mod tests {
     #[test]
     fn a_step_output_binding_reaches_the_key_through_its_hash() {
         let parts = ["-i".to_string(), "${inputs.source}".to_string()];
-        let binding = "${step_output.step-1.primary}";
+        let binding = "${step_output[\"step-1\"][\"primary\"]}";
         let bindings = BTreeMap::from([("source".to_string(), binding.to_string())]);
         let first = Hash::from_content(b"first");
         let second = Hash::from_content(b"second");
@@ -2206,7 +2208,7 @@ mod tests {
             ("output_path_0".to_string(), b"downloads/out.mkv".to_vec()),
         ]);
         let bindings = BTreeMap::from([
-            ("source".to_string(), "${step_output.step-0.primary}".to_string()),
+            ("source".to_string(), "${step_output[\"step-0\"][\"primary\"]}".to_string()),
             ("output_path_0".to_string(), "downloads/out.mkv".to_string()),
         ]);
         let literal_env = BTreeMap::from([("FFMPEG_HIDE_BANNER".to_string(), "1".to_string())]);

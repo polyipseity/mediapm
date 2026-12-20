@@ -143,12 +143,12 @@ pub async fn resolve_instance_key_input_values<C: CasApi + Send + Sync>(
     resolved
 }
 
-/// Resolves `${step_output.<step_id>.<name>}` references only (legacy).
+/// Resolves `${step_output[\"<step_id>\"][\"<name>\"]}` references only (legacy).
 ///
 /// Uses regex-based substitution to remain synchronous and runtime-independent.
 /// The async [`resolve_step_inputs`] entry point uses the full template engine.
 ///
-/// Test-only: superseded by that engine's own `step_output.` handling in
+/// Test-only: superseded by that engine's own `step_output` handling in
 /// [`super::template`], which every production path goes through. This shim
 /// is retained so the legacy substitution contract stays covered by tests.
 #[cfg(test)]
@@ -156,8 +156,8 @@ pub(super) fn resolve_step_output_refs(
     value: &str,
     step_outputs: &StepOutputs,
 ) -> Result<String, ConductorError> {
-    let re =
-        regex::Regex::new(r"\$\{step_output\.(.+)\.([^.}]+)\}").expect("valid step output regex");
+    let re = regex::Regex::new(r#"\$\{step_output\["(.+?)"\]\["([^"]+)"\]\}"#)
+        .expect("valid step output regex");
     let mut result = value.to_string();
 
     for cap in re.captures_iter(value) {
@@ -169,7 +169,7 @@ pub(super) fn resolve_step_output_refs(
             .and_then(|outputs| outputs.get(&output_name))
             .ok_or_else(|| {
                 ConductorError::Workflow(format!(
-                    "step output '${{step_output.{dep_step_id}.{output_name}}}' not found",
+                    "step output '${{step_output[\"{dep_step_id}\"][\"{output_name}\"]}}' not found",
                 ))
             })?;
 
@@ -293,7 +293,7 @@ mod tests {
         let mut step_outputs = BTreeMap::new();
         step_outputs.insert("step-1".to_string(), outputs);
         let mut bindings = BTreeMap::new();
-        bindings.insert("input".to_string(), "${step_output.step-1.primary}".to_string());
+        bindings.insert("input".to_string(), "${step_output[\"step-1\"][\"primary\"]}".to_string());
 
         let resolved = resolve_instance_key_input_values::<mediapm_cas::InMemoryCas>(
             &bindings,
@@ -313,7 +313,7 @@ mod tests {
     #[tokio::test]
     async fn an_unresolvable_binding_is_reported() {
         let mut bindings = BTreeMap::new();
-        bindings.insert("path".to_string(), "${step_output.absent.primary}".to_string());
+        bindings.insert("path".to_string(), "${step_output[\"absent\"][\"primary\"]}".to_string());
         let step_outputs = BTreeMap::new();
 
         let resolved = resolve_instance_key_input_values::<mediapm_cas::InMemoryCas>(
@@ -340,7 +340,7 @@ mod tests {
     async fn an_unresolved_binding_records_the_templates_own_failure() {
         let bindings = BTreeMap::from([(
             "output".to_string(),
-            "${step_output.missing_step.default}".to_string(),
+            "${step_output[\"missing_step\"][\"default\"]}".to_string(),
         )]);
 
         let resolved = resolve_instance_key_input_values::<mediapm_cas::InMemoryCas>(
@@ -375,7 +375,8 @@ mod tests {
         step_outputs.insert("step1".to_string(), outputs);
 
         let result =
-            resolve_step_output_refs("${step_output.step1.result}", &step_outputs).unwrap();
+            resolve_step_output_refs("${step_output[\"step1\"][\"result\"]}", &step_outputs)
+                .unwrap();
         assert!(result.starts_with("blake3:"), "expected blake3 hash prefix, got: {result}");
     }
 
@@ -388,9 +389,11 @@ mod tests {
             BTreeMap::from([("primary".to_string(), mediapm_cas::Hash::from_bytes([2; 32]))]),
         );
 
-        let resolved =
-            resolve_step_output_refs("${step_output.1.1/yt-dlp/video.primary}", &step_outputs)
-                .expect("dotted step id resolves");
+        let resolved = resolve_step_output_refs(
+            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]}",
+            &step_outputs,
+        )
+        .expect("dotted step id resolves");
 
         assert_eq!(resolved, mediapm_cas::Hash::from_bytes([2; 32]).to_string());
     }
@@ -399,7 +402,8 @@ mod tests {
     #[test]
     fn resolve_step_output_refs_errors_on_missing_reference() {
         let step_outputs = StepOutputs::new();
-        let result = resolve_step_output_refs("${step_output.missing.out}", &step_outputs);
+        let result =
+            resolve_step_output_refs("${step_output[\"missing\"][\"out\"]}", &step_outputs);
         assert!(result.is_err());
     }
 

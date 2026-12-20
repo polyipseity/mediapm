@@ -151,6 +151,7 @@ pub(crate) fn from_boundary(source: &str) -> Result<crate::config::NickelDocumen
     doc.validate_payload_staging_invariant()?;
     doc.validate_builtin_tool_contracts()?;
     doc.validate_step_input_bindings()?;
+    doc.validate_template_syntax()?;
     Ok(doc)
 }
 

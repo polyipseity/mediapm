@@ -103,7 +103,9 @@ fn build_document() -> NickelDocument {
                         tool: "echo@v1".to_string(),
                         inputs: BTreeMap::from([(
                             "text".to_string(),
-                            InputBinding::String("${step_output.shared_b.result}".to_string()),
+                            InputBinding::String(
+                                "${step_output[\"shared_b\"][\"result\"]}".to_string(),
+                            ),
                         )]),
                         outputs: BTreeMap::new(),
                         runtime: Some(mediapm_conductor::config::StepRuntime {

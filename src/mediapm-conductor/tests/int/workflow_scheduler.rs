@@ -26,7 +26,7 @@
 //! Request visibility (what a step's `step_outputs` / `state_snapshot`
 //! carry) is observed through template resolution: an echo producer step
 //! declares a `result` output, and a probe step's input carries a
-//! `${step_output.<id>.<name>}` reference. Input resolution runs before the
+//! `${step_output[\"<id>\"][\"<name>\"]}` reference. Input resolution runs before the
 //! step's builtin, so a reference inside the step's transitive-dependency
 //! closure resolves (the step runs and logs its start line) while a
 //! reference outside it fails the step during resolution — the absence of a
@@ -187,7 +187,7 @@ fn flaky_step(id: &str, failures: usize, max_retries: usize, key: &str) -> Workf
 
 /// Creates an `echo@v1` producer step: the echo builtin's JSON stdout is
 /// captured as the declared `result` output, so a downstream
-/// `${step_output.<id>.result}` reference resolves to it whenever the
+/// `${step_output[\"<id>\"][\"result\"]}` reference resolves to it whenever the
 /// producer is inside the referencing step's transitive-dependency closure.
 /// Distinct `text` values give distinct instance keys, so two identical
 /// producers are told apart by their inputs.
@@ -636,10 +636,10 @@ async fn dependency_scoped_outputs_isolate_sibling_branches() {
                 echo_producer_step("c", "from-c", &[]),
                 slow_step("b", &log, "b", None, &["a"]),
                 slow_step("d", &log, "d", None, &["c"]),
-                probe_step("p_b_a", &log, &["b"], "${step_output.a.result}"),
-                probe_step("p_b_c", &log, &["b"], "${step_output.c.result}"),
-                probe_step("p_d_c", &log, &["d"], "${step_output.c.result}"),
-                probe_step("p_d_a", &log, &["d"], "${step_output.a.result}"),
+                probe_step("p_b_a", &log, &["b"], "${step_output[\"a\"][\"result\"]}"),
+                probe_step("p_b_c", &log, &["b"], "${step_output[\"c\"][\"result\"]}"),
+                probe_step("p_d_c", &log, &["d"], "${step_output[\"c\"][\"result\"]}"),
+                probe_step("p_d_a", &log, &["d"], "${step_output[\"a\"][\"result\"]}"),
             ],
         }],
     ));
@@ -710,10 +710,10 @@ async fn dependency_scoped_outputs_cover_the_whole_diamond_closure() {
                     "p_join",
                     &log,
                     &["d"],
-                    "${step_output.a.result} ${step_output.b.process_code} \
-                     ${step_output.c.process_code}",
+                    "${step_output[\"a\"][\"result\"]} ${step_output[\"b\"][\"process_code\"]} \
+                     ${step_output[\"c\"][\"process_code\"]}",
                 ),
-                probe_step("p_x", &log, &["d"], "${step_output.x.process_code}"),
+                probe_step("p_x", &log, &["d"], "${step_output[\"x\"][\"process_code\"]}"),
             ],
         }],
     ));
@@ -777,8 +777,8 @@ async fn dependency_scoped_outputs_exclude_an_unsettled_step() {
                 slow_step("d", &log, "d", None, &["b"]),
                 slow_step("h", &log, "h", Some("finish p_b"), &[]),
                 slow_step("c", &log, "c", None, &["h"]),
-                probe_step("p_b", &log, &["d"], "${step_output.b.process_code}"),
-                probe_step("p_c", &log, &["d"], "${step_output.c.process_code}"),
+                probe_step("p_b", &log, &["d"], "${step_output[\"b\"][\"process_code\"]}"),
+                probe_step("p_c", &log, &["d"], "${step_output[\"c\"][\"process_code\"]}"),
             ],
         }],
     ));
@@ -825,7 +825,7 @@ async fn dependency_scoped_outputs_exclude_an_unsettled_step() {
 /// completion was processed into the run state (c's response enters the
 /// completion stream when it writes the line `b2` observes, strictly
 /// before `b2` can return). `p_c` probes
-/// `${step_output.c.process_code}` and must STILL fail: `c` is unrelated
+/// `${step_output[\"c\"][\"process_code\"]}` and must STILL fail: `c` is unrelated
 /// to the `b → b2` chain, so under a cumulative-outputs implementation
 /// `p_c` resolves here (c settled long before), making this polarity the
 /// regression discriminator a settled-but-unrelated step stays invisible.
@@ -847,8 +847,8 @@ async fn dependency_scoped_outputs_exclude_a_step_that_already_settled() {
                 slow_step("c", &log, "c", None, &[]),
                 slow_step("b", &log, "b", None, &[]),
                 slow_step("b2", &log, "b2", Some("finish c"), &["b"]),
-                probe_step("p_b", &log, &["b2"], "${step_output.b.process_code}"),
-                probe_step("p_c", &log, &["b2"], "${step_output.c.process_code}"),
+                probe_step("p_b", &log, &["b2"], "${step_output[\"b\"][\"process_code\"]}"),
+                probe_step("p_c", &log, &["b2"], "${step_output[\"c\"][\"process_code\"]}"),
             ],
         }],
     ));

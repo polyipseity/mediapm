@@ -266,13 +266,13 @@ pub(crate) fn synthesize_media_tagger_step(
             (
                 INPUT_FFMETADATA_CONTENT.to_string(),
                 InputBinding::String(format!(
-                    "${{step_output.{metadata_step_id}.{OUTPUT_CONTENT}}}"
+                    "${{step_output[\"{metadata_step_id}\"][\"{OUTPUT_CONTENT}\"]}}"
                 )),
             ),
             (
                 INPUT_COVER_ART_CONTENT.to_string(),
                 InputBinding::String(format!(
-                    "${{step_output.{metadata_step_id}.{OUTPUT_SANDBOX_ARTIFACTS}}}"
+                    "${{step_output[\"{metadata_step_id}\"][\"{OUTPUT_SANDBOX_ARTIFACTS}\"]}}"
                 )),
             ),
         ]);
@@ -1051,8 +1051,10 @@ mod tests {
         let mut raw_bindings = BTreeMap::new();
         raw_bindings.insert("cache_dir".to_string(), "${env.MEDIAPM_TAGGER_CACHE_DIR}".to_string());
         raw_bindings.insert("use_cache".to_string(), "true".to_string());
-        raw_bindings
-            .insert("input_content".to_string(), "${step_output.upstream.content}".to_string());
+        raw_bindings.insert(
+            "input_content".to_string(),
+            "${step_output[\"upstream\"][\"content\"]}".to_string(),
+        );
 
         let mut input_values_a = BTreeMap::new();
         input_values_a.insert("cache_dir".to_string(), b"/cache/a".to_vec());

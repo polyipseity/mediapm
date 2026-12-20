@@ -189,12 +189,8 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
         names.extend(step.outputs.keys().cloned());
     }
 
-    // The step id may contain dots, so the last dot inside one reference is
-    // the output separator. Both groups stop at `}`, so a second reference in
-    // the same string cannot be swallowed into the first match.
-    let re = regex::Regex::new(r"\$\{step_output\.([^}]+)\.([^.}]+)\}")
-        .expect("valid step output regex");
-
+    // One reference parser serves the resolver and this scan, so the outputs a
+    // step is asked to produce are exactly the outputs its dependents read.
     for step in steps {
         for value in step.inputs.values() {
             let strings_to_check: Vec<&str> = match value {
@@ -204,9 +200,9 @@ fn compute_required_outputs(steps: &[WorkflowStepSpec]) -> BTreeMap<String, BTre
                 }
             };
             for sv in strings_to_check {
-                for cap in re.captures_iter(sv) {
-                    let dep_step_id = cap[1].to_string();
-                    let output_name = cap[2].to_string();
+                for (dep_step_id, output_name) in
+                    super::step_worker::template::step_output_references(sv)
+                {
                     required.entry(dep_step_id).or_default().insert(output_name);
                 }
             }
@@ -1873,7 +1869,9 @@ mod tests {
                 tool: "echo".to_string(),
                 inputs: BTreeMap::from([(
                     "message".to_string(),
-                    crate::config::InputBinding::String("${step_output.step-1.result}".to_string()),
+                    crate::config::InputBinding::String(
+                        "${step_output[\"step-1\"][\"result\"]}".to_string(),
+                    ),
                 )]),
                 outputs: BTreeMap::new(),
                 runtime: Some(crate::config::StepRuntime { max_retries: Some(0) }),
@@ -1905,13 +1903,13 @@ mod tests {
                     (
                         "video_input".to_string(),
                         crate::config::InputBinding::String(
-                            "${step_output.1.1/yt-dlp/video.primary}".to_string(),
+                            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]}".to_string(),
                         ),
                     ),
                     (
                         "subtitle_input".to_string(),
                         crate::config::InputBinding::String(
-                            "${step_output.1.1/yt-dlp/video.yt_dlp_subtitle_artifacts-subtitles-en}"
+                            "${step_output[\"1.1/yt-dlp/video\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]}"
                                 .to_string(),
                         ),
                     ),
@@ -1962,7 +1960,8 @@ mod tests {
                 inputs: BTreeMap::from([(
                     "message".to_string(),
                     crate::config::InputBinding::String(
-                        "join:${step_output.a.x}+${step_output.b.y}".to_string(),
+                        "join:${step_output[\"a\"][\"x\"]}+${step_output[\"b\"][\"y\"]}"
+                            .to_string(),
                     ),
                 )]),
                 outputs: BTreeMap::new(),

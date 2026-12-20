@@ -65,7 +65,7 @@ fn build_document() -> NickelDocument {
                     tool: "echo@v1".into(),
                     inputs: BTreeMap::from([(
                         "text".into(),
-                        "join:${step_output.step_a.result}+${step_output.step_b.result}".into(),
+                        "join:${step_output[\"step_a\"][\"result\"]}+${step_output[\"step_b\"][\"result\"]}".into(),
                     )]),
                     outputs: BTreeMap::new(),
                     runtime: Some(mediapm_conductor::config::StepRuntime { max_retries: Some(0) }),

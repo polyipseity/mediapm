@@ -2127,7 +2127,7 @@ mod tests {
             ("${inputs.folder:folder(dir)}", true),
             ("mp4", true),
             ("", true),
-            ("${step_output.1.1/import.video_untagged}", true),
+            ("${step_output[\"1.1/import\"][\"video_untagged\"]}", true),
             ("my-folder-name", true),
         ];
         for (part, expected) in cases {
@@ -2169,7 +2169,7 @@ mod tests {
     /// classification decides a *value term*, not composition, so an oracle
     /// that borrowed it would stop being able to catch production moving it.
     fn oracle_binding_names_work(raw_binding: &str) -> bool {
-        raw_binding.contains("step_output.")
+        raw_binding.contains("step_output[")
             || raw_binding.contains("external_data.")
             || raw_binding.contains("inputs.")
     }
@@ -2255,7 +2255,7 @@ mod tests {
                 "deno:${context.os == \"macos\" ? deps/deno/macos/deno : deps/deno/other/deno}"
                     .to_string(),
             ),
-            ("source".to_string(), "${step_output.1.1/import.video_untagged}".to_string()),
+            ("source".to_string(), "${step_output[\"1.1/import\"][\"video_untagged\"]}".to_string()),
             ("tag".to_string(), "${env.T3_TAG}".to_string()),
         ]);
         let literal_env = BTreeMap::from([("T3_TAG".to_string(), "v1".to_string())]);
@@ -4055,7 +4055,9 @@ mod tests {
         let mut workflow = infojson_workflow();
         workflow.steps[0].inputs.insert(
             "url".to_string(),
-            mediapm_conductor::InputBinding::from("${step_output.1.1/import.video_untagged}"),
+            mediapm_conductor::InputBinding::from(
+                "${step_output[\"1.1/import\"][\"video_untagged\"]}",
+            ),
         );
 
         let error = resolve_workflow_step_output_hashes(
@@ -4194,11 +4196,13 @@ mod tests {
 
         let step_inputs = BTreeMap::from([(
             "source".to_string(),
-            mediapm_conductor::InputBinding::from("${step_output.pack.pack:zip(payload.txt)}"),
+            mediapm_conductor::InputBinding::from(
+                "${step_output[\"pack\"][\"pack\"]:zip(payload.txt)}",
+            ),
         )]);
         let step_inputs_str = BTreeMap::from([(
             "source".to_string(),
-            "${step_output.pack.pack:zip(payload.txt)}".to_string(),
+            "${step_output[\"pack\"][\"pack\"]:zip(payload.txt)}".to_string(),
         )]);
         let expected = ExpectedStepInputs {
             resolved_hashes: BTreeMap::from([("source".to_string(), never_stored)]),
@@ -4289,7 +4293,7 @@ mod tests {
 
         let step_inputs = BTreeMap::from([(
             "source".to_string(),
-            "${step_output.pack.pack:zip(payload.txt)}".to_string(),
+            "${step_output[\"pack\"][\"pack\"]:zip(payload.txt)}".to_string(),
         )]);
         let with_pack = |hash: Hash| {
             BTreeMap::from([(
@@ -4394,7 +4398,7 @@ mod tests {
 
         let step_inputs = BTreeMap::from([(
             "source".to_string(),
-            "${step_output.pack.pack:zip(payload.txt)}".to_string(),
+            "${step_output[\"pack\"][\"pack\"]:zip(payload.txt)}".to_string(),
         )]);
         let pack = BTreeMap::from([(
             "pack".to_string(),
@@ -4440,7 +4444,7 @@ mod tests {
 
         let step_inputs = BTreeMap::from([(
             "source".to_string(),
-            "${step_output.pack.pack:zip(payload\ntxt)}".to_string(),
+            "${step_output[\"pack\"][\"pack\"]:zip(payload\ntxt)}".to_string(),
         )]);
         let pack = BTreeMap::from([(
             "pack".to_string(),

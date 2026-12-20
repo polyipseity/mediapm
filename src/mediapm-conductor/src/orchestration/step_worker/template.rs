@@ -1,6 +1,6 @@
 //! Full template interpolation engine for step input resolution.
 //!
-//! Supports `${step_output.<id>.<name>}`, `${external_data.<hash>}`,
+//! Supports `${step_output["<id>"]["<name>"]}`, `${external_data.<hash>}`,
 //! `${env.<VAR>}`, `${*<token>}`, `${inputs.<name>}`, platform conditionals,
 //! exists ternaries (`${ref ? true | false}`), comparison operators, escape
 //! sequences, and post-processing selectors (`:zip(member)`, `:file(path)`,
@@ -13,8 +13,14 @@
 //! 3. For each segment, determine whether it is a:
 //!    - **Platform conditional** — `context.os <op> "value" ? ... : ...`
 //!    - **Exists ternary** — `ref_expr ? true | false`
-//!    - **Base reference** — `step_output.<id>.<name>`, `external_data.<hash>`,
-//!      `env.<VAR>`, `*<token>`, or `inputs.<name>`.
+//!    - **Base reference** — `step_output["<id>"]["<name>"]`,
+//!      `external_data.<hash>`, `env.<VAR>`, `*<token>`, or `inputs.<name>`.
+//!
+//! # Quoting
+//!
+//! A `step_output` reference names its step id and output in double quotes
+//! inside brackets. The segment scanner tracks those quotes, so a `}` or `{`
+//! inside a quoted name never changes brace nesting.
 //! 4. Apply chained post-processing selectors (`:zip`, `:file`, `:folder`)
 //!    from right to left.
 //! 5. Resolve and stringify for [`resolve_template`]; references that resolve
@@ -137,7 +143,7 @@ impl ResolvedValue {
 /// The kind of a base reference (before post-processing selectors).
 #[derive(Debug, Clone, PartialEq)]
 enum BaseRef {
-    /// `${step_output.<step_id>.<output_name>}`
+    /// `${step_output["<step_id>"]["<output_name>"]}`
     StepOutput { step_id: String, output: String },
     /// `${external_data.<hash>}`
     ExternalData(Hash),
@@ -446,11 +452,16 @@ fn parse_into_segments(template: &str) -> Result<Vec<Segment>, ConductorError> {
             let open = pos;
             pos += 2; // skip past `${`
 
-            // Find matching `}` with proper nesting.
+            // Find matching `}` with proper nesting. A quoted name inside a
+            // bracket reference is skipped whole, so its braces do not count.
             let mut depth: u32 = 1;
             let start = pos;
             while pos < len && depth > 0 {
                 match bytes[pos] {
+                    b'"' => {
+                        pos = skip_quoted(bytes, pos);
+                        continue;
+                    }
                     b'{' => depth += 1,
                     b'}' => depth -= 1,
                     _ => {}
@@ -481,6 +492,23 @@ fn parse_into_segments(template: &str) -> Result<Vec<Segment>, ConductorError> {
     }
 
     Ok(segments)
+}
+
+/// Returns the position just past the quoted string that starts at `start`.
+///
+/// A backslash escapes the next byte, so `\"` does not close the string. An
+/// unterminated quote returns the input length, which leaves the enclosing
+/// brace scan unbalanced and reported as an unclosed `${`.
+fn skip_quoted(bytes: &[u8], start: usize) -> usize {
+    let mut pos = start + 1;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' => pos += 2,
+            b'"' => return pos + 1,
+            _ => pos += 1,
+        }
+    }
+    bytes.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -807,6 +835,126 @@ fn collect_conditional_branch_hashes(branch: &str, hashes: &mut Vec<Hash>) {
     }
 }
 
+/// Collects every `(step_id, output_name)` pair one template string references
+/// through `${step_output["…"]["…"]}`.
+///
+/// The walk is the same one [`external_data_hashes`] performs, and for the same
+/// reasons: it follows the resolver's segment scanner (brace nesting, quotes,
+/// `\${` escapes) and descends into both branches of a conditional, because
+/// either branch may be taken. The coordinator's required-output scan reads this
+/// so it agrees with the resolver about which outputs a step must produce, with
+/// no separate pattern to keep in step.
+///
+/// A string the scanner cannot parse yields nothing: the resolver reports a
+/// malformed template, and a scan that guessed at half a reference would demand
+/// an output no resolution could read.
+#[must_use]
+pub(crate) fn step_output_references(template: &str) -> Vec<(String, String)> {
+    let mut references = Vec::new();
+    collect_step_output_references(template, &mut references);
+    references
+}
+
+/// Walks one template string, appending the step outputs it reads.
+fn collect_step_output_references(template: &str, references: &mut Vec<(String, String)>) {
+    let processed = template.replace("\\${", ESCAPED_SENTINEL);
+    let Ok(segments) = parse_into_segments(&processed) else {
+        return;
+    };
+
+    for segment in &segments {
+        let Segment::Reference(parsed) = segment else {
+            continue;
+        };
+
+        if let Some(conditional) = &parsed.conditional {
+            match conditional {
+                ConditionalExpr::Comparison(comparison) => {
+                    collect_conditional_branch_step_outputs(&comparison.true_expr, references);
+                    collect_conditional_branch_step_outputs(&comparison.false_expr, references);
+                }
+                ConditionalExpr::Exists(exists) => {
+                    collect_step_output_references(&exists.ref_expr, references);
+                    collect_conditional_branch_step_outputs(&exists.true_expr, references);
+                    collect_conditional_branch_step_outputs(&exists.false_expr, references);
+                }
+            }
+            continue;
+        }
+
+        if let Some(BaseRef::StepOutput { step_id, output }) = &parsed.base {
+            references.push((step_id.clone(), output.clone()));
+        }
+    }
+}
+
+/// Walks one conditional branch for step-output references, wrapping a bare
+/// reference expression the same way the resolver does.
+fn collect_conditional_branch_step_outputs(branch: &str, references: &mut Vec<(String, String)>) {
+    let trimmed = branch.trim();
+
+    if is_bare_reference_expression(trimmed) {
+        collect_step_output_references(&format!("${{{trimmed}}}"), references);
+    } else {
+        collect_step_output_references(trimmed, references);
+    }
+}
+
+/// Validates one template string's syntax without resolving anything.
+///
+/// Every `${…}` segment is parsed by the same scanner and reference parser
+/// the resolver uses, and conditional branches are validated recursively, so a
+/// malformed reference is rejected here exactly as it would be at resolution
+/// time. Nothing is expanded and no reference is looked up: this judges grammar
+/// only, and the document invariants judge whether a named step or hash exists.
+///
+/// # Errors
+///
+/// Returns the parser's [`ConductorError::Workflow`] naming the first malformed
+/// construct.
+pub(crate) fn validate_template(template: &str) -> Result<(), ConductorError> {
+    let processed = template.replace("\\${", ESCAPED_SENTINEL);
+    let segments = parse_into_segments(&processed)?;
+
+    for segment in &segments {
+        let Segment::Reference(parsed) = segment else {
+            continue;
+        };
+        let Some(conditional) = &parsed.conditional else {
+            continue;
+        };
+        match conditional {
+            ConditionalExpr::Comparison(comparison) => {
+                validate_conditional_branch(&comparison.true_expr)?;
+                validate_conditional_branch(&comparison.false_expr)?;
+            }
+            ConditionalExpr::Exists(exists) => {
+                validate_conditional_branch(&exists.ref_expr)?;
+                validate_conditional_branch(&exists.true_expr)?;
+                validate_conditional_branch(&exists.false_expr)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates one conditional branch, wrapping a bare reference expression the
+/// same way the resolver does.
+fn validate_conditional_branch(branch: &str) -> Result<(), ConductorError> {
+    let trimmed = branch.trim();
+
+    if trimmed.is_empty() || trimmed == "''" || trimmed == "\"\"" {
+        return Ok(());
+    }
+
+    if is_bare_reference_expression(trimmed) {
+        validate_template(&format!("${{{trimmed}}}"))
+    } else {
+        validate_template(trimmed)
+    }
+}
+
 /// Parses the last `:name(args)` suffix from an expression.
 fn split_last_selector(expr: &str) -> Option<(PostSelector, &str)> {
     for (prefix, ctor) in &SEL_PREFIXES {
@@ -885,28 +1033,49 @@ fn split_suffix_by_prefix<'a>(expr: &'a str, prefix: &str) -> Option<(&'a str, &
 fn parse_base_ref(s: &str) -> Result<BaseRef, ConductorError> {
     let s = s.trim();
 
-    // `${step_output.<step_id>.<output_name>}`
+    // `${step_output["<step_id>"]["<output_name>"]}`
     //
-    // The last dot separates the output name: a step id may itself contain
-    // dots (mediapm writes `<media>.<conductor>/<tool>/<variant>`), while an
-    // output name is a single token.
-    if let Some(rest) = s.strip_prefix("step_output.") {
-        let Some((step_id, output)) = rest.rsplit_once('.') else {
+    // Both levels are quoted bracket keys. A step id and an output name may
+    // each contain dots and slashes (mediapm writes
+    // `<mediapm#>.<sub#>/<tool>/<variant>` ids), so nothing is split on a
+    // separator: the quotes are the only boundary.
+    if s == "step_output" || s.starts_with("step_output.") || s.starts_with("step_output[") {
+        if s.starts_with("step_output.") {
             return Err(ConductorError::Workflow(format!(
-                "template: invalid step_output reference '${{step_output.{rest}}}' — \
-                 expected 'step_output.<step_id>.<output_name>'",
-            )));
-        };
-        if step_id.is_empty() || output.is_empty() {
-            return Err(ConductorError::Workflow(format!(
-                "template: invalid step_output reference '${{step_output.{rest}}}' — \
-                 expected 'step_output.<step_id>.<output_name>'",
+                "template: step_output reference '${{{s}}}' uses the removed dotted syntax; \
+                 expected 'step_output[\"<step_id>\"][\"<output_name>\"]'",
             )));
         }
-        return Ok(BaseRef::StepOutput {
-            step_id: step_id.to_string(),
-            output: output.to_string(),
-        });
+        let Some(rest) = s.strip_prefix("step_output") else {
+            return Err(ConductorError::Workflow(format!(
+                "template: unrecognized reference '${{{s}}}'",
+            )));
+        };
+        let Some((step_id, rest)) = parse_bracket_string(rest) else {
+            return Err(ConductorError::Workflow(format!(
+                "template: invalid step_output reference '${{{s}}}' — expected \
+                 'step_output[\"<step_id>\"][\"<output_name>\"]'",
+            )));
+        };
+        let Some((output, rest)) = parse_bracket_string(rest) else {
+            return Err(ConductorError::Workflow(format!(
+                "template: invalid step_output reference '${{{s}}}' — expected \
+                 'step_output[\"<step_id>\"][\"<output_name>\"]'",
+            )));
+        };
+        if !rest.is_empty() {
+            return Err(ConductorError::Workflow(format!(
+                "template: invalid step_output reference '${{{s}}}' — trailing text '{rest}' \
+                 after the output name",
+            )));
+        }
+        if step_id.is_empty() || output.is_empty() {
+            return Err(ConductorError::Workflow(format!(
+                "template: invalid step_output reference '${{{s}}}' — the step id and output \
+                 name must not be empty",
+            )));
+        }
+        return Ok(BaseRef::StepOutput { step_id, output });
     }
 
     // `${external_data.<hash>}`
@@ -965,6 +1134,39 @@ fn parse_base_ref(s: &str) -> Result<BaseRef, ConductorError> {
     )))
 }
 
+/// Parses one leading `["<value>"]` bracket group.
+///
+/// Returns the unquoted value and the text after the closing `]`. A backslash
+/// escapes the next byte inside the quotes (`\"` is a quote, `\\` a
+/// backslash); any other escaped byte keeps both characters. `None` means the
+/// text does not start with a well-formed group.
+fn parse_bracket_string(s: &str) -> Option<(String, &str)> {
+    let rest = s.strip_prefix('[')?.strip_prefix('"')?;
+    let mut value = String::new();
+    let mut chars = rest.char_indices();
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '\\' => {
+                let (_, next) = chars.next()?;
+                match next {
+                    '"' => value.push('"'),
+                    '\\' => value.push('\\'),
+                    other => {
+                        value.push('\\');
+                        value.push(other);
+                    }
+                }
+            }
+            '"' => {
+                let after = rest[index + 1..].strip_prefix(']')?;
+                return Some((value, after));
+            }
+            other => value.push(other),
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Reference resolution
 // ---------------------------------------------------------------------------
@@ -1015,7 +1217,7 @@ async fn resolve_base_ref<C: mediapm_cas::CasApi + Send + Sync>(
     }
 }
 
-/// Resolves `${step_output.<step_id>.<output>}`.
+/// Resolves `${step_output["<step_id>"]["<output>"]}`.
 async fn resolve_step_output<C: mediapm_cas::CasApi + Send + Sync>(
     step_id: &str,
     output: &str,
@@ -1024,7 +1226,7 @@ async fn resolve_step_output<C: mediapm_cas::CasApi + Send + Sync>(
     let hash =
         ctx.step_outputs.get(step_id).and_then(|outputs| outputs.get(output)).ok_or_else(|| {
             ConductorError::Workflow(format!(
-                "template: step output '${{step_output.{step_id}.{output}}}' not found \
+                "template: step output '${{step_output[\"{step_id}\"][\"{output}\"]}}' not found \
                  (step id '{step_id}' or output '{output}' missing)",
             ))
         })?;
@@ -1032,8 +1234,8 @@ async fn resolve_step_output<C: mediapm_cas::CasApi + Send + Sync>(
     if let Some(cas) = ctx.cas {
         let data = cas.get(*hash).await.map_err(|e| {
             ConductorError::Workflow(format!(
-                "template: step output '${{step_output.{step_id}.{output}}}' hash '{hash}' \
-                 not found in CAS: {e}",
+                "template: step output '${{step_output[\"{step_id}\"][\"{output}\"]}}' hash \
+                 '{hash}' not found in CAS: {e}",
             ))
         })?;
         return Ok(ResolvedValue::Bytes(data.to_vec()));
@@ -1163,6 +1365,10 @@ fn resolve_unpack_input<C: mediapm_cas::CasApi + Send + Sync>(
 fn is_bare_reference_expression(expr: &str) -> bool {
     expr.starts_with("inputs.")
         || expr.starts_with("*inputs.")
+        || expr.starts_with("step_output[")
+        // The removed dotted form is wrapped too: the parser then rejects it
+        // with a message naming the bracket form, instead of a branch
+        // emitting the old text literally.
         || expr.starts_with("step_output.")
         || expr.starts_with("external_data.")
         || expr.starts_with("env.")
@@ -1635,6 +1841,62 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // Bracket syntax scanning and early validation
+    // -----------------------------------------------------------------------
+
+    /// A brace inside a quoted bracket name is part of the name, not nesting.
+    #[test]
+    fn parse_into_segments_skips_braces_inside_quotes() {
+        let segments =
+            parse_into_segments("${step_output[\"a}b\"][\"c{d\"]}").expect("quoted braces");
+        let [Segment::Reference(parsed)] = &segments[..] else {
+            panic!("one reference segment");
+        };
+        assert_eq!(
+            parsed.base,
+            Some(BaseRef::StepOutput { step_id: "a}b".to_string(), output: "c{d".to_string() })
+        );
+    }
+
+    /// A backslash escapes a quote inside a bracket name.
+    #[test]
+    fn parse_into_segments_unescapes_a_quoted_name() {
+        let segments =
+            parse_into_segments("${step_output[\"a\\\"b\"][\"out\"]}").expect("escaped quote");
+        let [Segment::Reference(parsed)] = &segments[..] else {
+            panic!("one reference segment");
+        };
+        assert_eq!(
+            parsed.base,
+            Some(BaseRef::StepOutput { step_id: "a\"b".to_string(), output: "out".to_string() })
+        );
+    }
+
+    /// The removed dotted form is rejected with a message naming the new form.
+    #[test]
+    fn validate_template_rejects_the_dotted_step_output_syntax() {
+        let error = validate_template("${step_output.a.b}").expect_err("old syntax is invalid");
+        assert!(error.to_string().contains("removed dotted syntax"), "{error}");
+    }
+
+    /// A branch is validated with the resolver's own wrapping rule.
+    #[test]
+    fn validate_template_checks_conditional_branches() {
+        assert!(validate_template("${*inputs.x ? step_output.a.b | ''}").is_err());
+        validate_template("${*inputs.x ? step_output[\"a\"][\"b\"] | ''}")
+            .expect("bracket branch is valid");
+    }
+
+    /// Validation is grammar only: it never looks a reference up.
+    #[test]
+    fn validate_template_does_not_resolve_references() {
+        validate_template("${step_output[\"no-such-step\"][\"no-such-output\"]}")
+            .expect("an unknown step id is not a syntax error");
+        validate_template(&format!("${{external_data.{}}}", Hash::from([31u8; 32])))
+            .expect("a hash that names no object is not a syntax error");
+    }
+
+    // -----------------------------------------------------------------------
     // Basic resolution: step_output
     // -----------------------------------------------------------------------
 
@@ -1657,15 +1919,17 @@ mod tests {
             staged_inputs: None,
             runtime_gate: None,
         };
-        let result = resolve_template("${step_output.step-1.result}", &ctx).await.unwrap();
+        let result =
+            resolve_template("${step_output[\"step-1\"][\"result\"]}", &ctx).await.unwrap();
         assert_eq!(result, Hash::from_content(b"hello").to_string());
     }
 
-    /// The last dot separates the output name, so a dotted step id stays whole.
+    /// Bracket keys keep a dotted, slashed step id and a compound output whole.
     #[test]
     fn parse_base_ref_keeps_dotted_step_ids_whole() {
         assert_eq!(
-            parse_base_ref("step_output.1.1/yt-dlp/video.primary").expect("dotted step id"),
+            parse_base_ref("step_output[\"1.1/yt-dlp/video\"][\"primary\"]")
+                .expect("dotted step id"),
             BaseRef::StepOutput {
                 step_id: "1.1/yt-dlp/video".to_string(),
                 output: "primary".to_string(),
@@ -1673,7 +1937,7 @@ mod tests {
         );
         assert_eq!(
             parse_base_ref(
-                "step_output.1.2/yt-dlp/sidecars.yt_dlp_subtitle_artifacts-subtitles-en"
+                "step_output[\"1.2/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]"
             )
             .expect("dotted step id and compound output name"),
             BaseRef::StepOutput {
@@ -1683,15 +1947,15 @@ mod tests {
         );
     }
 
-    /// An empty level or a trailing dot is malformed rather than silently
-    /// resolved to a prefix.
-    ///
-    /// A reference naming no output at all is not distinguishable from a
-    /// dotted step id by syntax alone (the last dot is the separator), so it
-    /// parses and fails at lookup on the step it names instead.
+    /// An empty level, a missing level, or the removed dotted form is
+    /// malformed rather than silently resolved to a prefix.
     #[test]
     fn parse_base_ref_rejects_malformed_step_output_references() {
-        for malformed in ["step_output..primary", "step_output.1.1/yt-dlp/video."] {
+        for malformed in [
+            "step_output[\"\"][\"primary\"]",
+            "step_output[\"1.1/yt-dlp/video\"][\"\"]",
+            "step_output.1.1/yt-dlp/video.primary",
+        ] {
             assert!(parse_base_ref(malformed).is_err(), "'{malformed}' must be rejected");
         }
     }
@@ -1712,7 +1976,7 @@ mod tests {
             staged_inputs: None,
             runtime_gate: None,
         };
-        let result = resolve_template("${step_output.missing.output}", &ctx).await;
+        let result = resolve_template("${step_output[\"missing\"][\"output\"]}", &ctx).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("not found"));
     }
@@ -1734,7 +1998,7 @@ mod tests {
             staged_inputs: None,
             runtime_gate: None,
         };
-        let result = resolve_template("${step_output.step-1.output}", &ctx).await;
+        let result = resolve_template("${step_output[\"step-1\"][\"output\"]}", &ctx).await;
         assert!(result.is_err());
     }
 
@@ -1894,8 +2158,9 @@ mod tests {
             staged_inputs: None,
             runtime_gate: None,
         };
-        let result =
-            resolve_template("\\${escaped} and ${step_output.s1.val}", &ctx).await.unwrap();
+        let result = resolve_template("\\${escaped} and ${step_output[\"s1\"][\"val\"]}", &ctx)
+            .await
+            .unwrap();
         assert_eq!(result, format!("${{escaped}} and {}", Hash::from_content(b"42")));
     }
 
@@ -1987,7 +2252,7 @@ mod tests {
             runtime_gate: None,
         };
         let result = resolve_template(
-            "${context.os == \"macos\" ? ${step_output.s1.a} : ${step_output.s1.b}}",
+            "${context.os == \"macos\" ? ${step_output[\"s1\"][\"a\"]} : ${step_output[\"s1\"][\"b\"]}}",
             &ctx,
         )
         .await
@@ -2075,9 +2340,10 @@ mod tests {
         let env_vars = BTreeMap::from([("USER".to_string(), "alice".to_string())]);
         let tokens = BTreeMap::new();
         let ctx = full_ctx(None, &step_outputs, &env_vars, &tokens, None, "macos");
-        let result = resolve_template("user=${env.USER}, result=${step_output.step-1.val}", &ctx)
-            .await
-            .unwrap();
+        let result =
+            resolve_template("user=${env.USER}, result=${step_output[\"step-1\"][\"val\"]}", &ctx)
+                .await
+                .unwrap();
         assert_eq!(result, format!("user=alice, result={}", Hash::from_content(b"42")));
     }
 
@@ -2349,7 +2615,8 @@ mod tests {
         let env_vars = BTreeMap::new();
         let tokens = BTreeMap::new();
         let ctx = full_ctx(None, &step_outputs, &env_vars, &tokens, None, "macos");
-        let result = resolve_template("${step_output.step-1.result}", &ctx).await.unwrap();
+        let result =
+            resolve_template("${step_output[\"step-1\"][\"result\"]}", &ctx).await.unwrap();
         assert_eq!(result, Hash::from_content(b"hello").to_string());
     }
 

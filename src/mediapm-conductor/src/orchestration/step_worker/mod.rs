@@ -267,9 +267,11 @@ mod tests {
             m
         });
 
-        let result =
-            inputs::resolve_step_output_refs("${step_output.step-1.result}", &step_outputs)
-                .expect("should resolve");
+        let result = inputs::resolve_step_output_refs(
+            "${step_output[\"step-1\"][\"result\"]}",
+            &step_outputs,
+        )
+        .expect("should resolve");
 
         let expected = Hash::from_content(b"hello").to_string();
         assert_eq!(result, expected);
@@ -279,8 +281,10 @@ mod tests {
     #[test]
     fn resolve_step_output_refs_errors_on_missing() {
         let step_outputs = StepOutputs::new();
-        let result =
-            inputs::resolve_step_output_refs("${step_output.missing-step.output}", &step_outputs);
+        let result = inputs::resolve_step_output_refs(
+            "${step_output[\"missing-step\"][\"output\"]}",
+            &step_outputs,
+        );
         assert!(result.is_err());
     }
 

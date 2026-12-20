@@ -567,9 +567,9 @@ impl VariantProducer {
             Self::ExternalData { hash } => Ok((format!("${{external_data.{hash}}}"), None)),
             Self::StepOutput { step_id, output_name, zip_member, .. } => {
                 let expression = if let Some(member) = zip_member.as_deref() {
-                    format!("${{step_output.{step_id}.{output_name}:zip({member})}}")
+                    format!("${{step_output[\"{step_id}\"][\"{output_name}\"]:zip({member})}}")
                 } else {
-                    format!("${{step_output.{step_id}.{output_name}}}")
+                    format!("${{step_output[\"{step_id}\"][\"{output_name}\"]}}")
                 };
                 Ok((expression, Some(step_id.clone())))
             }
@@ -2229,7 +2229,7 @@ mod tests {
         assert_eq!(
             rsgain_apply.inputs.get("ffmetadata_content"),
             Some(&mediapm_conductor::InputBinding::String(format!(
-                "${{step_output.{}.content}}",
+                "${{step_output[\"{}\"][\"content\"]}}",
                 rsgain_export.id
             ))),
             "apply reads the exported metadata directly, with no rewrite step in between"
@@ -2339,7 +2339,7 @@ mod tests {
         assert_eq!(metadata_output.capture.to_token(), "file:metadata/output.ffmeta");
 
         assert_eq!(writer.depends_on, vec![metadata.id.clone()]);
-        let expected_ffmetadata = format!("${{step_output.{}.content}}", metadata.id);
+        let expected_ffmetadata = format!("${{step_output[\"{}\"][\"content\"]}}", metadata.id);
         assert_eq!(
             writer.inputs.get("ffmetadata_content"),
             Some(&mediapm_conductor::InputBinding::from(expected_ffmetadata.as_str()))
@@ -2874,7 +2874,7 @@ mod tests {
                 mediapm_conductor::InputBinding::String(s) => Some(s.as_str()),
                 mediapm_conductor::InputBinding::Vec(_) => None,
             }),
-            Some("${step_output.1.1/yt-dlp/downloaded.primary}")
+            Some("${step_output[\"1.1/yt-dlp/downloaded\"][\"primary\"]}")
         );
     }
 
@@ -3137,10 +3137,16 @@ mod tests {
                 .expect("archive has a producer");
         assert_eq!(archive.step_id, video.id, "the archive binds the primary step");
 
+        assert_step_id_shape(&workflow.steps);
+    }
+
+    /// Asserts every step id is `N.M` plus slash-separated segments, with exactly
+    /// two numeric levels.
+    fn assert_step_id_shape(steps: &[mediapm_conductor::WorkflowStepSpec]) {
         let shape = regex::Regex::new(r"^\d+\.\d+/[a-z0-9_-]+/[a-z0-9_-]+(?:/[a-z0-9_-]+)*$")
             .expect("valid id regex");
         let three_levels = regex::Regex::new(r"^\d+\.\d+\.\d+").expect("valid regex");
-        for step in &workflow.steps {
+        for step in steps {
             assert!(
                 shape.is_match(&step.id),
                 "step id '{}' must be N.M plus slash-separated segments",
@@ -3285,10 +3291,10 @@ mod tests {
         assert_eq!(workflow.steps[0].id, "1.1/yt-dlp/sidecars");
         assert_eq!(workflow.steps[1].id, "2.1/ffmpeg/media");
         let expected =
-            "${step_output.1.1/yt-dlp/sidecars.yt_dlp_subtitle_artifacts-subtitles-en}".to_string();
+            "${step_output[\"1.1/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]}";
         assert_eq!(
             workflow.steps[1].inputs.get("input_content_0"),
-            Some(&mediapm_conductor::InputBinding::from(expected.as_str()))
+            Some(&mediapm_conductor::InputBinding::from(expected))
         );
     }
 

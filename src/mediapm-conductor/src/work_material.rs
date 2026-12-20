@@ -378,7 +378,7 @@ mod tests {
             inputs: BTreeMap::from([(
                 "source".to_string(),
                 crate::config::InputBinding::String(
-                    "${step_output.step-0-probe.primary}".to_string(),
+                    "${step_output[\"step-0-probe\"][\"primary\"]}".to_string(),
                 ),
             )]),
             outputs: BTreeMap::new(),

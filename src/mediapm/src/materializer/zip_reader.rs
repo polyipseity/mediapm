@@ -162,30 +162,49 @@ pub(super) struct StepOutputReference<'a> {
     pub(super) zip_member: Option<&'a str>,
 }
 
-/// Parses exact `${step_output.<step_id>.<output_name>}` references with
-/// optional `${step_output.<step_id>.<output_name>:zip(<member>)}` selector.
+/// Parses exact `${step_output[\"<step_id>\"][\"<output_name>\"]}` references
+/// with the optional
+/// `${step_output["<step_id>"]["<output_name>"]:zip(<member>)}` selector.
+///
+/// Step ids carry dots and slashes (`<mediapm#>.<sub#>/<tool>/<variant>`), so
+/// the quoted bracket keys are the only boundary: nothing is split on a
+/// separator. A bare name cannot contain a quote; anything else is refused
+/// rather than guessed at.
 pub(super) fn parse_step_output_reference(value: &str) -> Option<StepOutputReference<'_>> {
-    let content = value.strip_prefix("${step_output.")?.strip_suffix('}')?;
+    let content = value.strip_prefix("${step_output")?.strip_suffix('}')?;
 
-    let (selector, zip_member) = if let Some(without_suffix) = content.strip_suffix(')') {
-        if let Some((prefix, member)) = without_suffix.rsplit_once(":zip(") {
-            if member.is_empty() || member.contains('/') || member.contains('\\') {
-                return None;
-            }
-            (prefix, Some(member))
-        } else {
-            (content, None)
-        }
+    let (step_id, rest) = parse_quoted_bracket(content)?;
+    let (output_name, rest) = parse_quoted_bracket(rest)?;
+
+    let zip_member = if rest.is_empty() {
+        None
     } else {
-        (content, None)
+        let member = rest.strip_prefix(":zip(")?.strip_suffix(')')?;
+        if member.is_empty() || member.contains('/') || member.contains('\\') {
+            return None;
+        }
+        Some(member)
     };
 
-    let (step_id, output_name) = selector.rsplit_once('.')?;
     if step_id.is_empty() || output_name.is_empty() {
         return None;
     }
 
     Some(StepOutputReference { step_id, output_name, zip_member })
+}
+
+/// Parses one leading `["<value>"]` group, returning the value and the text
+/// after it.
+///
+/// The value ends at the first quote: step ids and output names are tokens, and
+/// a name that needed an escape would be ambiguous with the bracket syntax
+/// itself, so it is refused (`None`) rather than half-decoded.
+fn parse_quoted_bracket(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix('[')?.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let value = &rest[..end];
+    let after = rest[end + 1..].strip_prefix(']')?;
+    Some((value, after))
 }
 
 /// Parses exact `${external_data.<hash>}` references.
@@ -448,17 +467,18 @@ mod tests {
         buffer.into_inner()
     }
 
-    /// The last dot separates the output name, so dotted step ids parse whole.
+    /// Bracket keys keep a dotted, slashed step id whole.
     #[test]
     fn parse_step_output_reference_keeps_dotted_step_ids_whole() {
-        let reference = parse_step_output_reference("${step_output.1.1/yt-dlp/video.primary}")
-            .expect("dotted step id parses");
+        let reference =
+            parse_step_output_reference("${step_output[\"1.1/yt-dlp/video\"][\"primary\"]}")
+                .expect("dotted step id parses");
         assert_eq!(reference.step_id, "1.1/yt-dlp/video");
         assert_eq!(reference.output_name, "primary");
         assert_eq!(reference.zip_member, None);
 
         let reference = parse_step_output_reference(
-            "${step_output.1.2/yt-dlp/sidecars.yt_dlp_subtitle_artifacts-subtitles-en:zip(track.en.vtt)}",
+            "${step_output[\"1.2/yt-dlp/sidecars\"][\"yt_dlp_subtitle_artifacts-subtitles-en\"]:zip(track.en.vtt)}",
         )
         .expect("compound output name and zip member parse");
         assert_eq!(reference.step_id, "1.2/yt-dlp/sidecars");
@@ -466,14 +486,16 @@ mod tests {
         assert_eq!(reference.zip_member, Some("track.en.vtt"));
     }
 
-    /// An empty level, a trailing dot, or a traversing zip member is refused.
+    /// The removed dotted syntax, an empty level, and a traversing zip member
+    /// are refused.
     #[test]
     fn parse_step_output_reference_rejects_malformed_references() {
         for malformed in [
-            "${step_output..primary}",
-            "${step_output.1.1/yt-dlp/video.}",
-            "${step_output.1.1/yt-dlp/video.primary:zip(../escape)}",
-            "${step_output.1.1/yt-dlp/video.primary:zip()}",
+            "${step_output.1.1/yt-dlp/video.primary}",
+            "${step_output[\"\"][\"primary\"]}",
+            "${step_output[\"1.1/yt-dlp/video\"][\"\"]}",
+            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]:zip(../escape)}",
+            "${step_output[\"1.1/yt-dlp/video\"][\"primary\"]:zip()}",
         ] {
             assert!(
                 parse_step_output_reference(malformed).is_none(),

@@ -396,6 +396,94 @@ impl NickelDocument {
         }
     }
 
+    /// Parses every template string the conductor interpolates, rejecting bad
+    /// syntax at load.
+    ///
+    /// The fields walked are exactly the ones the resolver reads as templates:
+    /// executable command parts, tool `default_inputs`, and workflow step
+    /// `inputs`. The parse validates grammar only — it never expands a
+    /// reference or checks that the step id or hash it names exists, which the
+    /// dependency graph and [`Self::validate_external_data_invariant`] judge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError::Workflow`] listing every malformed value with
+    /// the tool, workflow, step, and input key or command part that carries it.
+    pub(crate) fn validate_template_syntax(&self) -> Result<(), ConductorError> {
+        let mut errors: Vec<String> = Vec::new();
+
+        let mut check = |location: String, value: &str| {
+            if let Err(error) =
+                crate::orchestration::step_worker::template::validate_template(value)
+            {
+                errors.push(format!("{location}: {error}"));
+            }
+        };
+
+        for (tool_name, spec) in &self.tools {
+            if let ToolKindSpec::Executable { command, .. } = &spec.kind {
+                for (index, part) in command.iter().enumerate() {
+                    check(format!("tool '{tool_name}' command part {index}"), part);
+                }
+            }
+            for (key, binding) in &spec.default_inputs {
+                match binding {
+                    InputBinding::String(value) => {
+                        check(format!("tool '{tool_name}' default input '{key}'"), value);
+                    }
+                    InputBinding::Vec(values) => {
+                        for (index, value) in values.iter().enumerate() {
+                            check(
+                                format!("tool '{tool_name}' default input '{key}[{index}]'"),
+                                value,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        for workflow in &self.workflows {
+            for step in &workflow.steps {
+                for (key, binding) in &step.inputs {
+                    match binding {
+                        InputBinding::String(value) => {
+                            check(
+                                format!(
+                                    "workflow '{}' step '{}' input '{key}'",
+                                    workflow.name, step.id
+                                ),
+                                value,
+                            );
+                        }
+                        InputBinding::Vec(values) => {
+                            for (index, value) in values.iter().enumerate() {
+                                check(
+                                    format!(
+                                        "workflow '{}' step '{}' input '{key}[{index}]'",
+                                        workflow.name, step.id
+                                    ),
+                                    value,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        drop(check);
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ConductorError::Workflow(format!(
+                "malformed template string: {}",
+                errors.join("; ")
+            )))
+        }
+    }
+
     /// Resolves the strategy a tool's payload is staged by.
     ///
     /// A tool that states a strategy gets it; a tool that inherits takes
