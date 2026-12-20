@@ -538,6 +538,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// `effective.tools` at the `is_none()` guard must still be present at
     /// the later `unwrap()`.
     ///
+    /// The document is resolved before the registry check, so a document that
+    /// cannot be read is reported even for a tool with no recorded entry: that
+    /// case used to answer `true` without ever reading it. Reporting the broken
+    /// document is deliberate, the same way the cache-root case below reports
+    /// what it cannot determine instead of guessing.
+    ///
     /// # Errors
     ///
     /// Returns [`MediaPmError`] when effective runtime storage resolution or
@@ -1307,7 +1313,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// [`MediaPmError::Io`] if a contract source cannot be written.
     pub fn refresh_runtime_configuration(&self) -> Result<(), MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;
-        self.refresh_runtime_configuration_for(&effective_paths)
+        Self::refresh_runtime_configuration_for(&effective_paths)
     }
 
     /// Refreshes the runtime configuration for already-resolved paths.
@@ -1319,8 +1325,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ///
     /// Returns [`MediaPmError::Conductor`] if env file creation fails, or
     /// [`MediaPmError::Io`] if a contract source cannot be written.
-    pub fn refresh_runtime_configuration_for(
-        &self,
+    fn refresh_runtime_configuration_for(
         effective_paths: &MediaPmPaths,
     ) -> Result<(), MediaPmError> {
         // Load dotenv files.
@@ -1544,8 +1549,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // Synthesize managed media workflows into the conductor generated
         // doc. Tool reconciliation (reconcile_desired_tools_until) loads, mutates,
         // and saves the generated doc internally, so reload both conductor
-        // docs fresh here; the mediapm document is reloaded to stay aligned
-        // with the persisted state.
+        // docs fresh here. The mediapm document is the caller's already-loaded
+        // value: nothing in this phase writes it, so it cannot be stale.
         let user_doc = load_conductor_user_document(effective_paths)?;
         let mut generated_doc = load_conductor_generated_document(effective_paths)?;
         let deployments = ToolDeployments::from_records(&state.managed_tools);
@@ -1988,7 +1993,7 @@ impl MediaPmService<FileSystemCas> {
         let mut warnings: Vec<String> = Vec::new();
 
         // 1. Refresh runtime configuration.
-        self.refresh_runtime_configuration_for(&effective_paths)?;
+        Self::refresh_runtime_configuration_for(&effective_paths)?;
 
         // 2. Sync tools, when selected. The phase derives its screen from the
         // sync's terminal, so the user's `--no-progress` flag reaches it through
@@ -2167,7 +2172,11 @@ impl MediaPmService<FileSystemCas> {
         // Materialization-only loads stay after the abort so they cannot hide the
         // root cause.
         // The hint is about the tool phase's outcome, so a run that did not
-        // sync tools does not ask it.
+        // sync tools does not ask it. It is judged against the resolution that
+        // phase ran with, not a fresh read: a workflow step that changed
+        // `mediapm.ncl` could not change what the tools this run reconciled
+        // require. The materialization phase below re-reads the document for
+        // its own, post-workflow view.
         let tool_sync_hint_result = if run_tools {
             self.append_tool_sync_hint_warning_with(
                 &mut warnings,
@@ -2510,6 +2519,12 @@ mod tests {
     /// The second sync also has to stay a no-op: no executed step and no
     /// written library path. A tool is declared so the recorded import entry
     /// exists and the hint's per-tool path is really exercised.
+    ///
+    /// The counter is thread-local, so this assumes the sync runs on the test's
+    /// own thread: `#[tokio::test]` uses a current-thread runtime, and every
+    /// document load in the sync path is synchronous on the polling thread. A
+    /// load moved to a blocking-pool thread would escape the count, which is why
+    /// the lower bound is asserted too.
     #[tokio::test]
     async fn a_no_op_sync_evaluates_the_document_at_most_twice() {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
@@ -2538,8 +2553,10 @@ mod tests {
         let evaluations = crate::config::nickel_io::document_evaluations::take();
 
         assert!(
-            evaluations <= 2,
-            "a no-op sync must evaluate mediapm.ncl at most twice, evaluated {evaluations}"
+            (1..=2).contains(&evaluations),
+            "a no-op sync must evaluate mediapm.ncl once or twice, evaluated {evaluations}: \
+             zero means the guard is not observing the sync, more than two means a phase \
+             re-read the document"
         );
         assert_eq!(second.workflow.executed, 0, "second sync must execute no step");
         assert_eq!(second.materialize.paths, 0, "second sync must write no library path");
