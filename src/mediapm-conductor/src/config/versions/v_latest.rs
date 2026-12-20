@@ -26,16 +26,15 @@ use crate::config::{
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 10;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 11;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
 // and are what `serde_json` deserializes after Nickel evaluation.
 // ---------------------------------------------------------------------------
 
-/// Latest persisted output policy (bool or "full").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+/// Latest persisted output policy: a boolean, or `"full"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputPolicyLatest {
     /// Boolean save mode.
     Bool(bool),
@@ -43,10 +42,66 @@ pub(crate) enum OutputPolicyLatest {
     Full,
 }
 
-/// Latest persisted save mode: `"false"`, `"true"`, or `"full"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
+impl Serialize for OutputPolicyLatest {
+    /// Writes a boolean or `"full"`; a unit variant inside an untagged enum
+    /// would serialize as `null`, which the Nickel contract never accepts.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Bool(flag) => serializer.serialize_bool(*flag),
+            Self::Full => serializer.serialize_str("full"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OutputPolicyLatest {
+    /// Decodes a boolean or `"full"`; any other value is an error rather than
+    /// a fallback, so a misspelt policy fails where it is written.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use std::fmt;
+
+        use serde::de::{self, Unexpected, Visitor};
+
+        /// Visitor accepting the two wire shapes of one output policy.
+        struct OutputPolicyVisitor;
+
+        impl Visitor<'_> for OutputPolicyVisitor {
+            type Value = OutputPolicyLatest;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a boolean or \"full\"")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(OutputPolicyLatest::Bool(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == "full" {
+                    Ok(OutputPolicyLatest::Full)
+                } else {
+                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(OutputPolicyVisitor)
+    }
+}
+
+/// Latest persisted save mode: a boolean, or `"full"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SaveModeLatest {
     /// Do not persist this output.
     False,
@@ -57,7 +112,22 @@ pub(crate) enum SaveModeLatest {
     Full,
 }
 
+impl Serialize for SaveModeLatest {
+    /// Writes a boolean or `"full"`, matching the v11 Nickel contract.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::False => serializer.serialize_bool(false),
+            Self::True => serializer.serialize_bool(true),
+            Self::Full => serializer.serialize_str("full"),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for SaveModeLatest {
+    /// Decodes a boolean or `"full"`; the legacy string spellings are refused.
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -66,13 +136,14 @@ impl<'de> Deserialize<'de> for SaveModeLatest {
 
         use serde::de::{self, Unexpected, Visitor};
 
+        /// Visitor accepting the two wire shapes of one save mode.
         struct SaveModeVisitor;
 
         impl Visitor<'_> for SaveModeVisitor {
             type Value = SaveModeLatest;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("save mode false, true, or full")
+                formatter.write_str("a boolean or \"full\"")
             }
 
             fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
@@ -86,11 +157,10 @@ impl<'de> Deserialize<'de> for SaveModeLatest {
             where
                 E: de::Error,
             {
-                match value {
-                    "false" => Ok(SaveModeLatest::False),
-                    "true" => Ok(SaveModeLatest::True),
-                    "full" => Ok(SaveModeLatest::Full),
-                    other => Err(de::Error::invalid_value(Unexpected::Str(other), &self)),
+                if value == "full" {
+                    Ok(SaveModeLatest::Full)
+                } else {
+                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
                 }
             }
         }
@@ -1539,6 +1609,134 @@ mod tests {
         let mode: SaveModeLatest =
             serde_json::from_value(serde_json::json!("full")).expect("deserialize full string");
         assert_eq!(mode, SaveModeLatest::Full);
+    }
+
+    /// The latest save mode writes the v11 Nickel shapes: a boolean for
+    /// `true`/`false` and the string `"full"`, never the legacy words.
+    #[test]
+    fn save_mode_latest_uses_the_boolean_and_full_shapes() {
+        for (mode, wire) in [
+            (SaveModeLatest::False, serde_json::json!(false)),
+            (SaveModeLatest::True, serde_json::json!(true)),
+            (SaveModeLatest::Full, serde_json::json!("full")),
+        ] {
+            assert_eq!(serde_json::to_value(mode).expect("serialize"), wire);
+            assert_eq!(serde_json::from_value::<SaveModeLatest>(wire).expect("deserialize"), mode);
+        }
+    }
+
+    /// The legacy string spellings and every other JSON shape are refused, so a
+    /// pre-migration value can never decode as if it had been migrated.
+    #[test]
+    fn save_mode_latest_rejects_legacy_strings_and_other_shapes() {
+        for legacy in ["false", "true", "auto"] {
+            let error = serde_json::from_value::<SaveModeLatest>(serde_json::json!(legacy))
+                .expect_err("a legacy save word must be rejected");
+            assert!(error.to_string().contains(legacy), "unexpected error: {error}");
+        }
+        serde_json::from_value::<SaveModeLatest>(serde_json::json!(1))
+            .expect_err("a number is not a save mode");
+        serde_json::from_value::<SaveModeLatest>(serde_json::json!(null))
+            .expect_err("null is not a save mode");
+    }
+
+    /// External-data `save` round-trips through the boundary shapes instead of
+    /// matching no string and encoding as `null`.
+    #[test]
+    fn external_data_save_policy_round_trips_bool_and_full() {
+        for (policy, wire) in [
+            (OutputPolicyLatest::Bool(false), serde_json::json!(false)),
+            (OutputPolicyLatest::Bool(true), serde_json::json!(true)),
+            (OutputPolicyLatest::Full, serde_json::json!("full")),
+        ] {
+            assert_eq!(serde_json::to_value(&policy).expect("serialize"), wire);
+            assert_eq!(
+                serde_json::from_value::<OutputPolicyLatest>(wire).expect("deserialize"),
+                policy
+            );
+        }
+        for rejected in
+            [serde_json::json!("false"), serde_json::json!("true"), serde_json::json!("auto")]
+        {
+            serde_json::from_value::<OutputPolicyLatest>(rejected)
+                .expect_err("only a boolean or full is an output policy");
+        }
+    }
+
+    /// Every save mode survives `encode_document` → `decode_document` through
+    /// the Nickel rendering and v11 contract.
+    #[test]
+    fn every_save_mode_survives_a_nickel_encode_decode_round_trip() {
+        for save in [SaveMode::False, SaveMode::True, SaveMode::Full] {
+            let doc = NickelDocument {
+                tools: BTreeMap::from([(
+                    "t".to_string(),
+                    ToolSpec {
+                        kind: ToolKindSpec::Executable {
+                            command: vec!["true".to_string()],
+                            env_vars: BTreeMap::new(),
+                            success_codes: vec![0],
+                        },
+                        name: "t".to_string(),
+                        outputs: BTreeMap::from([(
+                            "o".to_string(),
+                            OutputCaptureSpec {
+                                name: "o".to_string(),
+                                capture: CaptureKind::Stdout,
+                                save,
+                                allow_empty: false,
+                            },
+                        )]),
+                        ..ToolSpec::default()
+                    },
+                )]),
+                workflows: vec![],
+                runtime: crate::config::ConductorRuntimeConfig::default(),
+                external_data: BTreeMap::new(),
+            };
+
+            let bytes = super::super::encode_document(doc).expect("encode");
+            let text = String::from_utf8(bytes.clone()).expect("encoded document is UTF-8");
+            match save {
+                SaveMode::False => {
+                    assert!(text.contains("save = false"), "a boolean stays unquoted: {text}");
+                    assert!(!text.contains("save = \"false\""), "no legacy word: {text}");
+                }
+                SaveMode::True => {
+                    assert!(!text.contains("save"), "the default save is elided: {text}");
+                }
+                SaveMode::Full => {
+                    assert!(text.contains("save = \"full\""), "full stays a string: {text}");
+                }
+            }
+            let decoded = super::super::decode_document(&bytes).expect("decode");
+            assert_eq!(decoded.tools["t"].outputs["o"].save, save);
+        }
+    }
+
+    /// An external-data entry's `save = "full"` reaches the encoded document as
+    /// that string and decodes back to the same policy.
+    #[test]
+    fn external_data_full_save_round_trips_through_nickel() {
+        let hash = mediapm_cas::Hash::from_content(b"external");
+        let doc = NickelDocument {
+            tools: BTreeMap::new(),
+            workflows: vec![],
+            runtime: crate::config::ConductorRuntimeConfig::default(),
+            external_data: BTreeMap::from([(
+                hash,
+                super::super::super::ExternalDataEntry {
+                    description: Some("blob".to_string()),
+                    save_mode: crate::state::OutputSaveMode::Full,
+                },
+            )]),
+        };
+
+        let bytes = super::super::encode_document(doc).expect("encode");
+        let text = String::from_utf8(bytes.clone()).expect("encoded document is UTF-8");
+        assert!(text.contains("save = \"full\""), "full is written as a string: {text}");
+        let decoded = super::super::decode_document(&bytes).expect("decode");
+        assert_eq!(decoded.external_data[&hash].save_mode, crate::state::OutputSaveMode::Full);
     }
 
     #[test]

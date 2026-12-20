@@ -699,6 +699,12 @@ The `TrackStatus` enum was simplified: `Abandoned` and `Finished` were deleted, 
 | Absent strategy means `in_place`, and there is no root to default | `parity_payload_staging_defaults_to_in_place` (the Rust defaults, mediapm-conductor `tests/int/schema_strictness.rs`), `a_v3_document_naming_no_staging_decision_evaluates_without_one` (the contract accepts the absence, mediapm-conductor `src/config/nickel_io.rs`), `regression_a_document_with_no_staging_decision_emits_no_staging_field` (the write side emits no staging field and no root) | [covered] |
 | A rejected value names the field even though the migration wrapper rebuilds the document | `parity_contract_rejects_empty_and_null_tool_version` (a `null` version errors with `contract broken by the value of version` from `NonEmptyStringV3`, whose custom contract states the reason instead of delegating to `is_match`) | [covered] |
 
+## Conductor config v11: boolean output-capture save
+
+| Spec item | Test(s) | Status |
+| --- | --- | --- |
+| Output-capture `save` accepts exactly boolean `false`, boolean `true`, and `"full"`; the v10 → v11 migration rewrites the legacy strings at builtin tool outputs, executable tool outputs, and workflow step outputs (absent stays absent), the v11 → v10 migration restores them, and external-data `save` plus `runtime.step_output.save` keep their own contracts | `v10_v11_migration_rewrites_every_output_capture_site`, `v11_v10_migration_restores_strings_for_the_v10_contract`, `v11_rejects_every_legacy_save_word`, `v11_down_chain_to_v1_keeps_every_save_mode_and_back_again_loads` (unit, `src/mediapm-conductor/src/config/versions/mod.rs`); `save_mode_latest_uses_the_boolean_and_full_shapes`, `save_mode_latest_rejects_legacy_strings_and_other_shapes`, `external_data_save_policy_round_trips_bool_and_full`, `every_save_mode_survives_a_nickel_encode_decode_round_trip`, `external_data_full_save_round_trips_through_nickel` (unit, `src/mediapm-conductor/src/config/versions/v_latest.rs`); `parity_mod_ncl_exports_unversioned_aliases` (integration, `src/mediapm-conductor/tests/int/schema_strictness.rs`) | [covered] |
+
 ## Conductor v1 schema strictness (S-B1..S-B7)
 
 | Spec item                                                                                                                         | Test(s)                                                                                                                                                                                                                                                   | Status    |

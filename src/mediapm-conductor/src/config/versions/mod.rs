@@ -56,6 +56,8 @@ pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
 pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
 /// Source of the v10 Nickel contract.
 pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
+/// Source of the v11 Nickel contract.
+pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -83,6 +85,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v8.ncl", V8_NCL_SOURCE),
         ("v9.ncl", V9_NCL_SOURCE),
         ("v10.ncl", V10_NCL_SOURCE),
+        ("v11.ncl", V11_NCL_SOURCE),
     ]
 }
 
@@ -92,7 +95,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -110,6 +113,7 @@ pub(super) fn resolve_version_contract(
         8 => Ok("v8.ncl"),
         9 => Ok("v9.ncl"),
         10 => Ok("v10.ncl"),
+        11 => Ok("v11.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -1733,6 +1737,246 @@ mod tests {
             up_again["tools"]["t"]["command"][1], reference,
             "an already-bracket reference is left as it is"
         );
+    }
+
+    /// v10 spells an output-capture `save` as a string; v11 takes a boolean
+    /// or `"full"`. The walk covers all three capture sites and leaves the
+    /// `runtime.step_output` and external-data `save` fields alone.
+    #[test]
+    fn v10_v11_migration_rewrites_every_output_capture_site() {
+        let source = r#"{
+            version = 10,
+            tools = {
+                "b" = {
+                    kind = "builtin",
+                    name = "b",
+                    builtin_id = "echo@v1",
+                    outputs = { "o" = { name = "o", capture = "stdout", save = "false" } },
+                },
+                "e" = {
+                    kind = "executable",
+                    name = "e",
+                    command = ["true"],
+                    outputs = {
+                        "kept" = { name = "kept", capture = "stdout", save = "true" },
+                        "full" = { name = "full", capture = "stdout", save = "full" },
+                        "absent" = { name = "absent", capture = "stdout" },
+                    },
+                },
+            },
+            workflows = [
+                {
+                    name = "w",
+                    steps = [
+                        {
+                            id = "s",
+                            tool = "e",
+                            outputs = { "o" = { name = "o", capture = "stdout", save = "true" } },
+                        },
+                    ],
+                },
+            ],
+            external_data = { "key" = { save = "full" } },
+            runtime = { step_output = { save = false } },
+        }"#;
+        let migrated: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                source,
+                11,
+                "configuration document",
+            )
+            .expect("a v10 document must migrate to v11");
+        assert_eq!(migrated["version"].as_f64(), Some(11.0));
+        assert_eq!(
+            migrated["tools"]["b"]["outputs"]["o"]["save"],
+            serde_json::json!(false),
+            "a builtin tool output rewrites its legacy string"
+        );
+        assert_eq!(
+            migrated["tools"]["e"]["outputs"]["kept"]["save"],
+            serde_json::json!(true),
+            "an executable tool output rewrites its legacy string"
+        );
+        assert_eq!(
+            migrated["tools"]["e"]["outputs"]["full"]["save"],
+            serde_json::json!("full"),
+            "full is already the v11 spelling"
+        );
+        assert!(
+            migrated["tools"]["e"]["outputs"]["absent"].get("save").is_none(),
+            "an absent save stays absent: {migrated}"
+        );
+        assert_eq!(
+            migrated["workflows"][0]["steps"][0]["outputs"]["o"]["save"],
+            serde_json::json!(true),
+            "a workflow step output rewrites its legacy string"
+        );
+        assert_eq!(
+            migrated["external_data"]["key"]["save"],
+            serde_json::json!("full"),
+            "external-data save keeps its own contract"
+        );
+        assert_eq!(
+            migrated["runtime"]["step_output"]["save"],
+            serde_json::json!(false),
+            "runtime.step_output.save is already a boolean and is untouched"
+        );
+    }
+
+    /// The downgrade restores the string spelling, and the result passes the
+    /// v10 contract (`migrate_document_source_to_version` validates the
+    /// target version).
+    #[test]
+    fn v11_v10_migration_restores_strings_for_the_v10_contract() {
+        let source = r#"{
+            version = 11,
+            tools = {
+                "e" = {
+                    kind = "executable",
+                    name = "e",
+                    command = ["true"],
+                    outputs = {
+                        "no" = { name = "no", capture = "stdout", save = false },
+                        "yes" = { name = "yes", capture = "stdout", save = true },
+                        "full" = { name = "full", capture = "stdout", save = "full" },
+                    },
+                },
+            },
+            workflows = [
+                {
+                    name = "w",
+                    steps = [
+                        {
+                            id = "s",
+                            tool = "e",
+                            outputs = { "o" = { name = "o", capture = "stdout", save = false } },
+                        },
+                    ],
+                },
+            ],
+        }"#;
+        let downgraded: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                source,
+                10,
+                "configuration document",
+            )
+            .expect("a v11 document must migrate to v10 and satisfy its contract");
+        assert_eq!(downgraded["version"].as_f64(), Some(10.0));
+        assert_eq!(downgraded["tools"]["e"]["outputs"]["no"]["save"], "false");
+        assert_eq!(downgraded["tools"]["e"]["outputs"]["yes"]["save"], "true");
+        assert_eq!(downgraded["tools"]["e"]["outputs"]["full"]["save"], "full");
+        assert_eq!(downgraded["workflows"][0]["steps"][0]["outputs"]["o"]["save"], "false");
+    }
+
+    /// A v11 document spelling a legacy save string (or any other non-boolean
+    /// word) is rejected by the v11 contract instead of being reinterpreted.
+    #[test]
+    fn v11_rejects_every_legacy_save_word() {
+        for legacy in ["false", "true", "auto"] {
+            let source = format!(
+                r#"{{
+                    version = 11,
+                    workflows = [
+                        {{
+                            name = "w",
+                            steps = [
+                                {{
+                                    id = "s",
+                                    tool = "t",
+                                    outputs = {{
+                                        "o" = {{ name = "o", capture = "stdout", save = "{legacy}" }},
+                                    }},
+                                }},
+                            ],
+                        }},
+                    ],
+                }}"#
+            );
+            let error = crate::config::nickel_io::migrate_document_source_to_version::<
+                serde_json::Value,
+            >(&source, 11, "configuration document")
+            .expect_err("the v11 contract must reject a legacy save word");
+            let message = error.to_string();
+            assert!(
+                message.contains("save") || message.contains(legacy),
+                "the error must point at the rejected value: {message}"
+            );
+        }
+    }
+
+    /// Every v11 save mode reaches the v1 contract in its v1 spelling, and a v1
+    /// document carrying each mode still migrates all the way back up.
+    ///
+    /// The up-hop is not content-preserving: v1 declares tool outputs as
+    /// persistence-only and the v1 → v2 migration rebuilds them from names, so
+    /// the returned document keeps no `save`. That is pre-existing behaviour
+    /// of the ladder, and what this test pins is that every mode is
+    /// representable at both ends.
+    #[test]
+    fn v11_down_chain_to_v1_keeps_every_save_mode_and_back_again_loads() {
+        for (save, v1_expected) in [
+            ("false", serde_json::json!(false)),
+            ("true", serde_json::json!(true)),
+            ("\"full\"", serde_json::json!("full")),
+        ] {
+            let source = format!(
+                r#"{{
+                    version = 11,
+                    workflows = [
+                        {{
+                            name = "w",
+                            steps = [
+                                {{
+                                    id = "s",
+                                    tool = "t",
+                                    outputs = {{
+                                        "stdout" = {{ name = "stdout", capture = "stdout", save = {save} }},
+                                    }},
+                                }},
+                            ],
+                        }},
+                    ],
+                }}"#
+            );
+            let v1_doc: serde_json::Value =
+                crate::config::nickel_io::migrate_document_source_to_version(
+                    &source,
+                    1,
+                    "configuration document",
+                )
+                .expect("every v11 save mode must reach v1");
+            assert_eq!(
+                v1_doc["workflows"]["w"]["steps"][0]["outputs"]["stdout"]["save"], v1_expected,
+                "v1 spells the mode as {v1_expected}"
+            );
+
+            let v1_source = format!(
+                r#"{{
+                    version = 1,
+                    workflows = {{
+                        "w" = {{
+                            name = "w",
+                            steps = [
+                                {{
+                                    id = "s",
+                                    tool = "t",
+                                    outputs = {{ "stdout" = {{ save = {v1_expected} }} }},
+                                }},
+                            ],
+                        }},
+                    }},
+                }}"#
+            );
+            let back: serde_json::Value =
+                crate::config::nickel_io::migrate_document_source_to_version(
+                    &v1_source,
+                    11,
+                    "configuration document",
+                )
+                .expect("a v1 document must migrate back to v11");
+            assert_eq!(back["version"].as_f64(), Some(11.0));
+        }
     }
 
     #[test]

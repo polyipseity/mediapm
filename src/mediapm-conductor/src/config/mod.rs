@@ -100,7 +100,7 @@ pub struct ToolInputSpec {
     pub required: bool,
 }
 
-/// Whether to persist a captured output to CAS: `"false"`, `"true"`, or `"full"`.
+/// Whether to persist a captured output to CAS: a boolean, or `"full"`.
 ///
 /// Every mode writes the capture when the step runs; the mode decides how long
 /// the bytes live and whether the store may re-encode them, never whether they
@@ -113,9 +113,7 @@ pub struct ToolInputSpec {
 ///   the empty object in the CAS, so the maintenance optimizer never stores it
 ///   as a delta against another blob. It may still serve as another object's
 ///   delta base.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SaveMode {
     /// Drop the bytes once the producing instance is superseded.
     False,
@@ -124,6 +122,68 @@ pub enum SaveMode {
     True,
     /// Retain the bytes and never re-encode the object as a delta.
     Full,
+}
+
+impl Serialize for SaveMode {
+    /// Writes a boolean, or `"full"`, so a document keeps the shape the user
+    /// wrote and the legacy `"false"`/`"true"` strings never reappear.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::False => serializer.serialize_bool(false),
+            Self::True => serializer.serialize_bool(true),
+            Self::Full => serializer.serialize_str("full"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SaveMode {
+    /// Decodes a boolean or `"full"`.
+    ///
+    /// The legacy string spellings are refused rather than reinterpreted: the
+    /// v10 → v11 migration rewrites them, so one surviving here is a document
+    /// this build must not read as if it had been migrated.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use std::fmt;
+
+        use serde::de::{self, Unexpected, Visitor};
+
+        /// Visitor accepting the two wire shapes of one save mode.
+        struct SaveModeVisitor;
+
+        impl Visitor<'_> for SaveModeVisitor {
+            type Value = SaveMode;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a boolean or \"full\"")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(if value { SaveMode::True } else { SaveMode::False })
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == "full" {
+                    Ok(SaveMode::Full)
+                } else {
+                    Err(de::Error::invalid_value(Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(SaveModeVisitor)
+    }
 }
 
 /// Default for `OutputCaptureSpec.save`: persist.
@@ -385,8 +445,7 @@ pub struct OutputCaptureSpec {
     pub name: String,
     /// Parsed capture source selector.
     pub capture: CaptureKind,
-    /// The persistence intent this record carries, one of `"false"`, `"true"`,
-    /// `"full"`.
+    /// The persistence intent this record carries: a boolean, or `"full"`.
     ///
     /// It decides retention and encoding, not capture: every capture is written
     /// to the CAS whatever this says, and no reader consults it to decide what a
