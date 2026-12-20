@@ -1662,6 +1662,40 @@ mod tests {
         HierarchyNode, HierarchyNodeKind, HierarchyPath, PlaylistFormat,
     };
 
+    /// The workflow reconcile stamps the policy its caller supplies.
+    ///
+    /// It is the sync's last writer of the generated document, so a policy it
+    /// dropped would reach the conductor as the defaults even though the tools
+    /// phase stamped the same file first. This calls it on an empty library,
+    /// where the only thing the save can carry is the policy itself.
+    #[test]
+    fn reconcile_stamps_the_caller_step_output_policy() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = MediaPmPaths::from_root(tmp.path());
+        let policy = RuntimeStepOutputConfig { save: false, retention_seconds: None };
+
+        reconcile_media_workflows(
+            &paths,
+            &MediaPmDocument::default(),
+            &mut NickelDocument::default(),
+            None,
+            &ToolDeployments::default(),
+            false,
+            &BTreeSet::new(),
+            &ReuseEvidence::default(),
+            policy,
+        )
+        .expect("reconcile media workflows");
+
+        let saved = crate::conductor_bridge::documents::load_conductor_generated_document(&paths)
+            .expect("load saved generated document");
+        assert_eq!(
+            saved.runtime.step_output,
+            mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
+            "the reconcile save must carry the caller's policy, not the conductor defaults"
+        );
+    }
+
     /// The index of a step id round-trips through both constructors.
     ///
     /// Invalidation selects steps by this parse, so a constructor that wrote a

@@ -3189,12 +3189,13 @@ pub(crate) async fn reconcile_desired_tools_until(
         // user document that names a hash only the media plan declares; the
         // reader's next attempt succeeds once the second save lands.
         //
-        // The step-output policy is stamped on every write of this document.
-        // This is the first write of a fresh workspace's generated document,
-        // and boot never creates one (it only refreshes an existing file), so
-        // without this stamp the first sync would run the conductor on its
-        // defaults and ignore `mediapm.ncl`'s `save` and retention. The media
-        // workflow reconcile that saves again stamps the same value.
+        // The step-output policy is stamped on every creation of this document
+        // and on every write that refreshes a policy (this tail, the media
+        // workflow reconcile, and the boot mirror). This is the first write of a
+        // fresh workspace's generated document, and boot never creates one (it
+        // only refreshes an existing file), so without this stamp the first sync
+        // would run the conductor on its defaults and ignore `mediapm.ncl`'s
+        // `save` and retention.
         stamp_step_output_policy(&mut generated_doc, step_output_policy);
         save_conductor_generated_document(paths, &generated_doc)?;
 

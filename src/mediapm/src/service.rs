@@ -2259,12 +2259,15 @@ impl MediaPmService<InMemoryCas> {
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
         // existing generated document is refreshed to exactly those values, the
-        // same way the filesystem boot refreshes from its merged document.
+        // same way the filesystem boot refreshes from its merged document. The
+        // branch is parity-only: the constructor's fresh temp root never holds a
+        // generated document, so no test reaches it and nothing here can change
+        // a real run's policy.
         if paths.conductor_generated_ncl.exists() {
             mirror_secret_policy_into_generated_document(&paths, config_policy)?;
             mirror_step_output_policy_into_generated_document(
                 &paths,
-                MediaRuntimeStorage::default().step_output,
+                crate::config::RuntimeStepOutputConfig::default(),
             )?;
         }
         let policy = restrict_secret_policy(default_secret_policy(), config_policy);
