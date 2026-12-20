@@ -6981,13 +6981,21 @@ mod tests {
             .media
             .values()
             .flat_map(|source| source.steps.iter())
-            .flat_map(|step| step.output_variants.keys())
-            .filter(|name| name.as_str() == super::DEMO_DEFAULT_SAVE_POLICY_VARIANT)
-            .count();
+            .filter(|step| step.tool == mediapm::MediaStepTool::Ffmpeg)
+            .filter_map(|step| step.output_variants.get(super::DEMO_DEFAULT_SAVE_POLICY_VARIANT))
+            .collect::<Vec<_>>();
         assert_eq!(
-            declared,
+            declared.len(),
             1,
-            "the online demo declares exactly one '{}' output",
+            "the online demo declares exactly one ffmpeg '{}' output",
+            super::DEMO_DEFAULT_SAVE_POLICY_VARIANT
+        );
+        assert!(
+            matches!(
+                declared[0],
+                mediapm::OutputVariantValue::Generic(config) if config.extension == "mp4"
+            ),
+            "the '{}' output must be the ffmpeg step's mp4 transcode",
             super::DEMO_DEFAULT_SAVE_POLICY_VARIANT
         );
         let materialized = mediapm::config::hierarchy_types::hierarchy_consumed_variants(&document)
