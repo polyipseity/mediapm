@@ -65,7 +65,7 @@ pub(crate) fn synthesize_ffmpeg_step(
 ) -> Result<(), MediaPmError> {
     // The step aggregates every mapping of this media step, so it has no single
     // output variant to name; `media` is the stable stand-in.
-    let step_id = ids.allocate(step.tool.as_str(), "media", None);
+    let step_id = ids.allocate("media", None);
     let mut depends_on = Vec::new();
     let mut seen_depends_on = BTreeSet::new();
     let mut inputs: BTreeMap<String, InputBinding> = BTreeMap::new();

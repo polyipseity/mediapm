@@ -70,10 +70,10 @@ pub(crate) struct RsgainStepIds {
 #[cfg(feature = "media-tag-edit")]
 pub(crate) fn allocate_rsgain_step_ids(ids: &mut StepIdAllocator, variant: &str) -> RsgainStepIds {
     RsgainStepIds {
-        extract: ids.allocate("ffmpeg", variant, Some("extract")),
-        rsgain: ids.allocate("rsgain", variant, Some("loudness")),
-        export_metadata: ids.allocate("media-tag-edit", variant, Some("export-metadata")),
-        apply: ids.allocate("media-tag-edit", variant, Some("apply")),
+        extract: ids.allocate(variant, Some("extract")),
+        rsgain: ids.allocate(variant, Some("loudness")),
+        export_metadata: ids.allocate(variant, Some("export-metadata")),
+        apply: ids.allocate(variant, Some("apply")),
     }
 }
 

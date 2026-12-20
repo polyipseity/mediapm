@@ -118,7 +118,7 @@ pub(crate) fn plan_yt_dlp_steps(
         )?;
 
         if matches!(config.kind, YtDlpOutputKind::Primary) {
-            let step_id = ids.allocate(step.tool.as_str(), &mapping.output, None);
+            let step_id = ids.allocate(&mapping.output, None);
             let mut captures = vec![YtDlpPlannedCapture {
                 variant: mapping.output.clone(),
                 output_name: output_binding.output_name,
@@ -143,7 +143,7 @@ pub(crate) fn plan_yt_dlp_steps(
         let index = if let Some(index) = sidecar_step {
             index
         } else {
-            let step_id = ids.allocate(step.tool.as_str(), "sidecars", None);
+            let step_id = ids.allocate("sidecars", None);
             steps.push(YtDlpPlannedStep {
                 step_id,
                 primary: false,
@@ -1085,7 +1085,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
-            &mut StepIdAllocator::new(0),
+            &mut StepIdAllocator::new(0, MediaStepTool::YtDlp),
             &mut variant_producers,
             &context,
         )
@@ -1334,7 +1334,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
-            &mut StepIdAllocator::new(0),
+            &mut StepIdAllocator::new(0, MediaStepTool::YtDlp),
             &mut variant_producers,
             &context,
         )
@@ -1401,7 +1401,7 @@ mod tests {
             &mappings,
             "yt-dlp",
             &BTreeMap::new(),
-            &mut StepIdAllocator::new(0),
+            &mut StepIdAllocator::new(0, MediaStepTool::YtDlp),
             &mut variant_producers,
             &context,
         )

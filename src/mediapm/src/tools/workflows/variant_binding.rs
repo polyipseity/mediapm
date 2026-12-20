@@ -81,7 +81,7 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
     }
 
     for (step_index, step) in source.steps.iter().enumerate() {
-        let mut ids = StepIdAllocator::new(step_index);
+        let mut ids = StepIdAllocator::new(step_index, step.tool);
         let producer_snapshot = variant_producers.clone();
         let mut resolved_step = step.clone();
         if !step.tool.is_source_ingest_tool() {
@@ -179,13 +179,13 @@ fn resolve_media_variant_output_binding_with_ffmpeg_limits(
     reason = "variant producer registration keeps a fallible Result contract shared with other registration helpers"
 )]
 fn register_import_variant_producers(
-    tool: MediaStepTool,
+    _tool: MediaStepTool,
     mappings: &[ResolvedStepVariantFlow],
     ids: &mut StepIdAllocator,
     variant_producers: &mut BTreeMap<String, VariantProducer>,
 ) -> Result<(), MediaPmError> {
     for mapping in mappings {
-        let step_id = ids.allocate(tool.as_str(), &mapping.output, None);
+        let step_id = ids.allocate(&mapping.output, None);
         variant_producers.insert(
             mapping.output.clone(),
             VariantProducer::StepOutput {
@@ -224,7 +224,7 @@ fn register_ffmpeg_variant_producers(
         }
     }
 
-    let step_id = ids.allocate(MediaStepTool::Ffmpeg.as_str(), "media", None);
+    let step_id = ids.allocate("media", None);
     for mapping in mappings {
         let output_binding = resolve_step_output_binding(
             MediaStepTool::Ffmpeg,

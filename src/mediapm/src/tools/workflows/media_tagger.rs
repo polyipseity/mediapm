@@ -51,8 +51,8 @@ pub(crate) fn allocate_media_tagger_step_ids(
     variant: &str,
 ) -> MediaTaggerStepIds {
     MediaTaggerStepIds {
-        metadata: ids.allocate(MEDIA_TAGGER_TOOL_ID, variant, Some("metadata")),
-        apply: ids.allocate("media-tag-edit", variant, Some("apply")),
+        metadata: ids.allocate(variant, Some("metadata")),
+        apply: ids.allocate(variant, Some("apply")),
     }
 }
 
