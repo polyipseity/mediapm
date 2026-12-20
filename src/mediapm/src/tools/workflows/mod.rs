@@ -1908,7 +1908,7 @@ mod tests {
         );
     }
 
-    /// Allocated ids are two-level, ordered, and safe path segments.
+    /// Allocated ids are multi-segment, ordered, and safe path segments.
     #[test]
     fn allocated_step_ids_are_safe_multi_segment_paths() {
         let mut ids = StepIdAllocator::new(4, MediaStepTool::YtDlp);
@@ -3141,7 +3141,11 @@ mod tests {
             .expect("valid id regex");
         let three_levels = regex::Regex::new(r"^\d+\.\d+\.\d+").expect("valid regex");
         for step in &workflow.steps {
-            assert!(shape.is_match(&step.id), "step id '{}' must be two-level", step.id);
+            assert!(
+                shape.is_match(&step.id),
+                "step id '{}' must be N.M plus slash-separated segments",
+                step.id
+            );
             assert!(
                 !three_levels.is_match(&step.id),
                 "step id '{}' must not have a third numeric level",
