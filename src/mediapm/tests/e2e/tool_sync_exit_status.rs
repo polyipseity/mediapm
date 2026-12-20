@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::process::Output;
 
-use super::subprocess::run_tool_sync;
+use super::subprocess::{SEEDED_AUTH_BANNER, run_tool_sync, seed_auth_file};
 use mediapm::{ConfigVersionSpec, MediaPmDocument, ToolRequirement, save_mediapm_document};
 
 /// Tool id no provider is registered for.
@@ -83,6 +83,30 @@ fn describe(what: &str, output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     )
+}
+
+/// A tool sync announces the stored auth at the start and keeps the account
+/// out of its result line.
+///
+/// The banner replaces the old `github=<login>` field: one place names every
+/// service, and the result line is counters only.
+#[test]
+fn tool_sync_announces_auth_in_use_and_omits_the_github_field() {
+    let workspace = workspace_with_tools(&[]);
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+    seed_auth_file(workspace.path());
+
+    let output = tool_sync(workspace.path(), cache_home.path());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(0), "{}", describe("a clean tool sync", &output));
+    for line in SEEDED_AUTH_BANNER {
+        assert!(stdout.contains(line), "missing banner line {line:?}; stdout:\n{stdout}");
+    }
+    assert!(
+        !stdout.contains("github="),
+        "the account left the result line for the start banner; stdout:\n{stdout}"
+    );
 }
 
 /// A tool sync that registered everything the config asked for exits zero.

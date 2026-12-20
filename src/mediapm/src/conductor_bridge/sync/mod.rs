@@ -1707,10 +1707,6 @@ pub(crate) struct ToolSyncReport {
     pub(crate) pruned_tools: usize,
     /// Non-fatal warnings collected during reconciliation.
     pub(crate) warnings: Vec<String>,
-    /// Account login of the stored `GitHub` credential, when this pass
-    /// authenticated at least one request with it. `None` means the pass ran
-    /// anonymously (no credential, or none used).
-    pub(crate) github_account: Option<String>,
     /// Per-tool deployment records populated during provisioning.
     /// Flat list ordered by iteration order of `desired_tools`.
     pub(crate) tool_records: Vec<ToolRegistryEntry>,
@@ -1723,18 +1719,17 @@ pub(crate) struct ToolSyncReport {
 
 /// Records what the sync's `GitHub` requests learned about the credential.
 ///
-/// The account is named only when a request authenticated with it: a pass
-/// served entirely from cache used no credential and has nothing to say. A
-/// rejection yields one warning per sync, whichever request saw it first.
-fn record_github_auth(
-    report: &mut ToolSyncReport,
-    credential: Option<&crate::auth::store::GitHubCredential>,
-    auth: Option<&GitHubAuth<'_>>,
-) {
-    report.github_account = credential
-        .filter(|credential| !credential.login.trim().is_empty())
-        .filter(|_credential| auth.is_some_and(GitHubAuth::authenticated))
-        .map(|credential| credential.login.clone());
+/// A rejection yields one warning per sync, whichever request saw it first.
+/// The credential's account is not reported: the start banner names every
+/// stored service from `auth.json`, and a second, GitHub-only line at the end
+/// would say the same thing later.
+fn record_github_auth(report: &mut ToolSyncReport, auth: Option<&GitHubAuth<'_>>) {
+    // The authenticated flag stays as internal evidence: a rejected token is
+    // the only reportable outcome, and a debug trace keeps the distinction
+    // between "used and accepted" and "never used" visible when diagnosing.
+    if auth.is_some_and(GitHubAuth::authenticated) {
+        tracing::debug!("stored GitHub credential authenticated this sync's requests");
+    }
     if let Some(warning) = auth.and_then(GitHubAuth::rejection_warning) {
         report.warnings.push(warning.to_owned());
     }
@@ -2634,8 +2629,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             ))
         })?;
     // One auth value per sync: every request records its outcome here, so a
-    // rejected credential produces one warning and one account line however
-    // many requests failed.
+    // rejected credential produces one warning however many requests failed.
     let github_auth =
         github_credential.as_ref().map(|credential| GitHubAuth::new(&credential.token));
 
@@ -3265,7 +3259,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     }
 
     report.pruned_tools = pruned_tools;
-    record_github_auth(&mut report, github_credential.as_ref(), github_auth.as_ref());
+    record_github_auth(&mut report, github_auth.as_ref());
 
     // Finish the overall bar last, once every warning the pass can produce is
     // in: the prune sweep above appends its own warnings, so a run whose only

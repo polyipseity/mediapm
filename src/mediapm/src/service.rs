@@ -1594,7 +1594,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             removed_tools: report.tools_removed,
             unchanged_tools: report.tools_skipped,
             failed_tools: report.tools_failed,
-            github_account: report.github_account,
             warnings: report.warnings,
         })
     }
@@ -2360,9 +2359,6 @@ impl MediaPmService<FileSystemCas> {
                 unchanged: report.unchanged_tools,
                 failed: report.failed_tools,
             });
-        // The tools phase is the only phase that speaks to GitHub, so it owns
-        // the account line: a pass that authenticated no request names nobody.
-        let github_account = tools_report.as_ref().and_then(|report| report.github_account.clone());
 
         Ok(SyncSummary {
             version: SYNC_REPORT_VERSION,
@@ -2375,7 +2371,6 @@ impl MediaPmService<FileSystemCas> {
                 blocked: workflow_blocked_steps,
             },
             materialize: materialize_step,
-            github_account,
             step_outputs_dirs,
             warnings,
         })

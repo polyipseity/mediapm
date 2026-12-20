@@ -27,6 +27,9 @@ pub use progress::{
     ProgressTerminal, TestDimensionSource, TestTimeSource,
 };
 
+use crate::auth::error::AuthError;
+use crate::auth::service::AuthServiceId;
+use crate::auth::store::{AuthFile, load_auth_file};
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use console::style;
 use std::fmt::Write;
@@ -469,6 +472,91 @@ pub fn render_step_outputs_root_line(root: &Path) -> String {
     format!("  {} {}", note_prefix(), mediapm_conductor::step_outputs_root_line(root))
 }
 
+/// Renders the auth-in-use banner: one line per stored service, in a fixed
+/// `GitHub`, `MusicBrainz`, `AcoustID` order.
+///
+/// Every line comes from the stored `auth.json` alone, so rendering never
+/// touches the network: a service is named because a credential is stored for
+/// it, not because a request just succeeded. Secrets are never rendered; a line
+/// carries only an account name, a session marker, or the fact that keys exist.
+///
+/// A `MusicBrainz` record without a session is not logged in (the same rule
+/// `auth status` applies), so it adds no line. A `GitHub` token stored offline
+/// has an empty login and reads `account unknown`; a `MusicBrainz` session with
+/// no cached identity reads `account name unavailable`. An expired cached
+/// identity still names its account, exactly as offline status does.
+///
+/// Returns an empty string when nothing is stored: a logged-out run has no auth
+/// to announce.
+#[must_use]
+pub fn render_auth_in_use(auth: Option<&AuthFile>) -> String {
+    let Some(auth) = auth else {
+        return String::new();
+    };
+    let mut rendered = String::new();
+    if let Some(github) = &auth.services.github {
+        let account = match github.login.trim() {
+            "" => "account unknown",
+            login => login,
+        };
+        rendered.push_str(&render_auth_line(AuthServiceId::GitHub, account));
+    }
+    if let Some(musicbrainz) = &auth.services.musicbrainz
+        && musicbrainz.session.is_some()
+    {
+        let account = auth
+            .cache
+            .musicbrainz_identity
+            .as_ref()
+            .map(|entry| entry.value.username.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("account name unavailable");
+        rendered.push_str(&render_auth_line(
+            AuthServiceId::MusicBrainz,
+            &format!("{account} (session stored)"),
+        ));
+    }
+    if auth.services.acoustid.is_some() {
+        rendered.push_str(&render_auth_line(AuthServiceId::AcoustId, "keys stored"));
+    }
+    rendered
+}
+
+/// One banner line: the shared `→` note prefix and the service's display label.
+fn render_auth_line(service: AuthServiceId, detail: &str) -> String {
+    format!("  {} Auth: {} {detail}\n", note_prefix(), service.label())
+}
+
+/// Loads and renders the auth-in-use banner for `auth_file`.
+///
+/// The half of [`print_auth_in_use`] a caller can assert without capturing
+/// stdout, so a demo test can pin the text its run prints.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when the file exists but cannot be read or decoded.
+pub fn auth_in_use_banner(auth_file: &Path) -> Result<String, AuthError> {
+    Ok(render_auth_in_use(load_auth_file(auth_file)?.as_ref()))
+}
+
+/// Prints [`render_auth_in_use`] for the auth file at `auth_file` on stdout.
+///
+/// Silent when the file is absent or holds no credential. A file that cannot be
+/// read or decoded is an error, never a silent logout: the banner reports what
+/// is stored, and guessing "nothing" would hide a broken credential file from
+/// the run that is about to use it.
+///
+/// # Errors
+///
+/// Returns [`AuthError`] when the file exists but cannot be read or decoded.
+pub fn print_auth_in_use(auth_file: &Path) -> Result<(), AuthError> {
+    let banner = auth_in_use_banner(auth_file)?;
+    if !banner.is_empty() {
+        print!("{banner}");
+    }
+    Ok(())
+}
+
 /// Renders the whole-run sync report: one line per step, the compact outcome
 /// buckets shown for the steps that ran.
 ///
@@ -511,12 +599,6 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         "materialize",
         &materialize_step_counters(materialize),
     ));
-    // An authenticated run names the account once, below the step lines. It is
-    // a notice, not a warning: it never colours the run or the exit status.
-    if let Some(account) = &summary.github_account {
-        writeln!(rendered, "  {} GitHub account: {account}", note_prefix())
-            .expect("writing to a String cannot fail");
-    }
     // One line per written run folder, never one per step: each directory is
     // where a reader looks, and the manifest inside indexes the rest. Printed
     // only when the conductor wrote one, so an empty run says nothing.
@@ -541,6 +623,10 @@ pub fn print_sync_summary(summary: &SyncSummary) {
 mod tests {
     use crate::{
         MaterializeStep, SyncSummary, ToolsStep, WorkflowStep,
+        auth::store::{
+            AcoustIdCredential, AuthCache, AuthFile, AuthServices, CacheEntry, GitHubCredential,
+            MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken,
+        },
         output::{materialize_step_icon, render_sync_report, tools_step_icon, workflow_step_icon},
     };
     use mediapm_utils::report::StatusIcon;
@@ -838,21 +924,252 @@ mod tests {
         );
     }
 
-    /// An authenticated run names the stored account once, and an anonymous
-    /// run says nothing about it.
+    /// An authenticated run names no account below the step lines: the
+    /// start banner is the only place auth is announced.
     #[test]
-    fn sync_report_names_the_github_account_only_when_authenticated() {
-        let anonymous = SyncSummary::default();
+    fn sync_report_has_no_github_account_line() {
+        let summary =
+            SyncSummary { warnings: vec!["a note".to_string()], ..SyncSummary::default() };
         assert!(
-            !render_sync_report(&anonymous).contains("GitHub account"),
-            "an anonymous run must not name an account"
+            !render_sync_report(&summary).contains("GitHub account"),
+            "the GitHub-only end line is gone: {}",
+            render_sync_report(&summary)
+        );
+    }
+
+    /// A missing or empty auth file renders nothing: a logged-out run has
+    /// nothing to announce.
+    #[test]
+    fn auth_banner_is_silent_when_nothing_is_stored() {
+        assert_eq!(crate::output::render_auth_in_use(None), "");
+        assert_eq!(crate::output::render_auth_in_use(Some(&AuthFile::default())), "");
+    }
+
+    /// Each service renders one line on its own, so no line depends on another
+    /// being present.
+    #[test]
+    fn auth_banner_names_each_service_alone() {
+        let github = AuthFile {
+            services: AuthServices {
+                github: Some(GitHubCredential {
+                    token: "token".to_string(),
+                    login: "octocat".to_string(),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&github)),
+            "  \u{2192} Auth: GitHub octocat\n"
         );
 
-        let authenticated =
-            SyncSummary { github_account: Some("octocat".to_string()), ..SyncSummary::default() };
-        let rendered = render_sync_report(&authenticated);
-        assert_eq!(rendered.matches("GitHub account: octocat").count(), 1);
-        assert!(rendered.ends_with("  \u{2192} GitHub account: octocat\n"), "{rendered}");
+        let musicbrainz = AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_string(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "alice".to_string() },
+                    expires_at_unix: u64::MAX,
+                }),
+            },
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&musicbrainz)),
+            "  \u{2192} Auth: MusicBrainz alice (session stored)\n"
+        );
+
+        let acoustid = AuthFile {
+            services: AuthServices {
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "app-key".to_string(),
+                    user_api_key: "user-key".to_string(),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&acoustid)),
+            "  \u{2192} Auth: AcoustID keys stored\n"
+        );
+    }
+
+    /// The order is fixed at `GitHub`, `MusicBrainz`, `AcoustID`, whatever the
+    /// order services sit in the file.
+    #[test]
+    fn auth_banner_orders_services_github_musicbrainz_acoustid() {
+        let auth = AuthFile {
+            services: AuthServices {
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "app-key".to_string(),
+                    user_api_key: "user-key".to_string(),
+                }),
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_string(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                github: Some(GitHubCredential {
+                    token: "token".to_string(),
+                    login: "octocat".to_string(),
+                }),
+            },
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "alice".to_string() },
+                    expires_at_unix: u64::MAX,
+                }),
+            },
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&auth)),
+            concat!(
+                "  \u{2192} Auth: GitHub octocat\n",
+                "  \u{2192} Auth: MusicBrainz alice (session stored)\n",
+                "  \u{2192} Auth: AcoustID keys stored\n",
+            )
+        );
+    }
+
+    /// An offline-stored `GitHub` token has no login, and a session with no
+    /// cached identity has no name: both lines say so instead of going blank.
+    #[test]
+    fn auth_banner_words_missing_identity() {
+        let github = AuthFile {
+            services: AuthServices {
+                github: Some(GitHubCredential { token: "token".to_string(), login: String::new() }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&github)),
+            "  \u{2192} Auth: GitHub account unknown\n"
+        );
+
+        let musicbrainz = AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_string(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&musicbrainz)),
+            "  \u{2192} Auth: MusicBrainz account name unavailable (session stored)\n"
+        );
+    }
+
+    /// A `MusicBrainz` record with client credentials but no session is not a
+    /// login, so it adds no line, matching `auth status`.
+    #[test]
+    fn auth_banner_omits_musicbrainz_without_a_session() {
+        let auth = AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: None,
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(crate::output::render_auth_in_use(Some(&auth)), "");
+    }
+
+    /// The banner names identity, never a secret: no token, client secret, or
+    /// API key reaches it.
+    #[test]
+    fn auth_banner_never_renders_a_secret() {
+        let auth = AuthFile {
+            services: AuthServices {
+                github: Some(GitHubCredential {
+                    token: "github-token-secret".to_string(),
+                    login: "octocat".to_string(),
+                }),
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client-id-secret".to_string(),
+                    client_secret: "client-secret-value".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access-token-secret".to_string(),
+                            refresh_token: Some("refresh-token-secret".to_string()),
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "acoustid-app-secret".to_string(),
+                    user_api_key: "acoustid-user-secret".to_string(),
+                }),
+            },
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "alice".to_string() },
+                    expires_at_unix: u64::MAX,
+                }),
+            },
+        };
+        let rendered = crate::output::render_auth_in_use(Some(&auth));
+        for secret in [
+            "github-token-secret",
+            "client-id-secret",
+            "client-secret-value",
+            "access-token-secret",
+            "refresh-token-secret",
+            "acoustid-app-secret",
+            "acoustid-user-secret",
+        ] {
+            assert!(!rendered.contains(secret), "banner leaked {secret}: {rendered}");
+        }
+    }
+
+    /// A malformed auth file fails loudly instead of reading as logged out.
+    #[test]
+    fn auth_banner_for_a_malformed_file_is_an_error() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = dir.path().join("auth.json");
+        assert!(crate::output::print_auth_in_use(&path).is_ok(), "a missing file is logged out");
+        std::fs::write(&path, b"{not json").expect("seed malformed file");
+        assert!(crate::output::print_auth_in_use(&path).is_err());
     }
 
     /// This test is a compile gate. It exists so that a rename of either field
@@ -911,7 +1228,6 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 7,
             failed_tools: 0,
-            github_account: None,
             warnings: Vec::new(),
         };
         assert_eq!(

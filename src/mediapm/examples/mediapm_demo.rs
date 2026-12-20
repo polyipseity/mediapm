@@ -945,6 +945,13 @@ async fn generate_demo_outputs(
         clear_machine_workflows(&ingest_service.paths().conductor_generated_ncl)?;
     }
 
+    let effective_paths = ingest_service
+        .resolve_effective_paths()
+        .map_err(|e| std::io::Error::other(format!("resolve effective paths: {e}")))?;
+    if run_sync {
+        mediapm::output::print_auth_in_use(&effective_paths.auth_file)?;
+    }
+
     let maybe_summary = if run_sync {
         let options =
             mediapm::SyncLibraryOptions { verify_materialization: false, ..Default::default() };
@@ -990,9 +997,6 @@ async fn generate_demo_outputs(
         }
     }
     let service = ingest_service;
-    let effective_paths = service
-        .resolve_effective_paths()
-        .map_err(|e| std::io::Error::other(format!("resolve effective paths: {e}")))?;
     let cas_root = effective_paths.runtime_root.join("store");
     let store_size_stats = summarize_store_sizes(service.conductor().cas(), &cas_root).await?;
 
@@ -1120,6 +1124,24 @@ mod tests {
         let _isolated = IsolatedExampleRoots::with_cache();
 
         super::main().expect("example main should run to completion");
+    }
+
+    /// Both demo entry points announce auth through the mediapm-owned printer
+    /// before their first sync, so the banner text cannot drift from the CLI's.
+    #[test]
+    fn demos_announce_auth_through_the_shared_printer_before_syncing() {
+        for (name, source) in [
+            ("mediapm_demo.rs", include_str!("mediapm_demo.rs")),
+            ("mediapm_demo_online.rs", include_str!("mediapm_demo_online.rs")),
+        ] {
+            let banner_at = source
+                .find("mediapm::output::print_auth_in_use(")
+                .unwrap_or_else(|| panic!("{name} must print the shared auth banner"));
+            let sync_at = source
+                .find(".sync_library_with_options(")
+                .unwrap_or_else(|| panic!("{name} must run a library sync"));
+            assert!(banner_at < sync_at, "the auth banner must precede the first sync in {name}");
+        }
     }
 
     /// D10: a manifest is a summary of one run, so it must not restate what the

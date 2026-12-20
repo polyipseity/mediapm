@@ -79,7 +79,6 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 3,
             failed_tools: 0,
-            github_account: None,
             warnings: vec![],
         };
         let counters = tool_sync_counters(&s);
@@ -152,7 +151,6 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
-            github_account: None,
             warnings,
         }
     }
@@ -233,7 +231,6 @@ mod tests {
                 missing,
                 removed_empty: 0,
             },
-            github_account: None,
             step_outputs_dirs: vec![],
             warnings: vec![],
         }
@@ -742,7 +739,6 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
-            github_account: None,
             warnings: vec![],
         }));
         obs.on_phase(SyncPhaseReport::Workflow(WorkflowSyncSummary {

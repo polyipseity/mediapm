@@ -42,3 +42,65 @@ fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: 
     }
     command.output().expect("mediapm binary should run")
 }
+
+/// Sentinel secrets stored beside real identities.
+///
+/// The banner names a service, never its credential, so every test that seeds
+/// this file can assert none of these strings reaches a captured stream.
+pub(crate) const AUTH_SENTINEL_SECRETS: [&str; 4] =
+    ["sentinel-github-token", "sentinel-mb-secret", "sentinel-mb-access", "sentinel-acoustid-key"];
+
+/// Writes one auth file, holding all three services, into `workspace`.
+///
+/// The path is the default effective one (`<workspace>/.mediapm/auth.json`),
+/// so a run started with only `--root` reads it without an `auth.file`
+/// override. `GitHub` carries a login, `MusicBrainz` a session and a cached
+/// identity, and `AcoustID` stored keys.
+pub(crate) fn seed_auth_file(workspace: &Path) {
+    use mediapm::auth::store::{
+        AcoustIdCredential, AuthCache, AuthFile, AuthServices, CacheEntry, GitHubCredential,
+        MusicBrainzCredential, MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken,
+        save_auth_file,
+    };
+
+    let auth = AuthFile {
+        services: AuthServices {
+            github: Some(GitHubCredential {
+                token: AUTH_SENTINEL_SECRETS[0].to_string(),
+                login: "octocat".to_string(),
+            }),
+            musicbrainz: Some(MusicBrainzCredential {
+                client_id: "sentinel-client-id".to_string(),
+                client_secret: AUTH_SENTINEL_SECRETS[1].to_string(),
+                session: Some(MusicBrainzSession {
+                    token: MusicBrainzToken {
+                        access_token: AUTH_SENTINEL_SECRETS[2].to_string(),
+                        refresh_token: None,
+                        expires_at_unix: u64::MAX,
+                        scopes: Vec::new(),
+                        token_type: "Bearer".to_string(),
+                    },
+                }),
+            }),
+            acoustid: Some(AcoustIdCredential {
+                api_key: AUTH_SENTINEL_SECRETS[3].to_string(),
+                user_api_key: "sentinel-acoustid-user-key".to_string(),
+            }),
+        },
+        cache: AuthCache {
+            musicbrainz_identity: Some(CacheEntry {
+                value: MusicBrainzIdentity { username: "alice".to_string() },
+                expires_at_unix: u64::MAX,
+            }),
+        },
+    };
+    let path = workspace.join(".mediapm").join("auth.json");
+    save_auth_file(&path, &auth).expect("seed auth file");
+}
+
+/// The banner a [`seed_auth_file`] workspace must print, in order.
+pub(crate) const SEEDED_AUTH_BANNER: [&str; 3] = [
+    "  \u{2192} Auth: GitHub octocat",
+    "  \u{2192} Auth: MusicBrainz alice (session stored)",
+    "  \u{2192} Auth: AcoustID keys stored",
+];

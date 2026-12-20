@@ -116,13 +116,8 @@ fn tool_sync_exit_status(summary: &mediapm::ToolsSyncSummary) -> Option<i32> {
 /// the retirement half of an update, not a column of its own.
 fn render_tool_sync_result_line(summary: &mediapm::ToolsSyncSummary) -> String {
     let counters = mediapm::output::tool_sync_counters(summary);
-    let mut fields: Vec<(&str, &dyn std::fmt::Display)> =
+    let fields: Vec<(&str, &dyn std::fmt::Display)> =
         counters.iter().map(|(name, value)| (*name, value as &dyn std::fmt::Display)).collect();
-    // The account rides the result line rather than a line of its own: one
-    // sync reports it once, and it names who authenticated, not a count.
-    if let Some(account) = &summary.github_account {
-        fields.push(("github", account));
-    }
     mediapm::output::format_result_line(
         mediapm::output::tool_sync_icon(summary),
         "tools synced",
@@ -374,6 +369,7 @@ async fn main_cli() -> anyhow::Result<()> {
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
             with_cli_service!(root, rt, &secret_policy, mut service, {
+                mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
                 let summary = service.sync_library_with_options(options).await?;
                 mediapm::output::print_sync_summary(&summary);
                 match sync_exit_status(&summary) {
@@ -423,6 +419,9 @@ async fn main_cli() -> anyhow::Result<()> {
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
                 with_cli_service!(root, rt, &secret_policy, mut service, {
+                    mediapm::output::print_auth_in_use(
+                        &service.resolve_effective_paths()?.auth_file,
+                    )?;
                     let recheck_override = resolve_recheck_override(args.recheck_policy);
                     let no_progress = args.no_progress;
                     let summary = service
@@ -2123,7 +2122,6 @@ mod tests {
             workflow: mediapm::WorkflowStep::default(),
             materialize: mediapm::MaterializeStep::default(),
             steps: vec![],
-            github_account: None,
             step_outputs_dirs: vec![],
             warnings: vec![],
         }
@@ -2221,7 +2219,6 @@ mod tests {
             removed_tools: 0,
             unchanged_tools: 0,
             failed_tools: 0,
-            github_account: None,
             warnings: vec![],
         }
     }

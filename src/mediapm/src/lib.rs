@@ -134,7 +134,7 @@ pub struct MediaPackage {
 /// beside its counters. Bumping this is how a reader tells a report with the
 /// current namespaces and counters from an older one; the version moves only
 /// when a namespace, a counter, or a field is added, removed, or renamed.
-pub const SYNC_REPORT_VERSION: u32 = 6;
+pub const SYNC_REPORT_VERSION: u32 = 7;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -244,13 +244,6 @@ pub struct SyncSummary {
     /// non-empty list did not run, and the report renders its line as skipped
     /// instead of as a row of zero counters. See [`SyncStep::is_selected`].
     pub steps: Vec<SyncStep>,
-    /// Account login of the stored `GitHub` credential, when the tools phase
-    /// authenticated at least one request with it.
-    ///
-    /// `None` is the anonymous default: no credential was stored, or no
-    /// request needed one. A rejected credential leaves this `None` too (the
-    /// request falls back to anonymous) and reports the cause as a warning.
-    pub github_account: Option<String>,
     /// Conductor-written step-output directories, one per managed workflow
     /// that wrote a run folder.
     ///
@@ -343,9 +336,6 @@ pub struct ToolsSyncSummary {
     /// reads it before the warnings so a counted failure is never reported as a
     /// mere notice.
     pub failed_tools: usize,
-    /// Account login of the stored `GitHub` credential, when the pass
-    /// authenticated at least one request with it. `None` means anonymous.
-    pub github_account: Option<String>,
     /// Tool-specific warnings, one per notice the pass reported.
     ///
     /// Non-empty means [`crate::output::tool_sync_outcome`] answers

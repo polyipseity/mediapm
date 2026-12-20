@@ -22,7 +22,7 @@
 
 use std::path::Path;
 
-use super::subprocess::run_sync;
+use super::subprocess::{AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, run_sync, seed_auth_file};
 
 /// A V2 document with no media, no hierarchy and no tools. A sync over it
 /// still walks all three phases, so all three are phases that would draw,
@@ -104,6 +104,10 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         SYNC_REPORT_STEP_MARKERS.iter().all(|marker| stdout.contains(marker)),
         "the sync must reach its three-line report, so the phases that would have drawn all ran; stdout:\n{stdout}"
     );
+    assert!(
+        !stdout.contains("Auth:"),
+        "logged out means the banner is silent, not a 'none' line; stdout:\n{stdout}"
+    );
     let root_line = step_outputs_root_line(workspace.path());
     let root_at = stdout
         .find(&root_line)
@@ -127,6 +131,56 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         !stream_carries_panic(&stderr) && !stream_carries_panic(&stdout),
         "no panic may appear in the captured streams; stderr:\n{stderr}\nstdout:\n{stdout}"
     );
+}
+
+/// A seeded auth file is announced at the very start, in a fixed order, with
+/// progress on and off, and never by secret.
+///
+/// The banner is printed before any progress screen exists, so it must reach
+/// stdout in both modes and precede the end-of-run report. Reading the real
+/// binary's stdout is what proves the call site resolves the effective auth
+/// path and that `--no-progress` does not gate it.
+#[test]
+fn sync_announces_auth_in_use_before_the_report_in_both_progress_modes() {
+    let workspace = isolated_workspace();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+    seed_auth_file(workspace.path());
+
+    for no_progress in [true, false] {
+        let output = run_sync(workspace.path(), cache_home.path(), no_progress);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "sync must succeed (no_progress={no_progress}), stderr:\n{stderr}"
+        );
+        let report_at = stdout
+            .find(SYNC_REPORT_STEP_MARKERS[0])
+            .unwrap_or_else(|| panic!("the report must still run; stdout:\n{stdout}"));
+        let mut previous = 0;
+        for line in SEEDED_AUTH_BANNER {
+            let at = stdout.find(line).unwrap_or_else(|| {
+                panic!(
+                    "missing banner line {line:?} (no_progress={no_progress}); stdout:\n{stdout}"
+                )
+            });
+            assert!(
+                at < report_at,
+                "the banner precedes the report: {line:?} at {at}, report at {report_at}; \
+                 stdout:\n{stdout}"
+            );
+            assert!(
+                at >= previous,
+                "banner order is GitHub, MusicBrainz, AcoustID; {line:?} came out of order; \
+                 stdout:\n{stdout}"
+            );
+            previous = at;
+        }
+        for secret in AUTH_SENTINEL_SECRETS {
+            assert!(!stdout.contains(secret), "the banner leaked {secret}; stdout:\n{stdout}");
+            assert!(!stderr.contains(secret), "a stream leaked {secret}; stderr:\n{stderr}");
+        }
+    }
 }
 
 /// The control run: the same binary and config without `--no-progress` does

@@ -4445,6 +4445,7 @@ async fn run_online_demo(
             );
         }
 
+        mediapm::output::print_auth_in_use(&sync_service.resolve_effective_paths()?.auth_file)?;
         let summary = sync_service
             .sync_library_with_options(demo_sync_options(sync_timeouts, false))
             .await
