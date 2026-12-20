@@ -7926,6 +7926,130 @@ mod tests {
         }
     }
 
+    /// Payload size of the CAS throughput probe.
+    const CAS_PROBE_SIZE: usize = 128 * 1024 * 1024;
+    /// The same payload size in MiB, for the rate line (no lossy cast).
+    const CAS_PROBE_MIB: f64 = 128.0;
+    /// Chunk size the probe reads and writes with.
+    const CAS_PROBE_CHUNK: usize = 256 * 1024;
+
+    /// Prints one probe stage as wall time and MiB/s.
+    fn report_cas_probe(name: &str, elapsed: std::time::Duration) {
+        eprintln!(
+            "{name:<34} {:>7.3} s  {:>7.1} MiB/s",
+            elapsed.as_secs_f64(),
+            CAS_PROBE_MIB / elapsed.as_secs_f64()
+        );
+    }
+
+    /// Reads `path` once in probe chunks, optionally hashing as the CAS import does.
+    async fn read_probe_payload(path: &std::path::Path, sha: bool, b3: bool) {
+        use sha2::Digest;
+        use tokio::io::AsyncReadExt;
+
+        let mut file = tokio::fs::File::open(path).await.unwrap();
+        let mut buf = vec![0u8; CAS_PROBE_CHUNK];
+        let mut sha256 = sha.then(sha2::Sha256::new);
+        let mut blake3 = b3.then(blake3::Hasher::new);
+        loop {
+            let n = file.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            if let Some(hasher) = sha256.as_mut() {
+                hasher.update(&buf[..n]);
+            }
+            if let Some(hasher) = blake3.as_mut() {
+                hasher.update(&buf[..n]);
+            }
+        }
+        std::hint::black_box((sha256.map(sha2::Digest::finalize), blake3.map(|h| h.finalize())));
+    }
+
+    /// Prints where the CAS import time of a large payload goes.
+    ///
+    /// Ignored because it measures rather than asserts. Run with
+    /// `RUSTC_WRAPPER= cargo test -p mediapm-conductor --lib --release probe_cas_import_throughput -- --ignored --nocapture`.
+    /// Each case runs over 128 MiB: the same file read, the same read with the
+    /// hashing the import performs, a plain copy with `sync_all`, then the real
+    /// `FileSystemCas` import from memory and from a file with and without the
+    /// progress callback. Running it in the unoptimized profile measures what
+    /// an unoptimized build does, which is a different number entirely.
+    #[tokio::test]
+    #[ignore = "measurement probe; run explicitly with --ignored --nocapture"]
+    async fn probe_cas_import_throughput() {
+        let base = pseudo_random_buffer(CAS_PROBE_SIZE);
+        let dir = mediapm_utils::temp::output_dir().expect("temp root");
+        let payload_path = dir.path().join("payload.bin");
+        std::fs::write(&payload_path, &base).unwrap();
+        let cas = mediapm_cas::FileSystemCas::open(&dir.path().join("cas")).await.unwrap();
+
+        let start = std::time::Instant::now();
+        read_probe_payload(&payload_path, false, false).await;
+        report_cas_probe("read only", start.elapsed());
+
+        let start = std::time::Instant::now();
+        read_probe_payload(&payload_path, true, false).await;
+        report_cas_probe("read + sha256", start.elapsed());
+
+        let start = std::time::Instant::now();
+        read_probe_payload(&payload_path, true, true).await;
+        report_cas_probe("read + sha256 + blake3", start.elapsed());
+
+        let start = std::time::Instant::now();
+        {
+            let mut file = std::fs::File::create(dir.path().join("plain-copy.bin")).unwrap();
+            let mut source = std::io::BufReader::with_capacity(
+                CAS_PROBE_CHUNK,
+                std::fs::File::open(&payload_path).unwrap(),
+            );
+            std::io::copy(&mut source, &mut file).unwrap();
+            file.sync_all().unwrap();
+        }
+        report_cas_probe("plain copy + sync_all", start.elapsed());
+
+        let start = std::time::Instant::now();
+        let hash = cas.put_stream(&base[..]).await.unwrap();
+        report_cas_probe("cas.put_stream (memory reader)", start.elapsed());
+        std::hint::black_box(hash);
+
+        // Each CAS case imports distinct bytes (one byte flipped), so none of
+        // them takes the already-materialized skip.
+        for (name, callback) in [
+            ("cas.put_stream (file + sha256)", None),
+            ("cas.put_stream (+ no-op cb)", Some(false)),
+            ("cas.put_stream (+ bar-like cb)", Some(true)),
+        ] {
+            let mut payload = base.clone();
+            payload[0] = payload[0].wrapping_add(1);
+            std::fs::write(&payload_path, &payload).unwrap();
+            let file = tokio::fs::File::open(&payload_path).await.unwrap();
+            let start = std::time::Instant::now();
+            let hash = match callback {
+                None => cas.put_stream(Sha256Tee::new(file)).await.unwrap(),
+                Some(bar_like) => {
+                    let sink = std::sync::Arc::new(std::sync::Mutex::new(0u64));
+                    let on_bytes = move |read: u64| {
+                        let mut done = sink.lock().unwrap();
+                        *done += read;
+                        if bar_like {
+                            let prefix = format!(
+                                "{}{}{}{}{}",
+                                "tool", "1.2.3", "cas", *done, CAS_PROBE_SIZE
+                            );
+                            std::hint::black_box(&prefix);
+                        }
+                    };
+                    let mut reader =
+                        CasProgressReader { inner: Sha256Tee::new(file), on_bytes: &on_bytes };
+                    cas.put_stream(&mut reader).await.unwrap()
+                }
+            };
+            report_cas_probe(name, start.elapsed());
+            std::hint::black_box(hash);
+        }
+    }
+
     /// The process phase is complete while its CAS import blocks.
     ///
     /// Packing is the process phase's measured work, so its items reach the
