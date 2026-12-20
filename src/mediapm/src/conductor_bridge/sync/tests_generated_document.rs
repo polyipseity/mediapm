@@ -346,6 +346,52 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
     );
 }
 
+/// A first sync stamps the caller's step-output policy even though the
+/// generated document did not exist at boot.
+///
+/// The boot mirrors the policy only into an existing generated document, so a
+/// fresh workspace's first sync is the write that carries it. This fixture
+/// deliberately starts without the file and asserts the saved document holds
+/// the caller's non-default policy, not the conductor defaults.
+#[tokio::test]
+async fn first_reconcile_stamps_the_caller_step_output_policy() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    assert!(
+        !paths.conductor_generated_ncl.exists(),
+        "this fixture must not pre-create the generated document"
+    );
+    let policy = crate::config::RuntimeStepOutputConfig { save: false, retention_seconds: None };
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let result = reconcile_desired_tools_until(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        None,
+        &ProgressScreen::disabled(),
+        None,
+        None,
+        policy,
+    )
+    .await;
+    assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
+
+    let document = load_conductor_generated_document(&paths).expect("load generated document");
+    assert_eq!(
+        document.runtime.step_output,
+        mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
+        "the first written generated document must carry the caller's policy"
+    );
+}
+
 /// The generated conductor document carries mediapm's effective step-output
 /// policy, so a boot merges the same values the sync resolved.
 ///

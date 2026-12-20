@@ -1064,10 +1064,6 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
-        ffmpeg_bin = {
-          kind = "string",
-          required = false,
-        },
         ffmpeg_version = {
           kind = "string",
           required = false,
@@ -1120,10 +1116,6 @@ managed tool content root for sd
           kind = "string",
           required = false,
         },
-        musicbrainz_identity = {
-          kind = "string",
-          required = false,
-        },
         musicbrainz_recording_id = {
           kind = "string",
           required = false,
@@ -1141,10 +1133,6 @@ managed tool content root for sd
           required = false,
         },
         only_my_genres = {
-          kind = "string",
-          required = false,
-        },
-        output_container = {
           kind = "string",
           required = false,
         },
@@ -1173,10 +1161,6 @@ managed tool content root for sd
           required = false,
         },
         use_genres = {
-          kind = "string",
-          required = false,
-        },
-        write_all_images = {
           kind = "string",
           required = false,
         },
@@ -1775,7 +1759,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
           depends_on = [
             "2.1-ffmpeg-media",
           ],
-          id = "3.2-rsgain-audio-loudness",
+          id = "3.1-rsgain-audio-loudness",
           inputs = {
             input_content = "${step_output.2.1-ffmpeg-media.primary}",
             input_extension = "m4a",
@@ -1791,14 +1775,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "3.2-rsgain-audio-loudness",
+            "3.1-rsgain-audio-loudness",
           ],
           id = "4.1-media-tagger-audio-metadata",
           inputs = {
-            input_content = "${step_output.3.2-rsgain-audio-loudness.output_content}",
-            musicbrainz_identity = "explicit",
+            input_content = "${step_output.3.1-rsgain-audio-loudness.output_content}",
             musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
-            write_all_images = "false",
           },
           max_retries = 0,
           outputs = {
@@ -1818,13 +1800,13 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         {
           depends_on = [
             "4.1-media-tagger-audio-metadata",
-            "3.2-rsgain-audio-loudness",
+            "3.1-rsgain-audio-loudness",
           ],
           id = "4.2-media-tag-edit-audio-apply",
           inputs = {
             cover_art_content = "${step_output.4.1-media-tagger-audio-metadata.sandbox_artifacts}",
             ffmetadata_content = "${step_output.4.1-media-tagger-audio-metadata.content}",
-            input_content = "${step_output.3.2-rsgain-audio-loudness.output_content}",
+            input_content = "${step_output.3.1-rsgain-audio-loudness.output_content}",
           },
           max_retries = 0,
           outputs = {

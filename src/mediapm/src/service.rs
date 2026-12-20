@@ -1408,6 +1408,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &tool_screen,
             Some(Arc::clone(&tool_overall)),
             deadline,
+            runtime_storage.step_output,
         )
         .await;
         // The phase's screen is kept live through its `[prn]` prune bar, which

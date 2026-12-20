@@ -90,7 +90,6 @@ pub(crate) const V2_NCL_SOURCE: &str = include_str!("v2.ncl");
 /// The `v3.ncl` contract, which owns the migration up from `v2` and down
 /// from `v4`.
 pub(crate) const V3_NCL_SOURCE: &str = include_str!("v3.ncl");
-/// The `v4.ncl` contract, which owns the migration up from `v3` and down
 /// The `v4.ncl` contract, which owns the migrations up from `v3` and down
 /// from `v5`.
 pub(crate) const V4_NCL_SOURCE: &str = include_str!("v4.ncl");

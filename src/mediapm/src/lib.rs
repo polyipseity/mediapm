@@ -134,7 +134,7 @@ pub struct MediaPackage {
 /// beside its counters. Bumping this is how a reader tells a report with the
 /// current namespaces and counters from an older one; the version moves only
 /// when a namespace, a counter, or a field is added, removed, or renamed.
-pub const SYNC_REPORT_VERSION: u32 = 5;
+pub const SYNC_REPORT_VERSION: u32 = 6;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

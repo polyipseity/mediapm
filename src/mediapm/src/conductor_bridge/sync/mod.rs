@@ -2452,11 +2452,23 @@ pub(crate) fn mirror_step_output_policy_into_generated_document(
     policy: crate::config::RuntimeStepOutputConfig,
 ) -> Result<(), MediaPmError> {
     let mut document = load_conductor_generated_document(paths)?;
+    stamp_step_output_policy(&mut document, policy);
+    save_conductor_generated_document(paths, &document)
+}
+
+/// Records mediapm's effective step-output policy on a generated document.
+///
+/// The conductor's resolved runtime config owns the effective settings at run
+/// time, so the generated half must carry mediapm's effective policy before a
+/// boot; the user document stays authoritative for its own edits.
+pub(crate) fn stamp_step_output_policy(
+    document: &mut NickelDocument,
+    policy: crate::config::RuntimeStepOutputConfig,
+) {
     document.runtime.step_output = mediapm_conductor::config::StepOutputPolicy {
         save: policy.save,
         retention_seconds: policy.retention_seconds,
     };
-    save_conductor_generated_document(paths, &document)
 }
 
 /// Runs the full tool-reconciliation cycle for the current workspace.
@@ -2531,6 +2543,7 @@ pub(crate) async fn reconcile_desired_tools(
         progress_group,
         overall_bar,
         None,
+        crate::config::RuntimeStepOutputConfig::default(),
     )
     .await
 }
@@ -2555,13 +2568,18 @@ fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 /// env write, state save, and prune -- runs without a deadline: a pool that
 /// succeeded within the budget finishes its writes, because a timeout reported
 /// after committed writes would call committed work a failure.
+///
+/// `step_output_policy` is mediapm's already-resolved step-output setting. The
+/// phase stamps it on the generated document it writes, so the conductor run
+/// that follows sees the same `save` and retention the user document states,
+/// even in a workspace whose generated document did not exist at boot.
 #[expect(
     clippy::too_many_lines,
     reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 13 parameters are distinct required inputs"
+    reason = "reconciliation entrypoint; all 14 parameters are distinct required inputs"
 )]
 pub(crate) async fn reconcile_desired_tools_until(
     workspace_cas: Arc<FileSystemCas>,
@@ -2577,6 +2595,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
     deadline: Option<PhaseDeadline>,
+    step_output_policy: crate::config::RuntimeStepOutputConfig,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
     // A budget already spent before the phase starts is reported before any
     // work: nothing is open yet to shut down, and the phase could only render
@@ -3160,6 +3179,13 @@ pub(crate) async fn reconcile_desired_tools_until(
         // adds. The external-data invariant can reject a merge of it against a
         // user document that names a hash only the media plan declares; the
         // reader's next attempt succeeds once the second save lands.
+        //
+        // The step-output policy is stamped here as well as at boot: this is
+        // the first write of a fresh workspace's generated document, so a
+        // first sync that never found the file would otherwise run the
+        // conductor on its defaults and ignore `mediapm.ncl`'s `save` and
+        // retention.
+        stamp_step_output_policy(&mut generated_doc, step_output_policy);
         save_conductor_generated_document(paths, &generated_doc)?;
 
         // 6. Prune filesystem tool directories not in the active set. The
