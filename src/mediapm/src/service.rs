@@ -532,17 +532,17 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// different case: nothing is contending to explain it, so it is reported
     /// as an error.
     ///
+    /// The document is resolved before the registry check, so a document that
+    /// cannot be read is reported even for a tool with no recorded entry: that
+    /// case used to answer `true` without ever reading it. Reporting the broken
+    /// document is deliberate, the same way the cache-root case above reports
+    /// what it cannot determine instead of guessing.
+    ///
     /// # Panics
     ///
     /// Panics on an internal invariant violation: a `tool_id` declared in
     /// `effective.tools` at the `is_none()` guard must still be present at
     /// the later `unwrap()`.
-    ///
-    /// The document is resolved before the registry check, so a document that
-    /// cannot be read is reported even for a tool with no recorded entry: that
-    /// case used to answer `true` without ever reading it. Reporting the broken
-    /// document is deliberate, the same way the cache-root case below reports
-    /// what it cannot determine instead of guessing.
     ///
     /// # Errors
     ///
@@ -2526,7 +2526,7 @@ mod tests {
     /// load moved to a blocking-pool thread would escape the count, which is why
     /// the lower bound is asserted too.
     #[tokio::test]
-    async fn a_no_op_sync_evaluates_the_document_at_most_twice() {
+    async fn a_no_op_sync_evaluates_the_document_once_or_twice() {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
