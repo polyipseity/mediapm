@@ -454,10 +454,11 @@ pub(super) async fn fetch_and_import_tool_payload(
     let process_bar = group.add_bar_with_prefix(total_process_items, &bar_prefix("pro"));
     process_bar.set_animating(true);
     error_bars.push(process_bar.clone());
-    // The CAS-import row is the process phase's visible tail: the payload is
-    // packed when `[pro]` finalizes, but the bytes are still being written into
-    // the content-addressed store. It opens empty and is driven by the CAS
-    // snapshots, so it never claims bytes the store has not taken.
+    // The CAS-import row is independent work, not the process phase's tail:
+    // the payload is packed when `[pro]` turns green, but the bytes are still
+    // being written into the content-addressed store. It opens empty and is
+    // driven by the CAS snapshots, so it never claims bytes the store has not
+    // taken.
     let cas_bar = group.add_bar_with_prefix(0, &bar_prefix("cas"));
     cas_bar.set_animating(true);
     error_bars.push(cas_bar.clone());
@@ -465,11 +466,14 @@ pub(super) async fn fetch_and_import_tool_payload(
     let cas_bar_cb = cas_bar.clone();
     let pp_tool_id = tool_id.to_string();
     let pp_version_suffix = version_suffix.clone();
+    // Each phase's row ends with its own work. The provider's Finalizing state
+    // means no measured progress can arrive anymore, so the row is finished
+    // green there instead of being held cyan (`begin_finalizing`) while the
+    // other phase, the payload README, or the result merge still run: `[pro]`
+    // turns green when packing/hashing ends even though `[cas]` keeps
+    // streaming, and `[cas]` turns green when the last import lands.
     let pp_progress: Option<ProviderProgressCallback> = Some(Arc::new(move |snap| {
         if snap.phase == ProviderPhase::Cas {
-            if snap.state == ProviderProgressState::Finalizing {
-                cas_bar_cb.begin_finalizing();
-            }
             cas_bar_cb.set_prefix_components(PrefixComponents {
                 marker: String::new(),
                 tool_name: pp_tool_id.clone(),
@@ -480,10 +484,10 @@ pub(super) async fn fetch_and_import_tool_payload(
             });
             cas_bar_cb.set_position(snap.bytes.0);
             cas_bar_cb.set_total(snap.bytes.1);
-        } else {
             if snap.state == ProviderProgressState::Finalizing {
-                process_bar_cb.begin_finalizing();
+                cas_bar_cb.finish_success();
             }
+        } else {
             process_bar_cb.set_prefix_components(PrefixComponents {
                 marker: String::new(),
                 tool_name: pp_tool_id.clone(),
@@ -494,6 +498,9 @@ pub(super) async fn fetch_and_import_tool_payload(
             });
             process_bar_cb.set_position(snap.bytes.0);
             process_bar_cb.set_total(snap.bytes.1);
+            if snap.state == ProviderProgressState::Finalizing {
+                process_bar_cb.finish_success();
+            }
         }
     }));
     // Fetch feedback: a multi-candidate chain can serve a different member
@@ -1044,7 +1051,7 @@ mod tests {
     }
 
     /// A CAS whose streamed payload import blocks until the test releases it,
-    /// so the `[pro]` row can be read while finalization is still running.
+    /// so the `[cas]` row can be read while its import is still running.
     struct BlockingCas {
         inner: InMemoryCas,
         entered: Semaphore,
@@ -1077,8 +1084,8 @@ mod tests {
             use tokio::io::AsyncReadExt;
             let mut buf = Vec::new();
             reader.read_to_end(&mut buf).await?;
-            // Announce the import, then block: the `[pro]` row must read
-            // finalizing, not success, while this runs.
+            // Announce the import, then block: the `[cas]` row must read
+            // active, not success, while this runs.
             self.entered.add_permits(1);
             self.release.acquire().await.expect("release semaphore").forget();
             self.inner.put(bytes::Bytes::from(buf)).await
@@ -1123,10 +1130,14 @@ mod tests {
         .expect("the CAS import parks");
     }
 
-    /// The `[pro]` row is finalizing (cyan, never green) while its CAS import
-    /// is blocked, and turns green only after provisioning finishes it.
+    /// The `[pro]` row is green as soon as packing ends, while the CAS import
+    /// is still blocked, and `[cas]` carries the import on its own row.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one provisioning scenario: fixture setup, the blocked frame, and the released frame; splitting it would duplicate the fixture"
+    )]
     #[tokio::test]
-    async fn process_row_is_finalizing_while_its_cas_import_blocks() {
+    async fn process_row_is_green_while_its_cas_import_blocks() {
         let _env = lock_process_env();
         let mock_server = MockServer::start().await;
         let zip = test_zip(&[("tool", b"fake executable bytes")]);
@@ -1191,11 +1202,11 @@ mod tests {
         ));
         wait_for_cas_import(&mut provisioning, &cas, "provisioning").await;
 
-        let process_row = |contents: &str| {
+        let row = |contents: &str, phase: &str| {
             contents
                 .lines()
-                .find(|line| line.contains("[pro]"))
-                .unwrap_or_else(|| panic!("no [pro] row in:\n{contents}"))
+                .find(|line| line.contains(phase))
+                .unwrap_or_else(|| panic!("no {phase} row in:\n{contents}"))
                 .to_string()
         };
         // `console` turns colour off when stdout is not a TTY, as under a test
@@ -1208,33 +1219,43 @@ mod tests {
         // formatted frame; the text itself is unchanged.
         let blocked_grid =
             String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
-        let blocked = process_row(&blocked_grid);
+        let blocked = row(&blocked_grid, "[pro]");
         assert!(
-            blocked.contains("\x1b[36m…"),
-            "a blocked CAS import renders the cyan finalizing marker: {blocked:?}"
+            blocked.contains("\x1b[32m█"),
+            "the process row is green once its measured work ends: {blocked:?}"
         );
-        assert!(!blocked.contains("\x1b[32m"), "a finalizing row is never green: {blocked:?}");
+        assert!(!blocked.contains('…'), "a green row drops the finalizing marker: {blocked:?}");
         assert!(
-            blocked.contains("0/2"),
-            "no archive item is counted before its payload lands in CAS: {blocked:?}"
+            blocked.contains("2/2"),
+            "both archive items are counted when packing ends: {blocked:?}"
+        );
+        let blocked_cas = row(&blocked_grid, "[cas]");
+        assert!(
+            !blocked_cas.contains("\x1b[32m█"),
+            "the CAS row is not green before its import lands: {blocked_cas:?}"
+        );
+        assert!(
+            blocked_cas.contains("0/"),
+            "the CAS row opens at zero taken bytes: {blocked_cas:?}"
         );
 
         cas.release.add_permits(1);
         provisioning.await.expect("provisioning succeeds once the import lands");
 
-        // Success is the only thing that turns the row green, and it can only
-        // run after the import returned.
+        // The process row was already green; the CAS row turns green when the
+        // import lands.
         screen.tick();
         let finished_grid =
             String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
-        let finished = process_row(&finished_grid);
+        let finished = row(&finished_grid, "[pro]");
         assert!(
-            !finished.contains('…'),
-            "a finished row drops the finalizing marker: {finished:?}"
+            finished.contains("\x1b[32m█") && finished.contains("2/2"),
+            "the process row stays green at its total: {finished:?}"
         );
+        let finished_cas = row(&finished_grid, "[cas]");
         assert!(
-            finished.contains("2/2"),
-            "both archive items are counted once the import landed: {finished:?}"
+            finished_cas.contains("\x1b[32m█"),
+            "the CAS row is green once the import lands: {finished_cas:?}"
         );
         cache.shutdown().await;
     }

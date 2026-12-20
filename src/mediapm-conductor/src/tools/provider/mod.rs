@@ -1146,17 +1146,19 @@ fn url_serves_checksum(url: &str) -> bool {
 ///   tar entry, and sub-entry callbacks fire every `SUB_ENTRY_CHUNK` (64
 ///   KiB) bytes consumed.
 ///
-/// - **Binary sources**: a single callback fires after the source is fully
-///   processed (hashing runs on the CPU pool, then the bytes are CAS-imported).
+/// - **Binary sources**: a single callback fires after the source's measured
+///   work (hashing on the CPU pool) is over; the CAS import that follows is
+///   reported on the CAS phase.
 ///
 /// - **Repacking (compress item)**: each member is written once into the
 ///   payload, and the sink fires sub-entry callbacks every `SUB_ENTRY_CHUNK`
 ///   bytes written, keeping the bar smooth during the pack phase.
 ///
 /// The per-source item callback in the main loop below advances the item
-/// counter — the prefix shows `{tool} [process] 1/3`, `2/3`, `3/3` — while
-/// the per-chunk unpack/pack callbacks above smoothly fill the bytes
-/// bar.
+/// counter once that source's measured work is over — the prefix shows
+/// `{tool} [process] 1/3`, `2/3`, `3/3` — while the per-chunk unpack/pack
+/// callbacks above smoothly fill the bytes bar. The CAS import is a separate
+/// phase with its own bar, so it never delays the process count.
 ///
 /// Progress reporting uses [`DownloadedSource::expected_size`] for the
 /// aggregated byte total (falling back to `bytes.len()` when unset).  The
@@ -2123,9 +2125,10 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CasProgressReader
 /// deliver a lower count after a faster one. Every Process snapshot goes
 /// through this function for that reason; byte-only updates pass `items = 0`.
 ///
-/// An item is only ever counted here after its artifact landed (CAS import for
-/// process items), never while it is still being produced: the tally is a
-/// statement about durable work, not about estimated progress.
+/// A process item is counted once its measured work (pack, hash, read) is over,
+/// never while it is still being produced: the tally is a statement about work
+/// this phase did, not about estimated progress. The CAS import that follows is
+/// reported on its own phase, so it neither advances nor holds back this count.
 fn report_process_progress(
     completed: &Mutex<u64>,
     items: u64,
@@ -2150,10 +2153,11 @@ fn report_process_progress(
 /// Marks one source's measured work (pack, hash, read) finished.
 ///
 /// The last source to finish flips the phase to
-/// [`ProviderProgressState::Finalizing`]: the remaining CAS imports, the
-/// payload README put, and the result merge may still run, but no measured byte
-/// or item progress can arrive anymore. The last decrement reports, so the bar
-/// sees the count reached so far at the transition.
+/// [`ProviderProgressState::Finalizing`]: every process item is already counted
+/// (each source advances its items before this call), and the remaining CAS
+/// imports, the payload README put, and the result merge run on other phases or
+/// off the bar. No measured byte or item progress can arrive anymore. The last
+/// decrement reports, so the bar sees the completed count at the transition.
 fn finish_process_measured_work(
     measured_remaining: &AtomicU64,
     completed: &Mutex<u64>,
@@ -2367,8 +2371,9 @@ async fn process_single_source(
                         compress_budget.set_total(compress_idx, pos);
                     }
                     compress_budget.set_pos(compress_idx, pos);
-                    // Bytes only: the archive's items are counted once its payload
-                    // is in CAS (see below), never while it is still packing.
+                    // Bytes only: the items are counted once this source's
+                    // measured work is over (see below), never while it is
+                    // still packing.
                     report_process_progress(
                         &compress_items,
                         0,
@@ -2410,6 +2415,16 @@ async fn process_single_source(
         // Item 1: compress — refine total to the bytes actually written.
         budget.set_total(compress_idx, packed.content_bytes);
         budget.set_pos(compress_idx, packed.content_bytes);
+        // Both archive items are complete: the payload is packed. The CAS
+        // import below is the next phase's work and does not move this count.
+        report_process_progress(
+            completed_items,
+            2,
+            progress_cb,
+            total_items,
+            budget,
+            measured_remaining,
+        );
         // The pack is this source's measured work; the last source to reach
         // here flips the phase to Finalizing while CAS imports still run.
         finish_process_measured_work(
@@ -2466,15 +2481,6 @@ async fn process_single_source(
         };
         let (hash, sha256) = stream_payload_into_cas(&packed, cas, &on_bytes).await?;
         finish_cas_item(cas_completed, total_sources, progress_cb, cas_budget, cas_remaining);
-        // Both archive items are durable now that the payload is in CAS.
-        report_process_progress(
-            completed_items,
-            2,
-            progress_cb,
-            total_items,
-            budget,
-            measured_remaining,
-        );
         let key = format!("{key_prefix}/");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -2517,6 +2523,16 @@ async fn process_single_source(
                     )));
                 }
             };
+        // The hash is this source's measured work, so the process item is
+        // complete before the CAS import starts.
+        report_process_progress(
+            completed_items,
+            1,
+            progress_cb,
+            total_items,
+            budget,
+            measured_remaining,
+        );
         // The hash is this source's measured work; the last source to reach
         // here flips the phase to Finalizing while CAS imports still run.
         finish_process_measured_work(
@@ -2540,15 +2556,6 @@ async fn process_single_source(
         // rather than when the put started.
         cas_budget.set_pos(cas_item_idx, cost);
         finish_cas_item(cas_completed, total_sources, progress_cb, cas_budget, cas_remaining);
-        // The binary item is durable now that its bytes are in CAS.
-        report_process_progress(
-            completed_items,
-            1,
-            progress_cb,
-            total_items,
-            budget,
-            measured_remaining,
-        );
         let key = format!("{key_prefix}/{filename}");
         let mut cm = BTreeMap::new();
         cm.insert(key.clone(), hash.to_hex());
@@ -6443,11 +6450,16 @@ mod tests {
 
         let all = snapshots.lock().unwrap().clone();
         assert!(!all.is_empty(), "the progress callbacks fired");
+        // The CAS phase owns a separate tally (its own items restart at 0), so
+        // monotonicity is asserted within the process phase only.
         let mut previous = 0u64;
         for (i, snap) in all.iter().enumerate() {
+            if snap.phase != ProviderPhase::Process {
+                continue;
+            }
             assert!(
                 snap.items.0 >= previous,
-                "item count decreased at snapshot {i}: {} < {previous}",
+                "process item count decreased at snapshot {i}: {} < {previous}",
                 snap.items.0
             );
             previous = snap.items.0;
@@ -7858,13 +7870,14 @@ mod tests {
         }
     }
 
-    /// The process phase is Finalizing, not done, while its CAS import blocks.
+    /// The process phase is complete while its CAS import blocks.
     ///
-    /// The item tally may only reach its total after the artifact is in CAS,
-    /// so the blocked import is exactly the window where the bar must read
-    /// Finalizing (cyan, unfinished) rather than a completed count.
+    /// Packing is the process phase's measured work, so its items reach the
+    /// total (and the phase reads Finalizing) before the import is announced.
+    /// The blocked import is the CAS phase's own window: it stays Active with
+    /// no landed item, and the process tally never moves again.
     #[tokio::test]
-    async fn process_is_finalizing_while_a_cas_import_blocks() {
+    async fn process_is_complete_while_a_cas_import_blocks() {
         let zip = synthetic_zip(&[("tool", EXEC_BYTES)]);
         let cas = BlockingCas::new();
         let downloaded = DownloadedSources {
@@ -7904,16 +7917,36 @@ mod tests {
         .expect("the CAS import parks");
         {
             let all = snapshots.lock().unwrap();
-            assert!(
-                all.iter().any(|snap| snap.state == ProviderProgressState::Finalizing
-                    && snap.items.0 < snap.items.1),
-                "a blocked CAS import must be reported as Finalizing with items short of the total: {all:?}"
+            let last_process = all
+                .iter()
+                .rposition(|snap| snap.phase == ProviderPhase::Process)
+                .expect("the process phase reported");
+            let first_cas = all
+                .iter()
+                .position(|snap| snap.phase == ProviderPhase::Cas)
+                .expect("the CAS phase was announced");
+            assert_eq!(
+                all[last_process].state,
+                ProviderProgressState::Finalizing,
+                "the process phase ends before the CAS import: {all:?}"
+            );
+            assert_eq!(
+                all[last_process].items,
+                (2, 2),
+                "both process items are counted when packing ends: {all:?}"
             );
             assert!(
-                !all.iter().any(|snap| snap.items.0 == snap.items.1
-                    && snap.state != ProviderProgressState::Finalizing),
-                "no item may be reported complete before finalization: {all:?}"
+                last_process < first_cas,
+                "the process phase completes before the CAS import is announced: {all:?}"
             );
+            let last = all.last().expect("the blocked import reports");
+            assert_eq!(last.phase, ProviderPhase::Cas, "the CAS phase owns the parked import");
+            assert_eq!(
+                last.state,
+                ProviderProgressState::Active,
+                "the blocked import is still active: {last:?}"
+            );
+            assert_eq!(last.items, (0, 1), "no CAS item landed while the import is parked");
         }
         cas.release.add_permits(1);
         process.await.expect("process succeeds once the CAS import lands");
@@ -7925,16 +7958,17 @@ mod tests {
             ProviderProgressState::Finalizing,
             "the last snapshot is finalizing"
         );
-        assert_eq!(last.items, (2, 2), "every item is durable by the final snapshot");
+        assert_eq!(last.items, (2, 2), "the process tally stays complete through the tail");
     }
 
-    /// A binary source's CAS item is counted only after its `put` returns.
+    /// A binary source's process item is counted when its hash ends, before
+    /// its CAS `put` lands.
     ///
-    /// The import phase is still Active while the put is parked (its bytes are
-    /// not durable yet), and its tally stays short of the total until they
-    /// are.
+    /// Hashing is the process phase's measured work, so the process tally is
+    /// complete while the import is still parked; the CAS phase owns the
+    /// import and stays Active with no landed item until the put returns.
     #[tokio::test]
-    async fn binary_item_is_counted_only_after_its_cas_put_lands() {
+    async fn binary_process_item_is_counted_before_its_cas_put_lands() {
         let cas = BlockingPutCas::new(0);
         let downloaded = binary_downloaded_sources();
         let snapshots: Arc<std::sync::Mutex<Vec<ProviderProgressSnapshot>>> =
@@ -7958,6 +7992,20 @@ mod tests {
         .expect("the CAS put parks");
         {
             let all = snapshots.lock().unwrap();
+            let last_process = all
+                .iter()
+                .rposition(|snap| snap.phase == ProviderPhase::Process)
+                .expect("the process phase reported");
+            assert_eq!(
+                all[last_process].state,
+                ProviderProgressState::Finalizing,
+                "the process phase ends before the import lands: {all:?}"
+            );
+            assert_eq!(
+                all[last_process].items,
+                (1, 1),
+                "the binary process item is counted once its hash ends: {all:?}"
+            );
             let last = all.last().expect("a snapshot precedes the blocked import");
             assert_eq!(last.phase, ProviderPhase::Cas, "the CAS phase owns the parked import");
             assert_eq!(
@@ -7968,11 +8016,7 @@ mod tests {
             assert_eq!(
                 last.items,
                 (0, 1),
-                "the binary item is not counted before its bytes land: {last:?}"
-            );
-            assert!(
-                !all.iter().any(|snap| snap.items.0 == snap.items.1),
-                "no item is counted complete while the import is parked: {all:?}"
+                "the CAS item is not counted before its bytes land: {last:?}"
             );
         }
         assert_eq!(
@@ -7992,7 +8036,14 @@ mod tests {
             ProviderProgressState::Finalizing,
             "the last snapshot is finalizing"
         );
-        assert_eq!(last.items, (1, 1), "the binary item is counted once its bytes are in CAS");
+        assert_eq!(last.items, (1, 1), "the process tally is complete at the end");
+        let last_cas = all
+            .iter()
+            .rev()
+            .find(|snap| snap.phase == ProviderPhase::Cas)
+            .expect("the CAS phase reported");
+        assert_eq!(last_cas.state, ProviderProgressState::Finalizing);
+        assert_eq!(last_cas.items, (1, 1), "the CAS item is counted once its bytes are in CAS");
     }
 
     /// The payload README is in CAS before the final Finalizing snapshot.

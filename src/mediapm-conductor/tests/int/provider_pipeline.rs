@@ -15,7 +15,7 @@ use mediapm_conductor::tools::provider::{
     ArchiveLayout, DownloadedSource, DownloadedSources, ResolvedSource, ResolvedToolFetch,
     SourceProducer, fetch_tool_sources, process_tool_sources, resolve_tool_fetch,
 };
-use mediapm_utils::progress::{ProviderProgressCallback, ProviderProgressSnapshot};
+use mediapm_utils::progress::{ProviderPhase, ProviderProgressCallback, ProviderProgressSnapshot};
 
 use crate::{EnvVarGuard, rpc_env_lock};
 
@@ -258,7 +258,13 @@ async fn process_fires_progress_per_source_entry() {
         .expect("three binary sources process");
 
     let all = snapshots.lock().expect("the snapshot recorder is never poisoned").clone();
-    let items: Vec<(u64, u64)> = all.iter().map(|snapshot| snapshot.items).collect();
+    // The CAS phase owns its own tally, so only the process phase's items are
+    // monotone against each other.
+    let items: Vec<(u64, u64)> = all
+        .iter()
+        .filter(|snapshot| snapshot.phase == ProviderPhase::Process)
+        .map(|snapshot| snapshot.items)
+        .collect();
     assert_eq!(items.first(), Some(&(0, 3)), "the initial snapshot starts at zero: {all:?}");
     let mut completed_so_far = 0;
     for (completed, total) in &items {
