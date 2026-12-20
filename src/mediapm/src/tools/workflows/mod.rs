@@ -603,10 +603,13 @@ fn validate_bracket_key(role: &str, value: &str) -> Result<(), MediaPmError> {
 
 /// Refuses one ZIP-member selector the reference syntax cannot carry.
 ///
-/// The member sits inside `:zip(<member>)`, which ends at its `)`, and the
-/// mediapm reference parser accepts it only when it is non-empty and free of
-/// `/` and `\`. A member failing these would be rejected after a successful
-/// sync, so it is refused where it is known, at plan build.
+/// The member sits inside `:zip(<member>)`, and every reader of the template
+/// scans it: the mediapm reference parser accepts it only when it is
+/// non-empty and free of `/` and `\`, the selector ends at its `)`, an
+/// unmatched `(` steals the conductor's backward paren match, a `"` starts a
+/// quoted span that runs to the end of the input, and `{`/`}` change its
+/// brace depth. A member failing these would be rejected or misread after a
+/// successful sync, so it is refused where it is known, at plan build.
 fn validate_zip_member(member: &str) -> Result<(), MediaPmError> {
     if member.is_empty() {
         return Err(MediaPmError::Workflow(
@@ -614,7 +617,7 @@ fn validate_zip_member(member: &str) -> Result<(), MediaPmError> {
                 .to_string(),
         ));
     }
-    match member.chars().find(|c| *c == '/' || *c == '\\' || *c == ')') {
+    match member.chars().find(|c| matches!(*c, '/' | '\\' | '(' | ')' | '"' | '{' | '}')) {
         Some(bad) => Err(MediaPmError::Workflow(format!(
             "step output zip member '{member}' contains '{bad}': the ':zip(<member>)' selector cannot carry it"
         ))),
@@ -1805,7 +1808,7 @@ mod tests {
             extension: None,
         };
 
-        for member in ["", "a/b", "a\\b", "a)b"] {
+        for member in ["", "a/b", "a\\b", "a(b", "a)b", "a\"b", "a{b", "a}b"] {
             let error = producer(member)
                 .to_binding()
                 .expect_err("a member the selector cannot carry must be refused");
