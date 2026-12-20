@@ -1927,6 +1927,14 @@ impl MediaPmService<FileSystemCas> {
     /// and [`SyncProgressOverrides::no_progress`] suppress; an injected terminal
     /// takes precedence over both.
     ///
+    /// # Output ownership
+    ///
+    /// The service never prints. Result lines, including the workflow-phase
+    /// `Step outputs root:` announcement, are rendered by the
+    /// [`SyncPhaseObserver`](crate::SyncPhaseObserver) the caller supplies:
+    /// a library caller that passes no observer gets the summaries but no
+    /// rendered line, and nothing is written to stdout unconditionally.
+    ///
     /// # Errors
     ///
     /// Returns the first critical error encountered; non-fatal issues are

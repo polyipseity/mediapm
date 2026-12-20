@@ -78,9 +78,10 @@ pub trait SyncPhaseObserver: Send + Sync {
     /// `step_outputs_root` is the directory run folders land under; the run
     /// folder itself is only known after a workflow writes one. It is
     /// announced even when the phase manages no workflow, since the root is
-    /// meaningful on its own. The default does nothing: the CLI observer
-    /// renders the announcement, and a library observer is not forced to write
-    /// to stdout.
+    /// meaningful on its own. Rendering is the observer's job: the default
+    /// does nothing, so a caller that passes no observer (or keeps the
+    /// default) gets no announcement at all. The CLI observer is the one that
+    /// prints it, and a library observer is not forced to write to stdout.
     fn on_workflow_phase_start(&self, _step_outputs_root: &Path) {}
 }
 

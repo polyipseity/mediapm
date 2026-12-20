@@ -449,6 +449,14 @@ fn render_skipped_step_line(label: &str) -> String {
     format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
 }
 
+/// The `→` marker every note line leads with, styled once.
+///
+/// The root announcement and the post-run report share it, so the note
+/// vocabulary is defined in one place instead of once per line.
+fn note_prefix() -> impl std::fmt::Display {
+    style("\u{2192}").cyan().bold()
+}
+
 /// Renders the workflow-phase announcement of the step-outputs root.
 ///
 /// The root is the only path known before a run, so the workflow phase prints
@@ -458,11 +466,7 @@ fn render_skipped_step_line(label: &str) -> String {
 /// mediapm sync cannot drift apart.
 #[must_use]
 pub fn render_step_outputs_root_line(root: &Path) -> String {
-    format!(
-        "  {} {}",
-        style("\u{2192}").cyan().bold(),
-        mediapm_conductor::step_outputs_root_line(root)
-    )
+    format!("  {} {}", note_prefix(), mediapm_conductor::step_outputs_root_line(root))
 }
 
 /// Renders the whole-run sync report: one line per step, the compact outcome
@@ -510,14 +514,14 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
     // An authenticated run names the account once, below the step lines. It is
     // a notice, not a warning: it never colours the run or the exit status.
     if let Some(account) = &summary.github_account {
-        writeln!(rendered, "  {} GitHub account: {account}", style("\u{2192}").cyan().bold())
+        writeln!(rendered, "  {} GitHub account: {account}", note_prefix())
             .expect("writing to a String cannot fail");
     }
     // One line per written run folder, never one per step: each directory is
     // where a reader looks, and the manifest inside indexes the rest. Printed
     // only when the conductor wrote one, so an empty run says nothing.
     for dir in &summary.step_outputs_dirs {
-        writeln!(rendered, "  {} Step outputs: {}", style("\u{2192}").cyan().bold(), dir.display())
+        writeln!(rendered, "  {} Step outputs: {}", note_prefix(), dir.display())
             .expect("writing to a String cannot fail");
     }
     rendered
@@ -633,6 +637,21 @@ mod tests {
                 "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
             ),
             "no exported directory, no line"
+        );
+    }
+
+    /// The workflow-phase root announcement renders one literal line.
+    ///
+    /// The end-to-end test compares the binary's stdout against this same
+    /// function, so only a literal assertion here catches a change to the
+    /// arrow, the indent, or the wording: a shared renderer always agrees
+    /// with itself.
+    #[test]
+    fn step_outputs_root_line_renders_the_literal_announcement() {
+        assert_eq!(
+            super::render_step_outputs_root_line(std::path::Path::new("/tmp/mediapm-outputs")),
+            "  \u{2192} Step outputs root: /tmp/mediapm-outputs",
+            "two-space indent, the note arrow, then the conductor's root wording"
         );
     }
 
