@@ -273,8 +273,14 @@ async fn process_fires_progress_per_source_entry() {
         completed_so_far = *completed;
     }
     assert_eq!(completed_so_far, 3, "every source counts exactly once: {all:?}");
-    let last = all.last().expect("at least one snapshot was recorded");
-    assert_eq!(last.items, (3, 3), "the final snapshot is at total: {last:?}");
+    // The CAS tally also ends at (3, 3), so the process endpoint is read from
+    // the filtered process snapshots, not from whichever phase reported last.
+    let last = all
+        .iter()
+        .rev()
+        .find(|snapshot| snapshot.phase == ProviderPhase::Process)
+        .expect("at least one process snapshot was recorded");
+    assert_eq!(last.items, (3, 3), "the final process snapshot is at total: {last:?}");
     assert_eq!(
         last.bytes,
         (3 * 1_024, 3 * 1_024),

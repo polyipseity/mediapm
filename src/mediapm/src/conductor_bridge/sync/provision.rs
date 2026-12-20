@@ -1111,6 +1111,54 @@ mod tests {
         }
     }
 
+    /// A CAS whose write paths always fail, so a provisioning pass ends in its
+    /// error arm after the process phase has already completed.
+    struct FailingCas {
+        inner: InMemoryCas,
+    }
+
+    impl FailingCas {
+        fn new() -> Self {
+            Self { inner: new_in_memory_cas() }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for FailingCas {
+        async fn put(
+            &self,
+            _data: bytes::Bytes,
+        ) -> Result<mediapm_cas::Hash, mediapm_cas::CasError> {
+            Err(mediapm_cas::CasError::Internal("injected CAS put failure".to_string()))
+        }
+
+        async fn put_stream<R: tokio::io::AsyncRead + Send + Unpin>(
+            &self,
+            _reader: R,
+        ) -> Result<mediapm_cas::Hash, mediapm_cas::CasError> {
+            Err(mediapm_cas::CasError::Internal("injected CAS stream failure".to_string()))
+        }
+
+        async fn stat(
+            &self,
+            hash: mediapm_cas::Hash,
+        ) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            self.inner.stat(hash).await
+        }
+
+        async fn delete(&self, hash: mediapm_cas::Hash) -> Result<(), mediapm_cas::CasError> {
+            self.inner.delete(hash).await
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: mediapm_cas::Hash,
+            writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.inner.get_to_writer(hash, writer).await
+        }
+    }
+
     /// Waits until the blocking CAS import is entered, bounded so a regression
     /// that never reaches it fails instead of hanging the test.
     async fn wait_for_cas_import<F>(future: &mut F, cas: &BlockingCas, what: &str)
@@ -1231,12 +1279,13 @@ mod tests {
         );
         let blocked_cas = row(&blocked_grid, "[cas]");
         assert!(
-            !blocked_cas.contains("\x1b[32m█"),
-            "the CAS row is not green before its import lands: {blocked_cas:?}"
+            blocked_cas.contains("[cas] 0/1"),
+            "the CAS row counts its own item, still unlanded: {blocked_cas:?}"
         );
         assert!(
-            blocked_cas.contains("0/"),
-            "the CAS row opens at zero taken bytes: {blocked_cas:?}"
+            blocked_cas.contains("\x1b[33m█") && !blocked_cas.contains("\x1b[32m█"),
+            "the CAS row is active (yellow), not finished green, before its import lands: \
+             {blocked_cas:?}"
         );
 
         cas.release.add_permits(1);
@@ -1256,6 +1305,107 @@ mod tests {
         assert!(
             finished_cas.contains("\x1b[32m█"),
             "the CAS row is green once the import lands: {finished_cas:?}"
+        );
+        cache.shutdown().await;
+    }
+
+    /// A failed CAS import finishes `[cas]` red while `[pro]` keeps its green.
+    ///
+    /// Packing succeeded before the import ran, so the process row's success is
+    /// the intended state; the import's own row and the caller's overall row
+    /// carry the failure. The overall row is finished here the way the sync
+    /// caller does in its provisioning-failure arm
+    /// (`conductor_bridge/sync/mod.rs`, `pb.finish_error()`), because
+    /// [`fetch_and_import_tool_payload`] owns only the per-tool rows.
+    #[tokio::test]
+    async fn a_cas_import_failure_finishes_the_cas_and_overall_rows_red() {
+        let _env = lock_process_env();
+        let mock_server = MockServer::start().await;
+        let zip = test_zip(&[("tool", b"fake executable bytes")]);
+        Mock::given(method("GET"))
+            .and(path("/tool.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip.clone()))
+            .mount(&mock_server)
+            .await;
+
+        let cas = FailingCas::new();
+        let tmp = mediapm_utils::temp::cache_dir().expect("temp dir");
+        let cache = Cache::open(
+            tmp.path(),
+            &[
+                CacheDomainConfig {
+                    domain: "tools".to_string(),
+                    index_file_name: "tools.json".to_string(),
+                    entry_ttl_seconds: ENTRY_TTL_SECONDS,
+                },
+                CacheDomainConfig {
+                    domain: "tool_metadata".to_string(),
+                    index_file_name: "tool_metadata.json".to_string(),
+                    entry_ttl_seconds: 24 * 60 * 60,
+                },
+            ],
+        )
+        .await
+        .expect("cache open");
+        let cache = UserLevelCache::from_cache(cache);
+
+        let term = indicatif::InMemoryTerm::new(24, 100);
+        let terminal = ProgressTerminal::builder()
+            .with_term_like(Box::new(term.clone()))
+            .with_pre_roll_capture(Box::new(indicatif::InMemoryTerm::new(24, 100)))
+            .with_ticker_enabled(false)
+            .capacity(6)
+            .build();
+        let (screen, overall) = terminal.screen().with_overall("syncing tools", 1).build();
+
+        let fetch = ResolvedToolFetch {
+            tool_id: "test-tool".to_string(),
+            sources: vec![ResolvedSource {
+                os: "linux".to_string(),
+                arch: host_arch_label(),
+                producer: SourceProducer::Fetch {
+                    urls: vec![format!("{}/tool.zip", mock_server.uri())],
+                },
+                expected_size: Some(zip.len() as u64),
+                size_hint_bytes: None,
+                identity: None,
+                layout: ArchiveLayout::none(),
+            }],
+        };
+        let outcome = PreResolveOutcome::Resolved(fetch, test_metadata("1.0.0", "abc", true, 1));
+
+        let result =
+            fetch_and_import_with_resolve_row(&cas, "test-tool", &cache, &screen, outcome).await;
+        assert!(result.is_err(), "the injected CAS failure aborts provisioning: {result:?}");
+        overall.finish_error();
+
+        let _colours = RestoreColours(console::colors_enabled());
+        console::set_colors_enabled(true);
+        screen.tick();
+        let grid = String::from_utf8(term.contents_formatted()).expect("formatted grid is UTF-8");
+        let row = |contents: &str, phase: &str| {
+            contents
+                .lines()
+                .find(|line| line.contains(phase))
+                .unwrap_or_else(|| panic!("no {phase} row in:\n{contents}"))
+                .to_string()
+        };
+        // Intended: packing completed, so the process row stays green at its
+        // total even though the import that followed failed.
+        let process = row(&grid, "[pro]");
+        assert!(
+            process.contains("\x1b[32m█") && process.contains("2/2"),
+            "the process row keeps its success: {process:?}"
+        );
+        let cas_row = row(&grid, "[cas]");
+        assert!(
+            cas_row.contains("\x1b[31m[F]") && !cas_row.contains("\x1b[32m"),
+            "a failed import finishes the CAS row red: {cas_row:?}"
+        );
+        let overall_row = row(&grid, "syncing tools");
+        assert!(
+            overall_row.contains("\x1b[31m"),
+            "the caller's overall row is red on a provisioning failure: {overall_row:?}"
         );
         cache.shutdown().await;
     }

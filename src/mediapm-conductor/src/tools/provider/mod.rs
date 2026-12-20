@@ -2150,32 +2150,35 @@ fn report_process_progress(
     }
 }
 
-/// Marks one source's measured work (pack, hash, read) finished.
+/// Records one source's completed items and marks its measured work (pack,
+/// hash, read) finished, delivering a single snapshot.
 ///
-/// The last source to finish flips the phase to
-/// [`ProviderProgressState::Finalizing`]: every process item is already counted
-/// (each source advances its items before this call), and the remaining CAS
-/// imports, the payload README put, and the result merge run on other phases or
-/// off the bar. No measured byte or item progress can arrive anymore. The last
-/// decrement reports, so the bar sees the completed count at the transition.
+/// The item advance and the remaining count move under the same lock as the
+/// callback, so the last source reports `Finalizing` with the complete tally in
+/// one frame instead of an `Active` frame at the total followed by a
+/// `Finalizing` one. Non-final sources report `Active` with their new count.
+///
+/// [`ProviderProgressState::Finalizing`] means the remaining CAS imports, the
+/// payload README put, and the result merge run on other phases or off the
+/// bar: no measured byte or item progress can arrive anymore.
 fn finish_process_measured_work(
     measured_remaining: &AtomicU64,
     completed: &Mutex<u64>,
+    items: u64,
     progress_cb: Option<&ProviderProgressCallback>,
     total_items: u64,
     budget: &MultiItemBudget,
 ) {
+    let mut done = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *done += items;
     let previous = measured_remaining.fetch_sub(1, Ordering::AcqRel);
     debug_assert!(previous > 0, "one process source finishes measured work exactly once");
-    if previous == 1
-        && let Some(cb) = progress_cb
-    {
-        let done = *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cb) = progress_cb {
         fire_progress(
             cb,
             ProviderPhase::Process,
-            ProviderProgressState::Finalizing,
-            (done, total_items),
+            measured_progress_state(measured_remaining),
+            (*done, total_items),
             budget,
         );
     }
@@ -2417,19 +2420,12 @@ async fn process_single_source(
         budget.set_pos(compress_idx, packed.content_bytes);
         // Both archive items are complete: the payload is packed. The CAS
         // import below is the next phase's work and does not move this count.
-        report_process_progress(
-            completed_items,
-            2,
-            progress_cb,
-            total_items,
-            budget,
-            measured_remaining,
-        );
-        // The pack is this source's measured work; the last source to reach
-        // here flips the phase to Finalizing while CAS imports still run.
+        // The last source to reach here flips the phase to Finalizing in the
+        // same snapshot.
         finish_process_measured_work(
             measured_remaining,
             completed_items,
+            2,
             progress_cb,
             total_items,
             budget,
@@ -2524,20 +2520,12 @@ async fn process_single_source(
                 }
             };
         // The hash is this source's measured work, so the process item is
-        // complete before the CAS import starts.
-        report_process_progress(
-            completed_items,
-            1,
-            progress_cb,
-            total_items,
-            budget,
-            measured_remaining,
-        );
-        // The hash is this source's measured work; the last source to reach
-        // here flips the phase to Finalizing while CAS imports still run.
+        // complete before the CAS import starts; the last source to reach here
+        // flips the phase to Finalizing in the same snapshot.
         finish_process_measured_work(
             measured_remaining,
             completed_items,
+            1,
             progress_cb,
             total_items,
             budget,
@@ -7867,6 +7855,72 @@ mod tests {
             }],
             cached_count: 0,
             warnings: Vec::new(),
+        }
+    }
+
+    /// Prints phase timings for the process/CAS split on two source shapes.
+    ///
+    /// Ignored because it measures rather than asserts. Run with
+    /// `RUSTC_WRAPPER= cargo test -p mediapm-conductor --lib probe_process_phase_timings -- --ignored --nocapture`.
+    /// The callback stamps bound pack/hash end (last Process snapshot at
+    /// `items == total`), CAS begin, CAS landing, and the provider return,
+    /// which includes the payload README put and the result merge. The callback
+    /// count is the per-chunk overhead. Lock waits are not separable from
+    /// these stamps: the shared counters are held for one snapshot each.
+    #[tokio::test]
+    #[ignore = "measurement probe; run explicitly with --ignored --nocapture"]
+    async fn probe_process_phase_timings() {
+        let binary = pseudo_random_buffer(64 * 1024 * 1024);
+        let archive = synthetic_zip(&[("tool.bin", &pseudo_random_buffer(16 * 1024 * 1024))]);
+        let cases: [(&str, Vec<u8>, &str); 2] = [
+            ("binary-64MiB", binary, "https://example.com/tool"),
+            ("zip-16MiB", archive, "https://example.com/tool.zip"),
+        ];
+        for (name, payload, url) in cases {
+            let size = payload.len() as u64;
+            let downloaded = DownloadedSources {
+                tool_id: "tool".to_string(),
+                entries: vec![DownloadedSource {
+                    os: "linux".to_string(),
+                    arch: host_arch_label(),
+                    producer: SourceProducer::Fetch { urls: vec![url.to_string()] },
+                    bytes: payload.into(),
+                    expected_size: Some(size),
+                    actual_url: None,
+                    layout: ArchiveLayout::none(),
+                }],
+                cached_count: 0,
+                warnings: Vec::new(),
+            };
+            let cas = InMemoryCas::default();
+            let start = std::time::Instant::now();
+            let events: Arc<std::sync::Mutex<Vec<(u128, ProviderProgressSnapshot)>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = Arc::clone(&events);
+            let cb: ProviderProgressCallback = Arc::new(move |snap| {
+                sink.lock().unwrap().push((start.elapsed().as_millis(), snap));
+            });
+            let pool = TaskPool::new();
+            process_tool_sources(&downloaded, &cas, Some(cb), &pool).await.unwrap();
+            let returned = start.elapsed().as_millis();
+            let all = events.lock().unwrap();
+            let pack_end = all.iter().find(|(_, snap)| {
+                snap.phase == ProviderPhase::Process && snap.items.0 == snap.items.1
+            });
+            let process_tail =
+                all.iter().rev().find(|(_, snap)| snap.phase == ProviderPhase::Process);
+            let cas_begin = all.iter().find(|(_, snap)| snap.phase == ProviderPhase::Cas);
+            let cas_land = all.iter().rev().find(|(_, snap)| snap.phase == ProviderPhase::Cas);
+            eprintln!("== {name} ==");
+            eprintln!("callbacks: {}", all.len());
+            eprintln!("pack/hash end: {:?}", pack_end.map(|(ms, snap)| (*ms, snap.items)));
+            eprintln!("cas begin: {:?}", cas_begin.map(|(ms, snap)| (*ms, snap.items, snap.bytes)));
+            eprintln!("cas land: {:?}", cas_land.map(|(ms, snap)| (*ms, snap.items, snap.bytes)));
+            eprintln!(
+                "process tail snapshot: {:?}",
+                process_tail.map(|(ms, snap)| (*ms, snap.state, snap.items))
+            );
+            eprintln!("provider return (README put + merge): {returned} ms");
         }
     }
 
