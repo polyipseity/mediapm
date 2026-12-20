@@ -888,7 +888,7 @@ fn parse_base_ref(s: &str) -> Result<BaseRef, ConductorError> {
     // `${step_output.<step_id>.<output_name>}`
     //
     // The last dot separates the output name: a step id may itself contain
-    // dots (mediapm writes `<media>.<conductor>-<tool>-<variant>`), while an
+    // dots (mediapm writes `<media>.<conductor>/<tool>/<variant>`), while an
     // output name is a single token.
     if let Some(rest) = s.strip_prefix("step_output.") {
         let Some((step_id, output)) = rest.rsplit_once('.') else {

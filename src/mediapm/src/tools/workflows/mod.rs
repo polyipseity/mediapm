@@ -625,14 +625,17 @@ impl StepIdAllocator {
     ///
     /// `variant` is the output variant (or a stable stand-in such as
     /// `sidecars`), and `description` an optional discriminator for a second
-    /// step of the same variant.
+    /// step of the same variant. Every segment, the tool's included, goes
+    /// through [`sanitize_step_id_segment`]: the current tool ids are already
+    /// safe, and sanitizing them keeps `step_index_of`'s no-dot invariant true
+    /// for any future tool id.
     pub(crate) fn allocate(&mut self, variant: &str, description: Option<&str>) -> String {
         self.next_conductor_step += 1;
         let mut id = format!(
             "{}.{}/{}/{}",
             self.mediapm_step,
             self.next_conductor_step,
-            self.tool.as_str(),
+            sanitize_step_id_segment(self.tool.as_str()),
             sanitize_step_id_segment(variant),
         );
         if let Some(description) = description {
@@ -653,10 +656,12 @@ impl StepIdAllocator {
 /// differ only in the conductor step), `11.1/…` is media step 11 and not media
 /// step 1, and an id with a third numeric level (`1.2.3/…`) belongs to nobody.
 ///
-/// The prefix must be exactly `N.M/<tool>/<variant>` with decimal digits and
-/// positive levels; anything after that is opaque. A dot after the prefix is
-/// rejected too, because the allocator never writes one and a template parser
-/// relies on that to split the prefix once.
+/// The prefix must be exactly `N.M/<tool>/<variant>` or
+/// `N.M/<tool>/<variant>/<action>` with canonical decimal levels (digits only,
+/// no leading zero, positive); every segment is non-empty and there are no
+/// further segments. A dot after the prefix is rejected too, because the
+/// allocator never writes one and a template parser relies on that to split the
+/// prefix once.
 ///
 /// `None` means the id was not produced by the allocator — a user-authored step,
 /// which `media invalidate` has no business touching.
@@ -664,24 +669,36 @@ impl StepIdAllocator {
 pub(crate) fn step_index_of(step_id: &str) -> Option<usize> {
     let (mediapm_step, rest) = step_id.split_once('.')?;
     let (conductor_step, tail) = rest.split_once('/')?;
-    if !mediapm_step.chars().all(|character| character.is_ascii_digit())
-        || !conductor_step.chars().all(|character| character.is_ascii_digit())
-    {
-        return None;
-    }
-    let mediapm_step: usize = mediapm_step.parse().ok()?;
-    let conductor_step: usize = conductor_step.parse().ok()?;
-    let (tool, variant_and_action) = tail.split_once('/')?;
-    let (variant, _action) = variant_and_action.split_once('/').unwrap_or((variant_and_action, ""));
-    if mediapm_step == 0
-        || conductor_step == 0
-        || tool.is_empty()
+    let mediapm_step = parse_canonical_level(mediapm_step)?;
+    parse_canonical_level(conductor_step)?;
+    let mut segments = tail.split('/');
+    let tool = segments.next()?;
+    let variant = segments.next()?;
+    let action = segments.next();
+    if tool.is_empty()
         || variant.is_empty()
+        || action.is_some_and(str::is_empty)
+        || segments.next().is_some()
         || tail.contains('.')
     {
         return None;
     }
     Some(mediapm_step - 1)
+}
+
+/// Parses one positive numeric id level in canonical decimal form.
+///
+/// Canonical means digits only with no leading zero, so `1` and `10` parse while
+/// `0`, `01`, and `+1` do not. Rejecting `0` keeps the one-based levels honest;
+/// rejecting leading zeros keeps one id per step instead of many spellings.
+fn parse_canonical_level(level: &str) -> Option<usize> {
+    if level.is_empty()
+        || level.starts_with('0')
+        || !level.chars().all(|character| character.is_ascii_digit())
+    {
+        return None;
+    }
+    level.parse().ok()
 }
 
 /// Collects the step ids the generated document assigned to one media step
@@ -712,7 +729,7 @@ pub(crate) fn step_ids_for_index(
 /// stay because they are common in output-variant names (`video_untagged`), and
 /// the `/`-separated id no longer needs `-` as its only separator.
 fn sanitize_step_id_segment(value: &str) -> String {
-    sanitize_token(value, true)
+    sanitize_token(value, UnderscorePolicy::Keep)
 }
 
 /// Normalizes one step-id segment into a lowercase ASCII-safe token.
@@ -722,11 +739,21 @@ fn sanitize_step_id_segment(value: &str) -> String {
 /// one `-`, and an empty result becomes `default`. Used for capture-name slugs,
 /// where `_` is a separator like any other.
 pub(crate) fn sanitize_step_token(value: &str) -> String {
-    sanitize_token(value, false)
+    sanitize_token(value, UnderscorePolicy::Replace)
+}
+
+/// Whether `_` survives [`sanitize_token`].
+#[derive(Clone, Copy)]
+enum UnderscorePolicy {
+    /// Keep `_` as a word character (step-id segments).
+    Keep,
+    /// Treat `_` like any other separator (capture-name slugs).
+    Replace,
 }
 
 /// Shared body of [`sanitize_step_id_segment`] and [`sanitize_step_token`].
-fn sanitize_token(value: &str, keep_underscore: bool) -> String {
+fn sanitize_token(value: &str, underscore: UnderscorePolicy) -> String {
+    let keep_underscore = matches!(underscore, UnderscorePolicy::Keep);
     let mut token = String::with_capacity(value.len());
     for character in value.chars() {
         if character.is_ascii_alphanumeric() || (keep_underscore && character == '_') {
@@ -1883,7 +1910,7 @@ mod tests {
 
     /// Allocated ids are two-level, ordered, and safe path segments.
     #[test]
-    fn allocated_step_ids_are_safe_two_level_path_components() {
+    fn allocated_step_ids_are_safe_multi_segment_paths() {
         let mut ids = StepIdAllocator::new(4, MediaStepTool::YtDlp);
         let first = ids.allocate("../video_untagged/..", Some("side car"));
         let second = ids.allocate("video", None);
@@ -1928,6 +1955,23 @@ mod tests {
         assert_eq!(step_index_of("1.1//media"), None, "an empty tool");
         assert_eq!(step_index_of("1.1/ffmpeg/"), None, "an empty variant");
         assert_eq!(step_index_of("1.1/ffmpeg/video.extra"), None, "a dot after the numeric prefix");
+        assert_eq!(step_index_of("01.1/ffmpeg/media"), None, "a leading zero in the media step");
+        assert_eq!(
+            step_index_of("1.01/ffmpeg/media"),
+            None,
+            "a leading zero in the conductor step"
+        );
+        assert_eq!(step_index_of("1.1/ffmpeg/media/"), None, "an empty action");
+        assert_eq!(
+            step_index_of("1.1/ffmpeg/media/apply/extra"),
+            None,
+            "more segments than the allocator writes"
+        );
+        assert_eq!(
+            step_index_of("1.1/ffmpeg/media/apply"),
+            Some(0),
+            "one action segment is the deepest shape the allocator writes"
+        );
     }
     use serde_json::{Value, json};
 
