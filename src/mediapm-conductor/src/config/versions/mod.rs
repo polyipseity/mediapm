@@ -1643,10 +1643,21 @@ mod tests {
     /// Both Rust parsers already refuse it; the contract now agrees, so a
     /// document cannot carry a key that would resolve differently at run
     /// time.
+    ///
+    /// The second case is the discriminating one: one malformed key leaves an
+    /// odd quote count, which the brace scan already rejects as unclosed, so
+    /// a case that only the first-quote rule catches needs two. Under the old
+    /// two-character scan `${step_output["a"b"]["c"d"]:zip(x)}` read `a"b` and
+    /// `c"d` as the names and `:zip(x)` as a selector, and the contract
+    /// accepted it; the first-quote rule rejects it.
     #[test]
     fn v10_contract_rejects_a_quote_inside_a_bracket_key() {
-        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"]}"] } } }"#;
-        decode_document(source.as_bytes()).expect_err("a bracket key ends at its closing quote");
+        let one_key = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"]}"] } } }"#;
+        let two_keys_with_selector = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"d\"]:zip(x)}"] } } }"#;
+        for source in [one_key, two_keys_with_selector] {
+            decode_document(source.as_bytes())
+                .expect_err("a bracket key ends at its closing quote");
+        }
     }
 
     /// Literal text outside `${...}` is not a template expression: quotes and

@@ -603,13 +603,17 @@ fn validate_bracket_key(role: &str, value: &str) -> Result<(), MediaPmError> {
 
 /// Refuses one ZIP-member selector the reference syntax cannot carry.
 ///
-/// The member sits inside `:zip(<member>)`, and every reader of the template
-/// scans it: the mediapm reference parser accepts it only when it is
-/// non-empty and free of `/` and `\`, the selector ends at its `)`, an
-/// unmatched `(` steals the conductor's backward paren match, a `"` starts a
-/// quoted span that runs to the end of the input, and `{`/`}` change its
-/// brace depth. A member failing these would be rejected or misread after a
-/// successful sync, so it is refused where it is known, at plan build.
+/// The member sits inside `:zip(<member>)` and every reader of the template
+/// scans it, so the rule is deliberately conservative: `(`/`)`, `"` and
+/// `{`/`}` are refused whenever they appear, not only when they are
+/// unbalanced. A member carrying one could still break a reader after a
+/// successful sync - an unmatched `(` steals the conductor's backward paren
+/// match, a `"` starts a quoted span that may run to the end of the input,
+/// and `{`/`}` change its brace depth. The mediapm reference parser is
+/// stricter still: it accepts only a non-empty member free of `/` and `\`,
+/// and the selector itself ends at its `)`. A member failing these would be
+/// rejected or misread after a successful sync, so it is refused where it is
+/// known, at plan build.
 fn validate_zip_member(member: &str) -> Result<(), MediaPmError> {
     if member.is_empty() {
         return Err(MediaPmError::Workflow(
@@ -1791,14 +1795,16 @@ mod tests {
         assert_eq!(dependency.as_deref(), Some("1.1/ffmpeg/media"));
     }
 
-    /// A ZIP-member selector ends at its `)` and names one member, so an
-    /// empty member or one carrying `/`, `\` or `)` is refused at plan build.
+    /// A ZIP-member selector is scanned by every reader of the template, so
+    /// the rejection set is conservative: empty, `/`, `\`, `(`, `)`, `"`,
+    /// `{` and `}` are all refused at plan build, whether balanced or not.
     ///
     /// The mediapm reference parser accepts a member only when it is
-    /// non-empty and free of `/` and `\`, and a `)` inside it would end
-    /// `:zip(<member>)` early. Emitting one would fail after a successful
-    /// sync; refusing here names the offending value. A plain member still
-    /// binds with its selector attached.
+    /// non-empty and free of `/` and `\`, the selector ends at its `)`, and a
+    /// paren, quote or brace can break the conductor's scan. Emitting one
+    /// would fail or be misread after a successful sync; refusing here names
+    /// the offending value. A plain member still binds with its selector
+    /// attached.
     #[test]
     fn step_output_binding_refuses_zip_members_the_selector_cannot_carry() {
         let producer = |zip_member: &str| VariantProducer::StepOutput {
