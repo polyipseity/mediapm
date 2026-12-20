@@ -79,7 +79,7 @@ fn assert_step_instances_marked(
 /// Builds the single-step offline import source publishing `variant`.
 ///
 /// The variant name is part of the synthesized step id
-/// (`1.1-import-{variant}`), so naming a different one is how
+/// (`1.1/import-{variant}`), so naming a different one is how
 /// a second media gets a step id of its own instead of sharing the first's.
 fn import_source_spec_with_variant(hash: &str, variant: &str) -> mediapm::MediaSourceSpec {
     let mut spec = import_source_spec(hash);
@@ -314,7 +314,7 @@ async fn a_failed_run_leaves_the_marker_set() -> Result<(), MediaPmError> {
         .expect_err("the run must fail on the payload the store cannot resolve");
     let message = failed.to_string();
     assert!(
-        message.contains("1.1-import-primary"),
+        message.contains("1.1/import/primary"),
         "the error must name the failing step: {message}"
     );
 
@@ -328,7 +328,7 @@ async fn a_failed_run_leaves_the_marker_set() -> Result<(), MediaPmError> {
 /// Marking one media's step leaves another media that reuses the step id alone.
 ///
 /// Step ids carry no media identity: two sources of the same shape get the same
-/// `1.1-import-…` id in their own workflows. The marker selects on the pair
+/// `1.1/import-…` id in their own workflows. The marker selects on the pair
 /// — the workflow generated for the media and the step id inside it — so asking
 /// to re-run one media's step re-runs exactly that media. Selecting on the bare
 /// id would discard the other media's work, which nobody asked about, and the

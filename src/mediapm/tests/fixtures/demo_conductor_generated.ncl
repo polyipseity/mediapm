@@ -1721,7 +1721,7 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
       name = "mediapm.media.demo.local.dQw4w9WgXcQ",
       steps = [
         {
-          id = "1.1-import-video-untagged",
+          id = "1.1/import/video_untagged",
           inputs = {
             hash = "blake3:1f88e0efabb673588e0fb93bc882bca077eb4e8ecb1f77c3240b630ede2312ac",
             kind = "cas_hash",
@@ -1737,12 +1737,12 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "1.1-import-video-untagged",
+            "1.1/import/video_untagged",
           ],
-          id = "2.1-ffmpeg-media",
+          id = "2.1/ffmpeg/media",
           inputs = {
             container = "mp4",
-            input_content_0 = "${step_output.1.1-import-video-untagged.video_untagged}",
+            input_content_0 = "${step_output.1.1/import/video_untagged.video_untagged}",
             output_path_0 = "output-0.m4a",
             vn = "true",
           },
@@ -1757,11 +1757,11 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "2.1-ffmpeg-media",
+            "2.1/ffmpeg/media",
           ],
-          id = "3.1-rsgain-audio-loudness",
+          id = "3.1/rsgain/audio/loudness",
           inputs = {
-            input_content = "${step_output.2.1-ffmpeg-media.primary}",
+            input_content = "${step_output.2.1/ffmpeg/media.primary}",
             input_extension = "m4a",
           },
           max_retries = 0,
@@ -1775,11 +1775,11 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "3.1-rsgain-audio-loudness",
+            "3.1/rsgain/audio/loudness",
           ],
-          id = "4.1-media-tagger-audio-metadata",
+          id = "4.1/media-tagger/audio/metadata",
           inputs = {
-            input_content = "${step_output.3.1-rsgain-audio-loudness.output_content}",
+            input_content = "${step_output.3.1/rsgain/audio/loudness.output_content}",
             musicbrainz_recording_id = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
           },
           max_retries = 0,
@@ -1799,14 +1799,14 @@ Local demo pipeline exercising import, ffmpeg, rsgain, and media-tagger
         },
         {
           depends_on = [
-            "4.1-media-tagger-audio-metadata",
-            "3.1-rsgain-audio-loudness",
+            "4.1/media-tagger/audio/metadata",
+            "3.1/rsgain/audio/loudness",
           ],
-          id = "4.2-media-tag-edit-audio-apply",
+          id = "4.2/media-tagger/audio/apply",
           inputs = {
-            cover_art_content = "${step_output.4.1-media-tagger-audio-metadata.sandbox_artifacts}",
-            ffmetadata_content = "${step_output.4.1-media-tagger-audio-metadata.content}",
-            input_content = "${step_output.3.1-rsgain-audio-loudness.output_content}",
+            cover_art_content = "${step_output.4.1/media-tagger/audio/metadata.sandbox_artifacts}",
+            ffmetadata_content = "${step_output.4.1/media-tagger/audio/metadata.content}",
+            input_content = "${step_output.3.1/rsgain/audio/loudness.output_content}",
           },
           max_retries = 0,
           outputs = {

@@ -488,7 +488,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("1.1-import-primary"),
+            message.contains("1.1/import/primary"),
             "the error must name the failing step id: {message}"
         );
         assert!(message.contains('x'), "the error must carry the underlying error: {message}");
@@ -547,7 +547,7 @@ mod tests {
 
         let message = err.to_string();
         assert!(
-            message.contains("1.1-import-primary"),
+            message.contains("1.1/import/primary"),
             "the error must name the failing step: {message}"
         );
 
@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(workflow.failed_steps, 1, "phase: {workflow:?}");
         assert_eq!(workflow.errors.len(), 1, "phase: {workflow:?}");
         assert!(
-            workflow.errors[0].contains("1.1-import-primary' failed:"),
+            workflow.errors[0].contains("1.1/import/primary' failed:"),
             "the phase error must name the step: {:?}",
             workflow.errors
         );
@@ -579,7 +579,7 @@ mod tests {
     /// instead of replacing them with a count.
     #[test]
     fn sync_summary_prints_each_failed_step_detail() {
-        let detail = "workflow 'mediapm.media.youtube.dQw4w9WgXcQ' step '3.1-ffmpeg-media' \
+        let detail = "workflow 'mediapm.media.youtube.dQw4w9WgXcQ' step '3.1/ffmpeg/media' \
                       failed: executable exited with status 1";
         let summary =
             SyncSummary { warnings: vec![detail.to_owned()], ..sync_summary(1, 0, 0, 0, 1) };

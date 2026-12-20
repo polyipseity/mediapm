@@ -2218,9 +2218,9 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
 
     /// Whether a step writes its first output slot with `extension`.
     ///
-    /// Both ffmpeg stages synthesize the same `-ffmpeg-media` id, and rsgain's
-    /// extract step is an ffmpeg step too, so the tool name alone cannot tell
-    /// the remux from the preview; the declared output path can.
+    /// Both ffmpeg stages end in `/ffmpeg/media`, and rsgain's extract step is
+    /// an ffmpeg step too, so the tool name alone cannot tell the remux from the
+    /// preview; the declared output path can.
     fn step_writes_extension(step: &mediapm_conductor::WorkflowStepSpec, extension: &str) -> bool {
         matches!(
             step.inputs.get("output_path_0"),

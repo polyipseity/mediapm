@@ -802,7 +802,7 @@ fn regression_synthesized_tagger_steps_reference_resolved_tool_keys() {
         &generated_doc,
         &ToolDeployments::empty(),
         &producer_snapshot,
-        &mut crate::tools::workflows::StepIdAllocator::new(0),
+        &mut crate::tools::workflows::StepIdAllocator::new(0, MediaStepTool::MediaTagger),
         &mut variant_producers,
         std::path::Path::new("/tmp/mediapm-cache"),
         &context,
