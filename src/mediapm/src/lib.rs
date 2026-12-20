@@ -443,6 +443,13 @@ pub fn export_config_contracts(
 /// the exported set is evaluable on its own. Each file is published through a
 /// sibling temporary, so a reader that lists the directory while a refresh runs
 /// never reads half a contract.
+///
+/// A source whose file already holds exactly these bytes is left untouched: the
+/// embedded sources change only with the binary, so an unchanged sync would
+/// otherwise pay a temporary, a rename, and a directory sync per contract on
+/// every run. Comparing before publishing keeps the refresh idempotent on disk
+/// as well as in content, and an unreadable existing file still falls through to
+/// the publish.
 fn write_contract_sources(
     dir: &Path,
     sources: &[(&'static str, &'static str)],
@@ -454,7 +461,11 @@ fn write_contract_sources(
     })?;
     for (name, source) in sources {
         let path = dir.join(name);
-        mediapm_utils::fs::write_bytes_atomically(&path, source.as_bytes()).map_err(|error| {
+        let bytes = source.as_bytes();
+        if std::fs::read(&path).is_ok_and(|existing| existing == bytes) {
+            continue;
+        }
+        mediapm_utils::fs::write_bytes_atomically(&path, bytes).map_err(|error| {
             MediaPmError::Io { operation: "write contract source".to_string(), path, source: error }
         })?;
     }
@@ -824,4 +835,54 @@ pub(crate) fn local_source_default_steps(hash_text: &str) -> Vec<MediaStep> {
             options: BTreeMap::new(),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repeated contract export rewrites nothing.
+    ///
+    /// The embedded sources change only with the binary, so an unchanged sync
+    /// must not pay a temporary, a rename, and a directory sync per contract.
+    /// Content alone cannot show that (a rewrite reproduces the same bytes), so
+    /// on Unix the file's inode is the evidence: the atomic publish renames a
+    /// fresh temporary over the target, which replaces it. The content check
+    /// runs everywhere and pins what the skip must preserve.
+    #[test]
+    fn a_repeated_contract_export_rewrites_no_file() {
+        let dir = mediapm_utils::temp::output_dir().expect("contract dir");
+        let sources: &[(&str, &str)] = &[("mod.ncl", "{ }"), ("v1.ncl", "{ version = 1 }")];
+
+        write_contract_sources(dir.path(), sources).expect("first export");
+        #[cfg(unix)]
+        let inodes: Vec<u64> = sources
+            .iter()
+            .map(|(name, _)| {
+                use std::os::unix::fs::MetadataExt as _;
+                std::fs::metadata(dir.path().join(name)).expect("exported contract").ino()
+            })
+            .collect();
+
+        write_contract_sources(dir.path(), sources).expect("second export");
+
+        for (name, source) in sources {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).expect("read contract"),
+                *source,
+                "{name} must keep its source"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let after: Vec<u64> = sources
+                .iter()
+                .map(|(name, _)| {
+                    std::fs::metadata(dir.path().join(name)).expect("exported contract").ino()
+                })
+                .collect();
+            assert_eq!(after, inodes, "an unchanged export must not replace the contract files");
+        }
+    }
 }

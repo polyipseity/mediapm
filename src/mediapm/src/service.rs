@@ -36,8 +36,8 @@ use crate::conductor_bridge::sync::{
 use crate::config::ToolRecheck;
 use crate::config::versions;
 use crate::config::{
-    MediaPmState, MediaRuntimeStorage, MediaSourceSpec, RuntimeBasePaths, ToolRequirement,
-    load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
+    MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec, RuntimeBasePaths,
+    ToolRequirement, load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
     save_mediapm_state_document,
 };
 use crate::error::MediaPmError;
@@ -448,6 +448,17 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// [`MediaPmError::Serialization`] if it cannot be parsed.
     pub fn resolve_effective_paths(&self) -> Result<MediaPmPaths, MediaPmError> {
         let merged = self.resolve_effective_runtime_storage()?;
+        Ok(self.resolve_effective_paths_from(&merged))
+    }
+
+    /// Applies already-resolved runtime storage to the base paths.
+    ///
+    /// The half of [`Self::resolve_effective_paths`] that needs no document
+    /// evaluation, for callers that already hold the merged storage: a sync
+    /// resolves the document once and derives both the storage and the paths
+    /// from it instead of re-evaluating `mediapm.ncl` per derivation.
+    #[must_use]
+    fn resolve_effective_paths_from(&self, merged: &MediaRuntimeStorage) -> MediaPmPaths {
         let overrides = MediaPmPathOverrides {
             mediapm_dir: pathbuf_to_opt(merged.paths.mediapm_dir.clone()),
             hierarchy_root_dir: pathbuf_to_opt(merged.paths.hierarchy_root_dir.clone()),
@@ -463,7 +474,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             auth_file: pathbuf_to_opt(merged.auth.file.clone()),
             mediapm_schema_dir: pathbuf_to_opt(merged.paths.mediapm_schema_dir.clone()).map(Some),
         };
-        Ok(self.paths.with_overrides(&overrides))
+        self.paths.with_overrides(&overrides)
     }
 
     /// Resolves effective runtime storage by merging config-declared values
@@ -475,10 +486,23 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// [`MediaPmError::Serialization`] if it cannot be parsed.
     pub fn resolve_effective_runtime_storage(&self) -> Result<MediaRuntimeStorage, MediaPmError> {
         let effective_paths = MediaPmPaths::from_root(&self.paths.root_dir);
-        let mut doc = ensure_and_load_mediapm_document(&effective_paths)?;
+        let doc = ensure_and_load_mediapm_document(&effective_paths)?;
+        Ok(self.resolve_effective_runtime_storage_from(&doc))
+    }
+
+    /// Merges one already-loaded document's runtime storage with the service
+    /// overrides.
+    ///
+    /// The half of [`Self::resolve_effective_runtime_storage`] that needs no
+    /// document evaluation. The document is a value here, so a caller that
+    /// loaded it once can derive storage and paths repeatedly without paying
+    /// for another Nickel evaluation.
+    fn resolve_effective_runtime_storage_from(&self, doc: &MediaPmDocument) -> MediaRuntimeStorage {
+        let effective_paths = MediaPmPaths::from_root(&self.paths.root_dir);
         // Tools now live at the document level (not inside runtime).
         // Populate runtime.tools so merge_runtime_storage sees them.
-        doc.runtime.tools = doc.tools;
+        let mut runtime = doc.runtime.clone();
+        runtime.tools = doc.tools.clone();
         // doc.runtime is the boundary (grouped, Option) representation;
         // resolve it into the typed MediaRuntimeStorage before merging.
         let base_paths = RuntimeBasePaths {
@@ -486,8 +510,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             mediapm_dir: effective_paths.runtime_root.clone(),
         };
         let resolved_doc_runtime =
-            versions::resolve_runtime_storage(&doc.runtime, &doc.auth, &base_paths);
-        Ok(merge_runtime_storage(&resolved_doc_runtime, &self.runtime_storage_overrides))
+            versions::resolve_runtime_storage(&runtime, &doc.auth, &base_paths);
+        merge_runtime_storage(&resolved_doc_runtime, &self.runtime_storage_overrides)
     }
 
     /// Checks whether a logical tool for the given media id requires a sync.
@@ -524,6 +548,29 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         tool_id: &str,
         state: &MediaPmState,
     ) -> Result<bool, MediaPmError> {
+        let effective = self.resolve_effective_runtime_storage()?;
+        let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
+        self.logical_tool_requires_sync_with(tool_id, state, &effective, &auth_file).await
+    }
+
+    /// Checks one logical tool against already-resolved storage and paths.
+    ///
+    /// The half of [`Self::logical_tool_requires_sync`] that needs no document
+    /// evaluation, so a caller checking every tool resolves the document once
+    /// rather than once per tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaPmError`] when verify-on-read validation fails or when
+    /// no cache root is configured and the platform default cannot be
+    /// determined.
+    async fn logical_tool_requires_sync_with(
+        &self,
+        tool_id: &str,
+        state: &MediaPmState,
+        effective: &MediaRuntimeStorage,
+        auth_file: &Path,
+    ) -> Result<bool, MediaPmError> {
         // Pick the latest-deployed entry for this tool, not merely the last in
         // array order, because the recorded order is not a deployment-order
         // guarantee.
@@ -533,7 +580,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             .filter(|e| e.tool_id == tool_id)
             .max_by_key(|e| e.deployed_at)
         {
-            let effective = self.resolve_effective_runtime_storage()?;
             let desired = effective.tools.get(tool_id);
             // If no desired requirement is declared, the tool is considered
             // up-to-date when present in state.
@@ -543,8 +589,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             // Authenticate the provider lookup with the stored GitHub
             // credential, exactly as the sync path does. A malformed auth
             // file is an error, never a silent anonymous request.
-            let auth_file = self.resolve_effective_paths()?.auth_file;
-            let github_token = crate::auth::github::credentials(&auth_file)
+            let github_token = crate::auth::github::credentials(auth_file)
                 .map_err(|error| {
                     MediaPmError::Workflow(format!(
                         "reading the GitHub credential from {}: {error}",
@@ -669,9 +714,27 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         state: &MediaPmState,
     ) -> Result<Vec<String>, MediaPmError> {
         let effective = self.resolve_effective_runtime_storage()?;
+        let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
+        self.collect_tools_requiring_sync_with(state, &effective, &auth_file).await
+    }
+
+    /// Collects tool ids that require a sync against already-resolved storage.
+    ///
+    /// The half of [`Self::collect_tools_requiring_sync`] that needs no
+    /// document evaluation, for a caller that resolved the document once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaPmError`] when an individual tool sync check fails.
+    async fn collect_tools_requiring_sync_with(
+        &self,
+        state: &MediaPmState,
+        effective: &MediaRuntimeStorage,
+        auth_file: &Path,
+    ) -> Result<Vec<String>, MediaPmError> {
         let mut needing_sync = Vec::new();
         for tool_id in effective.tools.keys() {
-            if self.logical_tool_requires_sync(tool_id, state).await? {
+            if self.logical_tool_requires_sync_with(tool_id, state, effective, auth_file).await? {
                 needing_sync.push(tool_id.clone());
             }
         }
@@ -689,7 +752,28 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         warnings: &mut Vec<String>,
         state: &MediaPmState,
     ) -> Result<(), MediaPmError> {
-        let needing_sync = self.collect_tools_requiring_sync(state).await?;
+        let effective = self.resolve_effective_runtime_storage()?;
+        let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
+        self.append_tool_sync_hint_warning_with(warnings, state, &effective, &auth_file).await
+    }
+
+    /// Appends the tool-sync hint against already-resolved storage and paths.
+    ///
+    /// The half of [`Self::append_tool_sync_hint_warning`] that needs no
+    /// document evaluation, for a sync that already holds both.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaPmError`] when an individual tool sync check fails.
+    async fn append_tool_sync_hint_warning_with(
+        &self,
+        warnings: &mut Vec<String>,
+        state: &MediaPmState,
+        effective: &MediaRuntimeStorage,
+        auth_file: &Path,
+    ) -> Result<(), MediaPmError> {
+        let needing_sync =
+            self.collect_tools_requiring_sync_with(state, effective, auth_file).await?;
         if !needing_sync.is_empty() {
             warnings.push(format!(
                 "tools require sync before library sync: {}",
@@ -1223,7 +1307,22 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// [`MediaPmError::Io`] if a contract source cannot be written.
     pub fn refresh_runtime_configuration(&self) -> Result<(), MediaPmError> {
         let effective_paths = self.resolve_effective_paths()?;
+        self.refresh_runtime_configuration_for(&effective_paths)
+    }
 
+    /// Refreshes the runtime configuration for already-resolved paths.
+    ///
+    /// The half of [`Self::refresh_runtime_configuration`] that needs no
+    /// document evaluation, for a caller that resolved the paths once already.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaPmError::Conductor`] if env file creation fails, or
+    /// [`MediaPmError::Io`] if a contract source cannot be written.
+    pub fn refresh_runtime_configuration_for(
+        &self,
+        effective_paths: &MediaPmPaths,
+    ) -> Result<(), MediaPmError> {
         // Load dotenv files.
         load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
 
@@ -1306,8 +1405,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         no_progress: bool,
         overrides: SyncProgressOverrides,
     ) -> Result<ToolsSyncSummary, MediaPmError> {
-        let effective_paths = self.resolve_effective_paths()?;
-        let merged = self.resolve_effective_runtime_storage()?;
+        let document =
+            ensure_and_load_mediapm_document(&MediaPmPaths::from_root(&self.paths.root_dir))?;
+        let merged = self.resolve_effective_runtime_storage_from(&document);
+        let effective_paths = self.resolve_effective_paths_from(&merged);
 
         // This entry point owns its own sync, so it owns its own terminal.
         // Under `--no-progress` that terminal is inert: no live terminal is
@@ -1319,6 +1420,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         self.sync_tools_from_document(
             &effective_paths,
             &merged,
+            &document,
             recheck_override,
             &terminal,
             false,
@@ -1343,10 +1445,15 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ///
     /// Answers the summary. Payloads are materialized on demand when a step
     /// resolves a tool, so the phase hands no guards to its caller.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the sync phase takes the run's already-resolved inputs separately; bundling them would hide which phase reads which value"
+    )]
     async fn sync_tools_from_document(
         &mut self,
         effective_paths: &MediaPmPaths,
         runtime_storage: &MediaRuntimeStorage,
+        document: &MediaPmDocument,
         recheck_override: Option<ToolRecheck>,
         terminal: &ProgressTerminal,
         repin_tools: bool,
@@ -1441,7 +1548,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         // with the persisted state.
         let user_doc = load_conductor_user_document(effective_paths)?;
         let mut generated_doc = load_conductor_generated_document(effective_paths)?;
-        let document = ensure_and_load_mediapm_document(effective_paths)?;
         let deployments = ToolDeployments::from_records(&state.managed_tools);
         let (invalidated_steps, reuse_evidence) = {
             // The conductor keeps state in memory; a freshly constructed service
@@ -1466,7 +1572,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         };
         reconcile_media_workflows(
             effective_paths,
-            &document,
+            document,
             &mut generated_doc,
             user_doc.as_ref(),
             &deployments,
@@ -1866,8 +1972,15 @@ impl MediaPmService<FileSystemCas> {
         // inert. No phase builds a terminal of its own.
         let terminal = sync_progress_terminal(overrides, no_progress);
 
-        let effective_paths = self.resolve_effective_paths()?;
-        let merged = self.resolve_effective_runtime_storage()?;
+        // One document evaluation feeds every pre-workflow phase: paths,
+        // merged storage, the refresh, and tool reconciliation all read the
+        // same `mediapm.ncl`, and nothing before the workflow phase writes it.
+        // The materialization phase reloads it after the workflows run,
+        // because a step could have changed it.
+        let document =
+            ensure_and_load_mediapm_document(&MediaPmPaths::from_root(&self.paths.root_dir))?;
+        let merged = self.resolve_effective_runtime_storage_from(&document);
+        let effective_paths = self.resolve_effective_paths_from(&merged);
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // any conductor load or run so ${env.*} step-input references resolve.
         export_payload_env(&effective_paths)?;
@@ -1875,7 +1988,7 @@ impl MediaPmService<FileSystemCas> {
         let mut warnings: Vec<String> = Vec::new();
 
         // 1. Refresh runtime configuration.
-        self.refresh_runtime_configuration()?;
+        self.refresh_runtime_configuration_for(&effective_paths)?;
 
         // 2. Sync tools, when selected. The phase derives its screen from the
         // sync's terminal, so the user's `--no-progress` flag reaches it through
@@ -1890,6 +2003,7 @@ impl MediaPmService<FileSystemCas> {
                 .sync_tools_from_document(
                     &effective_paths,
                     &merged,
+                    &document,
                     recheck_override,
                     &terminal,
                     repin_tools,
@@ -2055,7 +2169,13 @@ impl MediaPmService<FileSystemCas> {
         // The hint is about the tool phase's outcome, so a run that did not
         // sync tools does not ask it.
         let tool_sync_hint_result = if run_tools {
-            self.append_tool_sync_hint_warning(&mut warnings, &state).await
+            self.append_tool_sync_hint_warning_with(
+                &mut warnings,
+                &state,
+                &merged,
+                &effective_paths.auth_file,
+            )
+            .await
         } else {
             Ok(())
         };
@@ -2130,7 +2250,10 @@ impl MediaPmService<FileSystemCas> {
             // and after the fallible lookups below: a screen ends Active when it is
             // joined by Drop, so an early error must not commit a live row.
             let materialize_env_pairs = crate::child_env::host_inherited_env_pairs(
-                &self.resolve_effective_runtime_storage()?.environment.inherited_env_vars,
+                &self
+                    .resolve_effective_runtime_storage_from(&document)
+                    .environment
+                    .inherited_env_vars,
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let (materialize_group, materialize_overall_handle) =
@@ -2372,6 +2495,55 @@ mod tests {
             decode_state_json(&bytes).expect("decode migrated state").instance_key_secret_verifier,
             Some(verifier)
         );
+    }
+
+    /// A no-op sync evaluates `mediapm.ncl` at most once per phase boundary.
+    ///
+    /// The count is the guard, not a stopwatch: paths, merged storage, the
+    /// runtime refresh, tool reconciliation, and the tool-sync hint all read
+    /// the same document, and each used to load it again (the hint twice per
+    /// recorded tool). Two is the intended floor: one load before the workflow
+    /// phase and one after it, when a workflow step could have changed the
+    /// document. A per-phase or per-tool reload raises this immediately and
+    /// deterministically, where a wall-clock bound would only flake.
+    ///
+    /// The second sync also has to stay a no-op: no executed step and no
+    /// written library path. A tool is declared so the recorded import entry
+    /// exists and the hint's per-tool path is really exercised.
+    #[tokio::test]
+    async fn a_no_op_sync_evaluates_the_document_at_most_twice() {
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            tools: BTreeMap::from([(
+                "import".to_string(),
+                ToolRequirement {
+                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    ..ToolRequirement::default()
+                },
+            )]),
+            ..MediaRuntimeStorage::default()
+        };
+        let mut service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+        let options = || crate::SyncLibraryOptions { no_progress: true, ..Default::default() };
+
+        service.sync_library_with_options(options()).await.expect("first sync");
+        let _ = crate::config::nickel_io::document_evaluations::take();
+
+        let second = service.sync_library_with_options(options()).await.expect("second sync");
+        let evaluations = crate::config::nickel_io::document_evaluations::take();
+
+        assert!(
+            evaluations <= 2,
+            "a no-op sync must evaluate mediapm.ncl at most twice, evaluated {evaluations}"
+        );
+        assert_eq!(second.workflow.executed, 0, "second sync must execute no step");
+        assert_eq!(second.materialize.paths, 0, "second sync must write no library path");
+        service.shutdown().await.expect("service shutdown");
     }
 
     /// An awaited shutdown is safe to repeat: the second call observes the

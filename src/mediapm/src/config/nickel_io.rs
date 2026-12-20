@@ -105,6 +105,8 @@ fn nickel_string_escape(raw: &str) -> String {
 ///
 /// Returns an error when the document cannot be loaded, migrated, or parsed.
 pub fn load_mediapm_document(path: &Path) -> Result<crate::config::MediaPmDocument, MediaPmError> {
+    #[cfg(test)]
+    document_evaluations::record();
     let value = evaluate_nickel_source_to_json(path)?;
     let version = normalize_version_field_to_u64(value.get("version").unwrap_or(&Value::Null));
     let value = if version
@@ -133,6 +135,32 @@ pub fn load_mediapm_document(path: &Path) -> Result<crate::config::MediaPmDocume
     document.normalize();
     crate::config::hierarchy_types::validate_hierarchy_templates(&document.hierarchy)?;
     Ok(document)
+}
+
+/// Counts `mediapm.ncl` evaluations on the current thread.
+///
+/// A regression guard for callers that resolve the same document repeatedly:
+/// the sync path used to evaluate it once per phase (and twice per tool in the
+/// tool-sync hint), and the only cheap way to hold that down is to assert the
+/// count. It is thread-local because lib tests run in parallel, and the sync
+/// path it guards is synchronous on the caller's thread.
+#[cfg(test)]
+pub(crate) mod document_evaluations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Records one evaluation of the document.
+    pub(crate) fn record() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// Returns the evaluations recorded since the last call and resets to zero.
+    pub(crate) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
+    }
 }
 
 /// Serializes and writes a `mediapm.ncl` document as proper Nickel source.
