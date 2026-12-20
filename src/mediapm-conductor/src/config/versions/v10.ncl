@@ -1,0 +1,726 @@
+# ||| Schema version 10 — Unified conductor config document (v10).
+# |||
+# ||| This contract validates the Nickel envelope shape that Rust deserializes
+# ||| into `v_latest::NickelEnvelopeLatest`. Keep fields and their types in
+# ||| sync with the Rust side.
+# |||
+# ||| Schema version 9 adds `runtime.step_output`: whether a successful run's
+# ||| captured outputs are written under the conductor's outputs directory, and
+# ||| how long those run directories are kept. Migration from v8 leaves the
+# ||| group absent, so the documented defaults apply.
+
+# ||| Non-empty string contract.
+# ||| A non-empty string, with a diagnostic that survives migration.
+# |||
+# ||| The migration wrapper rebuilds the document, so a rejected value no longer
+# ||| carries the span it was written at; a `from_predicate` failure would print
+# ||| the value alone with no field name. The custom contract states the reason
+# ||| itself, and the record contract around it names the field.
+let NonEmptyStringV6 =
+  std.contract.custom (fun label value =>
+    if !std.is_string value then
+      'Error { message = "must be a string, not %{std.to_string value}" }
+    else if value == "" then
+      'Error { message = "must not be empty" }
+    else
+      'Ok value
+  )
+in
+
+# ||| Removes a field when the record has one, and leaves it alone otherwise.
+# |||
+# ||| `std.record.remove` requires the field to exist, and a document is free to
+# ||| omit `tools` entirely.
+let drop_field = fun field record =>
+  if std.record.has_field field record then std.record.remove field record else record
+in
+
+# ||| Version marker for this schema.
+let VersionTenV10 = std.contract.from_predicate (fun value => value == 10) in
+
+# ||| Integer-valued number (not float); defined as a predicate because Nickel
+# ||| `std.number` contracts coerce — we want to reject non‑integer values.
+let IntegerNumberV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value
+  )
+in
+
+# ||| Verify-on-read trigger names mirrored from the CAS strategy enum.
+# ||| An unknown name fails the document contract instead of silently
+# ||| turning verification off.
+let VerifyStrategyV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_string value
+      && std.array.elem value ["always", "modified", "sample", "stale"]
+  )
+in
+
+# ||| A verification policy has to name at least one trigger; an empty list
+# ||| would deserialize to the empty strategy vector that disabled checks.
+let NonEmptyVerifyStrategiesV6 =
+  std.contract.from_validator (fun value =>
+    if std.is_array value && std.array.length value > 0 then
+      'Ok
+    else
+      'Error { message = "verify_on_read must be a non-empty array of verify strategies" }
+  )
+in
+
+# ||| Nullable count contract: `null` means "unlimited" or "inherit".
+let NullableCountV6 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 1
+  ),
+]
+in
+
+# ||| The CAS stores the sample denominator as `u32`. A larger integer would
+# ||| be clamped on the Rust side and silently change the configured rate.
+let SampleDenominatorV6 =
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value <= 4294967295
+  )
+in
+
+# ||| Retry count contract: a non-negative integer, `null` meaning "inherit".
+let NullableRetriesV6 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 0
+  ),
+]
+in
+
+# ||| Retention for written step-output run directories.
+# |||
+# ||| `null` means "never expire". Otherwise a whole, non-negative number of
+# ||| seconds: a fractional or negative value is refused here instead of being
+# ||| truncated or wrapped by the Rust side.
+let NullableRetentionSecondsV9 = std.contract.any_of [
+  std.contract.from_predicate (fun value => value == null),
+  std.contract.from_predicate (fun value =>
+    std.is_number value && value == std.number.floor value && value >= 0
+  ),
+]
+in
+
+# ||| Step-output policy for the conductor's own outputs directory.
+# |||
+# ||| Both fields are optional: an absent field keeps the documented default
+# ||| (`save` on, seven days of retention), so a document never has to spell out
+# ||| a policy it agrees with.
+let StepOutputPolicyV9 = {
+  save | Bool | optional,
+  retention_seconds | NullableRetentionSecondsV9 | optional,
+}
+in
+
+
+# ||| Template-string contract for fields Rust parses as `${...}` templates.
+# |||
+# ||| A reference cannot be resolved here (the step or hash it names is not
+# ||| part of this document's world), so the contract checks shape only: every
+# ||| `${` closes, no expression is empty, and a step-output reference uses the
+# ||| bracket form. `validate_template` in Rust enforces the same rules on the
+# ||| same fields at load, so a document that passes here is one it can parse.
+# |||
+# ||| The scan state is an array, not a record: `&` refuses to overwrite a
+# ||| field with a different value, so a record could not carry a changing
+# ||| count. `[stack, in_quote, backslash, pending_dollar, error]`.
+let count_template_char = fun stack => fun ch => fun quoted =>
+  if stack == [] then
+    stack
+  else if quoted || std.string.trim ch != "" then
+    [ std.array.first stack + 1 ] @ std.array.drop_first stack
+  else
+    stack
+in
+
+let starts_with = fun prefix s => std.array.first (std.string.split prefix s) == "" in
+
+let TemplateStringV10 =
+  std.contract.custom (fun _label value =>
+    if !std.is_string value then
+      'Error { message = "must be a template string, not %{std.to_string (std.typeof value)}" }
+    else
+      let dotted =
+        std.array.fold_left
+          (fun acc => fun piece => acc || starts_with "step_output." (std.string.trim piece))
+          false
+          (std.string.split "${" value)
+      in
+      let scanned =
+        std.array.fold_left
+          (fun state => fun ch =>
+            let stack = (std.array.at 0 state) in
+            let in_quote = (std.array.at 1 state) in
+            let backslash = (std.array.at 2 state) in
+            let pending_dollar = (std.array.at 3 state) in
+            let error = (std.array.at 4 state) in
+            if error != null then
+              state
+            else if backslash then
+              [ count_template_char stack ch in_quote, in_quote, false, false, error ]
+            else if ch == "\\" then
+              [ count_template_char stack ch in_quote, in_quote, true, false, error ]
+            else if in_quote then
+              if ch == "\"" then
+                [ count_template_char stack ch true, false, false, false, error ]
+              else
+                [ count_template_char stack ch true, true, false, false, error ]
+            else if ch == "\"" then
+              [ count_template_char stack ch false, true, false, false, error ]
+            else if pending_dollar && ch == "{" then
+              [ [0] @ stack, false, false, false, error ]
+            else if ch == "$" then
+              [ count_template_char stack ch false, false, false, true, error ]
+            else if stack != [] then
+              if ch == "{" then
+                [ [0] @ stack, in_quote, false, false, error ]
+              else if ch == "}" then
+                if std.array.first stack == 0 then
+                  [ stack, in_quote, false, false, "empty '${}' template expression" ]
+                else
+                  [ std.array.drop_first stack, in_quote, false, false, error ]
+              else
+                [ count_template_char stack ch false, in_quote, false, false, error ]
+            else
+              [ stack, in_quote, false, false, error ])
+          [ [], false, false, false, null ]
+          (std.string.characters value)
+      in
+      if dotted then
+        'Error { message = "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" }
+      else if (std.array.at 4 scanned) != null then
+        'Error { message = (std.array.at 4 scanned) }
+      else if (std.array.at 0 scanned) != [] then
+        'Error { message = "unclosed '${' template expression" }
+      else if (std.array.at 1 scanned) then
+        'Error { message = "unterminated quoted name in template expression" }
+      else
+        'Ok value
+  )
+in
+
+# ||| Tool input kind contract.
+let ToolInputKindV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "string"),
+    std.contract.from_predicate (fun value => value == "content"),
+    std.contract.from_predicate (fun value => value == "env"),
+    std.contract.from_predicate (fun value => value == "string_list"),
+  ]
+in
+
+# ||| Payload staging strategy: how a step obtains the payload it executes from.
+# ||| `in_place` runs the command under the provisioned payload directory,
+# ||| `hard_link` links that tree into the step sandbox, and `copy` writes a
+# ||| copy of the content map into the sandbox.
+# |||
+# ||| This is the set the document-level default is drawn from: a default has
+# ||| nothing to inherit from, so the contract keeps `inherit` out of it.
+let PayloadStagingV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "in_place"),
+    std.contract.from_predicate (fun value => value == "hard_link"),
+    std.contract.from_predicate (fun value => value == "copy"),
+  ]
+in
+
+# ||| A tool's staging choice: a strategy, or `inherit` for the document's
+# ||| default.
+# |||
+# ||| Absent means `inherit`, and the runtime resolves the choice against
+# ||| `ConductorRuntimeConfigV6.payload_staging` before any step runs, so
+# ||| `inherit` never reaches an executor.
+let ConfigPayloadStagingV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "inherit"),
+    PayloadStagingV6,
+  ]
+in
+
+# ||| One declared tool input spec.
+let ToolInputSpecV6 = {
+  kind | ToolInputKindV6 | optional,
+  required | Bool | optional,
+}
+in
+
+# ||| Save mode: "false" (do not persist), "true" (persist normally), or "full" (force full persistence).
+let SaveModeV6 =
+  std.contract.any_of [
+    std.contract.from_predicate (fun value => value == "false"),
+    std.contract.from_predicate (fun value => value == "true"),
+    std.contract.from_predicate (fun value => value == "full"),
+  ]
+in
+
+# ||| Output capture specification for workflow steps.
+let OutputCaptureSpecV6 = {
+  name | NonEmptyStringV6,
+  capture | NonEmptyStringV6,
+  save | SaveModeV6 | optional,
+  allow_empty | Bool | optional,
+}
+in
+
+# ||| Tool content map entry: relative path → CAS hash or inline content.
+# ||| Keys ending with `/` unpack ZIP payloads into that directory.
+let ToolContentMapV6 = { _ : NonEmptyStringV6 } in
+
+# ||| Runtime-only tool configuration (not part of tool-call identity).
+let ToolRuntimeV6 = {
+  content_map | ToolContentMapV6 | optional,
+  impure | Bool | optional,
+  inherited_env_vars | Array NonEmptyStringV6 | optional,
+  max_concurrent_calls | NullableCountV6 | optional,
+  max_retries | NullableRetriesV6 | optional,
+  # ||| How this tool asks for its payload to be staged. Absent means
+  # ||| `inherit`, which takes the document's default.
+  payload_staging | ConfigPayloadStagingV6 | optional,
+}
+in
+
+# ||| Platform-specific inherited environment variable names.
+# ||| Keys are closed to the three supported platforms (S-A5).
+let PlatformInheritedEnvVarsV6 = {
+  windows | Array NonEmptyStringV6 | optional,
+  linux | Array NonEmptyStringV6 | optional,
+  macos | Array NonEmptyStringV6 | optional,
+}
+in
+
+# ||| Conductor platform environment configuration (nested under `environment`).
+let RuntimePlatformEnvConfigV6 = {
+  platform_inherited_env_vars | PlatformInheritedEnvVarsV6 | optional,
+}
+in
+
+# ||| Conductor-owned secret policy: booleans only, never secret material.
+# ||| Both fields default to true; a partial record leaves the unstated one true.
+let InstanceKeySecretConfigV6 = {
+  use_secret | std.contract.from_predicate (fun value => std.is_bool value) | optional,
+  require_generated_format | std.contract.from_predicate (fun value => std.is_bool value) | optional,
+}
+in
+
+# ||| Runtime configuration for the conductor itself (not per-tool).
+let ConductorRuntimeConfigV6 = {
+  environment | RuntimePlatformEnvConfigV6 | optional,
+  platform_inherited_env_vars | PlatformInheritedEnvVarsV6 | optional,
+  # ||| How a step obtains the payload it executes from when the tool names no
+  # ||| strategy of its own. Absent means `in_place`.
+  payload_staging | PayloadStagingV6 | optional,
+  instance_key_secret | InstanceKeySecretConfigV6 | optional,
+  # ||| Whether and how long captured step outputs are written. Absent means
+  # ||| the documented defaults.
+  step_output | StepOutputPolicyV9 | optional,
+  # ||| CAS integrity verification triggers for cache reads. Absent means
+  # ||| `modified` plus a one-in-a-hundred `sample`.
+  verify_on_read | std.contract.Sequence [Array VerifyStrategyV6, NonEmptyVerifyStrategiesV6] | optional,
+  verify_on_read_sample_denominator | SampleDenominatorV6 | optional,
+  verify_on_read_stale_timeout_secs | IntegerNumberV6 | optional,
+}
+in
+
+# ||| Input binding: a single string or an array of strings.
+# ||| Used in default_inputs to support both scalar and list defaults.
+let InputBindingV6 =
+  std.contract.any_of [
+    TemplateStringV10,
+    Array TemplateStringV10,
+  ]
+in
+
+# ||| Rejects a builtin tool spec field that restates the input contract.
+# |||
+# ||| Builtin input names, kinds, and requiredness are owned by the builtin
+# ||| registry in Rust (`tools/mod.rs`), not by the document. Stating them here
+# ||| would fork the contract from the registry.
+let BuiltinOwnedInputContractV7 =
+  std.contract.from_validator (fun _value =>
+    'Error {
+      message = "builtin tool input contract is owned by the builtin registry; do not declare this field on a builtin tool spec",
+      notes = [
+        "Remove `inputs` and `default_inputs` from builtin tool specs. The builtin registry declares the input contract.",
+      ],
+    }
+  )
+in
+
+# ||| Builtin tool kind: identity is builtin_id (e.g. "echo@v1").
+let BuiltinToolSpecV6 = {
+  kind | std.contract.from_predicate (fun value => value == "builtin"),
+  name | NonEmptyStringV6,
+  # ||| Human-readable tool version, shown on progress rows. Absent means the
+  # ||| document makes no version claim, so nothing is rendered.
+  version | NonEmptyStringV6 | optional,
+  builtin_id | NonEmptyStringV6,
+  inputs | BuiltinOwnedInputContractV7 | optional,
+  default_inputs | BuiltinOwnedInputContractV7 | optional,
+  outputs | { _ : OutputCaptureSpecV6 } | optional,
+  runtime | ToolRuntimeV6 | optional,
+}
+in
+
+# ||| Executable tool kind: external command with environment and exit-code policy.
+let ExecutableToolSpecV6 = {
+  kind | std.contract.from_predicate (fun value => value == "executable"),
+  name | NonEmptyStringV6,
+  # ||| Human-readable tool version, shown on progress rows. Absent means the
+  # ||| document makes no version claim, so nothing is rendered.
+  version | NonEmptyStringV6 | optional,
+  command | Array TemplateStringV10,
+  env_vars | { _ : String } | optional,
+  success_codes | Array IntegerNumberV6 | optional,
+  inputs | { _ : ToolInputSpecV6 } | optional,
+  default_inputs | { _ : InputBindingV6 } | optional,
+  outputs | { _ : OutputCaptureSpecV6 } | optional,
+  runtime | ToolRuntimeV6 | optional,
+}
+in
+
+# ||| One tool definition (tagged union by kind).
+let ToolSpecV6 = std.contract.any_of [BuiltinToolSpecV6, ExecutableToolSpecV6] in
+
+# ||| What a step may override about its tool's runtime. Impurity and the
+# ||| concurrency cap are absent on purpose: the closed record is what makes
+# ||| stating them a load error.
+let StepRuntimeV6 = {
+  max_retries | NullableRetriesV6 | optional,
+}
+in
+
+# ||| One workflow step (references one tool).
+let WorkflowStepSpecV7 = {
+  id | NonEmptyStringV6,
+  tool | NonEmptyStringV6,
+  inputs | { _ : InputBindingV6 } | optional,
+  outputs | { _ : OutputCaptureSpecV6 } | optional,
+  runtime | StepRuntimeV6 | optional,
+  depends_on | Array NonEmptyStringV6 | optional,
+}
+in
+
+# ||| One workflow definition (ordered steps DAG).
+let WorkflowSpecV6 = {
+  name | NonEmptyStringV6,
+  display_name | NonEmptyStringV6 | optional,
+  description | NonEmptyStringV6 | optional,
+  impure | Bool | optional,
+  steps | Array WorkflowStepSpecV7 | optional,
+}
+in
+
+# ||| External data content reference: a CAS-addressed blob with
+# ||| metadata describing how to persist it.
+let ExternalContentRefV6 = {
+  hash | NonEmptyStringV6 | optional,
+  description | String | optional,
+  save
+    | std.contract.any_of [
+      std.contract.from_predicate (fun value => value == "full"),
+      Bool,
+    ]
+    | optional,
+}
+in
+
+# ||| Rejects a builtin tool spec that declares `env_vars`, with a message
+# ||| naming the tool's dictionary key and the field.
+# |||
+# ||| A builtin has no literal environment surface, so a non-empty
+# ||| `tool_configs.<tool>.env_vars` entry or a tools-side
+# ||| `tools.<tool>.env_vars` declaration cannot take effect: the v1-to-v2
+# ||| migration carries both surfaces onto the tool spec (v2.ncl) and this
+# ||| validator fails the load here instead of letting either be dropped in
+# ||| silence.
+# ||| It runs over the `tools` dictionary before the closed record contract,
+# ||| so the message can quote the tool's key where the record contract's
+# ||| `any_of` failure cannot (a migrated record has no source span to name
+# ||| it from). `std.contract.from_validator` rather than `from_predicate`
+# ||| because only a validator customises the error text (nickel-lang-core
+# ||| 0.18.0, `stdlib/std.ncl`).
+let RejectBuiltinEnvVarsV6 =
+  std.contract.from_validator (fun tools =>
+    if std.typeof tools != 'Record then
+      # Not a dictionary: the contract below reports the shape failure.
+      'Ok
+    else
+      std.array.fold_left
+        (fun acc =>
+          fun key =>
+            if acc != 'Ok then
+              acc
+            else
+              let spec = tools."%{key}" in
+              if std.typeof spec == 'Record
+                 && std.record.has_field "kind" spec
+                 && spec.kind == "builtin"
+                 && std.record.has_field "env_vars" spec
+              then
+                'Error {
+                  message = "tool `%{key}` is a builtin and declares `env_vars`",
+                  notes = [
+                    "A builtin has no literal environment surface: remove `env_vars` from this tool's configuration, or make the tool executable.",
+                  ],
+                }
+              else
+                'Ok)
+        'Ok
+        (std.record.fields tools))
+in
+
+# ||| Top-level persisted Nickel document envelope for schema version 9.
+# ||| Closed record: unknown top-level fields are rejected (S-A1).
+let NickelDocumentV6 = {
+  version | VersionTenV10,
+  tools | std.contract.Sequence [RejectBuiltinEnvVarsV6, { _ : ToolSpecV6 }] | optional,
+  workflows | Array WorkflowSpecV6 | optional,
+  external_data | { _ : ExternalContentRefV6 } | optional,
+  runtime | ConductorRuntimeConfigV6 | optional,
+}
+in
+
+# ||| Splits a capture token on the first `:` and returns { prefix, remainder }.
+# ||| If there is no `:`, remainder is "".
+let split_capture_token = fun token =>
+  let parts = std.string.split ":" token in
+  if std.array.length parts <= 1 then
+    { prefix = token, remainder = "" }
+  else
+    {
+      prefix = std.array.first parts,
+      remainder = std.string.join ":" (std.array.drop_first parts),
+    }
+in
+
+# ||| Migrates one v4 output capture spec to v5.
+# |||
+# ||| `folder`/`folder_regex` become `folder_flat`/`folder_flat_regex` when
+# ||| `include_topmost_folder` is explicitly `false`; `true` or absent keeps the
+# ||| original kind. The boolean is always dropped.
+let migrate_output_capture_spec_v4_to_v5 = fun spec =>
+  let include_topmost =
+    if std.record.has_field "include_topmost_folder" spec then
+      spec.include_topmost_folder
+    else
+      true
+  in
+  let capture = spec.capture in
+  let parts = split_capture_token capture in
+  let capture_v5 =
+    if parts.prefix == "folder" && include_topmost == false then
+      "folder_flat:%{parts.remainder}"
+    else if parts.prefix == "folder_regex" && include_topmost == false then
+      "folder_flat_regex:%{parts.remainder}"
+    else
+      capture
+  in
+  (drop_field "include_topmost_folder" (drop_field "capture" spec))
+  & { capture = capture_v5 }
+in
+
+# ||| Migrates a map of output capture specs from v4 to v5.
+let migrate_output_capture_specs_v4_to_v5 = fun outputs =>
+  outputs |> std.record.map (fun _name => fun spec => migrate_output_capture_spec_v4_to_v5 spec)
+in
+
+# ||| Migrates one v4 tool spec's output capture specs to v5.
+let migrate_tool_spec_v4_to_v5 = fun spec =>
+  if std.record.has_field "outputs" spec then
+    (std.record.remove "outputs" spec)
+    & { outputs = migrate_output_capture_specs_v4_to_v5 spec.outputs }
+  else
+    spec
+in
+
+# ||| Migrates one v4 workflow step's output capture specs to v5.
+let migrate_workflow_step_v4_to_v5 = fun step =>
+  if std.record.has_field "outputs" step then
+    (std.record.remove "outputs" step)
+    & { outputs = migrate_output_capture_specs_v4_to_v5 step.outputs }
+  else
+    step
+in
+
+# ||| Migrates one v4 workflow spec's step outputs to v5.
+let migrate_workflow_v4_to_v5 = fun workflow =>
+  if std.record.has_field "steps" workflow then
+    (std.record.remove "steps" workflow)
+    & { steps = std.array.map migrate_workflow_step_v4_to_v5 workflow.steps }
+  else
+    workflow
+in
+
+# ||| v4 → v5: capture layout is folded into the capture token and the
+# ||| `include_topmost_folder` boolean is removed.
+let migrate_v4_to_v5_fn = fun data =>
+  let tools_v5 =
+    if std.record.has_field "tools" data then
+      data.tools |> std.record.map (fun _key => fun spec => migrate_tool_spec_v4_to_v5 spec)
+    else
+      {}
+  in
+  let workflows_v5 =
+    if std.record.has_field "workflows" data then
+      std.array.map migrate_workflow_v4_to_v5 data.workflows
+    else
+      []
+  in
+  let base = drop_field "tools" (drop_field "workflows" (drop_field "version" data)) in
+  let with_tools =
+    if std.record.has_field "tools" data then base & { tools = tools_v5 } else base
+  in
+  let with_workflows =
+    if std.record.has_field "workflows" data then
+      with_tools & { workflows = workflows_v5 }
+    else
+      with_tools
+  in
+  with_workflows & { version = 5 }
+in
+
+# ||| Migrates one v5 tool runtime to v6.
+# |||
+# ||| v5 represents unlimited concurrency as `max_concurrent_calls = 0`; v6
+# ||| represents it as `null`. Absent stays absent so the v6 default applies.
+let migrate_tool_runtime_v5_to_v6 = fun rt =>
+  if std.record.has_field "max_concurrent_calls" rt then
+    if rt.max_concurrent_calls == 0 then
+      (drop_field "max_concurrent_calls" rt) & { max_concurrent_calls = null }
+    else
+      rt
+  else
+    rt
+in
+
+# ||| Migrates one v5 tool spec to v6 by normalizing its runtime.
+let migrate_tool_spec_v5_to_v6 = fun spec =>
+  if std.record.has_field "runtime" spec then
+    (drop_field "runtime" spec)
+    & { runtime = migrate_tool_runtime_v5_to_v6 spec.runtime }
+  else
+    spec
+in
+
+# ||| Removes restated builtin input contract fields from a tool spec.
+# |||
+# ||| Builtin input names/kinds/defaults are owned by the builtin registry; v7
+# ||| documents must not restate them. Executable tool specs keep their fields.
+let strip_builtin_input_contract_v6_to_v7 = fun spec =>
+  if std.is_record spec && std.record.has_field "kind" spec && spec.kind == "builtin" then
+    drop_field "default_inputs" (drop_field "inputs" spec)
+  else
+    spec
+in
+
+# ||| v6 → v7: step inputs may be string or array (InputBinding), and builtin
+# ||| tool specs drop restated `inputs`/`default_inputs` (owned by the registry).
+# |||
+# ||| Detailed conversions of string_list bindings are handled in Rust during
+# ||| load/migration per the T2 requirements.
+let migrate_v6_to_v7_fn = fun data =>
+  let tools_v7 =
+    if std.record.has_field "tools" data then
+      data.tools |> std.record.map (fun _key => fun spec => strip_builtin_input_contract_v6_to_v7 spec)
+    else
+      {}
+  in
+  let base = drop_field "tools" (drop_field "version" data) in
+  let with_tools =
+    if std.record.has_field "tools" data then base & { tools = tools_v7 } else base
+  in
+  with_tools & { version = 7 }
+in
+
+# ||| v7 → v8: drop the recorded payload root.
+# |||
+# ||| The directory is derived from the tools root and the conductor tool id at
+# ||| use time, so keeping a host path in a machine-managed document would only
+# ||| create a second source of truth that can disagree with the provisioner.
+# ||| The staging choice stays: it is a decision, not a location.
+let migrate_v7_to_v8_fn = fun data =>
+  let strip_runtime = fun runtime => drop_field "payload_root" runtime in
+  let tools_v8 =
+    if std.record.has_field "tools" data then
+      data.tools
+      |> std.record.map (fun _key =>
+        fun spec =>
+          if std.record.has_field "runtime" spec then
+            # ||| `spec & { runtime = … }` merges the two records recursively,
+            # ||| which would carry the stripped field back in from `spec`.
+            (std.record.remove "runtime" spec) & { runtime = strip_runtime spec.runtime }
+          else
+            spec
+      )
+    else
+      {}
+  in
+  let base = drop_field "tools" (drop_field "version" data) in
+  let with_tools =
+    if std.record.has_field "tools" data then base & { tools = tools_v8 } else base
+  in
+  with_tools & { version = 8 }
+in
+
+# ||| v8 → v7: restore the schema marker. `payload_root` is optional in v7, so
+# ||| a document that names none still satisfies its contract.
+let migrate_v8_to_v7_fn = fun data =>
+  (drop_field "version" data) & { version = 7 }
+in
+
+# ||| v8 → v9: the step-output policy is new, so an absent group keeps the
+# ||| defaults the v9 contract documents.
+let migrate_v8_to_v9_fn = fun data =>
+  (drop_field "version" data) & { version = 9 }
+in
+
+# ||| v9 → v8: v8 has no step-output policy, so the hop drops the group rather
+# ||| than leaving a field the v8 contract would reject.
+let migrate_v9_to_v8_fn = fun data =>
+  let strip_step_output = fun runtime => drop_field "step_output" runtime in
+  let base =
+    if std.record.has_field "runtime" data then
+      # ||| `&` merges recursively, which would carry the stripped field back in
+      # ||| from `data`; removing the runtime first keeps the drop.
+      (std.record.remove "runtime" data) & { runtime = strip_step_output data.runtime }
+    else
+      data
+  in
+  (drop_field "version" base) & { version = 8 }
+in
+
+let NickelDocumentV10 = NickelDocumentV6 in
+
+# ||| v9 → v10: references already use the bracket form the v10 contract
+# ||| requires; the hop only restamps the version marker.
+let migrate_v9_to_v10_fn = fun data => (drop_field "version" data) & { version = 10 } in
+
+# ||| v10 → v9: the v9 contract accepts any string, so bracket references
+# ||| remain literal text it can carry; the hop only restamps the marker.
+let migrate_v10_to_v9_fn = fun data => (drop_field "version" data) & { version = 9 } in
+
+{
+  # ||| Validates one Nickel value as schema v10.
+  validate_document_v10 = fun data => data | NickelDocumentV10,
+
+  # ||| Exposes the v10 envelope contract directly for Rust bridge inspection.
+  envelope_contract_v10 = NickelDocumentV10,
+
+  # ||| Migrates a v8 document to schema v9, leaving the step-output group absent
+  # ||| so its documented defaults apply.
+  migrate_v8_to_v9 = migrate_v8_to_v9_fn,
+
+  # ||| Migrates a v9 document back to schema v8, dropping the step-output group.
+  migrate_v9_to_v8 = migrate_v9_to_v8_fn,
+
+  # ||| Migrates a v9 document to schema v10.
+  migrate_v9_to_v10 = migrate_v9_to_v10_fn,
+
+  # ||| Migrates a v10 document back to schema v9.
+  migrate_v10_to_v9 = migrate_v10_to_v9_fn,
+}

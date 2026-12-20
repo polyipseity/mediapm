@@ -54,6 +54,8 @@ pub(crate) const V7_NCL_SOURCE: &str = include_str!("v7.ncl");
 pub(crate) const V8_NCL_SOURCE: &str = include_str!("v8.ncl");
 /// Source of the v9 Nickel contract.
 pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
+/// Source of the v10 Nickel contract.
+pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -80,6 +82,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v7.ncl", V7_NCL_SOURCE),
         ("v8.ncl", V8_NCL_SOURCE),
         ("v9.ncl", V9_NCL_SOURCE),
+        ("v10.ncl", V10_NCL_SOURCE),
     ]
 }
 
@@ -89,7 +92,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -106,6 +109,7 @@ pub(super) fn resolve_version_contract(
         7 => Ok("v7.ncl"),
         8 => Ok("v8.ncl"),
         9 => Ok("v9.ncl"),
+        10 => Ok("v10.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
