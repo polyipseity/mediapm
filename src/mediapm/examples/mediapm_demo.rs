@@ -1228,7 +1228,6 @@ mod tests {
         let run = super::generate_demo_outputs(true, &roots).await.expect("demo output generation");
 
         assert!(run.output_root.join("manifest.json").exists(), "manifest should be written");
-        assert!(run.output_root.exists(), "workspace root should exist");
 
         let manifest_text =
             std::fs::read_to_string(run.output_root.join("manifest.json")).expect("read manifest");
