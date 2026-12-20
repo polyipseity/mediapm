@@ -148,6 +148,25 @@ let starts_with = fun prefix s =>
   && std.string.substring 0 (std.string.length prefix) s == prefix
 in
 
+# ||| Index just past the `"]` that closes one bracket key starting at index
+# ||| 0 of `text` (the text right after the opening `["`), or -1 when the key
+# ||| is not closed by an immediate quote-bracket pair.
+# |||
+# ||| Mirrors the Rust parsers: a quote always ends the key and the next
+# ||| character must be `]`, so no escape can hide a quote inside it. An empty
+# ||| key is refused too.
+let bracket_key_end = fun text =>
+  let quote = (std.string.find "\"" text).index in
+  if quote <= 0 then
+    -1
+  else if quote + 1 >= std.string.length text then
+    -1
+  else if std.string.substring (quote + 1) (quote + 2) text != "]" then
+    -1
+  else
+    quote + 2
+in
+
 # ||| Validates the shape of one `${...}` expression without resolving it.
 # |||
 # ||| Allowed roots are the reference forms the engine defines:
@@ -163,15 +182,15 @@ let valid_expression_shape = fun expression =>
       false
     else
       let after_id = std.string.substring 2 (std.string.length tail) tail in
-      let id_end = (std.string.find "\"]" after_id).index in
-      if id_end <= 0 then
+      let id_end = bracket_key_end after_id in
+      if id_end < 0 then
         false
       else
         let after_id_close =
-          if id_end + 2 >= std.string.length after_id then
+          if id_end >= std.string.length after_id then
             ""
           else
-            std.string.substring (id_end + 2) (std.string.length after_id) after_id
+            std.string.substring id_end (std.string.length after_id) after_id
         in
         if !(starts_with "[\"" after_id_close) then
           false
@@ -179,15 +198,15 @@ let valid_expression_shape = fun expression =>
           let after_out =
             std.string.substring 2 (std.string.length after_id_close) after_id_close
           in
-          let out_end = (std.string.find "\"]" after_out).index in
-          if out_end <= 0 then
+          let out_end = bracket_key_end after_out in
+          if out_end < 0 then
             false
           else
             let rest =
-              if out_end + 2 >= std.string.length after_out then
+              if out_end >= std.string.length after_out then
                 ""
               else
-                std.string.substring (out_end + 2) (std.string.length after_out) after_out
+                std.string.substring out_end (std.string.length after_out) after_out
             in
             let trimmed_rest = std.string.trim rest in
             trimmed_rest == ""
@@ -994,9 +1013,9 @@ in
 # ||| `\${` is the engine's escape for a literal `${`, so a marker directly
 # ||| after a backslash stays in the literal text: it is not a reference, and
 # ||| the migration keeps content. A doubled backslash before the marker is
-# ||| treated as an escape too (conservative): the reference then stays dotted
-# ||| and the v10 contract rejects it, rather than this hop rewriting literal
-# ||| text.
+# ||| treated as an escape too (conservative): the reference stays literal
+# ||| text instead of this hop rewriting it, which is harmless because the v10
+# ||| contract neutralizes `\${` as literal text as well.
 let rewrite_step_output_references = fun value =>
   let final =
     std.array.fold_left

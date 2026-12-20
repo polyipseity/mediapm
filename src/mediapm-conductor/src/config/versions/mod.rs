@@ -1636,6 +1636,19 @@ mod tests {
             .expect_err("a bracket key ends at its closing quote, with no escapes");
     }
 
+    /// A bracket key ends at its first quote and the next character must be
+    /// `]`, so a quote inside the key is rejected instead of being read as
+    /// part of a two-character `"]` terminator.
+    ///
+    /// Both Rust parsers already refuse it; the contract now agrees, so a
+    /// document cannot carry a key that would resolve differently at run
+    /// time.
+    #[test]
+    fn v10_contract_rejects_a_quote_inside_a_bracket_key() {
+        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["${step_output[\"a\"b\"][\"c\"]}"] } } }"#;
+        decode_document(source.as_bytes()).expect_err("a bracket key ends at its closing quote");
+    }
+
     /// Literal text outside `${...}` is not a template expression: quotes and
     /// a `step_output.` substring there must not be interpreted.
     #[test]
