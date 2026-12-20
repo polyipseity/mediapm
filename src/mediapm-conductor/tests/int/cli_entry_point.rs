@@ -186,11 +186,12 @@ fn drain_prints_exact_report_and_conductor_gc_state() {
     );
 }
 
-/// `run` announces the step-outputs root before the workflow's own line.
+/// `run` announces the step-outputs root as its first stdout line.
 ///
 /// The root is the only path known before a run; the run folder is printed
-/// afterwards. Reading both lines from the real binary's stdout proves the
-/// announcement precedes the work rather than only compiling.
+/// afterwards. Reading the first line from the real binary's stdout proves the
+/// announcement precedes the work rather than only compiling, and
+/// `starts_with` would fail if it moved after the first workflow started.
 #[test]
 fn run_announces_the_step_outputs_root_before_the_workflow_line() {
     let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -201,18 +202,19 @@ fn run_announces_the_step_outputs_root_before_the_workflow_line() {
         run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "run", "default"]);
 
     assert!(run.success, "`run` exited with failure; stderr: {}", run.stderr);
-    let expected = format!("Step outputs root: {}", dir.path().join("outputs").display());
-    let root_at = run
-        .stdout
-        .find(&expected)
-        .unwrap_or_else(|| panic!("`run` did not announce the root; stdout: {}", run.stdout));
+    let expected = mediapm_conductor::step_outputs_root_line(&dir.path().join("outputs"));
+    assert!(
+        run.stdout.starts_with(&expected),
+        "the root must be the first stdout line; stdout: {}",
+        run.stdout,
+    );
     let workflow_at = run
         .stdout
         .find("workflow 'default'")
         .unwrap_or_else(|| panic!("`run` printed no workflow line; stdout: {}", run.stdout));
     assert!(
-        root_at < workflow_at,
-        "the root must be announced before the workflow line; stdout: {}",
+        expected.len() < workflow_at,
+        "the root must precede the workflow line; stdout: {}",
         run.stdout,
     );
 }

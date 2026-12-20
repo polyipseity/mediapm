@@ -2074,8 +2074,12 @@ impl MediaPmService<FileSystemCas> {
             // The run folder is only known after a workflow writes outputs,
             // so announce the root they land under before the first one
             // starts: a run that writes nothing still leaves earlier folders
-            // readable under this path.
-            println!("Step outputs root: {}", self.conductor.step_outputs_root().display());
+            // readable under this path. Only the CLI observer renders it, so a
+            // library caller gets no unconditional stdout write.
+            let step_outputs_root = self.conductor.step_outputs_root();
+            if let Some(observer) = &observer {
+                observer.on_workflow_phase_start(&step_outputs_root);
+            }
 
             // Surface the conductor-owned workflow progress screen during sync.
             // Each managed workflow gets a fresh workflow screen and overall

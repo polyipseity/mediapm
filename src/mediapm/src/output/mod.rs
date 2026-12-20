@@ -30,6 +30,7 @@ pub use progress::{
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use console::style;
 use std::fmt::Write;
+use std::path::Path;
 
 /// One `name=value` counter on a summary line.
 ///
@@ -446,6 +447,22 @@ fn render_step(
 /// and found nothing to do.
 fn render_skipped_step_line(label: &str) -> String {
     format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
+}
+
+/// Renders the workflow-phase announcement of the step-outputs root.
+///
+/// The root is the only path known before a run, so the workflow phase prints
+/// it before starting any workflow. It shares the `→` note vocabulary of the
+/// post-run [`render_sync_report`] lines, and its wording comes from
+/// [`mediapm_conductor::step_outputs_root_line`] so the conductor CLI and the
+/// mediapm sync cannot drift apart.
+#[must_use]
+pub fn render_step_outputs_root_line(root: &Path) -> String {
+    format!(
+        "  {} {}",
+        style("\u{2192}").cyan().bold(),
+        mediapm_conductor::step_outputs_root_line(root)
+    )
 }
 
 /// Renders the whole-run sync report: one line per step, the compact outcome

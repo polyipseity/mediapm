@@ -5,6 +5,7 @@
 //! lines, so this observer renders nothing. It stays as the CLI's observer so
 //! the phase reports keep a CLI-side recipient without a second print site.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use mediapm_utils::report::StatusIcon;
@@ -76,6 +77,10 @@ pub fn workflow_icon(summary: &WorkflowSyncSummary) -> StatusIcon {
 
 impl SyncPhaseObserver for CliSyncObserver {
     fn on_phase(&self, _report: SyncPhaseReport) {}
+
+    fn on_workflow_phase_start(&self, step_outputs_root: &Path) {
+        println!("{}", crate::output::render_step_outputs_root_line(step_outputs_root));
+    }
 }
 
 /// Create a boxed `CliSyncObserver` suitable for passing as an observer.

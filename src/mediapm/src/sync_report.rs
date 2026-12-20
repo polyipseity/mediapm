@@ -10,6 +10,7 @@
 //! quiet-mode, and test isolation are handled), and makes the phase
 //! reports directly assertable in tests.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +72,16 @@ impl SyncStep {
 pub trait SyncPhaseObserver: Send + Sync {
     /// Called once per completed phase, in execution order.
     fn on_phase(&self, report: SyncPhaseReport);
+
+    /// Called when the workflow phase starts, before any workflow runs.
+    ///
+    /// `step_outputs_root` is the directory run folders land under; the run
+    /// folder itself is only known after a workflow writes one. It is
+    /// announced even when the phase manages no workflow, since the root is
+    /// meaningful on its own. The default does nothing: the CLI observer
+    /// renders the announcement, and a library observer is not forced to write
+    /// to stdout.
+    fn on_workflow_phase_start(&self, _step_outputs_root: &Path) {}
 }
 
 /// Outcome of one sync phase, delivered to a [`SyncPhaseObserver`].

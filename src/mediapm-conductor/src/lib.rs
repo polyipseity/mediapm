@@ -69,6 +69,7 @@ pub use instance_key_secret::ResolvedSecretMode;
 pub use orchestration::step_worker::inputs::{
     InstanceKeyInputValues, resolve_instance_key_input_values,
 };
+pub use outputs::step_outputs_root_line;
 pub use state::ConductorState;
 pub use state::versions::{decode_state_json, encode_state_json};
 pub use state::{

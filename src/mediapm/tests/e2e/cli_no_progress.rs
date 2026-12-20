@@ -44,7 +44,7 @@ const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
 /// Only the root is known then: a run folder is named after the run writes
 /// it, so the announcement must be the parent directory, never a child.
 fn step_outputs_root_line(workspace: &Path) -> String {
-    format!("Step outputs root: {}", workspace.join(".mediapm").join("outputs").display())
+    mediapm::output::render_step_outputs_root_line(&workspace.join(".mediapm").join("outputs"))
 }
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
@@ -110,6 +110,11 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         .unwrap_or_else(|| panic!("--no-progress must still announce the root; stdout:\n{stdout}"));
     let report_at =
         stdout.find("workflow     executed=").expect("the workflow report line was asserted above");
+    // This minimal config manages no workflow, so the only workflow-phase line
+    // is the end-of-phase report: the assertion proves the root precedes that
+    // report. The conductor integration test
+    // (`run_announces_the_step_outputs_root_before_the_workflow_line`) proves
+    // the stronger ordering against a real workflow's first step.
     assert!(
         root_at < report_at,
         "the root must be announced before the workflow phase reports; stdout:\n{stdout}"

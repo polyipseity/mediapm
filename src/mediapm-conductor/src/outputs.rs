@@ -32,6 +32,16 @@ pub(crate) fn step_outputs_root(conductor_dir: &Path) -> PathBuf {
     conductor_dir.join(STEP_OUTPUTS_DIR_NAME)
 }
 
+/// Renders the line announcing where step outputs will be written.
+///
+/// The root is all that is known before a run; the end-of-run `Step outputs:`
+/// line names the run folder that was actually written. The conductor CLI and
+/// the mediapm sync share this wording so the two binaries cannot drift apart.
+#[must_use]
+pub fn step_outputs_root_line(root: &Path) -> String {
+    format!("Step outputs root: {}", root.display())
+}
+
 /// How many millisecond names a colliding run directory may try before giving up.
 const MAX_RUN_DIR_COLLISION_STEPS: u64 = 10_000;
 
