@@ -559,17 +559,21 @@ impl VariantProducer {
     ///
     /// # Errors
     ///
-    /// Currently infallible; `Result` keeps the contract stable for future
-    /// producer kinds that require configuration validation.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "binding conversion stays fallible so future producer kinds can validate configuration without changing the call contract"
-    )]
+    /// Returns [`MediaPmError::Workflow`] when the step id or output name
+    /// carries a quote or a backslash, or when the ZIP-member selector is
+    /// empty or carries a character the selector syntax cannot represent:
+    /// the bracket syntax has no escape mechanism and the selector ends at
+    /// its `)`, so each parser that reads the reference would decode it
+    /// differently, and the failure would surface only at run time after a
+    /// successful sync.
     pub(crate) fn to_binding(&self) -> Result<(String, Option<String>), MediaPmError> {
         match self {
             Self::ExternalData { hash } => Ok((format!("${{external_data.{hash}}}"), None)),
             Self::StepOutput { step_id, output_name, zip_member, .. } => {
+                validate_bracket_key("step id", step_id)?;
+                validate_bracket_key("output name", output_name)?;
                 let expression = if let Some(member) = zip_member.as_deref() {
+                    validate_zip_member(member)?;
                     format!("${{step_output[\"{step_id}\"][\"{output_name}\"]:zip({member})}}")
                 } else {
                     format!("${{step_output[\"{step_id}\"][\"{output_name}\"]}}")
@@ -577,6 +581,44 @@ impl VariantProducer {
                 Ok((expression, Some(step_id.clone())))
             }
         }
+    }
+}
+
+/// Refuses one bracket key that the template syntax cannot carry literally.
+///
+/// The bracket syntax has no escape mechanism: the conductor template
+/// parser, the mediapm reference parser, and the v10 Nickel contract all end
+/// a key at its closing quote. A key holding a quote or a backslash would
+/// therefore be rejected by one reader and silently truncated by another,
+/// so it is refused where it is known, at plan build. `role` names the key in
+/// the error.
+fn validate_bracket_key(role: &str, value: &str) -> Result<(), MediaPmError> {
+    match value.chars().find(|c| *c == '"' || *c == '\\') {
+        Some(bad) => Err(MediaPmError::Workflow(format!(
+            "step output {role} '{value}' contains '{bad}': the bracket template syntax has no escape mechanism"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses one ZIP-member selector the reference syntax cannot carry.
+///
+/// The member sits inside `:zip(<member>)`, which ends at its `)`, and the
+/// mediapm reference parser accepts it only when it is non-empty and free of
+/// `/` and `\`. A member failing these would be rejected after a successful
+/// sync, so it is refused where it is known, at plan build.
+fn validate_zip_member(member: &str) -> Result<(), MediaPmError> {
+    if member.is_empty() {
+        return Err(MediaPmError::Workflow(
+            "step output zip member is empty: the ':zip(<member>)' selector needs a member"
+                .to_string(),
+        ));
+    }
+    match member.chars().find(|c| *c == '/' || *c == '\\' || *c == ')') {
+        Some(bad) => Err(MediaPmError::Workflow(format!(
+            "step output zip member '{member}' contains '{bad}': the ':zip(<member>)' selector cannot carry it"
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -1705,6 +1747,78 @@ mod tests {
         assert_eq!(step_index_of("1.1/ffmpeg/media"), Some(0));
         assert_eq!(step_index_of("4.3/ffmpeg/media"), Some(3));
         assert_eq!(step_index_of("13.2/import/primary"), Some(12));
+    }
+
+    /// A bracket key carries no escape mechanism, so a step-output binding
+    /// whose step id or output name holds a quote or a backslash is refused
+    /// at plan build.
+    ///
+    /// The conductor template parser, the mediapm reference parser, and the
+    /// v10 Nickel contract all end a bracket key at its closing quote. A name
+    /// needing an escape would either fail the contract or resolve to a
+    /// different key at run time, after a successful sync; refusing here keeps
+    /// the failure early and names the offending value. A plain name still
+    /// binds exactly.
+    #[test]
+    fn step_output_binding_refuses_names_the_bracket_syntax_cannot_carry() {
+        let producer = |step_id: &str, output_name: &str| VariantProducer::StepOutput {
+            step_id: step_id.to_string(),
+            output_name: output_name.to_string(),
+            zip_member: None,
+            extension: None,
+        };
+
+        for (step_id, output_name, offending) in [
+            ("1.1/ffmpeg/media", "a\"b", "a\"b"),
+            ("1.1/ffmpeg/media", "a\\b", "a\\b"),
+            ("1.1/ffmpeg/a\"b", "primary", "1.1/ffmpeg/a\"b"),
+        ] {
+            let error = producer(step_id, output_name)
+                .to_binding()
+                .expect_err("a bracket key with a quote or backslash must be refused");
+            assert!(
+                error.to_string().contains(offending),
+                "the refusal names the offending value: {error}"
+            );
+        }
+
+        let (binding, dependency) =
+            producer("1.1/ffmpeg/media", "primary").to_binding().expect("a plain name binds");
+        assert_eq!(binding, "${step_output[\"1.1/ffmpeg/media\"][\"primary\"]}");
+        assert_eq!(dependency.as_deref(), Some("1.1/ffmpeg/media"));
+    }
+
+    /// A ZIP-member selector ends at its `)` and names one member, so an
+    /// empty member or one carrying `/`, `\` or `)` is refused at plan build.
+    ///
+    /// The mediapm reference parser accepts a member only when it is
+    /// non-empty and free of `/` and `\`, and a `)` inside it would end
+    /// `:zip(<member>)` early. Emitting one would fail after a successful
+    /// sync; refusing here names the offending value. A plain member still
+    /// binds with its selector attached.
+    #[test]
+    fn step_output_binding_refuses_zip_members_the_selector_cannot_carry() {
+        let producer = |zip_member: &str| VariantProducer::StepOutput {
+            step_id: "1.1/ffmpeg/media".to_string(),
+            output_name: "primary".to_string(),
+            zip_member: Some(zip_member.to_string()),
+            extension: None,
+        };
+
+        for member in ["", "a/b", "a\\b", "a)b"] {
+            let error = producer(member)
+                .to_binding()
+                .expect_err("a member the selector cannot carry must be refused");
+            let message = error.to_string();
+            let expected = if member.is_empty() { "zip member is empty" } else { member };
+            assert!(
+                message.contains(expected),
+                "the refusal names the offending member {member:?}: {message}"
+            );
+        }
+
+        let (binding, _) = producer("track.en.vtt").to_binding().expect("a plain member binds");
+        assert_eq!(binding, "${step_output[\"1.1/ffmpeg/media\"][\"primary\"]:zip(track.en.vtt)}");
     }
 
     /// The dependency resolver returns the generated-document map key (R37),
