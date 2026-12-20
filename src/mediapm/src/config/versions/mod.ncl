@@ -4,7 +4,7 @@
 # set, the current version, the `migrate_to` edge, and unversioned aliases
 # into the current version's module.  Version-local contracts and migration
 # edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`, `v5.ncl`,
-# `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, and `v11.ncl` (each
+# `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, `v11.ncl`, and `v12.ncl` (each
 # version file owns the migration into that version; this module only
 # dispatches).
 #
@@ -24,6 +24,7 @@ let v8_migration = import "v8.ncl" in
 let v9_migration = import "v9.ncl" in
 let v10_migration = import "v10.ncl" in
 let v11_migration = import "v11.ncl" in
+let v12_migration = import "v12.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
@@ -43,12 +44,12 @@ let DocumentEnvelopeContract = {
 in
 
 # ||| Numeric predicate accepting exactly the currently supported document
-# versions (1 through 11).  Built with `std.contract.from_predicate` so it can
+# versions (1 through 12).  Built with `std.contract.from_predicate` so it can
 # be applied with `|` (a plain function used as a contract would receive the
 # contract label instead of the value).
 let SupportedVersion_pred =
   std.contract.from_predicate (
-    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11
+    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12
   )
 in
 
@@ -73,18 +74,14 @@ let migrate_to_fn = fun target_version data =>
     v2_migration.migrate_v1_to_v2 data
   else if version == 2 && target == 1 then
     v1_migration.migrate_v2_to_v1 data
-  else if version == 2 && target == 3 then
-    v3_migration.migrate_v2_to_v3 data
-  else if version == 3 && target == 2 then
-    v2_migration.migrate_v3_to_v2 data
-  else if version == 3 && target == 4 then
-    v4_migration.migrate_v3_to_v4 data
-  else if version == 4 && target == 3 then
-    v3_migration.migrate_v4_to_v3 data
   else if version == 1 && target == 3 then
     v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data)
   else if version == 3 && target == 1 then
     v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 data)
+  else if version == 2 && target == 3 then
+    v3_migration.migrate_v2_to_v3 data
+  else if version == 3 && target == 2 then
+    v2_migration.migrate_v3_to_v2 data
   else if version == 1 && target == 4 then
     v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))
   else if version == 4 && target == 1 then
@@ -93,10 +90,10 @@ let migrate_to_fn = fun target_version data =>
     v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)
   else if version == 4 && target == 2 then
     v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 data)
-  else if version == 4 && target == 5 then
-    v5_migration.migrate_v4_to_v5 data
-  else if version == 5 && target == 4 then
-    v4_migration.migrate_v5_to_v4 data
+  else if version == 3 && target == 4 then
+    v4_migration.migrate_v3_to_v4 data
+  else if version == 4 && target == 3 then
+    v3_migration.migrate_v4_to_v3 data
   else if version == 1 && target == 5 then
     v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data)))
   else if version == 5 && target == 1 then
@@ -109,186 +106,234 @@ let migrate_to_fn = fun target_version data =>
     v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)
   else if version == 5 && target == 3 then
     v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 data)
-  else if version == 5 && target == 6 then
-    v6_migration.migrate_v5_to_v6 data
-  else if version == 6 && target == 5 then
-    v5_migration.migrate_v6_to_v5 data
-  else if version == 4 && target == 6 then
-    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)
-  else if version == 6 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)
-  else if version == 3 && target == 6 then
-    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))
-  else if version == 6 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))
-  else if version == 2 && target == 6 then
-    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))
-  else if version == 6 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)))
+  else if version == 4 && target == 5 then
+    v5_migration.migrate_v4_to_v5 data
+  else if version == 5 && target == 4 then
+    v4_migration.migrate_v5_to_v4 data
   else if version == 1 && target == 6 then
     v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))
   else if version == 6 && target == 1 then
     v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))))
-  else if version == 6 && target == 7 then
-    v7_migration.migrate_v6_to_v7 data
-  else if version == 7 && target == 6 then
-    v6_migration.migrate_v7_to_v6 data
-  else if version == 5 && target == 7 then
-    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data)
-  else if version == 7 && target == 5 then
-    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data)
-  else if version == 4 && target == 7 then
-    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data))
-  else if version == 7 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data))
-  else if version == 3 && target == 7 then
-    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)))
-  else if version == 7 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data)))
-  else if version == 2 && target == 7 then
-    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data))))
-  else if version == 7 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data))))
+  else if version == 2 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))
+  else if version == 6 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)))
+  else if version == 3 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))
+  else if version == 6 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data))
+  else if version == 4 && target == 6 then
+    v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)
+  else if version == 6 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 data)
+  else if version == 5 && target == 6 then
+    v6_migration.migrate_v5_to_v6 data
+  else if version == 6 && target == 5 then
+    v5_migration.migrate_v6_to_v5 data
   else if version == 1 && target == 7 then
     v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data)))))
   else if version == 7 && target == 1 then
     v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data)))))
-  else if version == 7 && target == 8 then
-    v8_migration.migrate_v7_to_v8 data
-  else if version == 8 && target == 7 then
-    v7_migration.migrate_v8_to_v7 data
-  else if version == 6 && target == 8 then
-    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data)
-  else if version == 8 && target == 6 then
-    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)
-  else if version == 5 && target == 8 then
-    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data))
-  else if version == 8 && target == 5 then
-    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data))
-  else if version == 4 && target == 8 then
-    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)))
-  else if version == 8 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)))
-  else if version == 3 && target == 8 then
-    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))))
-  else if version == 8 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data))))
-  else if version == 2 && target == 8 then
-    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))))
-  else if version == 8 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)))))
+  else if version == 2 && target == 7 then
+    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data))))
+  else if version == 7 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data))))
+  else if version == 3 && target == 7 then
+    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)))
+  else if version == 7 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data)))
+  else if version == 4 && target == 7 then
+    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data))
+  else if version == 7 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data))
+  else if version == 5 && target == 7 then
+    v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data)
+  else if version == 7 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 data)
+  else if version == 6 && target == 7 then
+    v7_migration.migrate_v6_to_v7 data
+  else if version == 7 && target == 6 then
+    v6_migration.migrate_v7_to_v6 data
   else if version == 1 && target == 8 then
     v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))))
   else if version == 8 && target == 1 then
     v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data))))))
-  else if version == 8 && target == 9 then
-    v9_migration.migrate_v8_to_v9 data
-  else if version == 9 && target == 8 then
-    v8_migration.migrate_v9_to_v8 data
-  else if version == 7 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 data)
-  else if version == 9 && target == 7 then
-    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)
-  else if version == 6 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data))
-  else if version == 9 && target == 6 then
-    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))
-  else if version == 5 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data)))
-  else if version == 9 && target == 5 then
-    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)))
-  else if version == 4 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data))))
-  else if version == 9 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))))
-  else if version == 3 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)))))
-  else if version == 9 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)))))
-  else if version == 2 && target == 9 then
-    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data))))))
-  else if version == 9 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))))))
+  else if version == 2 && target == 8 then
+    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))))
+  else if version == 8 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)))))
+  else if version == 3 && target == 8 then
+    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))))
+  else if version == 8 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data))))
+  else if version == 4 && target == 8 then
+    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)))
+  else if version == 8 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)))
+  else if version == 5 && target == 8 then
+    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data))
+  else if version == 8 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data))
+  else if version == 6 && target == 8 then
+    v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data)
+  else if version == 8 && target == 6 then
+    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 data)
+  else if version == 7 && target == 8 then
+    v8_migration.migrate_v7_to_v8 data
+  else if version == 8 && target == 7 then
+    v7_migration.migrate_v8_to_v7 data
   else if version == 1 && target == 9 then
     v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data)))))))
   else if version == 9 && target == 1 then
     v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)))))))
+  else if version == 2 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data))))))
+  else if version == 9 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))))))
+  else if version == 3 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)))))
+  else if version == 9 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)))))
+  else if version == 4 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data))))
+  else if version == 9 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))))
+  else if version == 5 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data)))
+  else if version == 9 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)))
+  else if version == 6 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data))
+  else if version == 9 && target == 6 then
+    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data))
+  else if version == 7 && target == 9 then
+    v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 data)
+  else if version == 9 && target == 7 then
+    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 data)
+  else if version == 8 && target == 9 then
+    v9_migration.migrate_v8_to_v9 data
+  else if version == 9 && target == 8 then
+    v8_migration.migrate_v9_to_v8 data
+  else if version == 1 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))))))
+  else if version == 10 && target == 1 then
+    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data))))))))
+  else if version == 2 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))))))
+  else if version == 10 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data)))))))
+  else if version == 3 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))))))
+  else if version == 10 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data))))))
+  else if version == 4 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)))))
+  else if version == 10 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data)))))
+  else if version == 5 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data))))
+  else if version == 10 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data))))
+  else if version == 6 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data)))
+  else if version == 10 && target == 6 then
+    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data)))
+  else if version == 7 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 data))
+  else if version == 10 && target == 7 then
+    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data))
+  else if version == 8 && target == 10 then
+    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 data)
+  else if version == 10 && target == 8 then
+    v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 data)
   else if version == 9 && target == 10 then
     v10_migration.migrate_v9_to_v10 data
   else if version == 10 && target == 9 then
     v9_migration.migrate_v10_to_v9 data
-  else if version == 8 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (data))
-  else if version == 10 && target == 8 then
-    v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data))
-  else if version == 7 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (data)))
-  else if version == 10 && target == 7 then
-    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data)))
-  else if version == 6 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (data))))
-  else if version == 10 && target == 6 then
-    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data))))
-  else if version == 5 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (data)))))
-  else if version == 10 && target == 5 then
-    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data)))))
-  else if version == 4 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (data))))))
-  else if version == 10 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data))))))
-  else if version == 3 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (data)))))))
-  else if version == 10 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data)))))))
-  else if version == 2 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (data))))))))
-  else if version == 10 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data))))))))
-  else if version == 1 && target == 10 then
-    v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 (data)))))))))
-  else if version == 10 && target == 1 then
-    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (data)))))))))
-  else if version == 10 && target == 11 then
-    v11_migration.migrate_v10_to_v11 data
-  else if version == 11 && target == 10 then
-    v10_migration.migrate_v11_to_v10 data
+  else if version == 1 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data)))))))))
+  else if version == 11 && target == 1 then
+    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data)))))))))
+  else if version == 2 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data))))))))
+  else if version == 11 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data))))))))
+  else if version == 3 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data)))))))
+  else if version == 11 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data)))))))
+  else if version == 4 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data))))))
+  else if version == 11 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data))))))
+  else if version == 5 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data)))))
+  else if version == 11 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data)))))
+  else if version == 6 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data))))
+  else if version == 11 && target == 6 then
+    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data))))
+  else if version == 7 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 data)))
+  else if version == 11 && target == 7 then
+    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data)))
+  else if version == 8 && target == 11 then
+    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 data))
+  else if version == 11 && target == 8 then
+    v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data))
   else if version == 9 && target == 11 then
     v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 data)
   else if version == 11 && target == 9 then
     v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 data)
-  else if version == 8 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (data)))
-  else if version == 11 && target == 8 then
-    v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data)))
-  else if version == 7 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (data))))
-  else if version == 11 && target == 7 then
-    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data))))
-  else if version == 6 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (data)))))
-  else if version == 11 && target == 6 then
-    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data)))))
-  else if version == 5 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (data))))))
-  else if version == 11 && target == 5 then
-    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data))))))
-  else if version == 4 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (data)))))))
-  else if version == 11 && target == 4 then
-    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data)))))))
-  else if version == 3 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (data))))))))
-  else if version == 11 && target == 3 then
-    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data))))))))
-  else if version == 2 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (data)))))))))
-  else if version == 11 && target == 2 then
-    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data)))))))))
-  else if version == 1 && target == 11 then
-    v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 (data))))))))))
-  else if version == 11 && target == 1 then
-    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 ((v10_migration.migrate_v11_to_v10 data))))))))))
+  else if version == 10 && target == 11 then
+    v11_migration.migrate_v10_to_v11 data
+  else if version == 11 && target == 10 then
+    v10_migration.migrate_v11_to_v10 data
+  else if version == 1 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 (v2_migration.migrate_v1_to_v2 data))))))))))
+  else if version == 12 && target == 1 then
+    v1_migration.migrate_v2_to_v1 (v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data))))))))))
+  else if version == 2 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 (v3_migration.migrate_v2_to_v3 data)))))))))
+  else if version == 12 && target == 2 then
+    v2_migration.migrate_v3_to_v2 (v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data)))))))))
+  else if version == 3 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 (v4_migration.migrate_v3_to_v4 data))))))))
+  else if version == 12 && target == 3 then
+    v3_migration.migrate_v4_to_v3 (v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data))))))))
+  else if version == 4 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 (v5_migration.migrate_v4_to_v5 data)))))))
+  else if version == 12 && target == 4 then
+    v4_migration.migrate_v5_to_v4 (v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data)))))))
+  else if version == 5 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 (v6_migration.migrate_v5_to_v6 data))))))
+  else if version == 12 && target == 5 then
+    v5_migration.migrate_v6_to_v5 (v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data))))))
+  else if version == 6 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 (v7_migration.migrate_v6_to_v7 data)))))
+  else if version == 12 && target == 6 then
+    v6_migration.migrate_v7_to_v6 (v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data)))))
+  else if version == 7 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 (v8_migration.migrate_v7_to_v8 data))))
+  else if version == 12 && target == 7 then
+    v7_migration.migrate_v8_to_v7 (v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data))))
+  else if version == 8 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 (v9_migration.migrate_v8_to_v9 data)))
+  else if version == 12 && target == 8 then
+    v8_migration.migrate_v9_to_v8 (v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data)))
+  else if version == 9 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 (v10_migration.migrate_v9_to_v10 data))
+  else if version == 12 && target == 9 then
+    v9_migration.migrate_v10_to_v9 (v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data))
+  else if version == 10 && target == 12 then
+    v12_migration.migrate_v11_to_v12 (v11_migration.migrate_v10_to_v11 data)
+  else if version == 12 && target == 10 then
+    v10_migration.migrate_v11_to_v10 (v11_migration.migrate_v12_to_v11 data)
+  else if version == 11 && target == 12 then
+    v12_migration.migrate_v11_to_v12 data
+  else if version == 12 && target == 11 then
+    v11_migration.migrate_v12_to_v11 data
   else
     data | UnreachableMigrationPair
 in
@@ -305,12 +350,12 @@ let _document_envelope_contract = DocumentEnvelopeContract in
   DocumentEnvelopeContract = _document_envelope_contract,
 
   SupportedVersion = SupportedVersion_pred,
-  current_version = (11 | SupportedVersion_pred),
-  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  current_version = (12 | SupportedVersion_pred),
+  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
 
   migrate_to = migrate_to_fn,
 
-  # ||| Unversioned aliases resolve to the active (V11) module.
-  validate_document = v11_migration.validate_document_v11,
-  envelope_contract = v11_migration.envelope_contract_v11,
+  # ||| Unversioned aliases resolve to the active (V12) module.
+  validate_document = v12_migration.validate_document_v12,
+  envelope_contract = v12_migration.envelope_contract_v12,
 }

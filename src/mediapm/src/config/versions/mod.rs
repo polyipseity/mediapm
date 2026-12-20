@@ -3,7 +3,7 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v11.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v12.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
@@ -15,7 +15,8 @@
 //! `migrate_v7_to_v8` and `migrate_v9_to_v8`, `v9.ncl` exports
 //! `migrate_v8_to_v9` and `migrate_v10_to_v9`, `v10.ncl` exports
 //! `migrate_v9_to_v10` and `migrate_v11_to_v10`, `v11.ncl` exports
-//! `migrate_v10_to_v11`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v10_to_v11` and `migrate_v12_to_v11`, `v12.ncl` exports
+//! `migrate_v11_to_v12`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -111,9 +112,12 @@ pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
 /// The `v10.ncl` contract, which owns the migration up from `v9` and down
 /// from `v11`.
 pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
-/// The `v11.ncl` contract, the active version, which owns the migration up
-/// from `v10`.
+/// The `v11.ncl` contract, which owns the migration up from `v10` and down
+/// from `v12`.
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
+/// The `v12.ncl` contract, the active version, which owns the migration up
+/// from `v11`.
+pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -134,6 +138,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v9.ncl", V9_NCL_SOURCE),
     ("v10.ncl", V10_NCL_SOURCE),
     ("v11.ncl", V11_NCL_SOURCE),
+    ("v12.ncl", V12_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -451,6 +456,7 @@ fn apply_version_contract(
     let v9_path = dir.path().join("v9.ncl");
     let v10_path = dir.path().join("v10.ncl");
     let v11_path = dir.path().join("v11.ncl");
+    let v12_path = dir.path().join("v12.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -509,6 +515,11 @@ fn apply_version_contract(
     std::fs::write(&v11_path, V11_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v11.ncl".to_string(),
         path: v11_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v12_path, V12_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v12.ncl".to_string(),
+        path: v12_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -779,8 +790,29 @@ pub fn validate_v11_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v11_contract("validate_document_v11", source)
 }
 
+/// Applies one V12 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v12_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v12", contract_name, source)
+}
+
+/// Validates one V12 mediapm document source against the embedded `v12.ncl`
+/// `MediaPmDocumentV12` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v12_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v12_contract("validate_document_v12", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing `mod.ncl` and `v1.ncl` through `v11.ncl`).
+/// module (importing `mod.ncl` and `v1.ncl` through `v12.ncl`).
 ///
 /// # Errors
 ///
@@ -804,6 +836,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v9_path = dir.path().join("v9.ncl");
     let v10_path = dir.path().join("v10.ncl");
     let v11_path = dir.path().join("v11.ncl");
+    let v12_path = dir.path().join("v12.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -865,6 +898,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         path: v11_path.clone(),
         source: err,
     })?;
+    std::fs::write(&v12_path, V12_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v12.ncl".to_string(),
+        path: v12_path.clone(),
+        source: err,
+    })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
             operation: "write registry expression wrapper".to_string(),
@@ -883,9 +921,10 @@ mod tests {
         RuntimePathsConfigLatest, StepOutputRetentionLatest,
     };
     use super::{
-        RuntimeBoundaryDeviations, apply_v11_contract, evaluate_mod_ncl_expression,
-        resolve_materialization_preference_order, resolve_runtime_storage, runtime_boundary,
-        spelled_path, validate_v9_document, validate_v11_document,
+        RuntimeBoundaryDeviations, apply_v11_contract, apply_v12_contract,
+        evaluate_mod_ncl_expression, resolve_materialization_preference_order,
+        resolve_runtime_storage, runtime_boundary, spelled_path, validate_v9_document,
+        validate_v11_document, validate_v12_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -1562,5 +1601,65 @@ mod tests {
         )
         .expect_err("a non-boolean save must be rejected");
         assert!(wrong_type.to_string().contains("save"), "error must name the field: {wrong_type}");
+    }
+
+    /// A v11 document migrates to v12 by restamping: the path template
+    /// language did not change, only its enforcement.
+    #[test]
+    fn v11_to_v12_migration_restamps_and_keeps_path_templates() {
+        let value = evaluate_mod_ncl_expression(
+            "shared.migrate_to 12 ({ version = 11, hierarchy = [{ kind = \"folder\", path = \"${media.metadata.title}\" }] })",
+        )
+        .expect("v11 document migrates to v12");
+        assert_eq!(value["version"], 12);
+        assert_eq!(value["hierarchy"][0]["path"], "${media.metadata.title}");
+
+        let document: MediaPmDocument =
+            serde_json::from_value(value).expect("v12 doc must deserialize");
+        assert_eq!(document.hierarchy[0].path.components(), ["${media.metadata.title}"]);
+    }
+
+    /// The reverse hop keeps the template text: v11 accepts any string, so a
+    /// valid v12 template is still valid there.
+    #[test]
+    fn v12_to_v11_migration_keeps_path_templates() {
+        let value = evaluate_mod_ncl_expression(
+            "shared.migrate_to 11 ({ version = 12, hierarchy = [{ kind = \"folder\", path = \"${media.id}\" }] })",
+        )
+        .expect("v12 document migrates down");
+        assert_eq!(value["version"], 11);
+        assert_eq!(value["hierarchy"][0]["path"], "${media.id}");
+    }
+
+    /// The v12 contract types the hierarchy template strings: supported
+    /// placeholders pass, malformed ones fail at load, and no metadata key is
+    /// required to exist.
+    #[test]
+    fn v12_path_template_contract_rejects_malformed_placeholders() {
+        let valid = apply_v12_contract(
+            "validate_document_v12",
+            r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.id}/${media.metadata.unresolved_key}", rename_files = [{ pattern = "a", replacement = "${media.metadata.title}" }] }] }"#,
+        )
+        .expect("a syntactically valid template passes without resolving its keys");
+        assert_eq!(valid["hierarchy"][0]["path"], "${media.id}/${media.metadata.unresolved_key}");
+
+        for bad in [
+            r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.title}" }] }"#,
+            r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.metadata.}" }] }"#,
+            r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.id" }] }"#,
+            r#"{ version = 12, hierarchy = [{ kind = "folder", rename_files = [{ pattern = "a", replacement = "${title}" }] }] }"#,
+        ] {
+            apply_v12_contract("validate_document_v12", bad)
+                .expect_err("a malformed path template must fail the v12 contract");
+        }
+    }
+
+    /// `validate_v12_document` is the unversioned-name-free entry point onto
+    /// the active contract.
+    #[test]
+    fn validate_v12_document_accepts_a_minimal_document() {
+        let value = validate_v12_document("{ version = 12 }")
+            .expect("a minimal v12 document satisfies the active contract");
+        assert_eq!(value["version"], 12);
     }
 }

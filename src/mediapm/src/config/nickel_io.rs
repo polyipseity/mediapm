@@ -131,6 +131,7 @@ pub fn load_mediapm_document(path: &Path) -> Result<crate::config::MediaPmDocume
             suggestion: String::new(),
         })?;
     document.normalize();
+    crate::config::hierarchy_types::validate_hierarchy_templates(&document.hierarchy)?;
     Ok(document)
 }
 

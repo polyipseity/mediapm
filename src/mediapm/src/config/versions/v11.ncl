@@ -551,6 +551,15 @@ let migrate_v10_to_v11_fn = fun data =>
   (drop_field_v11 "version" data) & { version = 11 }
 in
 
+# ||| Migration edge OUT OF V11 into V12 (the target-version file owns the
+# ||| forward hop, so the reverse hop lives here).
+# |||
+# ||| V12 only types the hierarchy path template strings; the template
+# ||| language itself is unchanged, so this hop only restamps the marker.
+let migrate_v12_to_v11_fn = fun data =>
+  (drop_field_v11 "version" data) & { version = 11 }
+in
+
 {
   # ||| Validates one V11 mediapm document, filling in defaults.
   validate_document_v11 = fun document => document | _media_pm_document_v11,
@@ -558,6 +567,8 @@ in
   envelope_contract_v11 = _media_pm_document_v11,
   # ||| Migrates one V10 document to V11.
   migrate_v10_to_v11 = migrate_v10_to_v11_fn,
+  # ||| Migrates one V12 document down to V11.
+  migrate_v12_to_v11 = migrate_v12_to_v11_fn,
   MbidV11 = MbidV11,
   IsrcV11 = IsrcV11,
   DiscIdV11 = DiscIdV11,

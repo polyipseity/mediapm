@@ -752,8 +752,13 @@ in
 let rewrite_step_output_references = fun value =>
   let marker = "${step_output." in
   let pieces = std.string.split marker value in
-  let first = std.array.first pieces in
-  let state =
+  # ||| Splitting the empty string yields no pieces, so `first`/`drop_first`
+  # ||| would be called on an empty array. An empty binding holds no marker.
+  if std.array.length pieces == 0 then
+    value
+  else
+    let first = std.array.first pieces in
+    let state =
     std.array.fold_left
       (fun state => fun piece =>
         let close = (std.string.find "}" piece).index in
@@ -767,14 +772,13 @@ let rewrite_step_output_references = fun value =>
                 else
                   std.string.substring (close + 1) (std.string.length piece) piece)
         in
-        {
-          out = state.out ++ rewritten,
+        { out = state.out ++ rewritten,
           escaped = if piece == "" then false else ends_with_backslash piece,
         })
       { out = first, escaped = ends_with_backslash first }
       (std.array.drop_first pieces)
-  in
-  state.out
+    in
+    state.out
 in
 
 # ||| Rewrites a scalar or list input binding.

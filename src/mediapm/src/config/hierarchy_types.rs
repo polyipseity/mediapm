@@ -1083,6 +1083,108 @@ pub(crate) fn validate_media_ids(document: &MediaPmDocument) -> Result<(), Media
     Ok(())
 }
 
+/// One placeholder parsed from a hierarchy path template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathTemplatePlaceholder<'a> {
+    /// `${media.id}`: the materialized media id.
+    MediaId,
+    /// `${media.metadata.<key>}`: one metadata entry of the media source.
+    MetadataKey(&'a str),
+}
+
+/// Parses the `${...}` placeholders of a hierarchy path template.
+///
+/// The template language interpolates exactly `${media.id}` and
+/// `${media.metadata.<key>}`. Parsing validates syntax only: it never resolves
+/// a reference and never checks that a metadata key exists.
+///
+/// # Errors
+///
+/// Returns a human-readable message for an unterminated placeholder, a nested
+/// one, an empty metadata key, or an expression outside the two supported
+/// forms.
+pub(crate) fn parse_path_template(
+    template: &str,
+) -> Result<Vec<PathTemplatePlaceholder<'_>>, String> {
+    let mut placeholders = Vec::new();
+    let mut cursor = 0usize;
+
+    while let Some(relative_start) = template[cursor..].find("${") {
+        let start = cursor + relative_start;
+        let after_marker = &template[start + 2..];
+        let Some(relative_end) = after_marker.find('}') else {
+            return Err(format!("unterminated placeholder in '{template}'"));
+        };
+        let expression = after_marker[..relative_end].trim();
+        if expression.contains("${") {
+            return Err(format!("nested placeholder in '{template}'"));
+        }
+        if expression == "media.id" {
+            placeholders.push(PathTemplatePlaceholder::MediaId);
+        } else if let Some(key) = expression.strip_prefix("media.metadata.") {
+            let key = key.trim();
+            if key.is_empty() {
+                return Err(format!("empty metadata key in placeholder in '{template}'"));
+            }
+            placeholders.push(PathTemplatePlaceholder::MetadataKey(key));
+        } else {
+            return Err(format!(
+                "unsupported placeholder `${{{expression}}}` in '{template}'; expected `${{media.id}}` or `${{media.metadata.<key>}}`"
+            ));
+        }
+        cursor = start + 2 + relative_end + 1;
+    }
+
+    Ok(placeholders)
+}
+
+/// Validates every template string in a hierarchy declaration.
+///
+/// Path components and folder rename-rule replacements are the fields the
+/// materializer interpolates, so they are the fields this checks.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::ConfigValidation`] naming the node and field that
+/// holds an unparsable template.
+pub(crate) fn validate_hierarchy_templates(nodes: &[HierarchyNode]) -> Result<(), MediaPmError> {
+    for (index, node) in nodes.iter().enumerate() {
+        validate_hierarchy_node_templates(node, &format!("hierarchy[{index}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_hierarchy_node_templates(
+    node: &HierarchyNode,
+    context: &str,
+) -> Result<(), MediaPmError> {
+    for (component_index, component) in node.path.components().iter().enumerate() {
+        validate_path_template_field(component, &format!("{context}.path[{component_index}]"))?;
+    }
+    for (rule_index, rule) in node.rename_files.iter().enumerate() {
+        validate_path_template_field(
+            &rule.replacement,
+            &format!("{context}.rename_files[{rule_index}].replacement"),
+        )?;
+    }
+    for (child_index, child) in node.children.iter().enumerate() {
+        validate_hierarchy_node_templates(child, &format!("{context}.children[{child_index}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_path_template_field(template: &str, field: &str) -> Result<(), MediaPmError> {
+    parse_path_template(template).map(|_placeholders| ()).map_err(|detail| {
+        MediaPmError::ConfigValidation {
+            code: "MPM-E004",
+            context: format!("hierarchy template field {field}"),
+            detail,
+            suggestion: "Use `${media.id}` or `${media.metadata.<key>}` placeholders, or remove the `$` from literal text."
+                .to_string(),
+        }
+    })
+}
+
 /// Validates one hierarchy path component for disallowed characters and
 /// Unicode normalization form.
 ///
@@ -2040,6 +2142,60 @@ mod tests {
         flatten_hierarchy_nodes_inner(&[node], &[], None, &SanitizeNamesConfig::Inherit, &mut out)
             .unwrap();
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
+    }
+
+    #[test]
+    fn parse_path_template_accepts_the_two_placeholder_forms() {
+        let placeholders =
+            parse_path_template("${media.id}/${media.metadata.title}-${media.metadata. album }")
+                .expect("both placeholder forms are valid");
+        assert_eq!(
+            placeholders,
+            vec![
+                PathTemplatePlaceholder::MediaId,
+                PathTemplatePlaceholder::MetadataKey("title"),
+                PathTemplatePlaceholder::MetadataKey("album"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_path_template_rejects_malformed_placeholders() {
+        for template in [
+            "${media.title}",
+            "${media.metadata.}",
+            "${media.metadata.",
+            "${media.id ${media.metadata.title}}",
+        ] {
+            assert!(parse_path_template(template).is_err(), "'{template}' must be rejected");
+        }
+    }
+
+    #[test]
+    fn validate_hierarchy_templates_names_the_offending_field() {
+        let node = HierarchyNode {
+            path: HierarchyPath::simple("${media.metadata.title}"),
+            kind: HierarchyNodeKind::Folder,
+            rename_files: vec![HierarchyFolderRenameRule {
+                pattern: "a".into(),
+                replacement: "${media.title}".into(),
+            }],
+            id: None,
+            media_id: None,
+            variant: None,
+            variants: Vec::new(),
+            format: PlaylistFormat::M3u8,
+            ids: Vec::new(),
+            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            children: Vec::new(),
+        };
+        let error = validate_hierarchy_templates(&[node])
+            .expect_err("an unsupported placeholder must be rejected early");
+        assert_eq!(error.code(), "MPM-E004");
+        assert!(
+            error.to_string().contains("hierarchy[0].rename_files[0].replacement"),
+            "error must name the field: {error}"
+        );
     }
 }
 
