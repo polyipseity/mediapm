@@ -2122,8 +2122,10 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CasProgressReader
 ///
 /// The counter and the callback run under one lock: concurrent sources finish
 /// out of order, and incrementing outside the lock would let a slower source
-/// deliver a lower count after a faster one. Every Process snapshot goes
-/// through this function for that reason; byte-only updates pass `items = 0`.
+/// deliver a lower count after a faster one. Every function that mutates the
+/// completed count keeps that lock while it delivers its snapshot
+/// ([`finish_process_measured_work`] included); byte-only updates pass
+/// `items = 0`.
 ///
 /// A process item is counted once its measured work (pack, hash, read) is over,
 /// never while it is still being produced: the tally is a statement about work
