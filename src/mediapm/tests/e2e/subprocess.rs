@@ -47,8 +47,13 @@ fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: 
 ///
 /// The banner names a service, never its credential, so every test that seeds
 /// this file can assert none of these strings reaches a captured stream.
-pub(crate) const AUTH_SENTINEL_SECRETS: [&str; 4] =
-    ["sentinel-github-token", "sentinel-mb-secret", "sentinel-mb-access", "sentinel-acoustid-key"];
+pub(crate) const AUTH_SENTINEL_SECRETS: [&str; 5] = [
+    "sentinel-github-token",
+    "sentinel-mb-secret",
+    "sentinel-mb-access",
+    "sentinel-acoustid-key",
+    "sentinel-acoustid-user-key",
+];
 
 /// Writes one auth file, holding all three services, into `workspace`.
 ///
@@ -84,7 +89,7 @@ pub(crate) fn seed_auth_file(workspace: &Path) {
             }),
             acoustid: Some(AcoustIdCredential {
                 api_key: AUTH_SENTINEL_SECRETS[3].to_string(),
-                user_api_key: "sentinel-acoustid-user-key".to_string(),
+                user_api_key: AUTH_SENTINEL_SECRETS[4].to_string(),
             }),
         },
         cache: AuthCache {

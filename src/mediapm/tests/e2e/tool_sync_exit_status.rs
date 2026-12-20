@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::process::Output;
 
-use super::subprocess::{SEEDED_AUTH_BANNER, run_tool_sync, seed_auth_file};
+use super::subprocess::{AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, run_tool_sync, seed_auth_file};
 use mediapm::{ConfigVersionSpec, MediaPmDocument, ToolRequirement, save_mediapm_document};
 
 /// Tool id no provider is registered for.
@@ -98,14 +98,23 @@ fn tool_sync_announces_auth_in_use_and_omits_the_github_field() {
 
     let output = tool_sync(workspace.path(), cache_home.path());
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(0), "{}", describe("a clean tool sync", &output));
     for line in SEEDED_AUTH_BANNER {
         assert!(stdout.contains(line), "missing banner line {line:?}; stdout:\n{stdout}");
     }
-    assert!(
-        !stdout.contains("github="),
-        "the account left the result line for the start banner; stdout:\n{stdout}"
+    for secret in AUTH_SENTINEL_SECRETS {
+        assert!(!stdout.contains(secret), "the banner leaked {secret}; stdout:\n{stdout}");
+        assert!(!stderr.contains(secret), "a stream leaked {secret}; stderr:\n{stderr}");
+    }
+    let result_line = stdout
+        .lines()
+        .find(|line| line.contains(TOOLS_SYNCED_MARKER))
+        .unwrap_or_else(|| panic!("the result line must print; stdout:\n{stdout}"));
+    assert_eq!(
+        result_line, "\u{2013} tools synced    added=0  updated=0  unchanged=0  removed=0",
+        "the result line is counters only, with no account field"
     );
 }
 

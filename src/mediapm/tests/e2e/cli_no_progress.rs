@@ -146,6 +146,7 @@ fn sync_announces_auth_in_use_before_the_report_in_both_progress_modes() {
     let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
     seed_auth_file(workspace.path());
 
+    let mut banners = Vec::new();
     for no_progress in [true, false] {
         let output = run_sync(workspace.path(), cache_home.path(), no_progress);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -153,6 +154,11 @@ fn sync_announces_auth_in_use_before_the_report_in_both_progress_modes() {
         assert!(
             output.status.success(),
             "sync must succeed (no_progress={no_progress}), stderr:\n{stderr}"
+        );
+        assert!(
+            stdout.starts_with(SEEDED_AUTH_BANNER[0]),
+            "the first banner line is the first stdout content \
+             (no_progress={no_progress}); stdout:\n{stdout}"
         );
         let report_at = stdout
             .find(SYNC_REPORT_STEP_MARKERS[0])
@@ -176,11 +182,16 @@ fn sync_announces_auth_in_use_before_the_report_in_both_progress_modes() {
             );
             previous = at;
         }
+        let last = SEEDED_AUTH_BANNER[SEEDED_AUTH_BANNER.len() - 1];
+        let banner_end =
+            stdout.find(last).expect("the last banner line was located above") + last.len();
+        banners.push(stdout[..banner_end].to_string());
         for secret in AUTH_SENTINEL_SECRETS {
             assert!(!stdout.contains(secret), "the banner leaked {secret}; stdout:\n{stdout}");
             assert!(!stderr.contains(secret), "a stream leaked {secret}; stderr:\n{stderr}");
         }
     }
+    assert_eq!(banners[0], banners[1], "progress on and off must render identical banner text");
 }
 
 /// The control run: the same binary and config without `--no-progress` does

@@ -529,13 +529,13 @@ fn render_auth_line(service: AuthServiceId, detail: &str) -> String {
 
 /// Loads and renders the auth-in-use banner for `auth_file`.
 ///
-/// The half of [`print_auth_in_use`] a caller can assert without capturing
-/// stdout, so a demo test can pin the text its run prints.
+/// The value [`print_auth_in_use`] writes, kept separate so the malformed-file
+/// error can be asserted without capturing stdout.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError`] when the file exists but cannot be read or decoded.
-pub fn auth_in_use_banner(auth_file: &Path) -> Result<String, AuthError> {
+fn auth_in_use_banner(auth_file: &Path) -> Result<String, AuthError> {
     Ok(render_auth_in_use(load_auth_file(auth_file)?.as_ref()))
 }
 
@@ -926,14 +926,21 @@ mod tests {
 
     /// An authenticated run names no account below the step lines: the
     /// start banner is the only place auth is announced.
+    ///
+    /// The exact three-line report, warning included, is the assertion: a
+    /// substring check would also pass if the line were merely reworded.
     #[test]
     fn sync_report_has_no_github_account_line() {
         let summary =
             SyncSummary { warnings: vec!["a note".to_string()], ..SyncSummary::default() };
-        assert!(
-            !render_sync_report(&summary).contains("GitHub account"),
-            "the GitHub-only end line is gone: {}",
-            render_sync_report(&summary)
+        assert_eq!(
+            render_sync_report(&summary),
+            concat!(
+                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
+                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
+                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
+            ),
+            "the report is the three step lines and nothing else"
         );
     }
 
@@ -1163,13 +1170,22 @@ mod tests {
     }
 
     /// A malformed auth file fails loudly instead of reading as logged out.
+    ///
+    /// The error is the auth-file decode error, naming the file and the real
+    /// problem; it is not wrapped into a workflow error about some credential.
     #[test]
     fn auth_banner_for_a_malformed_file_is_an_error() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");
         let path = dir.path().join("auth.json");
         assert!(crate::output::print_auth_in_use(&path).is_ok(), "a missing file is logged out");
         std::fs::write(&path, b"{not json").expect("seed malformed file");
-        assert!(crate::output::print_auth_in_use(&path).is_err());
+        let error = crate::output::auth_in_use_banner(&path)
+            .expect_err("a malformed file must fail, never read as logged out");
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!("invalid auth file: {}: ", path.display())),
+            "the error names the file and the decode problem: {message}"
+        );
     }
 
     /// This test is a compile gate. It exists so that a rename of either field
