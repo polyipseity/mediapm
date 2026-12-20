@@ -538,6 +538,11 @@ pub(crate) enum VariantProducer {
 
 impl VariantProducer {
     /// Returns the tracked output extension when the producer records one.
+    ///
+    /// Only the media-tag-edit chain reads a tracked extension (rsgain's
+    /// in-place apply check and the media-tagger Matroska guard), so the
+    /// method is gated with the modules that call it.
+    #[cfg(feature = "media-tag-edit")]
     #[must_use]
     pub(crate) fn output_extension(&self) -> Option<&str> {
         match self {

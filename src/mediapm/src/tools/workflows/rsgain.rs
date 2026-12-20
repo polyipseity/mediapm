@@ -427,6 +427,7 @@ fn resolve_rsgain_input_extension(
 }
 
 /// Resolves the effective output extension for the final ffmpeg apply step.
+#[cfg(feature = "media-tag-edit")]
 #[must_use]
 pub(super) fn resolve_rsgain_output_extension(
     configured_extension: Option<&str>,
@@ -442,6 +443,7 @@ pub(super) fn resolve_rsgain_output_extension(
     }
 }
 
+#[cfg(feature = "media-tag-edit")]
 #[must_use]
 fn normalize_output_extension(extension: Option<&str>) -> Option<String> {
     let extension = extension?.trim();
