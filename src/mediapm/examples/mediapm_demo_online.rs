@@ -42,12 +42,13 @@
 //! the `MusicBrainz` release date.
 //!
 //! Workflow: `yt-dlp -> ffmpeg -> media-tagger -> rsgain` on `YouTube` URL, plus one
-//! further ffmpeg step that transcodes a `preview` the hierarchy never links.
-//! That preview is the demo's unsaved capture: ffmpeg is local, so the step costs
-//! no network, and the document shows both halves of the save policy — every
-//! linked variant keeps its bytes whole, the preview is declared unsaved and the
-//! conductor's GC reclaims it once the step's instance is superseded. Every tool
-//! the workflow runs is managed (fetched tools and payload-tool builtins), so no
+//! further ffmpeg step whose `default_save_policy_demo` variant the hierarchy never
+//! links. That step exists only to show the default `save = "auto"` policy: ffmpeg is
+//! local, so it costs no network, and the document shows both halves of the policy
+//! — every linked variant keeps its bytes whole, while the unlinked
+//! `default_save_policy_demo` output resolves to unsaved and the conductor's GC
+//! reclaims it once the step's instance is superseded. Every tool the workflow
+//! runs is managed (fetched tools and payload-tool builtins), so no
 //! separate `mediapm` CLI invocation is needed.
 //!
 //! # Expected post-sync hierarchy
@@ -122,7 +123,7 @@
 //!
 //! ## Not on disk
 //!
-//! `sidecars/audio.m4a`, online `.mp4` media files, `video_tagged` leaf, any path containing `__mediapm__`.
+//! `sidecars/audio.m4a`, the unlinked `default_save_policy_demo` `.mp4`, `video_tagged` leaf, any path containing `__mediapm__`.
 //!
 //! ## Hierarchy config (`mediapm.ncl`)
 //!
@@ -294,6 +295,12 @@ const DEMO_SIDECAR_SELECTED_SUBTITLE_FILE_NAME: &str = "sidecars/subtitles.en.vt
 
 /// The demo's yt-dlp steps: one merged sidecars fastpath plus the download.
 const DEMO_EXPECTED_YT_DLP_STEP_COUNT: usize = 2;
+
+/// The one output variant the hierarchy never links.
+///
+/// It exists only to show the default `save = "auto"` policy: a pure, non-final
+/// step's unlinked output resolves to unsaved, so nothing keeps its bytes.
+const DEMO_DEFAULT_SAVE_POLICY_VARIANT: &str = "default_save_policy_demo";
 
 /// The recording MBID the demo's tagging step binds.
 ///
@@ -1621,7 +1628,7 @@ fn configure_document_for_online_demo(
             tool: MediaStepTool::Ffmpeg,
             input_variants: vec!["video_untagged".to_string()],
             output_variants: BTreeMap::from([(
-                "preview".to_string(),
+                DEMO_DEFAULT_SAVE_POLICY_VARIANT.to_string(),
                 OutputVariantValue::Generic(GenericOutputVariantConfig {
                     kind: "primary".to_string(),
                     extension: "mp4".to_string(),
@@ -2175,7 +2182,7 @@ fn assert_yt_dlp_retry_policy(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the shape check keeps every required stage and the preview discriminator beside the workflow it validates"
+    reason = "the shape check keeps every required stage and the default-save-policy discriminator beside the workflow it validates"
 )]
 fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String, usize)> {
     fn tool_order_text(media_tool_ids: &[String]) -> String {
@@ -2220,7 +2227,7 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     ///
     /// Both ffmpeg stages end in `/ffmpeg/media`, and rsgain's extract step is
     /// an ffmpeg step too, so the tool name alone cannot tell the remux from the
-    /// preview; the declared output path can.
+    /// default-save-policy demonstration; the declared output path can.
     fn step_writes_extension(step: &mediapm_conductor::WorkflowStepSpec, extension: &str) -> bool {
         matches!(
             step.inputs.get("output_path_0"),
@@ -2281,9 +2288,10 @@ fn assert_demo_workflow_shape(machine: &NickelDocument) -> ExampleResult<(String
     // Require core online-demo stage ordering while allowing synthesis to
     // insert additional helper steps between these stages over time. The
     // ffmpeg stages are told apart by what they write: the remux writes the mkv
-    // the tagger consumes and the preview writes the mp4 nothing links, while
-    // rsgain's extract step is also an ffmpeg step. Matching the tool name
-    // alone would therefore still pass with the preview removed.
+    // the tagger consumes and the default-save-policy demonstration writes the
+    // mp4 nothing links, while rsgain's extract step is also an ffmpeg step.
+    // Matching the tool name alone would therefore still pass with the
+    // save-policy step removed.
     let required_order = [
         ("yt-dlp", None),
         ("ffmpeg", Some("mkv")),
@@ -6949,8 +6957,8 @@ mod tests {
 
     /// Proves the online demo states the save policy its own hierarchy asks
     /// for, variant by variant, and shows both decisions: every variant the
-    /// library links keeps its bytes whole, and the preview variant nothing
-    /// links is not kept at all.
+    /// library links keeps its bytes whole, and the `default_save_policy_demo`
+    /// variant nothing links is not kept at all.
     ///
     /// The document is built by the example's own builder and read back from
     /// `mediapm.ncl`, so an omitted `save` comes back as `Auto` and fails. The
@@ -6969,6 +6977,28 @@ mod tests {
         let document_json =
             serde_json::to_value(&document).expect("serialize online demo document as JSON");
         assert_no_legacy_demo_keys(&document_json);
+        let declared = document
+            .media
+            .values()
+            .flat_map(|source| source.steps.iter())
+            .flat_map(|step| step.output_variants.keys())
+            .filter(|name| name.as_str() == super::DEMO_DEFAULT_SAVE_POLICY_VARIANT)
+            .count();
+        assert_eq!(
+            declared,
+            1,
+            "the online demo declares exactly one '{}' output",
+            super::DEMO_DEFAULT_SAVE_POLICY_VARIANT
+        );
+        let materialized = mediapm::config::hierarchy_types::hierarchy_consumed_variants(&document)
+            .expect("the online demo hierarchy resolves");
+        assert!(
+            !materialized
+                .values()
+                .any(|variants| variants.contains(super::DEMO_DEFAULT_SAVE_POLICY_VARIANT)),
+            "the '{}' output must stay unlinked so the default save policy shows it unsaved",
+            super::DEMO_DEFAULT_SAVE_POLICY_VARIANT
+        );
         let counts =
             mediapm::demo_hierarchy_spec::assert_demo_saves_what_the_hierarchy_materializes(
                 &document,
@@ -6982,7 +7012,8 @@ mod tests {
                 full: 11,
                 unsaved: 1,
             },
-            "the online demo declares eleven materialized outputs and one preview nothing keeps"
+            "the online demo declares eleven materialized outputs and one unlinked \
+             default-save-policy output nothing keeps"
         );
     }
 
