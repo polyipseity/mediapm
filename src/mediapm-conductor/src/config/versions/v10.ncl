@@ -122,9 +122,11 @@ in
 # |||
 # ||| A reference cannot be resolved here (the step or hash it names is not
 # ||| part of this document's world), so the contract checks shape only: every
-# ||| `${` closes, no expression is empty, and a step-output reference uses the
-# ||| bracket form. `validate_template` in Rust enforces the same rules on the
-# ||| same fields at load, so a document that passes here is one it can parse.
+# ||| `${` closes, no expression is empty, a `step_output` reference uses the
+# ||| bracket form with both names, and every expression names a known
+# ||| reference root. `validate_template` in Rust enforces the same rules on
+# ||| the same fields at load, so a document that passes here is one it can
+# ||| parse.
 # |||
 # ||| The scan state is an array, not a record: `&` refuses to overwrite a
 # ||| field with a different value, so a record could not carry a changing
@@ -146,6 +148,59 @@ let starts_with = fun prefix s =>
   && std.string.substring 0 (std.string.length prefix) s == prefix
 in
 
+# ||| Validates the shape of one `${...}` expression without resolving it.
+# |||
+# ||| Allowed roots are the reference forms the engine defines:
+# ||| `step_output[...]`, `external_data.`, `env.`, `inputs.`, `context.`, and
+# ||| the `*` unpack token. A `step_output` expression must carry a non-empty
+# ||| step id and output name in brackets; a ternary or selector suffix after
+# ||| them is left to Rust's parser.
+let valid_expression_shape = fun expression =>
+  let trimmed = std.string.trim expression in
+  if starts_with "step_output" trimmed then
+    let tail = std.string.substring 11 (std.string.length trimmed) trimmed in
+    if !(starts_with "[\"" tail) then
+      false
+    else
+      let after_id = std.string.substring 2 (std.string.length tail) tail in
+      let id_end = (std.string.find "\"]" after_id).index in
+      if id_end <= 0 then
+        false
+      else
+        let after_id_close =
+          if id_end + 2 >= std.string.length after_id then
+            ""
+          else
+            std.string.substring (id_end + 2) (std.string.length after_id) after_id
+        in
+        if !(starts_with "[\"" after_id_close) then
+          false
+        else
+          let after_out =
+            std.string.substring 2 (std.string.length after_id_close) after_id_close
+          in
+          let out_end = (std.string.find "\"]" after_out).index in
+          if out_end <= 0 then
+            false
+          else
+            let rest =
+              if out_end + 2 >= std.string.length after_out then
+                ""
+              else
+                std.string.substring (out_end + 2) (std.string.length after_out) after_out
+            in
+            let trimmed_rest = std.string.trim rest in
+            trimmed_rest == ""
+            || starts_with ":" trimmed_rest
+            || starts_with "?" trimmed_rest
+  else
+    starts_with "context." trimmed
+    || starts_with "external_data." trimmed
+    || starts_with "env." trimmed
+    || starts_with "inputs." trimmed
+    || starts_with "*" trimmed
+in
+
 let TemplateStringV10 =
   std.contract.custom (fun _label value =>
     if !std.is_string value then
@@ -157,10 +212,30 @@ let TemplateStringV10 =
       let scanned_value =
         std.string.replace "\\${" "__mediapm_escaped_template_marker__" value
       in
-      let dotted =
+      # ||| Each piece after the first is one expression (up to its first `}`;
+      # ||| the brace scan below reports nesting problems). The first piece is
+      # ||| literal text and is never inspected, so `He said "hi` or a literal
+      # ||| `step_output.txt` with no `${` stays valid.
+      let expression_check =
         std.array.fold_left
-          (fun acc => fun piece => acc || starts_with "step_output." (std.string.trim piece))
-          false
+          (fun acc => fun piece =>
+            let seen_first = std.array.at 0 acc in
+            let error = std.array.at 1 acc in
+            if error != null || !seen_first then
+              [ true, error ]
+            else
+              let close = (std.string.find "}" piece).index in
+              if close < 0 then
+                acc
+              else
+                let expression = std.string.substring 0 close piece in
+                if (std.string.find "step_output\\." expression).index >= 0 then
+                  [ true, "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" ]
+                else if valid_expression_shape expression then
+                  [ true, null ]
+                else
+                  [ true, "unsupported template expression '${%{std.string.trim expression}}'" ])
+          [ false, null ]
           (std.string.split "${" scanned_value)
       in
       let scanned =
@@ -173,6 +248,15 @@ let TemplateStringV10 =
             let error = (std.array.at 4 state) in
             if error != null then
               state
+            # ||| Quote and brace state applies only inside an open `${...}`:
+            # ||| a quote in literal text is just a character.
+            else if stack == [] then
+              if pending_dollar && ch == "{" then
+                [ [0] @ stack, false, false, false, error ]
+              else if ch == "$" then
+                [ stack, false, false, true, error ]
+              else
+                [ stack, false, false, false, error ]
             else if backslash then
               [ count_template_char stack ch in_quote, in_quote, false, false, error ]
             else if ch == "\\" then
@@ -181,30 +265,23 @@ let TemplateStringV10 =
               if ch == "\"" then
                 [ count_template_char stack ch true, false, false, false, error ]
               else
-                [ count_template_char stack ch true, true, false, false, error ]
+                [ count_template_char stack ch true, false, false, false, error ]
             else if ch == "\"" then
               [ count_template_char stack ch false, true, false, false, error ]
-            else if pending_dollar && ch == "{" then
+            else if ch == "{" then
               [ [0] @ stack, false, false, false, error ]
-            else if ch == "$" then
-              [ count_template_char stack ch false, false, false, true, error ]
-            else if stack != [] then
-              if ch == "{" then
-                [ [0] @ stack, in_quote, false, false, error ]
-              else if ch == "}" then
-                if std.array.first stack == 0 then
-                  [ stack, in_quote, false, false, "empty '${}' template expression" ]
-                else
-                  [ std.array.drop_first stack, in_quote, false, false, error ]
+            else if ch == "}" then
+              if std.array.first stack == 0 then
+                [ stack, false, false, false, "empty '${}' template expression" ]
               else
-                [ count_template_char stack ch false, in_quote, false, false, error ]
+                [ std.array.drop_first stack, false, false, false, error ]
             else
-              [ stack, in_quote, false, false, error ])
+              [ count_template_char stack ch false, false, false, false, error ])
           [ [], false, false, false, null ]
           (std.string.characters scanned_value)
       in
-      if dotted then
-        'Error { message = "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" }
+      if (std.array.at 1 expression_check) != null then
+        'Error { message = (std.array.at 1 expression_check) }
       else if (std.array.at 4 scanned) != null then
         'Error { message = (std.array.at 4 scanned) }
       else if (std.array.at 0 scanned) != [] then
@@ -713,36 +790,151 @@ let ends_with_backslash = fun s =>
   && std.string.substring (std.string.length s - 1) (std.string.length s) s == "\\"
 in
 
-# ||| Rewrites one old step-output reference body into bracket syntax.
+# ||| Length of the `step_output.` reference that starts at index 0 of
+# ||| `text` (the text right after `step_output.`).
 # |||
-# ||| `body` is the text between `step_output.` and the closing `}`. The v9
-# ||| grammar split the reference at its last dot: everything before it was the
-# ||| step id, everything after it the output name. A `:selector(...)` suffix is
-# ||| split off first, because it can itself contain dots
-# ||| (`:zip(track.en.vtt)`) and stayed attached to the output name.
+# ||| A reference ends at a top-level `?` (ternary guard), `|`
+# ||| (exists-ternary branch separator), whitespace, or the end of the
+# ||| expression. Parentheses and quotes are skipped, so a selector argument
+# ||| such as `:zip(track.en.vtt)` stays inside the reference.
+let step_output_reference_length = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let current_index = state.index in
+        let current_depth = state.depth in
+        let quoted = state.in_quote in
+        let escaped_backslash = state.backslash in
+        if state.stop then
+          state
+        else if escaped_backslash then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, stop = false }
+        else if ch == "\\" then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = true, stop = false }
+        else if quoted then
+          if ch == "\"" then
+            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, stop = false }
+          else
+            { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, stop = false }
+        else if ch == "\"" then
+          { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, stop = false }
+        else if ch == "(" then
+          { index = current_index + 1, depth = current_depth + 1, in_quote = false, backslash = false, stop = false }
+        else if ch == ")" then
+          { index = current_index + 1, depth = current_depth - 1, in_quote = false, backslash = false, stop = false }
+        else if current_depth == 0 && (ch == "?" || ch == "|" || ch == "}" || std.string.trim ch == "") then
+          { index = current_index, depth = current_depth, in_quote = quoted, backslash = false, stop = true }
+        else
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, stop = false })
+      { index = 0, depth = 0, in_quote = false, backslash = false, stop = false }
+      (std.string.characters text)
+  in
+  final.index
+in
+
+# ||| Rewrites one old step-output reference into bracket syntax.
 # |||
-# ||| A body with no dot was never a valid v9 reference; it is returned
+# ||| `reference` is the text after `step_output.` up to the next top-level
+# ||| delimiter. The v9 grammar split the reference at its last dot:
+# ||| everything before it was the step id, everything after it the output
+# ||| name. A `:selector(...)` suffix is split off first, because it can itself
+# ||| contain dots (`:zip(track.en.vtt)`) and stayed attached to the output
+# ||| name.
+# |||
+# ||| A reference with no dot was never a valid v9 reference; it is returned
 # ||| unchanged so the v10 contract rejects the dotted form with its own
 # ||| message instead of this hop inventing an empty step id.
-let rewrite_step_output_body = fun body =>
-  let selector_at = (std.string.find ":" body).index in
-  let reference =
-    if selector_at < 0 then body else std.string.substring 0 selector_at body
+let rewrite_step_output_reference = fun reference =>
+  let selector_at = (std.string.find ":" reference).index in
+  let base =
+    if selector_at < 0 then reference else std.string.substring 0 selector_at reference
   in
   let selector =
     if selector_at < 0 then
       ""
     else
-      std.string.substring selector_at (std.string.length body) body
+      std.string.substring selector_at (std.string.length reference) reference
   in
-  let pieces = std.string.split "." reference in
+  let pieces = std.string.split "." base in
   if std.array.length pieces < 2 then
-    "${step_output.%{body}}"
+    "step_output.%{reference}"
   else
-    "${step_output[\"%{std.string.join "." (std.array.drop_last pieces)}\"][\"%{std.array.last pieces}\"]%{selector}}"
+    "step_output[\"%{std.string.join "." (std.array.drop_last pieces)}\"][\"%{std.array.last pieces}\"]%{selector}"
 in
 
-# ||| Rewrites every unescaped `${step_output.<id>.<out>}` in one string.
+# ||| Rewrites every `step_output.` reference in one `${...}` expression.
+# |||
+# ||| The reference can sit anywhere in the expression: a bare guard
+# ||| (`inputs.x ? step_output.a.b | ''`), a bare branch
+# ||| (`step_output.a.b ? x | y`), or a nested template. Each reference is
+# ||| delimited by [`step_output_reference_length`], so a ternary's guard and
+# ||| branches are rewritten independently and the `?`/`|` text between them
+# ||| is left untouched.
+let rewrite_step_output_text = fun text =>
+  let marker = "step_output." in
+  let pieces = std.string.split marker text in
+  if std.array.length pieces == 0 then
+    text
+  else
+    let first = std.array.first pieces in
+    let state =
+      std.array.fold_left
+        (fun state => fun piece =>
+          let length = step_output_reference_length piece in
+          let reference = std.string.substring 0 length piece in
+          let rest =
+            if length >= std.string.length piece then
+              ""
+            else
+              std.string.substring length (std.string.length piece) piece
+          in
+          { out = state.out ++ rewrite_step_output_reference reference ++ rest })
+        { out = first }
+        (std.array.drop_first pieces)
+    in
+    state.out
+in
+
+# ||| Index of the `}` closing the expression that starts at index 0 of
+# ||| `text` (the text right after `${`), or -1 when the expression is
+# ||| unclosed. Nested braces and quoted spans do not close it early.
+let expression_close_index = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let current_index = state.index in
+        let current_depth = state.depth in
+        let quoted = state.in_quote in
+        let escaped_backslash = state.backslash in
+        if state.close >= 0 then
+          state
+        else if escaped_backslash then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close }
+        else if ch == "\\" then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = true, close = state.close }
+        else if quoted then
+          if ch == "\"" then
+            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = state.close }
+          else
+            { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+        else if ch == "\"" then
+          { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+        else if ch == "{" then
+          { index = current_index + 1, depth = current_depth + 1, in_quote = false, backslash = false, close = state.close }
+        else if ch == "}" then
+          if current_depth == 0 then
+            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = index }
+          else
+            { index = current_index + 1, depth = current_depth - 1, in_quote = false, backslash = false, close = state.close }
+        else
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close })
+      { index = 0, depth = 0, in_quote = false, backslash = false, close = -1 }
+      (std.string.characters text)
+  in
+  final.close
+in
+
+# ||| Rewrites every unescaped `${...}` expression in one template string.
 # |||
 # ||| `\${` is the engine's escape for a literal `${`, so a marker directly
 # ||| after a backslash is left alone: it is text, not a reference, and the
@@ -750,33 +942,31 @@ in
 # ||| as an escape too (conservative): the reference then stays dotted and the
 # ||| v10 contract rejects it, rather than this hop rewriting literal text.
 let rewrite_step_output_references = fun value =>
-  let marker = "${step_output." in
-  let pieces = std.string.split marker value in
-  # ||| Splitting the empty string yields no pieces, so `first`/`drop_first`
-  # ||| would be called on an empty array. An empty binding holds no marker.
+  let pieces = std.string.split "${" value in
   if std.array.length pieces == 0 then
     value
   else
     let first = std.array.first pieces in
     let state =
-    std.array.fold_left
-      (fun state => fun piece =>
-        let close = (std.string.find "}" piece).index in
-        let rewritten =
+      std.array.fold_left
+        (fun state => fun piece =>
+          let close = expression_close_index piece in
+          let next_escaped = if piece == "" then false else ends_with_backslash piece in
           if state.escaped || close < 0 then
-            marker ++ piece
+            { out = state.out ++ "${" ++ piece, escaped = next_escaped }
           else
-            rewrite_step_output_body (std.string.substring 0 close piece)
-            ++ (if close + 1 >= std.string.length piece then
-                  ""
-                else
-                  std.string.substring (close + 1) (std.string.length piece) piece)
-        in
-        { out = state.out ++ rewritten,
-          escaped = if piece == "" then false else ends_with_backslash piece,
-        })
-      { out = first, escaped = ends_with_backslash first }
-      (std.array.drop_first pieces)
+            let expression = std.string.substring 0 close piece in
+            let rest =
+              if close >= std.string.length piece then
+                ""
+              else
+                std.string.substring close (std.string.length piece) piece
+            in
+            { out = state.out ++ "${" ++ rewrite_step_output_text expression ++ rest,
+              escaped = next_escaped,
+            })
+        { out = first, escaped = ends_with_backslash first }
+        (std.array.drop_first pieces)
     in
     state.out
 in
@@ -805,42 +995,52 @@ let NickelDocumentV10 = NickelDocumentV6 in
 # ||| templates and a `${step_output.` in them is literal text.
 let migrate_v9_to_v10_fn = fun data =>
   let tools_v10 =
-    if std.record.has_field "tools" data && std.typeof data.tools == 'Record then
-      data.tools
-      |> std.record.map (fun _key => fun spec =>
-        let with_command =
-          if std.record.has_field "command" spec && std.is_array spec.command then
-            (std.record.remove "command" spec)
-            & { command = std.array.map rewrite_step_output_references spec.command }
+    if std.record.has_field "tools" data then
+      if std.typeof data.tools == 'Record then
+        data.tools
+        |> std.record.map (fun _key => fun spec =>
+          let with_command =
+            if std.record.has_field "command" spec && std.is_array spec.command then
+              (std.record.remove "command" spec)
+              & { command = std.array.map rewrite_step_output_references spec.command }
+            else
+              spec
+          in
+          if std.record.has_field "default_inputs" with_command then
+            (std.record.remove "default_inputs" with_command)
+            & { default_inputs = rewrite_bindings with_command.default_inputs }
           else
-            spec
-        in
-        if std.record.has_field "default_inputs" with_command then
-          (std.record.remove "default_inputs" with_command)
-          & { default_inputs = rewrite_bindings with_command.default_inputs }
-        else
-          with_command)
+            with_command)
+      else
+        # ||| Present but not a record: keep the value so the v10 contract
+        # ||| reports the shape error instead of this hop hiding it.
+        data.tools
     else
       {}
   in
   let workflows_v10 =
-    if std.record.has_field "workflows" data && std.is_array data.workflows then
-      std.array.map
-        (fun workflow =>
-          if std.record.has_field "steps" workflow && std.is_array workflow.steps then
-            (std.record.remove "steps" workflow)
-            & {
-              steps = std.array.map
-                (fun step =>
-                  if std.record.has_field "inputs" step then
-                    (std.record.remove "inputs" step)
-                    & { inputs = rewrite_bindings step.inputs }
-                  else
-                    step)
-                workflow.steps,
-            }
-          else
-            workflow)
+    if std.record.has_field "workflows" data then
+      if std.is_array data.workflows then
+        std.array.map
+          (fun workflow =>
+            if std.record.has_field "steps" workflow && std.is_array workflow.steps then
+              (std.record.remove "steps" workflow)
+              & {
+                steps = std.array.map
+                  (fun step =>
+                    if std.record.has_field "inputs" step then
+                      (std.record.remove "inputs" step)
+                      & { inputs = rewrite_bindings step.inputs }
+                    else
+                      step)
+                  workflow.steps,
+              }
+            else
+              workflow)
+          data.workflows
+      else
+        # ||| Present but not an array: keep the value so the v10 contract
+        # ||| reports the shape error instead of this hop hiding it.
         data.workflows
     else
       []

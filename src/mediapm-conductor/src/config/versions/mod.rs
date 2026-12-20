@@ -1454,6 +1454,9 @@ mod tests {
                         "${step_output.2.1/ffmpeg/media.primary:zip(track.en.vtt)}",
                         "\\${step_output.literal.out}",
                         "plain",
+                        "${inputs.flag ? step_output.q.r | ''}",
+                        "${step_output.s.t ? x | y}",
+                        "${context.os == \"macos\" ? step_output.u.v : ''}",
                     ],
                     default_inputs = {
                         "one" = "${step_output.a.b} and ${step_output.c.d}",
@@ -1490,6 +1493,18 @@ mod tests {
             "an escaped reference is literal text and keeps its content"
         );
         assert_eq!(
+            command[4], "${inputs.flag ? step_output[\"q\"][\"r\"] | ''}",
+            "a bare reference in a ternary branch is wrapped by the resolver and must be rewritten"
+        );
+        assert_eq!(
+            command[5], "${step_output[\"s\"][\"t\"] ? x | y}",
+            "a guard reference must stop at the `?`, not swallow the branches"
+        );
+        assert_eq!(
+            command[6], "${context.os == \"macos\" ? step_output[\"u\"][\"v\"] : ''}",
+            "a branch of a platform conditional is rewritten too"
+        );
+        assert_eq!(
             migrated["tools"]["t"]["default_inputs"]["one"],
             "${step_output[\"a\"][\"b\"]} and ${step_output[\"c\"][\"d\"]}"
         );
@@ -1505,6 +1520,76 @@ mod tests {
             migrated["tools"]["t"]["env_vars"]["KEEP"], "${step_output.not.a_template}",
             "a field Rust never parses as a template is not rewritten"
         );
+    }
+
+    /// The early boundary walk visits every template-parsed field: a
+    /// document that decodes but carries a malformed template is reported by
+    /// `validate_template_syntax` with its field location, and a malformed
+    /// command also fails `decode_document` outright.
+    #[test]
+    fn v10_boundary_walk_reports_a_malformed_template_per_field() {
+        use crate::config::{InputBinding, ToolKindSpec};
+
+        let source = r#"{
+            version = 10,
+            tools = { t = { kind = "executable", name = "t", command = ["echo", "ok"], default_inputs = { one = "ok", many = ["ok"] } } },
+            workflows = [{ name = "w", steps = [{ id = "s", tool = "t", inputs = { x = "ok", y = ["ok"] } }] }],
+        }"#;
+        let base = || decode_document(source.as_bytes()).expect("the baseline document must load");
+        let bad = "${inputs.x ? step_output.a.b | ''}";
+
+        let mut doc = base();
+        if let Some(tool) = doc.tools.get_mut("t")
+            && let ToolKindSpec::Executable { command, .. } = &mut tool.kind
+        {
+            command[1] = bad.to_string();
+        }
+        let error = doc.validate_template_syntax().expect_err("a malformed command must fail");
+        assert!(
+            error.to_string().contains("tool 't' command part 1"),
+            "error must name the command part: {error}"
+        );
+
+        let mut doc = base();
+        if let Some(tool) = doc.tools.get_mut("t") {
+            tool.default_inputs.insert("one".to_string(), InputBinding::String(bad.to_string()));
+        }
+        let error =
+            doc.validate_template_syntax().expect_err("a malformed default input must fail");
+        assert!(
+            error.to_string().contains("tool 't' default input 'one'"),
+            "error must name the default input: {error}"
+        );
+
+        let mut doc = base();
+        if let Some(tool) = doc.tools.get_mut("t") {
+            tool.default_inputs.insert(
+                "many".to_string(),
+                InputBinding::Vec(vec!["ok".to_string(), bad.to_string()]),
+            );
+        }
+        let error =
+            doc.validate_template_syntax().expect_err("a malformed default input list must fail");
+        assert!(
+            error.to_string().contains("tool 't' default input 'many[1]'"),
+            "error must name the default input element: {error}"
+        );
+
+        let mut doc = base();
+        if let Some(step) =
+            doc.workflows.first_mut().and_then(|workflow| workflow.steps.first_mut())
+        {
+            step.inputs.insert("y".to_string(), InputBinding::Vec(vec![bad.to_string()]));
+        }
+        let error = doc.validate_template_syntax().expect_err("a malformed step input must fail");
+        assert!(
+            error.to_string().contains("workflow 'w' step 's' input 'y[0]'"),
+            "error must name the step input: {error}"
+        );
+
+        let malformed_command = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["echo", "${*inputs.x ? step_output.a.b | ''}"] } } }"#;
+        decode_document(malformed_command.as_bytes())
+            .expect_err("a malformed command must fail decode_document");
     }
 
     /// The v10 contract rejects a persisted dotted reference; only the v9 → v10
@@ -1524,6 +1609,28 @@ mod tests {
         let err = decode_document(source.as_bytes())
             .expect_err("the v10 contract must reject the removed dotted form");
         assert!(err.to_string().contains("bracket"), "the error must name the bracket form: {err}");
+    }
+
+    /// Literal text outside `${...}` is not a template expression: quotes and
+    /// a `step_output.` substring there must not be interpreted.
+    #[test]
+    fn v10_contract_accepts_literal_text_outside_expressions() {
+        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["He said \"hi", "step_output.txt"] } } }"#;
+        decode_document(source.as_bytes()).expect("literal text is not a template expression");
+    }
+
+    /// The v10 contract validates the reference shape it can see without
+    /// resolving anything: a `step_output` bracket form needs both names and
+    /// an expression must name a known reference root.
+    #[test]
+    fn v10_contract_rejects_incomplete_step_output_and_unknown_roots() {
+        for template in ["${step_output[\"a\"]}", "${bogus.ref}"] {
+            let source = format!(
+                r#"{{ version = 10, tools = {{ t = {{ kind = "executable", name = "t", command = ["{template}"] }} }} }}"#
+            );
+            decode_document(source.as_bytes())
+                .expect_err("the v10 contract must reject the expression");
+        }
     }
 
     /// A bracket reference survives the downgrade as literal text (v9 accepts

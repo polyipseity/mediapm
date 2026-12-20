@@ -1643,11 +1643,19 @@ mod tests {
         .expect("a syntactically valid template passes without resolving its keys");
         assert_eq!(valid["hierarchy"][0]["path"], "${media.id}/${media.metadata.unresolved_key}");
 
+        let capture = apply_v12_contract(
+            "validate_document_v12",
+            r#"{ version = 12, hierarchy = [{ kind = "folder", rename_files = [{ pattern = "a", replacement = "${title}-${1}" }] }] }"#,
+        )
+        .expect("a regex capture expansion in a rename replacement must keep loading");
+        assert_eq!(capture["hierarchy"][0]["rename_files"][0]["replacement"], "${title}-${1}");
+
         for bad in [
             r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.title}" }] }"#,
             r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.metadata.}" }] }"#,
             r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${media.id" }] }"#,
-            r#"{ version = 12, hierarchy = [{ kind = "folder", rename_files = [{ pattern = "a", replacement = "${title}" }] }] }"#,
+            r#"{ version = 12, hierarchy = [{ kind = "folder", rename_files = [{ pattern = "a", replacement = "${foo-bar}" }] }] }"#,
+            r#"{ version = 12, hierarchy = [{ kind = "folder", path = "${1}" }] }"#,
         ] {
             apply_v12_contract("validate_document_v12", bad)
                 .expect_err("a malformed path template must fail the v12 contract");

@@ -1090,6 +1090,10 @@ pub(crate) enum PathTemplatePlaceholder<'a> {
     MediaId,
     /// `${media.metadata.<key>}`: one metadata entry of the media source.
     MetadataKey(&'a str),
+    /// `${<name>}` / `${<number>}`: a regex capture expansion in a rename
+    /// replacement, expanded by `regex::Regex::replace_all`, not by the
+    /// hierarchy template interpolator.
+    RegexCapture(&'a str),
 }
 
 /// Parses the `${...}` placeholders of a hierarchy path template.
@@ -1105,6 +1109,23 @@ pub(crate) enum PathTemplatePlaceholder<'a> {
 /// forms.
 pub(crate) fn parse_path_template(
     template: &str,
+) -> Result<Vec<PathTemplatePlaceholder<'_>>, String> {
+    parse_path_template_with(template, false)
+}
+
+/// [`parse_path_template`] with an explicit regex-capture mode.
+///
+/// `allow_captures` is set for a `rename_files[].replacement`, which the
+/// materializer interpolates *and* hands to `regex::Regex::replace_all`: a
+/// `${name}` or `${1}` there is a capture expansion, so refusing it would
+/// break configs that loaded before the template contract existed.
+///
+/// # Errors
+///
+/// Same as [`parse_path_template`].
+fn parse_path_template_with(
+    template: &str,
+    allow_captures: bool,
 ) -> Result<Vec<PathTemplatePlaceholder<'_>>, String> {
     let mut placeholders = Vec::new();
     let mut cursor = 0usize;
@@ -1127,6 +1148,8 @@ pub(crate) fn parse_path_template(
                 return Err(format!("empty metadata key in placeholder in '{template}'"));
             }
             placeholders.push(PathTemplatePlaceholder::MetadataKey(key));
+        } else if allow_captures && is_regex_capture_name(expression) {
+            placeholders.push(PathTemplatePlaceholder::RegexCapture(expression));
         } else {
             return Err(format!(
                 "unsupported placeholder `${{{expression}}}` in '{template}'; expected `${{media.id}}` or `${{media.metadata.<key>}}`"
@@ -1136,6 +1159,12 @@ pub(crate) fn parse_path_template(
     }
 
     Ok(placeholders)
+}
+
+/// Whether `expression` is a regex capture expansion name: a non-empty run of
+/// ASCII alphanumerics and underscores (a group number or a group name).
+fn is_regex_capture_name(expression: &str) -> bool {
+    !expression.is_empty() && expression.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// Validates every template string in a hierarchy declaration.
@@ -1162,7 +1191,7 @@ fn validate_hierarchy_node_templates(
         validate_path_template_field(component, &format!("{context}.path[{component_index}]"))?;
     }
     for (rule_index, rule) in node.rename_files.iter().enumerate() {
-        validate_path_template_field(
+        validate_rename_replacement_field(
             &rule.replacement,
             &format!("{context}.rename_files[{rule_index}].replacement"),
         )?;
@@ -1180,6 +1209,18 @@ fn validate_path_template_field(template: &str, field: &str) -> Result<(), Media
             context: format!("hierarchy template field {field}"),
             detail,
             suggestion: "Use `${media.id}` or `${media.metadata.<key>}` placeholders, or remove the `$` from literal text."
+                .to_string(),
+        }
+    })
+}
+
+fn validate_rename_replacement_field(template: &str, field: &str) -> Result<(), MediaPmError> {
+    parse_path_template_with(template, true).map(|_placeholders| ()).map_err(|detail| {
+        MediaPmError::ConfigValidation {
+            code: "MPM-E004",
+            context: format!("hierarchy template field {field}"),
+            detail,
+            suggestion: "Use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion such as `${1}` / `${name}`, or remove the `$` from literal text."
                 .to_string(),
         }
     })
@@ -2195,6 +2236,48 @@ mod tests {
         assert!(
             error.to_string().contains("hierarchy[0].rename_files[0].replacement"),
             "error must name the field: {error}"
+        );
+    }
+
+    #[test]
+    fn rename_replacement_accepts_regex_capture_expansions() {
+        let replacement_node = HierarchyNode {
+            path: HierarchyPath::simple("x"),
+            kind: HierarchyNodeKind::Folder,
+            rename_files: vec![HierarchyFolderRenameRule {
+                pattern: "(?P<name>.+)".into(),
+                replacement: "${name}-${1}".into(),
+            }],
+            id: None,
+            media_id: None,
+            variant: None,
+            variants: Vec::new(),
+            format: PlaylistFormat::M3u8,
+            ids: Vec::new(),
+            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            children: Vec::new(),
+        };
+        validate_hierarchy_templates(&[replacement_node])
+            .expect("a regex capture expansion in a rename replacement must keep loading");
+
+        let path_node = HierarchyNode {
+            path: HierarchyPath::simple("${1}"),
+            kind: HierarchyNodeKind::Folder,
+            rename_files: Vec::new(),
+            id: None,
+            media_id: None,
+            variant: None,
+            variants: Vec::new(),
+            format: PlaylistFormat::M3u8,
+            ids: Vec::new(),
+            sanitize_names: Some(SanitizeNamesConfig::Inherit),
+            children: Vec::new(),
+        };
+        let error = validate_hierarchy_templates(&[path_node])
+            .expect_err("a path component is interpolated, not regex-expanded");
+        assert!(
+            error.to_string().contains("hierarchy[0].path[0]"),
+            "error must name the path component: {error}"
         );
     }
 }

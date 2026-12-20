@@ -86,12 +86,25 @@ let PathTemplatePlaceholderV12 = fun expression =>
 
 in
 
-# ||| Template string contract for hierarchy path components and rename-rule
-# ||| replacements.  The template language interpolates `${media.id}` and
-# ||| `${media.metadata.<key>}` only.  This validates the syntax without
-# ||| resolving any reference: a key that no metadata entry defines is a
-# ||| materialization error, not a load error.
-let TemplateStringV12 =
+# ||| Regex capture expansion: `${1}` or `${name}` in a rename replacement.
+# ||| The materializer also hands that field to `regex::Regex::replace_all`,
+# ||| which expands captures, so this must keep loading.
+let RegexCaptureV12 = fun expression =>
+  let trimmed = std.string.trim expression in
+  let allowed = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_" in
+  std.string.length trimmed > 0
+  && std.array.fold_left
+    (fun valid => fun ch => valid && std.string.contains ch allowed)
+    true
+    (std.string.characters trimmed)
+in
+
+# ||| Builds the template-string contract.  `allow_captures` additionally
+# ||| accepts a regex capture expansion, which only a rename replacement can
+# ||| hold.  The contract validates syntax without resolving any reference: a
+# ||| key that no metadata entry defines is a materialization error, not a load
+# ||| error.
+let TemplateStringBodyV12 = fun allow_captures =>
   std.contract.custom (fun _label value =>
     if !std.is_string value then
       'Error { message = "must be a template string, not %{std.to_string (std.typeof value)}" }
@@ -109,7 +122,7 @@ let TemplateStringV12 =
                 { first = false, error = "unterminated '${' template expression" }
               else
                 let expression = std.string.substring 0 found.index piece in
-                if PathTemplatePlaceholderV12 expression then
+                if PathTemplatePlaceholderV12 expression || (allow_captures && RegexCaptureV12 expression) then
                   { first = false, error = null }
                 else
                   { first = false, error = "unsupported template placeholder '${%{std.string.trim expression}}'; expected '${media.id}' or '${media.metadata.<key>}'" })
@@ -119,6 +132,15 @@ let TemplateStringV12 =
       if result.error != null then 'Error { message = result.error } else 'Ok value
   )
 in
+
+# ||| Template string for a hierarchy path component: `${media.id}` and
+# ||| `${media.metadata.<key>}` placeholders only.
+let TemplateStringV12 = TemplateStringBodyV12 false in
+
+# ||| Template string for a rename-rule replacement: the same placeholders
+# ||| plus regex capture expansions (`${1}`, `${name}`), which
+# ||| `regex::Regex::replace_all` also expands in that field.
+let RenameReplacementV12 = TemplateStringBodyV12 true in
 
 # ||| Path contract: a single path component template string or an array of
 # path component template strings (mirrors `HierarchyPath`'s serde shape).
@@ -410,7 +432,7 @@ let rec HierarchyNodeV12 = {
   variants | Array String | default = [],
   rename_files | Array {
     pattern | String,
-    replacement | TemplateStringV12,
+    replacement | RenameReplacementV12,
   } | default = [],
   format | EnumV12 ["m3u8", "pls", "xspf", "wpl", "asx"] | optional,
   ids | Array (std.contract.any_of [
@@ -525,11 +547,6 @@ let StepOutputConfigV12 = {
 }
 in
 
-# ||| Runtime storage (mirrors `MediaRuntimeStorage`).  Closed: no open `..`
-# tail.  `tools` is read but never serialized by the boundary type (it holds
-# requirements the document states at the top level), which is why the contract
-# admits it; `cache_root_override` is not part of the document at all and is
-# absent here.
 # ||| Instance-key secret policy (mirrors `InstanceKeySecretConfigLatest`).
 # ||| Closed: a misspelt key must fail instead of restoring a default silently.
 let InstanceKeySecretConfigV12 = {
@@ -538,6 +555,11 @@ let InstanceKeySecretConfigV12 = {
 }
 in
 
+# ||| Runtime storage (mirrors `MediaRuntimeStorage`).  Closed: no open `..`
+# tail.  `tools` is read but never serialized by the boundary type (it holds
+# requirements the document states at the top level), which is why the contract
+# admits it; `cache_root_override` is not part of the document at all and is
+# absent here.
 let MediaRuntimeStorageV12 = {
   paths | RuntimePathsConfigV12 | default = {},
   materialization | RuntimeMaterializationConfigV12 | default = {},
