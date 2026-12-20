@@ -29,11 +29,11 @@ use bytes::Bytes;
 use mediapm_cas::{CasApi, Hash};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::{
-    CapturedOutput, Conductor, ConductorState, DerivedHash, ExternalDataEntry, NickelDocument,
-    OutputCaptureSpec, OutputSaveMode, RuntimeStoragePaths, SaveMode, StepRef, ToolCallInstance,
-    ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec,
-    WorkflowStepSpec, config::CaptureKind, config::versions::encode_document,
-    instance_key_secret::ResolvedSecretMode,
+    CapturedOutput, Conductor, ConductorState, DerivedHash, ExternalDataEntry,
+    INSTANCE_KEY_VERSION, NickelDocument, OutputCaptureSpec, OutputSaveMode, RuntimeStoragePaths,
+    SaveMode, StepRef, ToolCallInstance, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime,
+    ToolSpec, WorkflowSpec, WorkflowStepSpec, config::CaptureKind,
+    config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
 use mediapm_test_support::stub_tool_path;
 use serde_json::json;
@@ -380,11 +380,14 @@ where
 }
 
 /// One recorded instance whose `content` capture holds `output_hash`.
-fn stub_instance(step_id: &str, output_hash: Hash) -> ToolCallInstance {
+///
+/// `capture` is the token the real step captures, so a decoy mirrors the shape
+/// of the step it stands in for rather than reusing the writer's token.
+fn stub_instance(step_id: &str, output_hash: Hash, capture: &str) -> ToolCallInstance {
     let timestamp = mediapm_utils::Timestamp::from_unix_nanos(0);
     ToolCallInstance {
-        key_version: 1,
-        attempted_key_version_nk: 1,
+        key_version: INSTANCE_KEY_VERSION,
+        attempted_key_version_nk: INSTANCE_KEY_VERSION,
         tool_call_id: "stub".to_string(),
         command_args: Vec::new(),
         env_vars_ck: BTreeMap::new(),
@@ -392,7 +395,7 @@ fn stub_instance(step_id: &str, output_hash: Hash) -> ToolCallInstance {
         outputs: BTreeMap::from([(
             WRITER_OUTPUT_NAME.to_string(),
             CapturedOutput {
-                capture: "file:tagged".to_string(),
+                capture: capture.to_string(),
                 hash_nk: Some(output_hash),
                 saved_nk: true,
             },
@@ -413,21 +416,37 @@ fn stub_instance(step_id: &str, output_hash: Hash) -> ToolCallInstance {
 /// The metadata step and the writer both capture an output named `content`, so
 /// a name-only scan over `tool_call_instances` is ambiguous: which instance it
 /// finds depends on instance-key order, which differs across platforms and
-/// builds. The metadata instance is inserted under the smaller key here, the
-/// order a name-only scan visits first, so this fails if the lookup stops being
-/// step-scoped.
-#[test]
-fn a_shared_output_name_is_resolved_by_step_identity() {
+/// builds. This drives the same `captured_writer_output` the integration test
+/// uses, with the metadata instance under the smaller key (the order a
+/// name-only scan visits first), so a lookup that stops being step-scoped fails
+/// here rather than passing by luck.
+#[tokio::test]
+async fn a_shared_output_name_is_resolved_by_step_identity() {
+    let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(workspace.path()),
+        mediapm_cas::InMemoryCas::new(),
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    let writer_hash = conductor
+        .cas()
+        .put(Bytes::from_static(SOURCE_MEDIA_BYTES))
+        .await
+        .expect("the writer bytes must be storable");
     let metadata_step_id = "4.1/media-tagger/video/metadata";
     let writer_step_id = "4.2/media-tagger/video/apply";
-    let metadata_hash = Hash::from_content(METADATA_PAYLOAD);
-    let writer_hash = Hash::from_content(SOURCE_MEDIA_BYTES);
     let first = DerivedHash::Unkeyed(Hash::from_content(b"instance-a"));
     let second = DerivedHash::Unkeyed(Hash::from_content(b"instance-b"));
     let (metadata_key, writer_key) = if first < second { (first, second) } else { (second, first) };
     let mut state = ConductorState::new_empty();
-    state.tool_call_instances.insert(metadata_key, stub_instance(metadata_step_id, metadata_hash));
-    state.tool_call_instances.insert(writer_key, stub_instance(writer_step_id, writer_hash));
+    state.tool_call_instances.insert(
+        metadata_key,
+        stub_instance(metadata_step_id, Hash::from_content(METADATA_PAYLOAD), "file:ffmeta"),
+    );
+    state
+        .tool_call_instances
+        .insert(writer_key, stub_instance(writer_step_id, writer_hash, "file:tagged"));
     state.step_instances.insert(
         EXECUTED_WORKFLOW_NAME.to_string(),
         BTreeMap::from([
@@ -435,9 +454,11 @@ fn a_shared_output_name_is_resolved_by_step_identity() {
             (writer_step_id.to_string(), writer_key),
         ]),
     );
+    conductor.replace_resolved_state(state).expect("the state must be installable");
     assert_eq!(
-        captured_output(&state, EXECUTED_WORKFLOW_NAME, writer_step_id, WRITER_OUTPUT_NAME).hash_nk,
-        Some(writer_hash),
+        captured_writer_output(&conductor, EXECUTED_WORKFLOW_NAME, writer_step_id).await.as_ref(),
+        SOURCE_MEDIA_BYTES,
         "the writer's own capture must win over an earlier instance with the same output name",
     );
+    conductor.shutdown().await.expect("conductor shutdown");
 }

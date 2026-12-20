@@ -427,6 +427,8 @@ fn resolve_rsgain_input_extension(
 }
 
 /// Resolves the effective output extension for the final ffmpeg apply step.
+///
+/// Gated with the rsgain apply path that reads it.
 #[cfg(feature = "media-tag-edit")]
 #[must_use]
 pub(super) fn resolve_rsgain_output_extension(
