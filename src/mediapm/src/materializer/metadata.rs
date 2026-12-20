@@ -18,7 +18,8 @@ use regex::Regex;
 use crate::conductor_bridge::sync::ToolDeployments;
 use crate::config::MediaPmDocument;
 use crate::config::hierarchy_types::{
-    FlattenedHierarchyEntry, HierarchyFolderRenameRule, missing_media_id_path_error,
+    FlattenedHierarchyEntry, HierarchyFolderRenameRule, PathTemplatePlaceholder,
+    missing_media_id_path_error, parse_path_template_with,
 };
 use crate::config::output_types::{GenericOutputVariantConfig, OutputVariantValue};
 use crate::config::source_types::{
@@ -170,7 +171,7 @@ pub(super) async fn interpolate_path_template(
     source: &MediaSourceSpec,
     lookup_context: &MaterializationLookupContext,
 ) -> Result<String, MediaPmError> {
-    let placeholder_keys = collect_metadata_placeholder_keys(template);
+    let placeholder_keys = collect_metadata_placeholder_keys(template)?;
     let mut result = template.to_string();
 
     result = result.replace("${media.id}", media_id);
@@ -600,35 +601,35 @@ fn apply_metadata_regex_transform(value: &str, transform: &MediaMetadataRegexTra
     }
 }
 
-fn collect_metadata_placeholder_keys(template: &str) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let mut cursor = 0usize;
-
-    while let Some(relative_start) = template[cursor..].find("${") {
-        let placeholder_start = cursor + relative_start;
-        let after_marker = &template[placeholder_start + 2..];
-        let Some(relative_end) = after_marker.find('}') else {
-            break;
-        };
-
-        let expression = after_marker[..relative_end].trim();
-
-        if expression == "media.id" {
-            cursor = placeholder_start + 2 + relative_end + 1;
-            continue;
+/// Collects the metadata keys one hierarchy template interpolates.
+///
+/// Shares [`parse_path_template_with`] with the load-time validator so the
+/// materializer and the boundary cannot disagree about what a placeholder is.
+/// Captures are allowed because a rename replacement is also a regex
+/// expansion string; they are not metadata and are skipped here.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::ConfigValidation`] for a malformed placeholder.
+/// A document loaded through `load_mediapm_document` is already validated, so
+/// this only fires for an in-memory document that skipped that boundary.
+fn collect_metadata_placeholder_keys(template: &str) -> Result<BTreeSet<String>, MediaPmError> {
+    let placeholders = parse_path_template_with(template, true).map_err(|detail| {
+        MediaPmError::ConfigValidation {
+            code: "MPM-E004",
+            context: format!("hierarchy template '{template}'"),
+            detail,
+            suggestion: "Use `${media.id}`, `${media.metadata.<key>}`, or a regex capture expansion, or remove the `$` from literal text."
+                .to_string(),
         }
-
-        if let Some(metadata_key) = expression.strip_prefix("media.metadata.") {
-            let key = metadata_key.trim();
-            if !key.is_empty() {
-                keys.insert(key.to_string());
-            }
-        }
-
-        cursor = placeholder_start + 2 + relative_end + 1;
-    }
-
-    keys
+    })?;
+    Ok(placeholders
+        .into_iter()
+        .filter_map(|placeholder| match placeholder {
+            PathTemplatePlaceholder::MetadataKey(key) => Some(key.to_string()),
+            PathTemplatePlaceholder::MediaId | PathTemplatePlaceholder::RegexCapture(_) => None,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -799,5 +800,52 @@ mod tests {
             "the cached title must name the materialized entry, wrote {report:?} to {}",
             paths.hierarchy_root_dir.display()
         );
+    }
+
+    /// A regex capture expansion in a rename replacement is not a metadata
+    /// placeholder: interpolation keeps `${name}`/`${1}` intact and
+    /// `Regex::replace_all` (the consumer in `apply_entry_rename_rules`)
+    /// expands them against the matched file name.
+    #[tokio::test]
+    async fn rename_replacement_capture_expansions_survive_interpolation() {
+        use super::super::zip_reader::compile_hierarchy_folder_rename_rules;
+
+        let workspace = mediapm_utils::temp::output_dir().expect("temp dir");
+        let store_root = workspace.path().join("store");
+        std::fs::create_dir_all(&store_root).expect("store dir");
+        let cas = FileSystemCas::open(&store_root).await.expect("open cas");
+        let context = MaterializationLookupContext::new(
+            cas,
+            None,
+            NickelDocument::default(),
+            ToolDeployments::empty(),
+            crate::conductor_bridge::tool_runtime::FfmpegSlotLimits::default(),
+            None,
+            vec![],
+        );
+        let source = MediaSourceSpec {
+            metadata: BTreeMap::from([(
+                "title".to_string(),
+                MediaMetadataValue::Literal("Song".to_string()),
+            )]),
+            ..MediaSourceSpec::default()
+        };
+        let rules = [HierarchyFolderRenameRule {
+            pattern: "(?P<name>.+)-(\\d+)".to_string(),
+            replacement: "${name}-${2}-${media.metadata.title}".to_string(),
+        }];
+
+        let resolved = resolve_interpolated_folder_rename_rules(&rules, "m", &source, &context)
+            .await
+            .expect("a capture expansion is not a malformed placeholder");
+        assert_eq!(
+            resolved[0].replacement, "${name}-${2}-Song",
+            "the metadata placeholder resolves while the captures stay for the regex"
+        );
+
+        let compiled = compile_hierarchy_folder_rename_rules(&resolved).expect("rules compile");
+        let renamed =
+            compiled[0].regex.replace_all("Track-2", compiled[0].replacement.as_str()).to_string();
+        assert_eq!(renamed, "Track-2-Song");
     }
 }

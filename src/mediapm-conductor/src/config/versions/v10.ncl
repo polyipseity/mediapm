@@ -201,6 +201,80 @@ let valid_expression_shape = fun expression =>
     || starts_with "*" trimmed
 in
 
+# ||| The text of one expression with quoted spans and parenthesized selector
+# ||| arguments removed, i.e. the part where a reference root can appear.
+let template_reference_text = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let is_quoted = state.quoted in
+        let is_backslash = state.backslash in
+        let paren_depth = state.depth in
+        let buffer = state.text in
+        if is_backslash then
+          { text = if is_quoted || paren_depth > 0 then buffer else buffer ++ ch, quoted = is_quoted, backslash = false, depth = paren_depth }
+        else if ch == "\\" then
+          { text = buffer, quoted = is_quoted, backslash = true, depth = paren_depth }
+        else if is_quoted then
+          if ch == "\"" then
+            { text = buffer, quoted = false, backslash = false, depth = paren_depth }
+          else
+            { text = buffer, quoted = true, backslash = false, depth = paren_depth }
+        else if ch == "\"" then
+          { text = buffer, quoted = true, backslash = false, depth = paren_depth }
+        else if ch == "(" then
+          { text = buffer, quoted = false, backslash = false, depth = paren_depth + 1 }
+        else if ch == ")" then
+          { text = buffer, quoted = false, backslash = false, depth = if paren_depth > 0 then paren_depth - 1 else 0 }
+        else if paren_depth > 0 then
+          { text = buffer, quoted = false, backslash = false, depth = paren_depth }
+        else
+          { text = buffer ++ ch, quoted = false, backslash = false, depth = paren_depth })
+      { text = "", quoted = false, backslash = false, depth = 0 }
+      (std.string.characters text)
+  in
+  final.text
+in
+
+# ||| Index of the `}` closing the expression that starts at index 0 of
+# ||| `text` (the text right after `${`), or -1 when the expression is
+# ||| unclosed. Nested braces and quoted spans do not close it early.
+let expression_close_index = fun text =>
+  let final =
+    std.array.fold_left
+      (fun state => fun ch =>
+        let current_index = state.index in
+        let current_depth = state.depth in
+        let quoted = state.in_quote in
+        let escaped_backslash = state.backslash in
+        if state.close >= 0 then
+          state
+        else if escaped_backslash then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close }
+        else if ch == "\\" then
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = true, close = state.close }
+        else if quoted then
+          if ch == "\"" then
+            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = state.close }
+          else
+            { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+        else if ch == "\"" then
+          { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+        else if ch == "{" then
+          { index = current_index + 1, depth = current_depth + 1, in_quote = false, backslash = false, close = state.close }
+        else if ch == "}" then
+          if current_depth == 0 then
+            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = index }
+          else
+            { index = current_index + 1, depth = current_depth - 1, in_quote = false, backslash = false, close = state.close }
+        else
+          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close })
+      { index = 0, depth = 0, in_quote = false, backslash = false, close = -1 }
+      (std.string.characters text)
+  in
+  final.close
+in
+
 let TemplateStringV10 =
   std.contract.custom (fun _label value =>
     if !std.is_string value then
@@ -229,7 +303,7 @@ let TemplateStringV10 =
                 acc
               else
                 let expression = std.string.substring 0 close piece in
-                if (std.string.find "step_output\\." expression).index >= 0 then
+                if (std.string.find "step_output\\." (template_reference_text expression)).index >= 0 then
                   [ true, "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" ]
                 else if valid_expression_shape expression then
                   [ true, null ]
@@ -265,7 +339,7 @@ let TemplateStringV10 =
               if ch == "\"" then
                 [ count_template_char stack ch true, false, false, false, error ]
               else
-                [ count_template_char stack ch true, false, false, false, error ]
+                [ count_template_char stack ch true, true, false, false, error ]
             else if ch == "\"" then
               [ count_template_char stack ch false, true, false, false, error ]
             else if ch == "{" then
@@ -870,7 +944,8 @@ in
 # ||| delimited by [`step_output_reference_length`], so a ternary's guard and
 # ||| branches are rewritten independently and the `?`/`|` text between them
 # ||| is left untouched.
-let rewrite_step_output_text = fun text =>
+# ||| Rewrites the `step_output.` references of one unquoted span.
+let rewrite_unquoted_step_output = fun text =>
   let marker = "step_output." in
   let pieces = std.string.split marker text in
   if std.array.length pieces == 0 then
@@ -895,43 +970,35 @@ let rewrite_step_output_text = fun text =>
     state.out
 in
 
-# ||| Index of the `}` closing the expression that starts at index 0 of
-# ||| `text` (the text right after `${`), or -1 when the expression is
-# ||| unclosed. Nested braces and quoted spans do not close it early.
-let expression_close_index = fun text =>
+# ||| Splits `text` into quoted and unquoted spans and rewrites references only
+# ||| in the unquoted ones, so a comparison literal such as
+# ||| `context.os == "step_output.a.b"` is left alone. A backslash escapes the
+# ||| next character, matching the engine's string scanning.
+let rewrite_step_output_text = fun text =>
   let final =
     std.array.fold_left
       (fun state => fun ch =>
-        let current_index = state.index in
-        let current_depth = state.depth in
-        let quoted = state.in_quote in
-        let escaped_backslash = state.backslash in
-        if state.close >= 0 then
-          state
-        else if escaped_backslash then
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close }
+        let is_quoted = state.quoted in
+        let is_backslash = state.backslash in
+        let buffer = state.current in
+        if is_backslash then
+          { out = state.out, quoted = is_quoted, backslash = false, current = buffer ++ ch }
         else if ch == "\\" then
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = true, close = state.close }
-        else if quoted then
-          if ch == "\"" then
-            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = state.close }
-          else
-            { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
+          { out = state.out, quoted = is_quoted, backslash = true, current = buffer ++ ch }
         else if ch == "\"" then
-          { index = current_index + 1, depth = current_depth, in_quote = true, backslash = false, close = state.close }
-        else if ch == "{" then
-          { index = current_index + 1, depth = current_depth + 1, in_quote = false, backslash = false, close = state.close }
-        else if ch == "}" then
-          if current_depth == 0 then
-            { index = current_index + 1, depth = current_depth, in_quote = false, backslash = false, close = index }
-          else
-            { index = current_index + 1, depth = current_depth - 1, in_quote = false, backslash = false, close = state.close }
+          let flushed =
+            if is_quoted then buffer else rewrite_unquoted_step_output buffer
+          in
+          { out = state.out ++ flushed ++ "\"", quoted = !is_quoted, backslash = false, current = "" }
         else
-          { index = current_index + 1, depth = current_depth, in_quote = quoted, backslash = false, close = state.close })
-      { index = 0, depth = 0, in_quote = false, backslash = false, close = -1 }
+          { out = state.out, quoted = is_quoted, backslash = false, current = buffer ++ ch })
+      { out = "", quoted = false, backslash = false, current = "" }
       (std.string.characters text)
   in
-  final.close
+  let flushed =
+    if final.quoted then final.current else rewrite_unquoted_step_output final.current
+  in
+  final.out ++ flushed
 in
 
 # ||| Rewrites every unescaped `${...}` expression in one template string.

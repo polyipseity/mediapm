@@ -301,11 +301,13 @@ impl HierarchyPath {
         Self(vec![component.to_string()])
     }
 
-    /// Creates a path from a single template component
-    /// (mustache-format placeholders like `{{title}}`).
+    /// Creates a path from a single template component.
     ///
-    /// The internal representation is the same as [`simple`](Self::simple) —
-    /// the template/literal distinction is semantic only.
+    /// A template component interpolates `${media.id}` and
+    /// `${media.metadata.<key>}` placeholders; the language is validated by
+    /// [`parse_path_template`] at document load. The internal representation is
+    /// the same as [`simple`](Self::simple) — the template/literal distinction
+    /// is semantic only.
     #[must_use]
     pub fn template(component: &str) -> Self {
         Self(vec![component.to_string()])
@@ -1123,7 +1125,7 @@ pub(crate) fn parse_path_template(
 /// # Errors
 ///
 /// Same as [`parse_path_template`].
-fn parse_path_template_with(
+pub(crate) fn parse_path_template_with(
     template: &str,
     allow_captures: bool,
 ) -> Result<Vec<PathTemplatePlaceholder<'_>>, String> {

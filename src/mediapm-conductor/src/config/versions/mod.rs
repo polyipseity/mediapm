@@ -1457,6 +1457,7 @@ mod tests {
                         "${inputs.flag ? step_output.q.r | ''}",
                         "${step_output.s.t ? x | y}",
                         "${context.os == \"macos\" ? step_output.u.v : ''}",
+                        "${context.os == \"step_output.a.b\" ? x : y}",
                     ],
                     default_inputs = {
                         "one" = "${step_output.a.b} and ${step_output.c.d}",
@@ -1503,6 +1504,10 @@ mod tests {
         assert_eq!(
             command[6], "${context.os == \"macos\" ? step_output[\"u\"][\"v\"] : ''}",
             "a branch of a platform conditional is rewritten too"
+        );
+        assert_eq!(
+            command[7], "${context.os == \"step_output.a.b\" ? x : y}",
+            "a comparison literal that looks like a reference is quoted text and stays untouched"
         );
         assert_eq!(
             migrated["tools"]["t"]["default_inputs"]["one"],
@@ -1615,7 +1620,7 @@ mod tests {
     /// a `step_output.` substring there must not be interpreted.
     #[test]
     fn v10_contract_accepts_literal_text_outside_expressions() {
-        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["He said \"hi", "step_output.txt"] } } }"#;
+        let source = r#"{ version = 10, tools = { t = { kind = "executable", name = "t", command = ["He said \"hi", "step_output.txt", "${context.os == \"macos\" ? x : y}", "${context.os == \"step_output.a\" ? x : y}", "${step_output[\"a\"][\"b\"]:file(step_output.txt)}"] } } }"#;
         decode_document(source.as_bytes()).expect("literal text is not a template expression");
     }
 
