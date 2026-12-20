@@ -1436,6 +1436,149 @@ mod tests {
         );
     }
 
+    /// v9 → v10 rewrites the ambiguous last-dot step-output references in the
+    /// template-parsed fields only: tool command argv, tool `default_inputs`,
+    /// and workflow step `inputs`. The selector is split off before the last
+    /// dot, so a dotted selector member survives, and an escaped `\${` stays
+    /// literal text.
+    #[test]
+    fn v9_v10_migration_rewrites_step_output_references() {
+        let source = r#"{
+            version = 9,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = [
+                        "tool",
+                        "${step_output.2.1/ffmpeg/media.primary:zip(track.en.vtt)}",
+                        "\\${step_output.literal.out}",
+                        "plain",
+                    ],
+                    default_inputs = {
+                        "one" = "${step_output.a.b} and ${step_output.c.d}",
+                        "many" = ["${step_output.e.f}", "literal"],
+                    },
+                    env_vars = { "KEEP" = "${step_output.not.a_template}" },
+                },
+            },
+            workflows = [
+                {
+                    name = "w",
+                    steps = [
+                        { id = "s", tool = "t", inputs = { "x" = "${step_output.g.h:file(member)}" } },
+                    ],
+                },
+            ],
+        }"#;
+        let migrated: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                source,
+                10,
+                "configuration document",
+            )
+            .expect("a v9 document must migrate to v10");
+        assert_eq!(migrated["version"].as_f64(), Some(10.0));
+        let command = &migrated["tools"]["t"]["command"];
+        assert_eq!(command[0], "tool", "plain argv entries are untouched");
+        assert_eq!(
+            command[1], "${step_output[\"2.1/ffmpeg/media\"][\"primary\"]:zip(track.en.vtt)}",
+            "the last dot splits id and output, the selector stays attached"
+        );
+        assert_eq!(
+            command[2], "\\${step_output.literal.out}",
+            "an escaped reference is literal text and keeps its content"
+        );
+        assert_eq!(
+            migrated["tools"]["t"]["default_inputs"]["one"],
+            "${step_output[\"a\"][\"b\"]} and ${step_output[\"c\"][\"d\"]}"
+        );
+        assert_eq!(
+            migrated["tools"]["t"]["default_inputs"]["many"][0],
+            "${step_output[\"e\"][\"f\"]}"
+        );
+        assert_eq!(
+            migrated["workflows"][0]["steps"][0]["inputs"]["x"],
+            "${step_output[\"g\"][\"h\"]:file(member)}"
+        );
+        assert_eq!(
+            migrated["tools"]["t"]["env_vars"]["KEEP"], "${step_output.not.a_template}",
+            "a field Rust never parses as a template is not rewritten"
+        );
+    }
+
+    /// The v10 contract rejects a persisted dotted reference; only the v9 → v10
+    /// hop may produce bracket syntax.
+    #[test]
+    fn v10_rejects_a_dotted_step_output_reference() {
+        let source = r#"{
+            version = 10,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["tool", "${step_output.a.b}"],
+                },
+            },
+        }"#;
+        let err = decode_document(source.as_bytes())
+            .expect_err("the v10 contract must reject the removed dotted form");
+        assert!(err.to_string().contains("bracket"), "the error must name the bracket form: {err}");
+    }
+
+    /// A bracket reference survives the downgrade as literal text (v9 accepts
+    /// any string), and migrating a v9 document that already holds bracket
+    /// syntax up to v10 is the identity: the rewrite never touches it.
+    #[test]
+    fn v10_v9_downgrade_keeps_bracket_references_and_up_again_is_identity() {
+        let source = r#"{
+            version = 10,
+            tools = {
+                "t" = {
+                    kind = "executable",
+                    name = "t",
+                    command = ["tool", "${step_output[\"a\"][\"b\"]}"],
+                },
+            },
+        }"#;
+        let downgraded: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                source,
+                9,
+                "configuration document",
+            )
+            .expect("a v10 document must migrate down to v9");
+        assert_eq!(downgraded["version"].as_f64(), Some(9.0));
+        let reference = "${step_output[\"a\"][\"b\"]}";
+        assert_eq!(
+            downgraded["tools"]["t"]["command"][1], reference,
+            "the downgrade keeps content v9 can carry as text"
+        );
+        // The downgraded value is JSON, and a JSON record is not Nickel
+        // (`{"k": v}` annotates a field instead of assigning it), so the
+        // up-direction runs on an equivalent Nickel source.
+        let up_again: serde_json::Value =
+            crate::config::nickel_io::migrate_document_source_to_version(
+                r#"{
+                    version = 9,
+                    tools = {
+                        "t" = {
+                            kind = "executable",
+                            name = "t",
+                            command = ["tool", "${step_output[\"a\"][\"b\"]}"],
+                        },
+                    },
+                }"#,
+                10,
+                "configuration document",
+            )
+            .expect("a v9 document with bracket syntax must migrate to v10");
+        assert_eq!(
+            up_again["tools"]["t"]["command"][1], reference,
+            "an already-bracket reference is left as it is"
+        );
+    }
+
     #[test]
     fn v7_builtin_inputs_are_rejected_naming_registry() {
         let source = r#"{

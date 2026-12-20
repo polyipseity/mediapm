@@ -138,18 +138,30 @@ let count_template_char = fun stack => fun ch => fun quoted =>
     stack
 in
 
-let starts_with = fun prefix s => std.array.first (std.string.split prefix s) == "" in
+# ||| Prefix test that is total for the empty string: `std.string.split`
+# ||| returns no piece at all when the prefix is the whole string, so a
+# ||| `first`-based test would crash on an expression that starts with `${`.
+let starts_with = fun prefix s =>
+  std.string.length s >= std.string.length prefix
+  && std.string.substring 0 (std.string.length prefix) s == prefix
+in
 
 let TemplateStringV10 =
   std.contract.custom (fun _label value =>
     if !std.is_string value then
       'Error { message = "must be a template string, not %{std.to_string (std.typeof value)}" }
     else
+      # ||| `\${` is the engine's escape for a literal `${`, so escaped markers
+      # ||| are neutralized first, exactly as Rust's `validate_template` does: a
+      # ||| literal is neither a dotted reference nor an opened expression.
+      let scanned_value =
+        std.string.replace "\\${" "__mediapm_escaped_template_marker__" value
+      in
       let dotted =
         std.array.fold_left
           (fun acc => fun piece => acc || starts_with "step_output." (std.string.trim piece))
           false
-          (std.string.split "${" value)
+          (std.string.split "${" scanned_value)
       in
       let scanned =
         std.array.fold_left
@@ -189,7 +201,7 @@ let TemplateStringV10 =
             else
               [ stack, in_quote, false, false, error ])
           [ [], false, false, false, null ]
-          (std.string.characters value)
+          (std.string.characters scanned_value)
       in
       if dotted then
         'Error { message = "step_output references use the bracket form: ${step_output[\"<step_id>\"][\"<output>\"]}" }
@@ -694,14 +706,160 @@ let migrate_v9_to_v8_fn = fun data =>
   (drop_field "version" base) & { version = 8 }
 in
 
+# ||| Whether a string ends with a backslash, i.e. whether the next `${` is
+# ||| escaped literal text (`\${`) rather than a reference.
+let ends_with_backslash = fun s =>
+  s != ""
+  && std.string.substring (std.string.length s - 1) (std.string.length s) s == "\\"
+in
+
+# ||| Rewrites one old step-output reference body into bracket syntax.
+# |||
+# ||| `body` is the text between `step_output.` and the closing `}`. The v9
+# ||| grammar split the reference at its last dot: everything before it was the
+# ||| step id, everything after it the output name. A `:selector(...)` suffix is
+# ||| split off first, because it can itself contain dots
+# ||| (`:zip(track.en.vtt)`) and stayed attached to the output name.
+# |||
+# ||| A body with no dot was never a valid v9 reference; it is returned
+# ||| unchanged so the v10 contract rejects the dotted form with its own
+# ||| message instead of this hop inventing an empty step id.
+let rewrite_step_output_body = fun body =>
+  let selector_at = (std.string.find ":" body).index in
+  let reference =
+    if selector_at < 0 then body else std.string.substring 0 selector_at body
+  in
+  let selector =
+    if selector_at < 0 then
+      ""
+    else
+      std.string.substring selector_at (std.string.length body) body
+  in
+  let pieces = std.string.split "." reference in
+  if std.array.length pieces < 2 then
+    "${step_output.%{body}}"
+  else
+    "${step_output[\"%{std.string.join "." (std.array.drop_last pieces)}\"][\"%{std.array.last pieces}\"]%{selector}}"
+in
+
+# ||| Rewrites every unescaped `${step_output.<id>.<out>}` in one string.
+# |||
+# ||| `\${` is the engine's escape for a literal `${`, so a marker directly
+# ||| after a backslash is left alone: it is text, not a reference, and the
+# ||| migration keeps content. A doubled backslash before the marker is treated
+# ||| as an escape too (conservative): the reference then stays dotted and the
+# ||| v10 contract rejects it, rather than this hop rewriting literal text.
+let rewrite_step_output_references = fun value =>
+  let marker = "${step_output." in
+  let pieces = std.string.split marker value in
+  let first = std.array.first pieces in
+  let state =
+    std.array.fold_left
+      (fun state => fun piece =>
+        let close = (std.string.find "}" piece).index in
+        let rewritten =
+          if state.escaped || close < 0 then
+            marker ++ piece
+          else
+            rewrite_step_output_body (std.string.substring 0 close piece)
+            ++ (if close + 1 >= std.string.length piece then
+                  ""
+                else
+                  std.string.substring (close + 1) (std.string.length piece) piece)
+        in
+        {
+          out = state.out ++ rewritten,
+          escaped = if piece == "" then false else ends_with_backslash piece,
+        })
+      { out = first, escaped = ends_with_backslash first }
+      (std.array.drop_first pieces)
+  in
+  state.out
+in
+
+# ||| Rewrites a scalar or list input binding.
+let rewrite_binding = fun binding =>
+  if std.is_string binding then
+    rewrite_step_output_references binding
+  else if std.is_array binding then
+    std.array.map rewrite_step_output_references binding
+  else
+    binding
+in
+
+# ||| Rewrites a `{ _ : InputBinding }` record.
+let rewrite_bindings = fun bindings =>
+  bindings |> std.record.map (fun _name => fun binding => rewrite_binding binding)
+in
+
 let NickelDocumentV10 = NickelDocumentV6 in
 
-# ||| v9 → v10: references already use the bracket form the v10 contract
-# ||| requires; the hop only restamps the version marker.
-let migrate_v9_to_v10_fn = fun data => (drop_field "version" data) & { version = 10 } in
+# ||| v9 → v10: the bracket syntax replaces the ambiguous last-dot form, so
+# ||| every persisted reference is rewritten in the fields Rust parses as
+# ||| templates: executable tool command argv, tool `default_inputs`, and
+# ||| workflow step `inputs`. Other strings are left alone because they are not
+# ||| templates and a `${step_output.` in them is literal text.
+let migrate_v9_to_v10_fn = fun data =>
+  let tools_v10 =
+    if std.record.has_field "tools" data && std.typeof data.tools == 'Record then
+      data.tools
+      |> std.record.map (fun _key => fun spec =>
+        let with_command =
+          if std.record.has_field "command" spec && std.is_array spec.command then
+            (std.record.remove "command" spec)
+            & { command = std.array.map rewrite_step_output_references spec.command }
+          else
+            spec
+        in
+        if std.record.has_field "default_inputs" with_command then
+          (std.record.remove "default_inputs" with_command)
+          & { default_inputs = rewrite_bindings with_command.default_inputs }
+        else
+          with_command)
+    else
+      {}
+  in
+  let workflows_v10 =
+    if std.record.has_field "workflows" data && std.is_array data.workflows then
+      std.array.map
+        (fun workflow =>
+          if std.record.has_field "steps" workflow && std.is_array workflow.steps then
+            (std.record.remove "steps" workflow)
+            & {
+              steps = std.array.map
+                (fun step =>
+                  if std.record.has_field "inputs" step then
+                    (std.record.remove "inputs" step)
+                    & { inputs = rewrite_bindings step.inputs }
+                  else
+                    step)
+                workflow.steps,
+            }
+          else
+            workflow)
+        data.workflows
+    else
+      []
+  in
+  let base = drop_field "workflows" (drop_field "tools" (drop_field "version" data)) in
+  let with_tools =
+    if std.record.has_field "tools" data then base & { tools = tools_v10 } else base
+  in
+  let with_workflows =
+    if std.record.has_field "workflows" data then
+      with_tools & { workflows = workflows_v10 }
+    else
+      with_tools
+  in
+  with_workflows & { version = 10 }
+in
 
-# ||| v10 → v9: the v9 contract accepts any string, so bracket references
-# ||| remain literal text it can carry; the hop only restamps the marker.
+# ||| v10 → v9: the v9 contract accepts any string, so a bracket reference
+# ||| remains literal text it can carry. Reconstructing the dotted form is not
+# ||| possible in general (that ambiguity is why v10 exists: both names may
+# ||| contain dots), so the hop follows the downgrade convention of keeping what
+# ||| the target can represent and restamps the marker. The v9 engine will not
+# ||| resolve a bracket reference; downgrade is lossy in behaviour, not content.
 let migrate_v10_to_v9_fn = fun data => (drop_field "version" data) & { version = 9 } in
 
 {
