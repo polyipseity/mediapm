@@ -256,6 +256,17 @@ where
         &self.storage_paths
     }
 
+    /// Returns the root directory step outputs are written under.
+    ///
+    /// This is `<conductor_dir>/outputs`, the parent of each run's
+    /// `<unix_ms>/` folder. It is computed from the runtime paths and creates
+    /// nothing, so a caller can announce where outputs will land before a
+    /// workflow runs; the per-run folder is only known afterwards.
+    #[must_use]
+    pub fn step_outputs_root(&self) -> PathBuf {
+        crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir)
+    }
+
     /// Runs a workflow and returns a summary.
     ///
     /// Persists the orchestration state across runs so repeated deterministic
@@ -392,7 +403,7 @@ where
         let workflow_names = [workflow_name.to_string()];
         let outcome = crate::outputs::export_step_outputs(
             &*self.cas,
-            &self.storage_paths().conductor_dir.join(crate::outputs::STEP_OUTPUTS_DIR_NAME),
+            &self.step_outputs_root(),
             &updated_state,
             &workflow_names,
             summary.failed_steps + summary.blocked_steps > 0,
@@ -1505,6 +1516,24 @@ mod tests {
             conductor.get_state().expect("state").instance_key_secret_verifier,
             Some(verifier)
         );
+    }
+
+    /// The announced step-outputs root follows the runtime root and creates
+    /// nothing: a custom root moves it, and merely asking for it leaves the
+    /// tree untouched.
+    #[test]
+    fn step_outputs_root_follows_the_runtime_root_without_creating_it() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let runtime_root = dir.path().join("custom-runtime");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(&runtime_root),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        assert_eq!(conductor.step_outputs_root(), runtime_root.join("outputs"));
+        assert!(!conductor.step_outputs_root().exists(), "announcing the root must not create it");
     }
 
     /// A keyed boot must record its verifier in the state file after a run.

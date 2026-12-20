@@ -23,6 +23,15 @@ use crate::state::ConductorState;
 /// Subdirectory of the conductor directory that holds run output folders.
 pub(crate) const STEP_OUTPUTS_DIR_NAME: &str = "outputs";
 
+/// Root directory holding every run output folder: `<conductor_dir>/outputs`.
+///
+/// The single derivation of the root, shared by the export below and the
+/// facade accessor callers announce it with. It creates nothing: the export
+/// makes the directory only when a run actually writes outputs.
+pub(crate) fn step_outputs_root(conductor_dir: &Path) -> PathBuf {
+    conductor_dir.join(STEP_OUTPUTS_DIR_NAME)
+}
+
 /// How many millisecond names a colliding run directory may try before giving up.
 const MAX_RUN_DIR_COLLISION_STEPS: u64 = 10_000;
 

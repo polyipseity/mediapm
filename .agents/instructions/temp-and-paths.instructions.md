@@ -61,7 +61,7 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 | `conductor_generated_ncl` | `{root_dir}/mediapm.conductor.generated.ncl` | Generated runtime |
 | `conductor_state_config` | `{runtime_root}/state.conductor.json` | Volatile state |
 | `conductor_tmp_dir` | `$TMPDIR/mediapm-runtime-{16hex}/` | Sandbox tmp root |
-| `conductor_schema_dir` | `{runtime_root}/config/conductor/` | Conductor contracts |
+| `conductor_schema_dir` | `{runtime_root}/config/conductor/` | Contracts |
 | `mediapm_state_json` | `{runtime_root}/state.json` | Machine state |
 | `env_file` | `{runtime_root}/.env` | User dotenv |
 | `env_generated_file` | `{runtime_root}/.env.generated` | Generated dotenv |
@@ -70,11 +70,11 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 | `hierarchy_root_dir` | `{root_dir}` | Library root |
 | `tools_dir` | `{runtime_root}/tools/` | Tool unpack dir |
 
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`); derive from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning, and the summary prints one `Step outputs: <dir>` line per written run.
+Cache dirs are method outputs (`workspace_*_cache_dir()`), derived from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`, whose root prints before the first workflow: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning, and the summary prints one `Step outputs: <dir>` line per written run.
 
-`MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` default, `Some(None)` disables, `Some(Some(path))` override. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), resolved against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
+`MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` default, `Some(None)` disables, `Some(Some(path))` override. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), resolved against it; repo-root uses `<repo>/.mediapm/auth.json`.
 
 - `conductor_tmp_dir` under OS temp as `mediapm-runtime-{16hex}` (not `runtime_root`); per-step sandboxes `{conductor_tmp_dir}/sandbox/`, removed after each `run_workflow`.
 - `tools_dir` always under `runtime_root`.
-- Export dirs hold Nickel sources evaluated byte for byte, not JSON schema; `schema_export_dir: None` skips only mediapm half.
+- Export dirs hold evaluated Nickel sources, not JSON schema; `schema_export_dir: None` skips only mediapm half.
 - `.env.example` machine-managed beside `env_file`, regenerated on construction/refresh; not a `MediaPmPaths` field.

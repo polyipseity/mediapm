@@ -20,6 +20,8 @@
 //! that control run, so the empty stderr of the suppressed run reads as "the
 //! flag worked" rather than "nothing drew".
 
+use std::path::Path;
+
 use super::subprocess::run_sync;
 
 /// A V2 document with no media, no hierarchy and no tools. A sync over it
@@ -36,6 +38,14 @@ const MINIMAL_CONFIG: &str = "{ version = 2 }\n";
 /// drawn.
 const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
     ["tools        added=", "workflow     executed=", "materialize  written="];
+
+/// The line the workflow phase prints before it starts any workflow.
+///
+/// Only the root is known then: a run folder is named after the run writes
+/// it, so the announcement must be the parent directory, never a child.
+fn step_outputs_root_line(workspace: &Path) -> String {
+    format!("Step outputs root: {}", workspace.join(".mediapm").join("outputs").display())
+}
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
 ///
@@ -94,6 +104,16 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         SYNC_REPORT_STEP_MARKERS.iter().all(|marker| stdout.contains(marker)),
         "the sync must reach its three-line report, so the phases that would have drawn all ran; stdout:\n{stdout}"
     );
+    let root_line = step_outputs_root_line(workspace.path());
+    let root_at = stdout
+        .find(&root_line)
+        .unwrap_or_else(|| panic!("--no-progress must still announce the root; stdout:\n{stdout}"));
+    let report_at =
+        stdout.find("workflow     executed=").expect("the workflow report line was asserted above");
+    assert!(
+        root_at < report_at,
+        "the root must be announced before the workflow phase reports; stdout:\n{stdout}"
+    );
     assert!(
         !stream_carries_drawn_frame(&stderr),
         "--no-progress must leave no drawn frame on stderr, got:\n{stderr}"
@@ -120,8 +140,14 @@ fn sync_draws_a_frame_on_stderr_when_progress_is_allowed() {
 
     let output = run_sync(workspace.path(), cache_home.path(), false);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(output.status.success(), "sync must succeed, stderr:\n{stderr}");
+    assert!(
+        stdout.contains(&step_outputs_root_line(workspace.path())),
+        "the same root announcement appears with progress on: the line is not tied to \
+         --no-progress; stdout:\n{stdout}"
+    );
     assert!(
         stream_carries_drawn_frame(&stderr),
         "this control run must paint a frame on a piped stderr; if it does not, \

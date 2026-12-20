@@ -13,7 +13,7 @@
 //! working directory.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(feature = "progress")]
@@ -235,6 +235,11 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     use mediapm_utils::progress::ProgressTerminal;
     let conductor = ensure_conductor().await?;
 
+    // Announce the root before any workflow starts: a run's own folder is
+    // only known afterwards, and a run that writes nothing still leaves
+    // earlier folders under this root.
+    println!("{}", step_outputs_root_line(&conductor.step_outputs_root()));
+
     // The terminal owns the draw target for the workflow screen, so it must
     // outlive every frame the coordinator draws through that screen: dropping
     // it finalizes the renderer. Declaring it ahead of `group` releases it
@@ -285,6 +290,14 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
 /// reason the line folds them: they never ran because an ancestor failed.
 fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
     (summary.failed_steps + summary.blocked_steps > 0).then_some(1)
+}
+
+/// Renders the line announcing where step outputs will be written.
+///
+/// Printed before a run, when only the root is known; the end-of-run
+/// [`step_outputs_line`] still names the run folder that was actually written.
+fn step_outputs_root_line(root: &Path) -> String {
+    format!("Step outputs root: {}", root.display())
 }
 
 /// Renders the `Step outputs:` line for a run that wrote a directory, or
@@ -665,7 +678,8 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, change_instance_invalidation, gc_summary_line, marker_change_message,
-        set_instance_invalidation, step_outputs_line, workflow_run_exit_code, workflow_run_line,
+        set_instance_invalidation, step_outputs_line, step_outputs_root_line,
+        workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1301,6 +1315,13 @@ mod tests {
         for (case, summary, expected) in cases {
             assert_eq!(workflow_run_line("default", &summary), expected, "{case}");
         }
+    }
+
+    /// The step-outputs root line names the root directory before a run.
+    #[test]
+    fn step_outputs_root_line_names_the_root() {
+        let root = std::path::PathBuf::from("runtime").join("outputs");
+        assert_eq!(step_outputs_root_line(&root), format!("Step outputs root: {}", root.display()));
     }
 
     /// The step-output line appears exactly when a run wrote a directory.

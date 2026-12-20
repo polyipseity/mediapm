@@ -2071,6 +2071,12 @@ impl MediaPmService<FileSystemCas> {
                 .map(|workflow| workflow.name.clone())
                 .collect();
 
+            // The run folder is only known after a workflow writes outputs,
+            // so announce the root they land under before the first one
+            // starts: a run that writes nothing still leaves earlier folders
+            // readable under this path.
+            println!("Step outputs root: {}", self.conductor.step_outputs_root().display());
+
             // Surface the conductor-owned workflow progress screen during sync.
             // Each managed workflow gets a fresh workflow screen and overall
             // bar, joined before the next one starts: a terminal allows exactly

@@ -185,3 +185,34 @@ fn drain_prints_exact_report_and_conductor_gc_state() {
         )
     );
 }
+
+/// `run` announces the step-outputs root before the workflow's own line.
+///
+/// The root is the only path known before a run; the run folder is printed
+/// afterwards. Reading both lines from the real binary's stdout proves the
+/// announcement precedes the work rather than only compiling.
+#[test]
+fn run_announces_the_step_outputs_root_before_the_workflow_line() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    crate::write_conductor_config(dir.path(), crate::single_echo_doc("echo@v1", "default"));
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run =
+        run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "run", "default"]);
+
+    assert!(run.success, "`run` exited with failure; stderr: {}", run.stderr);
+    let expected = format!("Step outputs root: {}", dir.path().join("outputs").display());
+    let root_at = run
+        .stdout
+        .find(&expected)
+        .unwrap_or_else(|| panic!("`run` did not announce the root; stdout: {}", run.stdout));
+    let workflow_at = run
+        .stdout
+        .find("workflow 'default'")
+        .unwrap_or_else(|| panic!("`run` printed no workflow line; stdout: {}", run.stdout));
+    assert!(
+        root_at < workflow_at,
+        "the root must be announced before the workflow line; stdout: {}",
+        run.stdout,
+    );
+}
