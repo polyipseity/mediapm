@@ -55,7 +55,7 @@ fn build_document() -> NickelDocument {
                         id: "consumer_a".to_string(),
                         tool: "echo@v1".to_string(),
                         // A literal input: there is no recorded output to bind,
-                        // and a `${step_output.shared_a...}` reference would
+                        // and a `${step_output["shared_a"][...]}` reference would
                         // fail to resolve on every run.
                         inputs: BTreeMap::from([(
                             "text".to_string(),
