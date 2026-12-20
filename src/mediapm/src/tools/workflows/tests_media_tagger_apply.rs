@@ -23,16 +23,17 @@
 //! the selective per-crate command runs on a clean `target/` with no prior
 //! `cargo build-pkg` step.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use mediapm_cas::{CasApi, Hash};
 use mediapm_conductor::api::RunWorkflowOptions;
 use mediapm_conductor::{
-    Conductor, ExternalDataEntry, NickelDocument, OutputCaptureSpec, OutputSaveMode,
-    RuntimeStoragePaths, SaveMode, ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime,
-    ToolSpec, WorkflowSpec, WorkflowStepSpec, config::CaptureKind,
-    config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
+    CapturedOutput, Conductor, ConductorState, DerivedHash, ExternalDataEntry, NickelDocument,
+    OutputCaptureSpec, OutputSaveMode, RuntimeStoragePaths, SaveMode, StepRef, ToolCallInstance,
+    ToolInputKind, ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, WorkflowSpec,
+    WorkflowStepSpec, config::CaptureKind, config::versions::encode_document,
+    instance_key_secret::ResolvedSecretMode,
 };
 use mediapm_test_support::stub_tool_path;
 use serde_json::json;
@@ -54,6 +55,12 @@ const WRITER_OUTPUT_NAME: &str = "content";
 /// The source media bytes the writer step is handed. The stub never decodes
 /// them: it has to find the file the step's input staged, nothing more.
 const SOURCE_MEDIA_BYTES: &[u8] = b"source media bytes";
+
+/// Name of the workflow the executed document declares.
+const EXECUTED_WORKFLOW_NAME: &str = "default";
+
+/// The ffmetadata payload the stand-in metadata step writes.
+const METADATA_PAYLOAD: &[u8] = b"artist=NewArtist";
 
 /// Builds the media-tagger step's config document over one staged source hash.
 ///
@@ -214,10 +221,11 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
     );
     let metadata_step_id =
         writer_step.depends_on.first().expect("the writer depends on the metadata step").clone();
+    let writer_step_id = writer_step.id.clone();
 
     let stub = stub_tool_path();
     let metadata_step = WorkflowStepSpec {
-        id: metadata_step_id,
+        id: metadata_step_id.clone(),
         tool: "metadata-stub".to_string(),
         inputs: BTreeMap::new(),
         depends_on: Vec::new(),
@@ -296,7 +304,7 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
         .expect("write the conductor document");
 
     let summary = conductor
-        .run_workflow("default", RunWorkflowOptions::default())
+        .run_workflow(EXECUTED_WORKFLOW_NAME, RunWorkflowOptions::default())
         .await
         .expect("the writer step must run");
     assert_eq!(
@@ -305,29 +313,131 @@ async fn the_synthesized_writer_step_consumes_the_source_content() {
         "the metadata stub and the writer each run once and succeed: {summary:?}",
     );
     assert_eq!(
-        captured_writer_output(&conductor).await.as_ref(),
+        captured_writer_output(&conductor, EXECUTED_WORKFLOW_NAME, &writer_step_id).await.as_ref(),
         SOURCE_MEDIA_BYTES,
         "the captured output must be the source content the step received",
+    );
+    // Both steps capture an output named `content`; the metadata step's copy is
+    // the ffmetadata payload, so a lookup by output name alone cannot tell them
+    // apart and this asserts the two really do differ.
+    let state = conductor.get_state().expect("the run must record state");
+    let metadata =
+        captured_output(&state, EXECUTED_WORKFLOW_NAME, &metadata_step_id, WRITER_OUTPUT_NAME);
+    assert_eq!(
+        conductor
+            .cas()
+            .get(metadata.hash_nk.expect("metadata output must have a hash"))
+            .await
+            .expect("the metadata output must be in the store")
+            .as_ref(),
+        METADATA_PAYLOAD,
+        "the metadata step records its own `content` output, distinct from the writer's",
     );
 
     conductor.shutdown().await.expect("conductor shutdown");
 }
 
+/// Selects the capture one step recorded, by step identity rather than by name.
+///
+/// The conductor's `step_instances` map is the authoritative workflow -> step ->
+/// instance pairing (the materializer reads it the same way), so this cannot
+/// confuse two steps that happen to share an output name.
+fn captured_output<'a>(
+    state: &'a ConductorState,
+    workflow_id: &str,
+    step_id: &str,
+    output_name: &str,
+) -> &'a CapturedOutput {
+    let instance_key =
+        state.step_instances.get(workflow_id).and_then(|steps| steps.get(step_id)).unwrap_or_else(
+            || panic!("step '{workflow_id}/{step_id}' must be recorded in step_instances"),
+        );
+    state
+        .tool_call_instances
+        .get(instance_key)
+        .and_then(|instance| instance.outputs.get(output_name))
+        .unwrap_or_else(|| {
+            panic!("step '{workflow_id}/{step_id}' must record output '{output_name}'")
+        })
+}
+
 /// Reads back the bytes the writer step recorded under its `content` capture.
-async fn captured_writer_output<C>(conductor: &Conductor<C>) -> bytes::Bytes
+async fn captured_writer_output<C>(
+    conductor: &Conductor<C>,
+    workflow_id: &str,
+    writer_step_id: &str,
+) -> bytes::Bytes
 where
     C: CasApi + mediapm_cas::CasMaintenanceApi + mediapm_cas::ConstraintApi + Send + Sync + 'static,
 {
     let state = conductor.get_state().expect("the run must record state");
-    let instance = state
-        .tool_call_instances
-        .values()
-        .find(|instance| instance.outputs.contains_key(WRITER_OUTPUT_NAME))
-        .expect("the writer step must record its captured output");
-    let captured = instance.outputs.get(WRITER_OUTPUT_NAME).expect("writer output");
+    let captured = captured_output(&state, workflow_id, writer_step_id, WRITER_OUTPUT_NAME);
     conductor
         .cas()
         .get(captured.hash_nk.expect("captured output must have a hash"))
         .await
         .expect("the captured output must be in the store")
+}
+
+/// One recorded instance whose `content` capture holds `output_hash`.
+fn stub_instance(step_id: &str, output_hash: Hash) -> ToolCallInstance {
+    let timestamp = mediapm_utils::Timestamp::from_unix_nanos(0);
+    ToolCallInstance {
+        key_version: 1,
+        attempted_key_version_nk: 1,
+        tool_call_id: "stub".to_string(),
+        command_args: Vec::new(),
+        env_vars_ck: BTreeMap::new(),
+        materialized_inputs: BTreeMap::new(),
+        outputs: BTreeMap::from([(
+            WRITER_OUTPUT_NAME.to_string(),
+            CapturedOutput {
+                capture: "file:tagged".to_string(),
+                hash_nk: Some(output_hash),
+                saved_nk: true,
+            },
+        )]),
+        impure_nk: false,
+        invalidated_at_nk: None,
+        executed_at_nk: timestamp,
+        last_referenced_at_nk: timestamp,
+        step_ids_nk: BTreeSet::from([StepRef {
+            workflow_id: EXECUTED_WORKFLOW_NAME.to_string(),
+            step_id: step_id.to_string(),
+        }]),
+    }
+}
+
+/// A capture is resolved by the step that recorded it, not by its output name.
+///
+/// The metadata step and the writer both capture an output named `content`, so
+/// a name-only scan over `tool_call_instances` is ambiguous: which instance it
+/// finds depends on instance-key order, which differs across platforms and
+/// builds. The metadata instance is inserted under the smaller key here, the
+/// order a name-only scan visits first, so this fails if the lookup stops being
+/// step-scoped.
+#[test]
+fn a_shared_output_name_is_resolved_by_step_identity() {
+    let metadata_step_id = "4.1/media-tagger/video/metadata";
+    let writer_step_id = "4.2/media-tagger/video/apply";
+    let metadata_hash = Hash::from_content(METADATA_PAYLOAD);
+    let writer_hash = Hash::from_content(SOURCE_MEDIA_BYTES);
+    let first = DerivedHash::Unkeyed(Hash::from_content(b"instance-a"));
+    let second = DerivedHash::Unkeyed(Hash::from_content(b"instance-b"));
+    let (metadata_key, writer_key) = if first < second { (first, second) } else { (second, first) };
+    let mut state = ConductorState::new_empty();
+    state.tool_call_instances.insert(metadata_key, stub_instance(metadata_step_id, metadata_hash));
+    state.tool_call_instances.insert(writer_key, stub_instance(writer_step_id, writer_hash));
+    state.step_instances.insert(
+        EXECUTED_WORKFLOW_NAME.to_string(),
+        BTreeMap::from([
+            (metadata_step_id.to_string(), metadata_key),
+            (writer_step_id.to_string(), writer_key),
+        ]),
+    );
+    assert_eq!(
+        captured_output(&state, EXECUTED_WORKFLOW_NAME, writer_step_id, WRITER_OUTPUT_NAME).hash_nk,
+        Some(writer_hash),
+        "the writer's own capture must win over an earlier instance with the same output name",
+    );
 }
