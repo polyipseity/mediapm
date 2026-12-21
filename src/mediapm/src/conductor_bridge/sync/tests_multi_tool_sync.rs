@@ -31,8 +31,8 @@ async fn seed_two_tool_cache(cache_root: &std::path::Path) -> u64 {
         Cache::open(cache_root, &CacheTtls::default().domains()).await.expect("test cache opens");
 
     // Metadata: yt-dlp tag resolution served from cache (no GitHub API).
-    let tag = "2025.07.15";
-    let hash = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+    let tag = YT_DLP_SEEDED_TAG;
+    let hash = YT_DLP_SEEDED_COMMIT;
     let api_key = format!(
         "{}/repos/yt-dlp/yt-dlp/releases/latest",
         crate::tools::provider::github_api_base()
@@ -758,6 +758,10 @@ async fn sync_parallel_fetch_is_deterministic() {
     assert_eq!(bars1, bars2, "bar-operation multisets differ between runs");
 }
 
+/// The tag and commit the seeded yt-dlp metadata entry answers with.
+const YT_DLP_SEEDED_TAG: &str = "2025.07.15";
+const YT_DLP_SEEDED_COMMIT: &str = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+
 /// `--recheck always` re-resolves but never bypasses the metadata cache: a
 /// fresh entry answers with zero HTTP requests.
 ///
@@ -774,22 +778,28 @@ async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
 }
 
 /// The configured `recheck = always` on the desired tool (no CLI override)
-/// gets the same zero-HTTP guarantee as the `--recheck always` flag arm above.
+/// resolves even though a matching deployment record could be reused, and the
+/// fresh metadata entry serves that resolve without HTTP.
 ///
-/// A fresh workspace has no deployment record to reuse, so this arm pins the
-/// zero-HTTP guarantee of the config path but cannot fail if the config value
-/// is dropped: the resolve happens either way. The record-based decision is
-/// `tests_skip_path::recheck_always_resolves_despite_a_matching_record`.
+/// This mirrors `tests_skip_path::recheck_always_resolves_despite_a_matching_record`:
+/// a pre-saved document entry, a matching record in the state, and a pin the
+/// record satisfies, so every reuse-permitting policy would skip. A dropped
+/// config value therefore shows up as no resolve evidence (the `never`
+/// behavior of the same fixture), not as a passing zero-HTTP assertion.
 #[tokio::test]
-async fn recheck_always_from_config_serves_a_fresh_metadata_entry_without_a_request() {
+async fn recheck_always_from_config_resolves_despite_a_matching_record() {
     assert_always_recheck_serves_a_fresh_metadata_entry(ToolRecheck::Always, None).await;
 }
 
-/// Shared body for the two `always` arms: a fresh metadata entry plus every
-/// payload seeded, and a mounted API route that counts any request.
+/// Shared body for the two `always` arms: a fresh metadata entry, every
+/// payload seeded, a matching deployment record with its document entry, and
+/// a mounted API route that counts any request.
 ///
 /// `recheck_seconds` is the desired tool's configured policy and
 /// `override_recheck` the CLI-level one, so one call site exercises each arm.
+/// The record and document make the arms discriminate: if the arm's `always`
+/// were dropped for a reuse-permitting policy, the pass would reuse the record
+/// and report no resolve evidence.
 async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     recheck_seconds: ToolRecheck,
     override_recheck: Option<ToolRecheck>,
@@ -797,6 +807,7 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use mediapm_conductor::tools::provider::VersionSpecFields;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -825,11 +836,41 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     // every payload, so only a cache bypass could produce a request.
     seed_two_tool_cache(cache_root_tmp.path()).await;
 
+    // The document entry and the record mirror the skip-path fixture: an empty
+    // content map filed under the bare tool id, and a record that matches it.
+    let spec_content_map = BTreeMap::new();
+    let spec = ToolSpec {
+        name: "yt-dlp".to_string(),
+        runtime: ToolRuntime { content_map: spec_content_map.clone(), ..Default::default() },
+        ..Default::default()
+    };
+    let doc = NickelDocument {
+        tools: BTreeMap::from([("yt-dlp".to_string(), spec)]),
+        ..Default::default()
+    };
+    save_conductor_generated_document(&paths, &doc).expect("pre-save generated doc");
+
+    let mut state = MediaPmState::default();
+    state.managed_tools.push(ToolRegistryEntry {
+        tool_id: "yt-dlp".to_string(),
+        version: YT_DLP_SEEDED_TAG.to_string(),
+        canonical_version: YT_DLP_SEEDED_COMMIT.to_string(),
+        content_map_hash: content_map_hash(&spec_content_map),
+        deployed_at: mediapm_utils::Timestamp::now(),
+        resolved_tag: Some(YT_DLP_SEEDED_TAG.to_string()),
+        resolved_version: Some(YT_DLP_SEEDED_TAG.to_string()),
+        resolved_vcs_hash: Some(YT_DLP_SEEDED_COMMIT.to_string()),
+    });
+
     let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
     let desired_tools = BTreeMap::from([(
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
-            version_spec: ConfigVersionSpec::Latest,
+            version_spec: ConfigVersionSpec::Exact(VersionSpecFields {
+                version: None,
+                vcs_hash: Some(YT_DLP_SEEDED_COMMIT.to_string()),
+                tag: None,
+            }),
             recheck_seconds,
             ..Default::default()
         })
@@ -845,7 +886,7 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
         &BTreeMap::new(),
         PayloadStaging::InPlace,
         override_recheck,
-        &MediaPmState::default(),
+        &state,
         Some(cache_root_tmp.path()),
         None,
         &tracker,
@@ -861,15 +902,13 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     }
 
     let report = result.expect("reconcile must succeed").report;
-    // `always` resolves even when nothing has to be fetched, so the run leaves
-    // resolve evidence: a backfilled record (resolved then skipped) or the
-    // deployment it recorded. Without this, the zero-HTTP assertion alone would
-    // also hold if the policy were dropped and the tool were simply reused.
-    assert!(
-        report.resolved_field_backfills.iter().any(|entry| entry.tool_id == "yt-dlp")
-            || report.tool_records.iter().any(|entry| entry.tool_id == "yt-dlp"),
-        "recheck = always must resolve the tool, not reuse it unseen: {report:?}"
-    );
+    // Same resolve evidence as `tests_skip_path::SkipPathFixture::resolve_count`:
+    // a backfill (resolved, then skipped) or a deployment the pass recorded. A
+    // reuse-permitting policy returns the record's skip with neither.
+    let resolved = report.resolved_field_backfills.iter().any(|entry| entry.tool_id == "yt-dlp")
+        || report.tool_records.iter().any(|entry| entry.tool_id == "yt-dlp")
+            && (report.tools_added > 0 || report.tools_updated > 0);
+    assert!(resolved, "recheck = always must resolve the tool, not reuse it unseen: {report:?}");
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
