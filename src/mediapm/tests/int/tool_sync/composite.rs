@@ -258,7 +258,9 @@ async fn sync_logical_requires_sync_composite_comparison() -> Result<(), mediapm
 
     // composite should match → no sync needed
     assert!(
-        !service.logical_tool_requires_sync("media-tagger", &state).await?,
+        !service
+            .logical_tool_requires_sync("media-tagger", &state, mediapm::CacheTtls::default())
+            .await?,
         "logical_tool_requires_sync should return false when composite matches"
     );
     service.shutdown().await.expect("service shutdown");
@@ -291,7 +293,9 @@ async fn sync_logical_requires_sync_on_composite_mismatch() -> Result<(), mediap
 
     // composite differs → needs sync
     assert!(
-        service.logical_tool_requires_sync("media-tagger", &state).await?,
+        service
+            .logical_tool_requires_sync("media-tagger", &state, mediapm::CacheTtls::default())
+            .await?,
         "logical_tool_requires_sync should return true when composite mismatches"
     );
     service.shutdown().await.expect("service shutdown");

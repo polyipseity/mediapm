@@ -107,6 +107,14 @@ pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
 /// Renamed from `DEFAULT_RECONSTRUCTED_BYTES_CACHE_TTL_SECS` to match CAS crate naming.
 pub const DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3600;
 
+/// Default TTL (seconds) for GitHub metadata entries in the user-wide tool
+/// cache (1 day).
+///
+/// Metadata answers what the latest release of a tool is; a day keeps it
+/// useful without letting a release go unnoticed for long. The content TTL is
+/// separate and longer, because downloaded payloads are content-addressed.
+pub const DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
+
 /// Whether instance keys use the conductor-owned secret by default.
 pub const DEFAULT_INSTANCE_KEY_SECRET_USE: bool = true;
 
@@ -188,6 +196,12 @@ pub fn default_verify_on_read_stale_timeout_secs() -> u64 {
 #[must_use]
 pub fn default_reconstructed_cache_ttl_seconds() -> u64 {
     DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS
+}
+
+/// Serde default function returning the tool metadata cache TTL seconds.
+#[must_use]
+pub fn default_tool_metadata_cache_ttl_seconds() -> u64 {
+    DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS
 }
 
 /// Serde default function returning the instance TTL seconds.

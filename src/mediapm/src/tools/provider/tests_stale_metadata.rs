@@ -195,14 +195,9 @@ async fn failed_request_serves_the_stale_entry_with_one_warning() {
     let cache = open_cache(root.path(), 0).await;
     cache.store_bytes(METADATA_DOMAIN, &yt_dlp_latest_url(), b"cached-tag\ncached-hash").await;
 
-    let resolved = resolve_tool_fetch(
-        "yt-dlp",
-        &VersionSpec::Latest,
-        Some((&cache, METADATA_DOMAIN)),
-        CacheBypass::Allowed,
-        None,
-    )
-    .await;
+    let resolved =
+        resolve_tool_fetch("yt-dlp", &VersionSpec::Latest, Some((&cache, METADATA_DOMAIN)), None)
+            .await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -258,5 +253,36 @@ async fn unparsable_stale_entry_is_a_miss() {
     let error = resolved.expect_err("a failed request with unparsable stale bytes must fail");
     assert!(error.to_string().contains("GitHub API request failed"), "{error}");
     assert!(tracker.warnings().is_empty(), "nothing was served, so nothing is warned");
+    cache.shutdown().await;
+}
+
+/// The TTL boundary is `age >= ttl` stale. A zero TTL makes that boundary
+/// exact with no sleep: a just-written entry has age `0 == ttl 0`, and the
+/// tracker must call it `Stale`, the same comparison the prune uses.
+#[tokio::test]
+async fn metadata_entry_at_its_ttl_is_stale() {
+    let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let cache = open_cache(root.path(), 0).await;
+    cache.store_bytes(METADATA_DOMAIN, "key", b"payload").await;
+    let tracker = MetadataCacheTracker::new(&cache, METADATA_DOMAIN);
+
+    assert_eq!(
+        tracker.lookup_metadata("key").await,
+        MetadataLookup::Stale { bytes: b"payload".to_vec(), age_seconds: 0 },
+        "age 0 is not less than ttl 0, so the entry is stale at the boundary"
+    );
+    cache.shutdown().await;
+}
+
+/// One second of TTL is enough for a just-written entry: age `0 < 1` is fresh.
+/// Read beside the zero-TTL case, this pins the boundary to `>=`, not `>`.
+#[tokio::test]
+async fn metadata_entry_below_its_ttl_is_fresh() {
+    let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let cache = open_cache(root.path(), 1).await;
+    cache.store_bytes(METADATA_DOMAIN, "key", b"payload").await;
+    let tracker = MetadataCacheTracker::new(&cache, METADATA_DOMAIN);
+
+    assert_eq!(tracker.lookup_metadata("key").await, MetadataLookup::Fresh(b"payload".to_vec()));
     cache.shutdown().await;
 }

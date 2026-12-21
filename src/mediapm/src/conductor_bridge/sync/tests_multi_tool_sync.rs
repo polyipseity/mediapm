@@ -27,23 +27,8 @@ use super::*;
 /// Returns the total number of payload bytes seeded, so a caller can assert the
 /// fetch row's final fill against the bytes actually served.
 async fn seed_two_tool_cache(cache_root: &std::path::Path) -> u64 {
-    let cache = Cache::open(
-        cache_root,
-        &[
-            CacheDomainConfig {
-                domain: "tools".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: ENTRY_TTL_SECONDS,
-            },
-            CacheDomainConfig {
-                domain: "tool_metadata".to_string(),
-                index_file_name: "tool_metadata.json".to_string(),
-                entry_ttl_seconds: 24 * 60 * 60,
-            },
-        ],
-    )
-    .await
-    .expect("test cache opens");
+    let cache =
+        Cache::open(cache_root, &CacheTtls::default().domains()).await.expect("test cache opens");
 
     // Metadata: yt-dlp tag resolution served from cache (no GitHub API).
     let tag = "2025.07.15";
@@ -771,4 +756,85 @@ async fn sync_parallel_fetch_is_deterministic() {
     bars1.sort();
     bars2.sort();
     assert_eq!(bars1, bars2, "bar-operation multisets differ between runs");
+}
+
+/// `--recheck always` re-resolves but never bypasses the metadata cache: a
+/// fresh entry answers with zero HTTP requests.
+///
+/// The recheck gate and the cache are orthogonal. A bypass would show up here
+/// as one request to the mounted API route, because the entry is fresh and the
+/// only reason to reach the network would be ignoring it.
+#[tokio::test]
+async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env = lock_process_env();
+    let server = MockServer::start().await;
+    let calls = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&calls);
+    Mock::given(method("GET"))
+        .and(path("/repos/yt-dlp/yt-dlp/releases/latest"))
+        .respond_with(move |_request: &Request| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(500)
+        })
+        .mount(&server)
+        .await;
+    // SAFETY: the env lock the guard holds scopes this process-global seam to
+    // this test, per the documented MEDIAPM_* mutation-scope rule.
+    unsafe {
+        std::env::set_var(crate::tools::provider::GITHUB_API_BASE_ENV, server.uri());
+    }
+
+    let tmp = mediapm_utils::temp::output_dir().unwrap();
+    let cache_root_tmp = mediapm_utils::temp::cache_dir().unwrap();
+    let paths = MediaPmPaths::from_root(tmp.path());
+    // Seeds both the metadata answer (keyed by the server URL set above) and
+    // every payload, so only a cache bypass could produce a request.
+    seed_two_tool_cache(cache_root_tmp.path()).await;
+
+    let workspace_cas = super::open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let desired_tools = BTreeMap::from([(
+        "yt-dlp".to_string(),
+        serde_json::to_value(ToolRequirement {
+            version_spec: ConfigVersionSpec::Latest,
+            ..Default::default()
+        })
+        .unwrap(),
+    )]);
+    let tracker = RecordingProgressTracker::new();
+
+    let result = reconcile_desired_tools_until(
+        workspace_cas,
+        &paths,
+        TEST_SECRET_POLICY,
+        &desired_tools,
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        Some(ToolRecheck::Always),
+        &MediaPmState::default(),
+        Some(cache_root_tmp.path()),
+        None,
+        &tracker,
+        None,
+        None,
+        crate::config::RuntimeStepOutputConfig::default(),
+        CacheTtls::default(),
+    )
+    .await;
+
+    unsafe {
+        std::env::remove_var(crate::tools::provider::GITHUB_API_BASE_ENV);
+    }
+
+    assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "recheck = always must resolve, but a fresh metadata entry answers without HTTP"
+    );
 }

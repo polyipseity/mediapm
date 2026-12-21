@@ -14,9 +14,79 @@
 
 use std::path::{Path, PathBuf};
 
-use mediapm_conductor::cache::{Cache, CacheDomainConfig};
+use mediapm_conductor::cache::{Cache, CacheDomainConfig, ENTRY_TTL_SECONDS};
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::error::ConductorError;
+
+use crate::config::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS;
+
+/// TTL policy for the two domains of the user-wide tool download cache.
+///
+/// The `tools` domain holds downloaded payloads and `tool_metadata` holds
+/// resolved version/tag answers. This policy is independent of `recheck`: the
+/// recheck gate decides whether a recorded deployment is reused, while a
+/// cached answer is fresh purely by its age against these TTLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheTtls {
+    /// Maximum age of a `tool_metadata` entry, in seconds.
+    pub metadata_seconds: u64,
+    /// Maximum age of a `tools` entry, in seconds.
+    pub content_seconds: u64,
+}
+
+impl Default for CacheTtls {
+    fn default() -> Self {
+        Self {
+            metadata_seconds: DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS,
+            content_seconds: ENTRY_TTL_SECONDS,
+        }
+    }
+}
+
+impl CacheTtls {
+    /// Resolves the policy from already-parsed CLI/env overrides.
+    ///
+    /// `clap` decides CLI over env, so each argument is the single value that
+    /// won there, or `None` when neither named one. `None` keeps that domain's
+    /// built-in default; `0` is a real value meaning every entry is stale.
+    #[must_use]
+    pub fn resolve(metadata_seconds: Option<u64>, content_seconds: Option<u64>) -> Self {
+        let defaults = Self::default();
+        Self {
+            metadata_seconds: metadata_seconds.unwrap_or(defaults.metadata_seconds),
+            content_seconds: content_seconds.unwrap_or(defaults.content_seconds),
+        }
+    }
+
+    /// Domain config for the downloaded payloads (`tools.json`).
+    #[must_use]
+    pub fn content_domain(self) -> CacheDomainConfig {
+        CacheDomainConfig {
+            domain: "tools".to_string(),
+            index_file_name: "tools.json".to_string(),
+            entry_ttl_seconds: self.content_seconds,
+        }
+    }
+
+    /// Domain config for the resolved version/tag answers (`tool_metadata.json`).
+    #[must_use]
+    pub fn metadata_domain(self) -> CacheDomainConfig {
+        CacheDomainConfig {
+            domain: "tool_metadata".to_string(),
+            index_file_name: "tool_metadata.json".to_string(),
+            entry_ttl_seconds: self.metadata_seconds,
+        }
+    }
+
+    /// Domain configs for one cache root holding both domains.
+    ///
+    /// This is the single place the domain names, index files and TTL wiring
+    /// are written down, so every open site describes the same cache.
+    #[must_use]
+    pub fn domains(self) -> Vec<CacheDomainConfig> {
+        vec![self.content_domain(), self.metadata_domain()]
+    }
+}
 
 /// Git hash of the mediapm build, embedded at compile time.
 /// Used as the canonical version for builtin tools (media-tagger).
@@ -119,25 +189,6 @@ pub fn ensure_global_directory_layout(
     Ok(())
 }
 
-/// Domain configuration for the global tool download cache.
-///
-/// Mirrors the sync provisioning layout (`conductor_bridge::sync`): a `tools`
-/// domain (7-day TTL) plus a `tool_metadata` domain (1-day TTL).
-fn global_tool_cache_domains() -> Vec<CacheDomainConfig> {
-    vec![
-        CacheDomainConfig {
-            domain: "tools".to_string(),
-            index_file_name: "tools.json".to_string(),
-            entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
-        },
-        CacheDomainConfig {
-            domain: "tool_metadata".to_string(),
-            index_file_name: "tool_metadata.json".to_string(),
-            entry_ttl_seconds: 24 * 60 * 60,
-        },
-    ]
-}
-
 /// Returns the status of the global tool cache.
 ///
 /// Opens the user-level cache **without** starting the 24-hour background
@@ -146,7 +197,8 @@ fn global_tool_cache_domains() -> Vec<CacheDomainConfig> {
 /// root/store/index paths.
 ///
 /// When `cache_root_override` is `Some`, the cache is opened at that root
-/// instead of the resolved default.
+/// instead of the resolved default. `cache_ttls` is the run's resolved
+/// user-wide TTL policy, so the status reads the domains the run would use.
 ///
 /// # Errors
 ///
@@ -154,11 +206,12 @@ fn global_tool_cache_domains() -> Vec<CacheDomainConfig> {
 /// the cache cannot be opened.
 pub async fn global_tool_cache_status(
     cache_root_override: Option<&Path>,
+    cache_ttls: CacheTtls,
 ) -> Result<GlobalToolCacheStatus, ConductorError> {
     let paths = MediaPmGlobalPaths::resolve(cache_root_override)
         .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
     let cache =
-        Cache::open_without_background(&paths.tool_cache_dir, &global_tool_cache_domains()).await?;
+        Cache::open_without_background(&paths.tool_cache_dir, &cache_ttls.domains()).await?;
     let mut entry_count = 0u64;
     for domain in ["tools", "tool_metadata"] {
         entry_count = entry_count.saturating_add(cache.entry_count(domain) as u64);
@@ -192,7 +245,9 @@ pub struct GlobalToolCacheStatus {
 /// payload counts.
 ///
 /// When `cache_root_override` is `Some`, the cache is opened at that root
-/// instead of the resolved default.
+/// instead of the resolved default. `cache_ttls` is the run's resolved
+/// user-wide TTL policy, so the prune applies exactly the TTLs the run uses
+/// (a `0` TTL expires every entry).
 ///
 /// # Errors
 ///
@@ -200,11 +255,12 @@ pub struct GlobalToolCacheStatus {
 /// the cache cannot be opened.
 pub async fn global_tool_cache_prune_expired(
     cache_root_override: Option<&Path>,
+    cache_ttls: CacheTtls,
 ) -> Result<GlobalToolCachePruneSummary, ConductorError> {
     let paths = MediaPmGlobalPaths::resolve(cache_root_override)
         .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
     let cache =
-        Cache::open_without_background(&paths.tool_cache_dir, &global_tool_cache_domains()).await?;
+        Cache::open_without_background(&paths.tool_cache_dir, &cache_ttls.domains()).await?;
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
     for domain in ["tools", "tool_metadata"] {
@@ -249,11 +305,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        MEDIAPM_GIT_HASH, MediaPmGlobalPaths, global_tool_cache_domains,
-        global_tool_cache_prune_expired, global_tool_cache_status,
+        CacheTtls, MEDIAPM_GIT_HASH, MediaPmGlobalPaths, global_tool_cache_prune_expired,
+        global_tool_cache_status,
     };
 
-    use mediapm_conductor::cache::{Cache, CacheDomainConfig};
+    use mediapm_conductor::cache::Cache;
 
     #[test]
     fn from_cache_base_dir_uses_flat_cache_layout() {
@@ -286,29 +342,17 @@ mod tests {
     async fn global_tool_cache_status_reports_real_entry_count() {
         let root = mediapm_utils::temp::cache_dir().expect("cache dir");
         // Seed the cache with N entries via the real Cache engine.
-        let cache = Cache::open_without_background(
-            root.path(),
-            &[
-                CacheDomainConfig {
-                    domain: "tools".to_string(),
-                    index_file_name: "tools.json".to_string(),
-                    entry_ttl_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
-                },
-                CacheDomainConfig {
-                    domain: "tool_metadata".to_string(),
-                    index_file_name: "tool_metadata.json".to_string(),
-                    entry_ttl_seconds: 24 * 60 * 60,
-                },
-            ],
-        )
-        .await
-        .expect("open cache");
+        let cache = Cache::open_without_background(root.path(), &CacheTtls::default().domains())
+            .await
+            .expect("open cache");
         cache.store_bytes("tools", "tool-a", b"a").await;
         cache.store_bytes("tools", "tool-b", b"b").await;
         cache.store_bytes("tool_metadata", "meta-a", b"m").await;
         drop(cache);
 
-        let status = global_tool_cache_status(Some(root.path())).await.expect("status");
+        let status = global_tool_cache_status(Some(root.path()), CacheTtls::default())
+            .await
+            .expect("status");
         assert_eq!(status.entry_count, 3, "status must report the seeded entry count");
     }
 
@@ -318,7 +362,7 @@ mod tests {
         // Seed entries via the real global domains (7d / 1d TTL). Freshly
         // stored entries are NOT expired, so we backdate the on-disk index
         // rows for two of them to simulate staleness before pruning.
-        let cache = Cache::open_without_background(root.path(), &global_tool_cache_domains())
+        let cache = Cache::open_without_background(root.path(), &CacheTtls::default().domains())
             .await
             .expect("open cache");
         cache.store_bytes("tools", "expired-tool", b"x").await;
@@ -340,7 +384,9 @@ mod tests {
             &["expired-meta"],
         );
 
-        let summary = global_tool_cache_prune_expired(Some(root.path())).await.expect("prune");
+        let summary = global_tool_cache_prune_expired(Some(root.path()), CacheTtls::default())
+            .await
+            .expect("prune");
         assert!(
             summary.removed_entries >= 2,
             "prune must remove the two expired entries, got {}",
@@ -353,8 +399,108 @@ mod tests {
         );
 
         // After prune, the fresh entry remains.
-        let status = global_tool_cache_status(Some(root.path())).await.expect("status");
+        let status = global_tool_cache_status(Some(root.path()), CacheTtls::default())
+            .await
+            .expect("status");
         assert_eq!(status.entry_count, 1, "fresh entry must survive the prune");
+    }
+
+    /// The resolved policy is what the domains carry: CLI beats env beats the
+    /// built-in default, and an explicit `0` is a value, not an absence.
+    #[test]
+    fn cache_ttls_resolve_prefers_overrides_and_keeps_zero() {
+        let defaults = CacheTtls::default();
+        assert_eq!(
+            defaults,
+            CacheTtls {
+                metadata_seconds: crate::config::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS,
+                content_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+            }
+        );
+        assert_eq!(CacheTtls::resolve(None, None), defaults, "no override keeps every default");
+        // clap already resolved CLI over env, so the first argument is the
+        // winning value; resolve must not treat it as a fallback.
+        assert_eq!(CacheTtls::resolve(Some(60), None).metadata_seconds, 60);
+        assert_eq!(CacheTtls::resolve(None, Some(90)).content_seconds, 90);
+        assert_eq!(
+            CacheTtls::resolve(Some(60), Some(90)),
+            CacheTtls { metadata_seconds: 60, content_seconds: 90 }
+        );
+        assert_eq!(
+            CacheTtls::resolve(Some(0), Some(0)),
+            CacheTtls { metadata_seconds: 0, content_seconds: 0 },
+            "zero is an explicit TTL (every entry stale), never 'use the default'"
+        );
+    }
+
+    /// The domain configs carry the resolved TTLs, so the opened cache's
+    /// per-domain policy is the override and not the built-in default.
+    #[test]
+    fn cache_ttls_domains_carry_the_resolved_values() {
+        let domains = CacheTtls::resolve(Some(11), Some(22)).domains();
+        let metadata =
+            domains.iter().find(|d| d.domain == "tool_metadata").expect("metadata domain");
+        let content = domains.iter().find(|d| d.domain == "tools").expect("content domain");
+        assert_eq!(metadata.index_file_name, "tool_metadata.json");
+        assert_eq!(metadata.entry_ttl_seconds, 11);
+        assert_eq!(content.index_file_name, "tools.json");
+        assert_eq!(content.entry_ttl_seconds, 22);
+    }
+
+    /// A zero TTL expires everything at the boundary: a just-written entry has
+    /// age `0 == ttl 0`, and the prune's comparison is `last_access <= cutoff`.
+    #[tokio::test]
+    async fn zero_ttl_expires_a_just_written_entry() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let ttls = CacheTtls { metadata_seconds: 0, content_seconds: 0 };
+        let cache =
+            Cache::open_without_background(root.path(), &ttls.domains()).await.expect("open cache");
+        cache.store_bytes("tools", "fresh-tool", b"x").await;
+        cache.store_bytes("tool_metadata", "fresh-meta", b"y").await;
+        assert_eq!(
+            cache.lookup_bytes("tools", "fresh-tool").await,
+            None,
+            "age 0 is not less than ttl 0, so the entry is stale at the boundary"
+        );
+        cache.shutdown().await;
+        drop(cache);
+
+        let summary =
+            global_tool_cache_prune_expired(Some(root.path()), ttls).await.expect("prune");
+        assert_eq!(summary.removed_entries, 2, "every entry is expired under a zero TTL");
+    }
+
+    /// A TTL override reaches the opened domain: an entry the default content
+    /// TTL would expire survives under a year-long one.
+    #[tokio::test]
+    async fn content_ttl_override_changes_what_the_prune_removes() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let cache = Cache::open_without_background(root.path(), &CacheTtls::default().domains())
+            .await
+            .expect("open cache");
+        cache.store_bytes("tools", "eight-days-old", b"x").await;
+        drop(cache);
+        backdate_index_entries(
+            &root.path().join("tools.json"),
+            8 * 24 * 60 * 60,
+            &["eight-days-old"],
+        );
+
+        let long_ttls = CacheTtls { content_seconds: 365 * 24 * 60 * 60, ..CacheTtls::default() };
+        let summary =
+            global_tool_cache_prune_expired(Some(root.path()), long_ttls).await.expect("prune");
+        assert_eq!(
+            summary.removed_entries, 0,
+            "under the override the entry is younger than its domain TTL"
+        );
+
+        let summary = global_tool_cache_prune_expired(Some(root.path()), CacheTtls::default())
+            .await
+            .expect("prune");
+        assert_eq!(
+            summary.removed_entries, 1,
+            "under the default 7-day TTL the same entry is expired"
+        );
     }
 
     /// Rewrites an index file so the named entries' `last_access_unix_seconds`

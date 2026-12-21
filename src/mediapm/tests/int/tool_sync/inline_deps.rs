@@ -195,7 +195,9 @@ async fn sync_composite_non_transitive() -> Result<(), mediapm::MediaPmError> {
     });
 
     assert!(
-        !service.logical_tool_requires_sync("yt-dlp", &state).await?,
+        !service
+            .logical_tool_requires_sync("yt-dlp", &state, mediapm::CacheTtls::default())
+            .await?,
         "a composite-bearing dep entry must contribute its own version segment only"
     );
     service.shutdown().await.expect("service shutdown");

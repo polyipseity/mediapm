@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
-use mediapm_conductor::cache::{Cache, CacheDomainConfig, ENTRY_TTL_SECONDS};
+use mediapm_conductor::cache::Cache;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
@@ -41,6 +41,7 @@ use crate::config::{
     save_mediapm_state_document,
 };
 use crate::error::MediaPmError;
+use crate::global::CacheTtls;
 use crate::hierarchy::{
     insert_hierarchy_preset_node, remove_hierarchy_nodes_by_id, remove_hierarchy_nodes_by_media_id,
 };
@@ -553,10 +554,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         &self,
         tool_id: &str,
         state: &MediaPmState,
+        cache_ttls: CacheTtls,
     ) -> Result<bool, MediaPmError> {
         let effective = self.resolve_effective_runtime_storage()?;
         let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
-        self.logical_tool_requires_sync_with(tool_id, state, &effective, &auth_file).await
+        self.logical_tool_requires_sync_with(tool_id, state, &effective, &auth_file, cache_ttls)
+            .await
     }
 
     /// Checks one logical tool against already-resolved storage and paths.
@@ -576,6 +579,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         state: &MediaPmState,
         effective: &MediaRuntimeStorage,
         auth_file: &Path,
+        cache_ttls: CacheTtls,
     ) -> Result<bool, MediaPmError> {
         // Pick the latest-deployed entry for this tool, not merely the last in
         // array order, because the recorded order is not a deployment-order
@@ -620,16 +624,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                     )
                 })?,
             };
-            let content_domain = CacheDomainConfig {
-                domain: "tools".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: ENTRY_TTL_SECONDS,
-            };
-            let metadata_domain = CacheDomainConfig {
-                domain: "tool_metadata".to_string(),
-                index_file_name: "tool_metadata.json".to_string(),
-                entry_ttl_seconds: 24 * 60 * 60,
-            };
+            let content_domain = cache_ttls.content_domain();
+            let metadata_domain = cache_ttls.metadata_domain();
             // A warning check is a point-in-time read: it resolves metadata and
             // returns, so the 24-hour background prune loop a normal open
             // starts would only hold the store's lock past this call. Opening
@@ -665,7 +661,6 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 tool_id,
                 &VersionSpec::from(&desired.unwrap().version_spec),
                 Some((&cache, "tool_metadata")),
-                crate::tools::provider::CacheBypass::default(),
                 github_auth.as_ref(),
             )
             .await
@@ -718,10 +713,11 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     pub async fn collect_tools_requiring_sync(
         &self,
         state: &MediaPmState,
+        cache_ttls: CacheTtls,
     ) -> Result<Vec<String>, MediaPmError> {
         let effective = self.resolve_effective_runtime_storage()?;
         let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
-        self.collect_tools_requiring_sync_with(state, &effective, &auth_file).await
+        self.collect_tools_requiring_sync_with(state, &effective, &auth_file, cache_ttls).await
     }
 
     /// Collects tool ids that require a sync against already-resolved storage.
@@ -737,12 +733,16 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         state: &MediaPmState,
         effective: &MediaRuntimeStorage,
         auth_file: &Path,
+        cache_ttls: CacheTtls,
     ) -> Result<Vec<String>, MediaPmError> {
         let mut needing_sync = Vec::new();
         for tool_id in effective.tools.keys() {
             #[cfg(test)]
             hint_resolutions::record();
-            if self.logical_tool_requires_sync_with(tool_id, state, effective, auth_file).await? {
+            if self
+                .logical_tool_requires_sync_with(tool_id, state, effective, auth_file, cache_ttls)
+                .await?
+            {
                 needing_sync.push(tool_id.clone());
             }
         }
@@ -759,10 +759,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         &self,
         warnings: &mut Vec<String>,
         state: &MediaPmState,
+        cache_ttls: CacheTtls,
     ) -> Result<(), MediaPmError> {
         let effective = self.resolve_effective_runtime_storage()?;
         let auth_file = self.resolve_effective_paths_from(&effective).auth_file;
-        self.append_tool_sync_hint_warning_with(warnings, state, &effective, &auth_file).await
+        self.append_tool_sync_hint_warning_with(warnings, state, &effective, &auth_file, cache_ttls)
+            .await
     }
 
     /// Whether a completed tool phase leaves the sync hint anything to check.
@@ -790,9 +792,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         state: &MediaPmState,
         effective: &MediaRuntimeStorage,
         auth_file: &Path,
+        cache_ttls: CacheTtls,
     ) -> Result<(), MediaPmError> {
         let needing_sync =
-            self.collect_tools_requiring_sync_with(state, effective, auth_file).await?;
+            self.collect_tools_requiring_sync_with(state, effective, auth_file, cache_ttls).await?;
         if !needing_sync.is_empty() {
             warnings.push(format!(
                 "tools require sync before library sync: {}",
@@ -1381,11 +1384,13 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         &mut self,
         recheck_override: Option<ToolRecheck>,
         no_progress: bool,
+        cache_ttls: CacheTtls,
     ) -> Result<ToolsSyncSummary, MediaPmError> {
-        self.sync_tools_with_progress_overrides(
+        self.sync_tools_phase(
             recheck_override,
             no_progress,
             SyncProgressOverrides::default(),
+            cache_ttls,
         )
         .await
     }
@@ -1423,6 +1428,22 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         no_progress: bool,
         overrides: SyncProgressOverrides,
     ) -> Result<ToolsSyncSummary, MediaPmError> {
+        self.sync_tools_phase(recheck_override, no_progress, overrides, CacheTtls::default()).await
+    }
+
+    /// [`Self::sync_tools_with_progress_overrides`] carrying an explicit
+    /// user-wide cache TTL policy.
+    ///
+    /// Kept private so the many test callers of the public entry point keep
+    /// their signature while the CLI-resolved policy still reaches the open
+    /// site unchanged.
+    async fn sync_tools_phase(
+        &mut self,
+        recheck_override: Option<ToolRecheck>,
+        no_progress: bool,
+        overrides: SyncProgressOverrides,
+        cache_ttls: CacheTtls,
+    ) -> Result<ToolsSyncSummary, MediaPmError> {
         let document =
             ensure_and_load_mediapm_document(&MediaPmPaths::from_root(&self.paths.root_dir))?;
         let merged = self.resolve_effective_runtime_storage_from(&document);
@@ -1443,6 +1464,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &terminal,
             false,
             None,
+            cache_ttls,
         )
         .await
     }
@@ -1476,6 +1498,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         terminal: &ProgressTerminal,
         repin_tools: bool,
         deadline: Option<PhaseDeadline>,
+        cache_ttls: CacheTtls,
     ) -> Result<ToolsSyncSummary, MediaPmError> {
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // conductor load so ${env.*} step-input references resolve.
@@ -1534,6 +1557,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             Some(Arc::clone(&tool_overall)),
             deadline,
             runtime_storage.step_output,
+            cache_ttls,
         )
         .await;
         // The phase's screen is kept live through its `[prn]` prune bar, which
@@ -1874,6 +1898,7 @@ impl MediaPmService<FileSystemCas> {
                 repin_tools: false,
                 steps: Vec::new(),
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
+                cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1902,6 +1927,7 @@ impl MediaPmService<FileSystemCas> {
                 repin_tools: false,
                 steps: Vec::new(),
                 phase_timeouts: crate::SyncPhaseTimeouts::default(),
+                cache_ttls: CacheTtls::default(),
             },
             SyncProgressOverrides::default(),
         )
@@ -1969,6 +1995,7 @@ impl MediaPmService<FileSystemCas> {
             repin_tools,
             steps,
             phase_timeouts,
+            cache_ttls,
         } = options;
         let crate::SyncPhaseTimeouts {
             tools: tools_timeout,
@@ -2033,6 +2060,7 @@ impl MediaPmService<FileSystemCas> {
                     &terminal,
                     repin_tools,
                     tools_deadline,
+                    cache_ttls,
                 )
                 .await?;
             Some(report)
@@ -2232,6 +2260,7 @@ impl MediaPmService<FileSystemCas> {
                     &state,
                     &merged,
                     &effective_paths.auth_file,
+                    cache_ttls,
                 )
                 .await
             }
@@ -2530,6 +2559,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "media-tagger")]
     use crate::config::ToolRegistryEntry;
+    use mediapm_conductor::cache::CacheDomainConfig;
 
     /// A false on either side narrows the policy; force switches remain an
     /// operator decision and a config document cannot turn them on.
@@ -2897,7 +2927,7 @@ mod tests {
 
         assert!(
             service
-                .logical_tool_requires_sync(builtin_id, &state)
+                .logical_tool_requires_sync(builtin_id, &state, CacheTtls::default())
                 .await
                 .expect("media-tagger sync check"),
             "a recorded media-tagger payload tool with an empty content map needs sync: \
@@ -2905,7 +2935,7 @@ mod tests {
         );
         assert!(
             service
-                .logical_tool_requires_sync("yt-dlp", &state)
+                .logical_tool_requires_sync("yt-dlp", &state, CacheTtls::default())
                 .await
                 .expect("fetched tool sync check"),
             "a fetched tool whose record has an empty content map still needs a sync"

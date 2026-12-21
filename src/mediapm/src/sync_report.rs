@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use mediapm_utils::progress::ProgressTerminal;
 
+use crate::global::CacheTtls;
 use crate::{MaterializationSyncSummary, ToolsSyncSummary, WorkflowSyncSummary};
 
 /// One phase of a library sync.
@@ -177,8 +178,10 @@ mod tests {
 pub struct SyncLibraryOptions {
     /// Verify materialized content by re-hashing committed files.
     pub verify_materialization: bool,
-    /// CLI-level recheck override: `Some(Always)` forces resolve and bypasses
-    /// the metadata cache, `None` lets each tool's `recheck_seconds` decide.
+    /// CLI-level recheck override: `Some(Always)` re-resolves even a recorded
+    /// deployment that matches, `None` lets each tool's `recheck_seconds`
+    /// decide. Recheck never bypasses the metadata cache; that cache's
+    /// freshness is [`Self::cache_ttls`] alone.
     pub recheck_override: Option<crate::config::ToolRecheck>,
     /// Suppress the three progress screens. Does NOT suppress result
     /// lines — result lines are governed by the observer (see
@@ -195,6 +198,12 @@ pub struct SyncLibraryOptions {
     pub steps: Vec<SyncStep>,
     /// Per-phase budgets; an unset field leaves that phase unbounded.
     pub phase_timeouts: SyncPhaseTimeouts,
+    /// TTL policy for the user-wide tool download cache.
+    ///
+    /// Library callers that leave it at [`CacheTtls::default`] get the built-in
+    /// 1-day metadata and 7-day content TTLs; the CLI resolves it from its
+    /// flags and environment.
+    pub cache_ttls: CacheTtls,
     /// Receives one report per completed phase, in execution order.
     pub observer: Option<Arc<dyn SyncPhaseObserver + Send + Sync>>,
 }

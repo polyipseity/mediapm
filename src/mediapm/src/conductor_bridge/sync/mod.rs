@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::cache::Cache;
 use mediapm_conductor::cache::CacheDomainConfig;
-use mediapm_conductor::cache::ENTRY_TTL_SECONDS;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
 use mediapm_conductor::provision::{RetainEvent, retain_only_tool_dirs_with_progress};
@@ -45,8 +44,8 @@ use mediapm_platforms::{PLATFORMS, Platform};
 use mediapm_utils::progress::PrefixComponents;
 
 use crate::config::ToolRecheck;
+use crate::global::CacheTtls;
 use crate::tools::dependency::DependencyTypes;
-use crate::tools::provider::CacheBypass;
 
 use crate::conductor_bridge::documents::{
     load_conductor_generated_document, load_conductor_user_document,
@@ -722,11 +721,6 @@ async fn provision_entry(
     let tool_req = &entry.tool_requirement;
     let is_builtin_code = is_builtin_source_ingest_requirement(tool_id);
     let recheck = recheck_override.unwrap_or(tool_req.recheck_seconds);
-    let cache_bypass = if recheck_override == Some(ToolRecheck::Always) {
-        CacheBypass::Forced
-    } else {
-        CacheBypass::Allowed
-    };
 
     if recheck == ToolRecheck::Never && prior_tool_record(live_state, tool_id).is_none() {
         tracing::info!(
@@ -809,7 +803,6 @@ async fn provision_entry(
         tool_id,
         &version_target,
         Some((cache, "tool_metadata")),
-        cache_bypass,
         github_token,
     )
     .await
@@ -2555,6 +2548,7 @@ pub(crate) async fn reconcile_desired_tools(
         overall_bar,
         None,
         crate::config::RuntimeStepOutputConfig::default(),
+        CacheTtls::default(),
     )
     .await
 }
@@ -2590,7 +2584,7 @@ fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 14 parameters are distinct required inputs"
+    reason = "reconciliation entrypoint; all 15 parameters are distinct required inputs"
 )]
 pub(crate) async fn reconcile_desired_tools_until(
     workspace_cas: Arc<FileSystemCas>,
@@ -2607,6 +2601,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
     deadline: Option<PhaseDeadline>,
     step_output_policy: crate::config::RuntimeStepOutputConfig,
+    cache_ttls: CacheTtls,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
     // A budget already spent before the phase starts is reported before any
     // work: nothing is open yet to shut down, and the phase could only render
@@ -2734,12 +2729,12 @@ pub(crate) async fn reconcile_desired_tools_until(
     let content_domain = CacheDomainConfig {
         domain: "tools".to_string(),
         index_file_name: "tools.json".to_string(),
-        entry_ttl_seconds: ENTRY_TTL_SECONDS,
+        entry_ttl_seconds: cache_ttls.content_seconds,
     };
     let metadata_domain = CacheDomainConfig {
         domain: "tool_metadata".to_string(),
         index_file_name: "tool_metadata.json".to_string(),
-        entry_ttl_seconds: 24 * 60 * 60,
+        entry_ttl_seconds: cache_ttls.metadata_seconds,
     };
 
     // Build provisioning entries and in-memory live state index for

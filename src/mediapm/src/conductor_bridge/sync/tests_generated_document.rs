@@ -382,6 +382,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         None,
         None,
         policy,
+        crate::global::CacheTtls::default(),
     )
     .await;
     assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
@@ -885,23 +886,8 @@ async fn seed_tool_download_cache(
     commit: &str,
     payload: &[u8],
 ) {
-    let cache = Cache::open(
-        cache_root,
-        &[
-            CacheDomainConfig {
-                domain: "tools".to_string(),
-                index_file_name: "tools.json".to_string(),
-                entry_ttl_seconds: ENTRY_TTL_SECONDS,
-            },
-            CacheDomainConfig {
-                domain: "tool_metadata".to_string(),
-                index_file_name: "tool_metadata.json".to_string(),
-                entry_ttl_seconds: 24 * 60 * 60,
-            },
-        ],
-    )
-    .await
-    .expect("seed cache opens");
+    let cache =
+        Cache::open(cache_root, &CacheTtls::default().domains()).await.expect("seed cache opens");
     let api_key = format!(
         "{}/repos/{owner}/{repo}/releases/latest",
         crate::tools::provider::github_api_base()
@@ -911,7 +897,6 @@ async fn seed_tool_download_cache(
         tool,
         &VersionSpec::Latest,
         Some((&cache, "tool_metadata")),
-        CacheBypass::default(),
         None,
     )
     .await

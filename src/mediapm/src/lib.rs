@@ -101,9 +101,9 @@ pub use config::{
 };
 pub use error::MediaPmError;
 pub use global::{
-    GlobalToolCachePruneSummary, GlobalToolCacheStatus, MEDIAPM_GIT_HASH, MediaPmGlobalPaths,
-    ensure_global_directory_layout, global_tool_cache_clear, global_tool_cache_prune_expired,
-    global_tool_cache_status,
+    CacheTtls, GlobalToolCachePruneSummary, GlobalToolCacheStatus, MEDIAPM_GIT_HASH,
+    MediaPmGlobalPaths, ensure_global_directory_layout, global_tool_cache_clear,
+    global_tool_cache_prune_expired, global_tool_cache_status,
 };
 pub use materializer::MaterializeReport;
 pub use materializer::progress_labels::{MaterializationBarLabel, split_entry_path};
@@ -115,7 +115,6 @@ pub use sync_report::{
     SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport, SyncPhaseTimeouts,
     SyncProgressOverrides, SyncStep,
 };
-pub use tools::provider::CacheBypass;
 
 /// Media package descriptor returned by source processing.
 #[derive(Debug, Clone, PartialEq, Eq)]

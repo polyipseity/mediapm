@@ -95,9 +95,7 @@ async fn exact_tag_fetches_release_assets_and_builds_pinned_urls() {
         std::env::set_var(GITHUB_API_BASE_ENV, server.uri());
     }
 
-    let result =
-        resolve_tool_fetch("yt-dlp", &exact_tag("2025.07.15"), None, CacheBypass::Allowed, None)
-            .await;
+    let result = resolve_tool_fetch("yt-dlp", &exact_tag("2025.07.15"), None, None).await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -149,9 +147,7 @@ async fn exact_tag_missing_asset_names_the_unfilled_slot() {
         std::env::set_var(GITHUB_API_BASE_ENV, server.uri());
     }
 
-    let result =
-        resolve_tool_fetch("yt-dlp", &exact_tag("2099.01.01"), None, CacheBypass::Allowed, None)
-            .await;
+    let result = resolve_tool_fetch("yt-dlp", &exact_tag("2099.01.01"), None, None).await;
 
     unsafe {
         std::env::remove_var(GITHUB_API_BASE_ENV);
@@ -195,7 +191,7 @@ async fn ffmpeg_builds_pinned_ffmpeg_is_refused_with_the_retention_reason() {
         ),
     ];
     for (flavor, target) in &pinned_flavors {
-        let result = resolve_tool_fetch("ffmpeg", target, None, CacheBypass::Allowed, None).await;
+        let result = resolve_tool_fetch("ffmpeg", target, None, None).await;
 
         let Err(error) = result else {
             panic!("a pinned ffmpeg resolve must fail for the {flavor} flavor");
@@ -249,8 +245,7 @@ async fn pinned_tag_with_a_non_dereferenceable_ref_is_refused() {
         std::env::set_var(GITHUB_API_BASE_ENV, server.uri());
     }
 
-    let result =
-        resolve_tool_fetch("yt-dlp", &exact_tag(tag), None, CacheBypass::Allowed, None).await;
+    let result = resolve_tool_fetch("yt-dlp", &exact_tag(tag), None, None).await;
 
     // SAFETY: same env-lock scope as the set above.
     unsafe {
@@ -317,14 +312,8 @@ async fn stale_tag_as_hash_cache_entry_triggers_reresolve_and_refusal() {
     let api_url = format!("{}/repos/yt-dlp/yt-dlp/releases/tags/{tag}", server.uri());
     cache.store_bytes("default", api_url.as_str(), format!("{tag}\n{tag}").as_bytes()).await;
 
-    let result = resolve_tool_fetch(
-        "yt-dlp",
-        &exact_tag(tag),
-        Some((&cache, "default")),
-        CacheBypass::Allowed,
-        None,
-    )
-    .await;
+    let result =
+        resolve_tool_fetch("yt-dlp", &exact_tag(tag), Some((&cache, "default")), None).await;
 
     // SAFETY: same env-lock scope as the set above.
     unsafe {

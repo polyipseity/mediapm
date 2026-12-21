@@ -746,7 +746,6 @@ mod tests {
             "nonexistent-tool",
             &VersionSpec::Latest,
             Some((&*cache, "tool_metadata")),
-            crate::tools::provider::CacheBypass::default(),
             None,
         )
         .await;
@@ -893,7 +892,6 @@ mod tests {
             "yt-dlp",
             &VersionSpec::Latest,
             Some((&*cache, "tool_metadata")),
-            crate::tools::provider::CacheBypass::default(),
             None,
         )
         .await
@@ -2718,7 +2716,7 @@ mod tests {
         };
         use crate::config::ToolRequirement;
         use crate::output::{ProgressBarApi, ProgressScreen};
-        use crate::tools::provider::{CacheBypass, GITHUB_API_BASE_ENV, GITHUB_DOWNLOAD_BASE_ENV};
+        use crate::tools::provider::{GITHUB_API_BASE_ENV, GITHUB_DOWNLOAD_BASE_ENV};
         use mediapm_conductor::NickelDocument;
 
         let tag = "cached-tag";
@@ -2776,7 +2774,6 @@ mod tests {
             "yt-dlp",
             &VersionSpec::Latest,
             Some((&cache, "tool_metadata")),
-            CacheBypass::Allowed,
             None,
         )
         .await

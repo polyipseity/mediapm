@@ -348,6 +348,10 @@ async fn main_cli() -> anyhow::Result<()> {
     // reported path, the created layout, and the opened cache must be one
     // directory, or `global path` would describe a cache the run never used.
     let cli_tool_cache_dir = cli.tool_cache_dir.clone();
+    // `clap` has already decided CLI over env for these two; resolving the
+    // pair here keeps the defaults in one place for every cache open site.
+    let cache_ttls =
+        mediapm::CacheTtls::resolve(cli.metadata_cache_ttl_seconds, cli.content_cache_ttl_seconds);
     // The CLI wants *resolved* runtime overrides, not a wire document, so the
     // resolved model is built directly. Every knob the CLI does not expose
     // keeps its `Default` value, which is exactly what resolving a boundary
@@ -385,7 +389,7 @@ async fn main_cli() -> anyhow::Result<()> {
         Command::Sync(args) => {
             // The library entry point judges the flag combination at the start
             // of the sync; the binary only maps the flags onto the options.
-            let options = sync_library_options(&args);
+            let options = sync_library_options(&args, cache_ttls);
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
@@ -446,7 +450,11 @@ async fn main_cli() -> anyhow::Result<()> {
                     let recheck_override = resolve_recheck_override(args.recheck_policy);
                     let no_progress = args.no_progress;
                     let summary = service
-                        .sync_tools_with_tag_update_checks(recheck_override, no_progress)
+                        .sync_tools_with_tag_update_checks(
+                            recheck_override,
+                            no_progress,
+                            cache_ttls,
+                        )
                         .await?;
                     print_tool_sync_summary(&summary);
                     // The `Δ` lines above carry which tool failed and why, so the
@@ -720,7 +728,8 @@ async fn main_cli() -> anyhow::Result<()> {
             }
             GlobalCommand::ToolCache { command } => match command {
                 GlobalToolCacheCommand::Status => {
-                    let status = global_tool_cache_status(cli_tool_cache_dir.as_deref()).await?;
+                    let status =
+                        global_tool_cache_status(cli_tool_cache_dir.as_deref(), cache_ttls).await?;
                     println!(
                         "{}",
                         format_report_block(
@@ -740,7 +749,8 @@ async fn main_cli() -> anyhow::Result<()> {
                 }
                 GlobalToolCacheCommand::Prune => {
                     let summary =
-                        global_tool_cache_prune_expired(cli_tool_cache_dir.as_deref()).await?;
+                        global_tool_cache_prune_expired(cli_tool_cache_dir.as_deref(), cache_ttls)
+                            .await?;
                     print_result(
                         StatusIcon::Success,
                         "tool cache pruned",
@@ -870,8 +880,12 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 ///
 /// The `--repin-tools` / `--only` combination is judged by the library entry
 /// point, which API callers reach too; the binary only maps the flags.
-fn sync_library_options(args: &SyncArgs) -> mediapm::SyncLibraryOptions {
+fn sync_library_options(
+    args: &SyncArgs,
+    cache_ttls: mediapm::CacheTtls,
+) -> mediapm::SyncLibraryOptions {
     mediapm::SyncLibraryOptions {
+        cache_ttls,
         verify_materialization: args.verify_materialization.resolve(true),
         recheck_override: resolve_recheck_override(args.recheck_policy),
         no_progress: args.no_progress,
@@ -1901,7 +1915,7 @@ mod tests {
             panic!("--repin-tools must parse onto the sync command");
         };
         assert!(
-            super::sync_library_options(&args).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
             "the flag must reach SyncLibraryOptions::repin_tools"
         );
 
@@ -1910,7 +1924,7 @@ mod tests {
             panic!("a plain sync must parse onto the sync command");
         };
         assert!(
-            !super::sync_library_options(&default_args).repin_tools,
+            !super::sync_library_options(&default_args, mediapm::CacheTtls::default()).repin_tools,
             "a plain sync must not repin tools"
         );
 
@@ -1932,7 +1946,7 @@ mod tests {
         let super::Command::Sync(args) = parsed.command else {
             panic!("--only must parse onto the sync command");
         };
-        let options = super::sync_library_options(&args);
+        let options = super::sync_library_options(&args, mediapm::CacheTtls::default());
         assert_eq!(
             options.steps,
             vec![mediapm::SyncStep::Workflow, mediapm::SyncStep::Tools],
@@ -1953,7 +1967,7 @@ mod tests {
         let super::Command::Sync(args) = parsed.command else {
             panic!("sync expected");
         };
-        let options = super::sync_library_options(&args);
+        let options = super::sync_library_options(&args, mediapm::CacheTtls::default());
         assert!(options.repin_tools, "the flag must reach SyncLibraryOptions::repin_tools");
         assert_eq!(
             options.steps,
@@ -1967,7 +1981,7 @@ mod tests {
             panic!("sync expected");
         };
         assert!(
-            super::sync_library_options(&args).repin_tools,
+            super::sync_library_options(&args, mediapm::CacheTtls::default()).repin_tools,
             "with the tools step selected, repin still reaches the options"
         );
     }

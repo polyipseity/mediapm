@@ -21,7 +21,11 @@ async fn sync_tool_requires_sync_when_missing() -> Result<(), mediapm::MediaPmEr
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let service = MediaPmService::new_fs_at(root.path()).await?;
     let state = MediaPmState::default();
-    assert!(service.logical_tool_requires_sync("non-existent", &state).await?);
+    assert!(
+        service
+            .logical_tool_requires_sync("non-existent", &state, mediapm::CacheTtls::default())
+            .await?
+    );
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -57,7 +61,11 @@ async fn sync_tool_requires_sync_false_when_present() -> Result<(), mediapm::Med
         resolved_version: None,
         resolved_vcs_hash: None,
     });
-    assert!(!service.logical_tool_requires_sync("media-tagger", &state).await?);
+    assert!(
+        !service
+            .logical_tool_requires_sync("media-tagger", &state, mediapm::CacheTtls::default())
+            .await?
+    );
     service.shutdown().await.expect("service shutdown");
     Ok(())
 }
@@ -114,7 +122,9 @@ async fn sync_requires_sync_when_the_cache_root_is_held_open() -> Result<(), med
     .expect("hold the cache root open");
 
     assert!(
-        service.logical_tool_requires_sync("media-tagger", &state).await?,
+        service
+            .logical_tool_requires_sync("media-tagger", &state, mediapm::CacheTtls::default())
+            .await?,
         "a cache root held open must report the tool as requiring sync, not fail the check",
     );
 
@@ -168,7 +178,8 @@ async fn sync_no_tools_need_sync_when_none_desired() -> Result<(), mediapm::Medi
     let root = mediapm_utils::temp::output_dir().expect("tempdir");
     let service = MediaPmService::new_fs_at(root.path()).await?;
     let state = MediaPmState::default();
-    let needing = service.collect_tools_requiring_sync(&state).await?;
+    let needing =
+        service.collect_tools_requiring_sync(&state, mediapm::CacheTtls::default()).await?;
     assert!(needing.is_empty(), "no desired tools → nothing needs sync");
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -195,7 +206,8 @@ async fn sync_collects_missing_tool() -> Result<(), mediapm::MediaPmError> {
     let service =
         MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), overrides).await?;
     let state = MediaPmState::default();
-    let needing = service.collect_tools_requiring_sync(&state).await?;
+    let needing =
+        service.collect_tools_requiring_sync(&state, mediapm::CacheTtls::default()).await?;
     assert_eq!(needing, vec!["media-tagger"]);
     service.shutdown().await.expect("service shutdown");
     Ok(())
@@ -375,7 +387,9 @@ async fn regression_warning_check_uses_sync_cache() -> Result<(), mediapm::Media
     // (false positive). With the fix, it uses the override cache → matching
     // version → `false`.
     assert!(
-        !service.logical_tool_requires_sync("ffmpeg", &state).await?,
+        !service
+            .logical_tool_requires_sync("ffmpeg", &state, mediapm::CacheTtls::default())
+            .await?,
         "warning check must resolve from the sync cache root and report no sync needed",
     );
     service.shutdown().await.expect("service shutdown");
@@ -422,7 +436,9 @@ async fn sync_leaves_no_tool_requiring_sync() -> Result<(), mediapm::MediaPmErro
     let state = read_state(&service);
     for tool_id in ["yt-dlp", "deno"] {
         assert!(
-            !service.logical_tool_requires_sync(tool_id, &state).await?,
+            !service
+                .logical_tool_requires_sync(tool_id, &state, mediapm::CacheTtls::default())
+                .await?,
             "{tool_id} was just synced, so the warning check must agree it is current",
         );
     }

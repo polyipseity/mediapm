@@ -32,21 +32,6 @@ use crate::tools::downloader::ToolDownloadCache;
 #[cfg(test)]
 use mediapm_conductor::tools::provider::host_arch_label;
 
-/// Whether a metadata lookup may read the cache.
-///
-/// This answers one question only: may this lookup read a cached answer? It
-/// does not decide whether a recorded deployment may stand in for a resolution;
-/// that decision belongs to the sync's `recheck` gate, which runs before any
-/// metadata lookup happens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CacheBypass {
-    /// Read the cache when an entry exists.
-    #[default]
-    Allowed,
-    /// Ignore the cache, so the answer comes from upstream.
-    Forced,
-}
-
 /// One metadata-cache read, classified against the domain TTL.
 ///
 /// The TTL is the same boundary the prune pass uses, so `Stale` here means
@@ -57,7 +42,7 @@ pub(crate) enum MetadataLookup {
     Fresh(Vec<u8>),
     /// Past the TTL: usable only when every request attempt fails.
     Stale { bytes: Vec<u8>, age_seconds: u64 },
-    /// Nothing usable is cached (or the cache was bypassed).
+    /// Nothing usable is cached.
     Miss,
 }
 
@@ -74,7 +59,6 @@ pub(crate) struct MetadataCacheTracker<'a> {
     inner: &'a Cache,
     domain: String,
     count: AtomicU32,
-    bypass: CacheBypass,
     /// Warnings from cache reads, drained after the resolve. A `Mutex` rather
     /// than a cell because the tracker is shared by reference across the
     /// resolver's awaits.
@@ -83,45 +67,20 @@ pub(crate) struct MetadataCacheTracker<'a> {
 
 impl<'a> MetadataCacheTracker<'a> {
     /// Creates a new tracker wrapping the given cache and domain.
-    ///
-    /// Compiled only under `cfg(test)`: the production call site uses
-    /// [`Self::with_bypass`] to pick up a cache-bypass decision, so this
-    /// always-allowed shortcut has no non-test caller.
     #[must_use]
-    #[cfg(test)]
     pub(crate) fn new(inner: &'a Cache, domain: &str) -> Self {
         Self {
             inner,
             domain: domain.to_string(),
             count: AtomicU32::new(0),
-            bypass: CacheBypass::Allowed,
-            warnings: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Creates a new tracker with the given cache-bypass decision.
-    #[must_use]
-    pub(crate) fn with_bypass(inner: &'a Cache, domain: &str, bypass: CacheBypass) -> Self {
-        Self {
-            inner,
-            domain: domain.to_string(),
-            count: AtomicU32::new(0),
-            bypass,
             warnings: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// Reads one metadata entry, classified against its domain TTL, and counts
     /// the lookup.
-    ///
-    /// When the bypass is [`CacheBypass::Forced`], always returns
-    /// [`MetadataLookup::Miss`] (skipping the cache) but still counts the
-    /// lookup for telemetry.
     pub(crate) async fn lookup_metadata(&self, key: &str) -> MetadataLookup {
         self.count.fetch_add(1, Ordering::Relaxed);
-        if self.bypass == CacheBypass::Forced {
-            return MetadataLookup::Miss;
-        }
         let Some((bytes, age_seconds)) = self.inner.lookup_bytes_with_age(&self.domain, key).await
         else {
             return MetadataLookup::Miss;
@@ -1309,11 +1268,9 @@ pub(crate) async fn resolve_tool_fetch(
     tool_name: &str,
     version_target: &VersionSpec,
     metadata_cache: Option<(&Cache, &str)>,
-    cache_bypass: CacheBypass,
     github_token: Option<&GitHubAuth<'_>>,
 ) -> Result<(ResolvedToolFetch, ResolvedToolMetadata), mediapm_conductor::ConductorError> {
-    let tracker = metadata_cache
-        .map(|(cache, domain)| MetadataCacheTracker::with_bypass(cache, domain, cache_bypass));
+    let tracker = metadata_cache.map(|(cache, domain)| MetadataCacheTracker::new(cache, domain));
     let tracker_ref = tracker.as_ref();
 
     let (fetch, mut metadata) = match tool_name {
@@ -1697,14 +1654,9 @@ mod tests {
             #[cfg(feature = "media-tag-edit")]
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ] {
-            let result = resolve_tool_fetch(
-                name,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await;
+            let result =
+                resolve_tool_fetch(name, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await;
             assert!(result.is_ok(), "tool {name}: resolve should succeed");
             let (fetch, metadata) = result.unwrap();
             assert_eq!(fetch.tool_id, *name, "tool_id should match input name");
@@ -1774,14 +1726,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_tool_fetch_rejects_unknown() {
         let _env = lock_process_env();
-        let result = resolve_tool_fetch(
-            "no-such-tool",
-            &VersionSpec::Latest,
-            None,
-            CacheBypass::default(),
-            None,
-        )
-        .await;
+        let result = resolve_tool_fetch("no-such-tool", &VersionSpec::Latest, None, None).await;
         assert!(result.is_err(), "unknown tool should return error");
     }
 
@@ -1945,15 +1890,10 @@ mod tests {
         // version or upstream VCS hash identifies the artifact set). See the
         // why-empty rationale in the ffmpeg provider module doc.
         let (cache, _tmp) = seed_metadata_cache("ffmpeg").await;
-        let (_, metadata) = resolve_tool_fetch(
-            "ffmpeg",
-            &VersionSpec::Latest,
-            Some((&*cache, "default")),
-            CacheBypass::default(),
-            None,
-        )
-        .await
-        .expect("ffmpeg resolve should succeed");
+        let (_, metadata) =
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                .await
+                .expect("ffmpeg resolve should succeed");
         assert_eq!(metadata.resolved_tag.as_deref(), Some("autobuild-2025-07-15-12-00"));
         assert!(
             metadata.metadata_cached,
@@ -1988,15 +1928,10 @@ mod tests {
     async fn resolve_tool_fetch_ffmpeg_threads_the_leg_into_the_permalink_identities() {
         let _env = lock_process_env();
         let (cache, _tmp) = seed_metadata_cache("ffmpeg").await;
-        let (fetch, metadata) = resolve_tool_fetch(
-            "ffmpeg",
-            &VersionSpec::Latest,
-            Some((&*cache, "default")),
-            CacheBypass::default(),
-            None,
-        )
-        .await
-        .expect("ffmpeg resolve should succeed");
+        let (fetch, metadata) =
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                .await
+                .expect("ffmpeg resolve should succeed");
 
         let leg = "1759500000_N-127260-g7bc3576910";
         assert!(
@@ -2025,15 +1960,10 @@ mod tests {
     async fn resolve_tool_fetch_ffmpeg_threads_the_autobuild_tag_into_the_alias_identities() {
         let _env = lock_process_env();
         let (cache, _tmp) = seed_metadata_cache("ffmpeg").await;
-        let (fetch, metadata) = resolve_tool_fetch(
-            "ffmpeg",
-            &VersionSpec::Latest,
-            Some((&*cache, "default")),
-            CacheBypass::default(),
-            None,
-        )
-        .await
-        .expect("ffmpeg resolve should succeed");
+        let (fetch, metadata) =
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                .await
+                .expect("ffmpeg resolve should succeed");
 
         let tag =
             metadata.resolved_tag.as_deref().expect("the seeded FFmpeg-Builds tag is resolved");
@@ -2060,7 +1990,6 @@ mod tests {
             "media-tagger",
             &VersionSpec::Latest,
             Some((&*cache, "default")),
-            CacheBypass::default(),
             None,
         )
         .await
@@ -2114,14 +2043,9 @@ mod tests {
             .await;
         seed_jellyfin_metadata(&cache, "default").await;
 
-        let resolved = resolve_tool_fetch(
-            "ffmpeg",
-            &VersionSpec::Latest,
-            Some((&*cache, "default")),
-            CacheBypass::default(),
-            None,
-        )
-        .await;
+        let resolved =
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                .await;
 
         // SAFETY: same env-lock scope as the set above.
         unsafe {
@@ -2202,14 +2126,9 @@ mod tests {
             .await;
         seed_jellyfin_metadata(&cache, "default").await;
 
-        let resolved = resolve_tool_fetch(
-            "ffmpeg",
-            &VersionSpec::Latest,
-            Some((&*cache, "default")),
-            CacheBypass::default(),
-            None,
-        )
-        .await;
+        let resolved =
+            resolve_tool_fetch("ffmpeg", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                .await;
 
         // SAFETY: same env-lock scope as the set above.
         unsafe {
@@ -2309,15 +2228,10 @@ mod tests {
                     "fetch-source media tool {name} missing canonical/OS expectation in this test"
                 )
             });
-            let (fetch, metadata) = resolve_tool_fetch(
-                name,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap();
+            let (fetch, metadata) =
+                resolve_tool_fetch(name, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap();
             assert_eq!(
                 metadata.canonical_version, *expected_canonical,
                 "tool {name}: canonical version mismatch"
@@ -2406,7 +2320,6 @@ mod tests {
                 tool_name,
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -2459,7 +2372,6 @@ mod tests {
                 "ffmpeg",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -2562,7 +2474,6 @@ mod tests {
                 "yt-dlp",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -2605,7 +2516,6 @@ mod tests {
                 "ffmpeg",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -2686,15 +2596,10 @@ mod tests {
 
         // — deno (tag "v2.2.12", v-prefixed, no filename rewrite) —
         {
-            let (fetch, metadata) = resolve_tool_fetch(
-                "deno",
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap();
+            let (fetch, metadata) =
+                resolve_tool_fetch("deno", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap();
             let canonical = metadata.canonical_version;
             assert_eq!(
                 canonical, "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1",
@@ -2739,7 +2644,6 @@ mod tests {
                 "rsgain",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -2780,15 +2684,10 @@ mod tests {
 
         // — sd (tag "v1.1.0", path + filename rewrite: sd-latest → sd-v1.1.0) —
         {
-            let (fetch, metadata) = resolve_tool_fetch(
-                "sd",
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap();
+            let (fetch, metadata) =
+                resolve_tool_fetch("sd", &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap();
             let canonical = metadata.canonical_version;
             assert_eq!(
                 canonical, "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3",
@@ -2831,15 +2730,8 @@ mod tests {
     #[tokio::test]
     async fn resolve_tool_fetch_media_tagger_canonical_is_git_hash() {
         let _env = lock_process_env();
-        let (_, metadata) = resolve_tool_fetch(
-            "media-tagger",
-            &VersionSpec::Latest,
-            None,
-            CacheBypass::default(),
-            None,
-        )
-        .await
-        .unwrap();
+        let (_, metadata) =
+            resolve_tool_fetch("media-tagger", &VersionSpec::Latest, None, None).await.unwrap();
         let canonical = metadata.canonical_version;
         // MEDIAPM_GIT_HASH is the compile-time constant — it may be empty in some
         // test environments without .git, but it must not panic.
@@ -2911,24 +2803,14 @@ mod tests {
             #[cfg(feature = "media-tag-edit")]
             crate::tools::workflows::media_tag_edit::MEDIA_TAG_EDIT_TOOL_ID,
         ] {
-            let (_, metadata1) = resolve_tool_fetch(
-                tool,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap();
-            let (_, metadata2) = resolve_tool_fetch(
-                tool,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap();
+            let (_, metadata1) =
+                resolve_tool_fetch(tool, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap();
+            let (_, metadata2) =
+                resolve_tool_fetch(tool, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap();
             assert_eq!(
                 metadata1.canonical_version, metadata2.canonical_version,
                 "canonical_version for {tool} must be deterministic"
@@ -2986,15 +2868,10 @@ mod tests {
 
         // All managed tools whose provider type is Fetch must have size_hint_bytes.
         for name in &["ffmpeg", "yt-dlp", "deno", "rsgain"] {
-            let (fetch, _metadata) = resolve_tool_fetch(
-                name,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("resolve {name}: {e}"));
+            let (fetch, _metadata) =
+                resolve_tool_fetch(name, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap_or_else(|e| panic!("resolve {name}: {e}"));
             for source in &fetch.sources {
                 assert!(
                     source.size_hint_bytes.is_some(),
@@ -3011,7 +2888,6 @@ mod tests {
                 "media-tagger",
                 &VersionSpec::Latest,
                 Some((&*cache, "default")),
-                CacheBypass::default(),
                 None,
             )
             .await
@@ -3334,15 +3210,12 @@ mod tests {
         }
 
         for name in crate::tools::preset::media_tool_ids() {
-            let (fetch, _) = resolve_tool_fetch(
-                name,
-                &VersionSpec::Latest,
-                Some((&*cache, "default")),
-                CacheBypass::default(),
-                None,
-            )
-            .await
-            .unwrap_or_else(|error| panic!("tool {name}: resolve should succeed, got {error:?}"));
+            let (fetch, _) =
+                resolve_tool_fetch(name, &VersionSpec::Latest, Some((&*cache, "default")), None)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("tool {name}: resolve should succeed, got {error:?}")
+                    });
 
             let mut payload_urls = 0_usize;
             for source in &fetch.sources {

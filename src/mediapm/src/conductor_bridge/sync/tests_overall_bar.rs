@@ -978,6 +978,7 @@ async fn an_expired_deadline_finishes_the_overall_bar_red() {
         Some(Arc::new(overall.clone())),
         Some(deadline),
         crate::config::RuntimeStepOutputConfig::default(),
+        crate::global::CacheTtls::default(),
     )
     .await;
     let Err(error) = error else { panic!("an expired budget must stop the phase before any work") };
