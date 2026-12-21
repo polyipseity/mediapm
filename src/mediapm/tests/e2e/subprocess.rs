@@ -105,7 +105,7 @@ pub(crate) fn seed_auth_file(workspace: &Path) {
 
 /// The banner a [`seed_auth_file`] workspace must print, in order.
 pub(crate) const SEEDED_AUTH_BANNER: [&str; 3] = [
-    "  \u{2192} Auth: GitHub octocat",
-    "  \u{2192} Auth: MusicBrainz alice (session stored)",
-    "  \u{2192} Auth: AcoustID keys stored",
+    "\u{2192} Auth: GitHub octocat",
+    "\u{2192} Auth: MusicBrainz alice (session stored)",
+    "\u{2192} Auth: AcoustID keys stored",
 ];

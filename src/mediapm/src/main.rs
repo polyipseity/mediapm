@@ -21,7 +21,7 @@ use mediapm::ToolRecheck;
 #[cfg(feature = "cli")]
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
-    StatusIcon, print_error, print_hint, print_result, print_status_report,
+    StatusIcon, format_report_block, print_error, print_hint, print_result,
     print_summary_diagnostics,
 };
 #[cfg(feature = "cli")]
@@ -135,31 +135,41 @@ fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
     print_summary_diagnostics(&summary.warnings, &[]);
 }
 
-fn main() -> anyhow::Result<()> {
-    let worker = std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(run)?;
-    worker.join().expect("the worker thread panicked")
+fn main() {
+    let worker = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(run)
+        .expect("failed to spawn the mediapm worker thread");
+    if let Err(payload) = worker.join() {
+        std::panic::resume_unwind(payload);
+    }
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() {
     tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(32 * 1024 * 1024)
         .enable_all()
-        .build()?
-        .block_on(async_main())
+        .build()
+        .expect("failed to build the mediapm tokio runtime")
+        .block_on(async_main());
 }
 
-async fn async_main() -> anyhow::Result<()> {
+async fn async_main() {
     #[cfg(feature = "cli")]
     {
         // The CLI body owns several service lifecycles, so its future is
         // deliberately heap-pinned rather than grown on this stack frame.
-        Box::pin(main_cli()).await?;
-        Ok(())
+        if let Err(err) = Box::pin(main_cli()).await {
+            // One shared error line for every binary, then exit 1. Nothing is
+            // alive to drop by now, so skipping destructors loses no state.
+            print_error(format!("{err:#}"));
+            std::process::exit(1);
+        }
     }
 
     #[cfg(not(feature = "cli"))]
     {
-        eprintln!("error: the mediapm binary requires the 'cli' feature");
+        print_error("the mediapm binary requires the 'cli' feature");
         std::process::exit(1);
     }
 }
@@ -672,12 +682,18 @@ async fn main_cli() -> anyhow::Result<()> {
         Command::Global { command } => match command {
             GlobalCommand::Path => {
                 let paths = resolve_global_paths(cli_tool_cache_dir.as_deref())?;
-                print_status_report(&[
-                    ("root_dir", &paths.root_dir.display() as &dyn std::fmt::Display),
-                    ("tool_cache_dir", &paths.tool_cache_dir.display()),
-                    ("tool_cache_store", &paths.tool_cache_store_dir.display()),
-                    ("tool_cache_index", &paths.tool_cache_index.display()),
-                ]);
+                println!(
+                    "{}",
+                    format_report_block(
+                        "global path",
+                        &[
+                            ("root_dir", &paths.root_dir.display() as &dyn std::fmt::Display),
+                            ("tool_cache_dir", &paths.tool_cache_dir.display()),
+                            ("tool_cache_store", &paths.tool_cache_store_dir.display()),
+                            ("tool_cache_index", &paths.tool_cache_index.display()),
+                        ],
+                    )
+                );
                 Ok(())
             }
             GlobalCommand::Init => {
@@ -694,15 +710,21 @@ async fn main_cli() -> anyhow::Result<()> {
             GlobalCommand::ToolCache { command } => match command {
                 GlobalToolCacheCommand::Status => {
                     let status = global_tool_cache_status(cli_tool_cache_dir.as_deref()).await?;
-                    print_status_report(&[
-                        (
-                            "tool_cache_dir",
-                            &status.tool_cache_dir.display() as &dyn std::fmt::Display,
-                        ),
-                        ("store_dir", &status.store_dir.display()),
-                        ("index", &status.index.display()),
-                        ("entry_count", &status.entry_count),
-                    ]);
+                    println!(
+                        "{}",
+                        format_report_block(
+                            "global tool cache status",
+                            &[
+                                (
+                                    "tool_cache_dir",
+                                    &status.tool_cache_dir.display() as &dyn std::fmt::Display,
+                                ),
+                                ("store_dir", &status.store_dir.display()),
+                                ("index", &status.index.display()),
+                                ("entry_count", &status.entry_count),
+                            ],
+                        )
+                    );
                     Ok(())
                 }
                 GlobalToolCacheCommand::Prune => {
@@ -2281,7 +2303,7 @@ mod tests {
         };
         assert_eq!(
             mediapm::output::render_summary_diagnostics(&summary.warnings, &[]),
-            "  Δ backfilled resolved fields for 3 tool(s)\n",
+            "Δ backfilled resolved fields for 3 tool(s)\n",
             "the shared renderer keeps the tool warning line shape"
         );
     }

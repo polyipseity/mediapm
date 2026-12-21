@@ -19,8 +19,8 @@ pub mod observer;
 pub mod progress;
 
 pub use mediapm_utils::report::{
-    StatusIcon, format_duration, format_result_line, print_error, print_heading, print_hint,
-    print_result, print_status_report, print_warning,
+    StatusIcon, format_duration, format_note_line, format_report_block, format_result_line,
+    print_error, print_heading, print_hint, print_result, print_warning,
 };
 pub use progress::{
     DimensionSource, ProgressBarApi, ProgressBarHandle, ProgressScreen, ProgressScreenApi,
@@ -31,7 +31,6 @@ use crate::auth::error::AuthError;
 use crate::auth::service::AuthServiceId;
 use crate::auth::store::{AuthFile, load_auth_file};
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
-use console::style;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -306,20 +305,12 @@ pub fn tool_sync_icon(summary: &ToolsSyncSummary) -> StatusIcon {
 
 /// Renders summary diagnostics: warnings first, then errors.
 ///
-/// One renderer keeps the `Δ` and `✗` line shapes in one place, so every
-/// summary printer that carries warnings or errors writes the same lines.
+/// Delegates to [`mediapm_utils::report::render_diagnostics`], the one owner of
+/// the `Δ` and `✗` line shapes, so every summary printer in every CLI writes the
+/// same lines.
 #[must_use]
 pub fn render_summary_diagnostics(warnings: &[String], errors: &[String]) -> String {
-    let mut rendered = String::new();
-    for warning in warnings {
-        writeln!(rendered, "  {} {warning}", style("\u{0394}").yellow())
-            .expect("writing to a String cannot fail");
-    }
-    for error in errors {
-        writeln!(rendered, "{} {error}", style("\u{2717}").red().bold())
-            .expect("writing to a String cannot fail");
-    }
-    rendered
+    mediapm_utils::report::render_diagnostics(warnings, errors)
 }
 
 /// Prints summary diagnostics on stderr, with errors after warnings.
@@ -452,24 +443,17 @@ fn render_skipped_step_line(label: &str) -> String {
     format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
 }
 
-/// The `→` marker every note line leads with, styled once.
-///
-/// The root announcement and the post-run report share it, so the note
-/// vocabulary is defined in one place instead of once per line.
-fn note_prefix() -> impl std::fmt::Display {
-    style("\u{2192}").cyan().bold()
-}
-
 /// Renders the workflow-phase announcement of the step-outputs root.
 ///
 /// The root is the only path known before a run, so the workflow phase prints
 /// it before starting any workflow. It shares the `→` note vocabulary of the
-/// post-run [`render_sync_report`] lines, and its wording comes from
+/// post-run [`render_sync_report`] lines through
+/// [`mediapm_utils::report::format_note_line`], and its wording comes from
 /// [`mediapm_conductor::step_outputs_root_line`] so the conductor CLI and the
 /// mediapm sync cannot drift apart.
 #[must_use]
 pub fn render_step_outputs_root_line(root: &Path) -> String {
-    format!("  {} {}", note_prefix(), mediapm_conductor::step_outputs_root_line(root))
+    format_note_line(mediapm_conductor::step_outputs_root_line(root))
 }
 
 /// Renders the auth-in-use banner: one line per stored service, in a fixed
@@ -522,9 +506,9 @@ pub fn render_auth_in_use(auth: Option<&AuthFile>) -> String {
     rendered
 }
 
-/// One banner line: the shared `→` note prefix and the service's display label.
+/// One banner line: the shared `→` note marker and the service's display label.
 fn render_auth_line(service: AuthServiceId, detail: &str) -> String {
-    format!("  {} Auth: {} {detail}\n", note_prefix(), service.label())
+    format!("{}\n", format_note_line(format!("Auth: {} {detail}", service.label())))
 }
 
 /// Loads and renders the auth-in-use banner for `auth_file`.
@@ -603,7 +587,7 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
     // where a reader looks, and the manifest inside indexes the rest. Printed
     // only when the conductor wrote one, so an empty run says nothing.
     for dir in &summary.step_outputs_dirs {
-        writeln!(rendered, "  {} Step outputs: {}", note_prefix(), dir.display())
+        writeln!(rendered, "{}", format_note_line(format!("Step outputs: {}", dir.display())))
             .expect("writing to a String cannot fail");
     }
     rendered
@@ -710,8 +694,8 @@ mod tests {
                 "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
                 "\u{2013} workflow     executed=0 cached=0 failed=0\n",
                 "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
-                "  \u{2192} Step outputs: /tmp/mediapm-outputs/1000\n",
-                "  \u{2192} Step outputs: /tmp/mediapm-outputs/2000\n",
+                "\u{2192} Step outputs: /tmp/mediapm-outputs/1000\n",
+                "\u{2192} Step outputs: /tmp/mediapm-outputs/2000\n",
             ),
             "one directory line per written run folder, in summary order"
         );
@@ -736,7 +720,7 @@ mod tests {
     fn step_outputs_root_line_renders_the_literal_announcement() {
         assert_eq!(
             super::render_step_outputs_root_line(std::path::Path::new("/tmp/mediapm-outputs")),
-            "  \u{2192} Step outputs root: /tmp/mediapm-outputs",
+            "\u{2192} Step outputs root: /tmp/mediapm-outputs",
             "two-space indent, the note arrow, then the conductor's root wording"
         );
     }
@@ -968,7 +952,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&github)),
-            "  \u{2192} Auth: GitHub octocat\n"
+            "\u{2192} Auth: GitHub octocat\n"
         );
 
         let musicbrainz = AuthFile {
@@ -997,7 +981,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&musicbrainz)),
-            "  \u{2192} Auth: MusicBrainz alice (session stored)\n"
+            "\u{2192} Auth: MusicBrainz alice (session stored)\n"
         );
 
         let acoustid = AuthFile {
@@ -1012,7 +996,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&acoustid)),
-            "  \u{2192} Auth: AcoustID keys stored\n"
+            "\u{2192} Auth: AcoustID keys stored\n"
         );
     }
 
@@ -1054,9 +1038,9 @@ mod tests {
         assert_eq!(
             crate::output::render_auth_in_use(Some(&auth)),
             concat!(
-                "  \u{2192} Auth: GitHub octocat\n",
-                "  \u{2192} Auth: MusicBrainz alice (session stored)\n",
-                "  \u{2192} Auth: AcoustID keys stored\n",
+                "\u{2192} Auth: GitHub octocat\n",
+                "\u{2192} Auth: MusicBrainz alice (session stored)\n",
+                "\u{2192} Auth: AcoustID keys stored\n",
             )
         );
     }
@@ -1074,7 +1058,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&github)),
-            "  \u{2192} Auth: GitHub account unknown\n"
+            "\u{2192} Auth: GitHub account unknown\n"
         );
 
         let musicbrainz = AuthFile {
@@ -1098,7 +1082,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&musicbrainz)),
-            "  \u{2192} Auth: MusicBrainz account name unavailable (session stored)\n"
+            "\u{2192} Auth: MusicBrainz account name unavailable (session stored)\n"
         );
     }
 
