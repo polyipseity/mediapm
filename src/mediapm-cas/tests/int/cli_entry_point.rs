@@ -20,7 +20,8 @@
 //! so the module is gated to match.
 
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 use bytes::Bytes;
 use mediapm_cas::api::{CasApi, CasMaintenanceApi, ConstraintApi};
@@ -77,6 +78,8 @@ const SHELL_REGISTRATIONS: &[ShellRegistration] = &[
 struct BinaryRun {
     /// Whether the process exited with a success status.
     success: bool,
+    /// The process exit code, or `None` when a signal ended it.
+    code: Option<i32>,
     /// Everything the process wrote to standard output.
     stdout: String,
     /// Everything the process wrote to standard error.
@@ -90,12 +93,28 @@ struct BinaryRun {
 /// no target-directory path is guessed. A missing binary is a build
 /// configuration failure, and `.expect` reports it as one.
 fn run_binary(args: &[&str]) -> BinaryRun {
-    let output = Command::new(env!("CARGO_BIN_EXE_mediapm-cas"))
+    run_binary_with_stdin(args, b"")
+}
+
+/// Runs the built CAS binary with `args`, feeding `stdin` to it, and captures
+/// its result.
+///
+/// Separate from [`run_binary`] because `put` reads the blob from standard
+/// input: closing an empty pipe is what a caller with no payload would do, and
+/// a test that needs to write bytes needs the pipe kept open while it does.
+fn run_binary_with_stdin(args: &[&str], stdin: &[u8]) -> BinaryRun {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mediapm-cas"))
         .args(args)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("spawn the mediapm-cas binary");
+    child.stdin.as_mut().expect("piped stdin").write_all(stdin).expect("write to the CAS stdin");
+    let output = child.wait_with_output().expect("wait for the mediapm-cas binary");
     BinaryRun {
         success: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("CAS stdout is utf-8"),
         stderr: String::from_utf8(output.stderr).expect("CAS stderr is utf-8"),
     }
@@ -211,20 +230,14 @@ async fn corrupted_lists_recorded_objects() {
         let cas = common::open_file_cas_verifying_at(dir.path()).await;
         common::form_paths(&cas, target)
     };
-    assert!(
-        run.stdout.contains(&target.to_hex()),
-        "output must name the corrupt hash; stdout: {}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains(&format!("  full:  {}", full.display())),
-        "output must name the full candidate path; stdout: {}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains(&format!("  delta: {}", delta.display())),
-        "output must name the delta candidate path; stdout: {}",
-        run.stdout
+    assert_eq!(
+        run.stdout,
+        format!(
+            "\u{0394} corrupt objects    count=1\n  {target}:\n    full: {}\n    delta: {}\n",
+            full.display(),
+            delta.display(),
+        ),
+        "the corrupt record is a warning line plus one nested item block",
     );
 }
 
@@ -278,5 +291,128 @@ fn drain_prints_the_exact_convergence_report() {
             "  corrupted objects: 0\n",
             "  converged epoch: 0\n",
         )
+    );
+}
+
+/// `stat` prints an object report block with the hash, length, and encoding.
+///
+/// The block is the human face of [`ObjectMeta`]: a heading names the subject
+/// and every fact is an indented `key: value` line, so a reader never parses a
+/// sentence to find the length.
+#[tokio::test]
+async fn stat_prints_an_object_report_block() {
+    let dir = common::output_dir();
+    let payload = b"stat block payload";
+    let hash = {
+        let cas = common::open_file_cas_verifying_at(dir.path()).await;
+        cas.put(Bytes::from_static(payload)).await.unwrap()
+    };
+
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+    let run = run_binary(&["--storage", storage, "stat", &hash.to_string()]);
+
+    assert!(run.success, "`stat` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!("object:\n  hash: {hash}\n  len: {}\n  encoding: Full\n", payload.len()),
+    );
+}
+
+/// `delete` prints one result line naming the object it removed, and the
+/// object is gone afterwards.
+#[tokio::test]
+async fn delete_prints_a_result_line_and_removes_the_object() {
+    let dir = common::output_dir();
+    let hash = {
+        let cas = common::open_file_cas_verifying_at(dir.path()).await;
+        cas.put(Bytes::from_static(b"delete me")).await.unwrap()
+    };
+
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+    let run = run_binary(&["--storage", storage, "delete", &hash.to_string()]);
+
+    assert!(run.success, "`delete` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("\u{2713} delete object    hash={hash}\n"));
+    assert!(run.stderr.is_empty(), "a successful delete says nothing on stderr: {}", run.stderr);
+
+    let after = run_binary(&["--storage", storage, "get", &hash.to_string()]);
+    assert_eq!(after.code, Some(1), "the deleted object must not read back");
+}
+
+/// `corrupted` on a store with no records is a no-change line, not a sentence.
+#[test]
+fn corrupted_with_no_records_prints_the_no_change_line() {
+    let dir = common::output_dir();
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--storage", storage, "corrupted"]);
+
+    assert!(run.success, "`corrupted` exited with failure; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "\u{2013} corrupt objects    count=0\n");
+}
+
+/// A failed command prints one shared `✗` line on stderr, nothing on stdout,
+/// and exits 1.
+///
+/// The line is the vocabulary's error class, not Rust's default `Error:`
+/// rendering: every binary of the workspace reports a top-level failure the
+/// same way, so a reader (or a script) sees one shape.
+#[test]
+fn an_unknown_object_is_one_shared_error_line_and_exit_one() {
+    let dir = common::output_dir();
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+    let absent = mediapm_cas::Hash::from_content(b"never stored");
+
+    let run = run_binary(&["--storage", storage, "get", &absent.to_string()]);
+
+    assert_eq!(run.code, Some(1), "a failed command exits 1");
+    assert!(run.stdout.is_empty(), "a failed command writes no stdout: {}", run.stdout);
+    assert_eq!(run.stderr, format!("\u{2717} object {absent} not found\n"));
+    assert!(
+        !run.stderr.contains("Error:"),
+        "the default anyhow rendering must not reach stderr: {}",
+        run.stderr
+    );
+}
+
+/// `put` and `get` are machine commands: the hash and the blob bytes are the
+/// whole stdout, with no glyph, spacing, or diagnostic mixed in.
+#[test]
+fn put_and_get_keep_machine_output_undecorated() {
+    let dir = common::output_dir();
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+    let payload = b"machine output payload";
+
+    let put = run_binary_with_stdin(&["--storage", storage, "put"], payload);
+    assert!(put.success, "`put` exited with failure; stderr: {}", put.stderr);
+    assert!(put.stderr.is_empty(), "`put` writes no stderr: {}", put.stderr);
+    let hash = put.stdout.trim_end();
+    assert!(!hash.is_empty(), "`put` prints the hash");
+    assert!(
+        !put.stdout.contains('\u{2713}') && !put.stdout.contains('\u{2192}'),
+        "the hash is raw, with no glyph: {}",
+        put.stdout
+    );
+
+    let get = run_binary(&["--storage", storage, "get", hash]);
+    assert!(get.success, "`get` exited with failure; stderr: {}", get.stderr);
+    assert_eq!(get.stdout.as_bytes(), payload, "`get` writes the blob bytes only");
+    assert!(get.stderr.is_empty(), "`get` writes no stderr: {}", get.stderr);
+
+    let completions = run_binary(&["completions", "bash"]);
+    assert!(
+        completions.success,
+        "`completions` exited with failure; stderr: {}",
+        completions.stderr
+    );
+    assert!(!completions.stdout.is_empty(), "`completions` writes a script");
+    assert!(
+        completions.stderr.is_empty(),
+        "`completions` writes no stderr: {}",
+        completions.stderr
+    );
+    assert!(
+        !completions.stdout.contains('\u{2713}') && !completions.stdout.contains('\u{2192}'),
+        "a completion script is machine output, with no human glyph",
     );
 }

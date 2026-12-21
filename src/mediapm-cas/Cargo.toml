@@ -9,7 +9,7 @@ description = "CAS foundation for mediapm"
 
 [features]
 default = ["cli"]
-cli = ["dep:anyhow", "dep:clap", "dep:clap_complete", "dep:mediapm-cas-cli"]
+cli = ["dep:anyhow", "dep:clap", "dep:clap_complete", "dep:mediapm-cas-cli", "mediapm-utils/report"]
 large-tests = []
 
 [lints]
