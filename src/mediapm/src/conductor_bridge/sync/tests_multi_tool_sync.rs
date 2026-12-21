@@ -773,9 +773,13 @@ async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
     .await;
 }
 
-/// The configured `recheck = always` (workspace `mediapm.ncl`, no CLI
-/// override) gets the same zero-HTTP guarantee as the `--recheck always`
-/// flag arm above.
+/// The configured `recheck = always` on the desired tool (no CLI override)
+/// gets the same zero-HTTP guarantee as the `--recheck always` flag arm above.
+///
+/// A fresh workspace has no deployment record to reuse, so this arm pins the
+/// zero-HTTP guarantee of the config path but cannot fail if the config value
+/// is dropped: the resolve happens either way. The record-based decision is
+/// `tests_skip_path::recheck_always_resolves_despite_a_matching_record`.
 #[tokio::test]
 async fn recheck_always_from_config_serves_a_fresh_metadata_entry_without_a_request() {
     assert_always_recheck_serves_a_fresh_metadata_entry(ToolRecheck::Always, None).await;

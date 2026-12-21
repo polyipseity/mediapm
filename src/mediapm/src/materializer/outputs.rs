@@ -94,6 +94,16 @@ pub(super) struct OutputRecord {
     pub(super) len: u64,
     /// Modification time in nanoseconds since the unix epoch.
     pub(super) mtime_nanos: u64,
+    /// Provenance of a record the zip-member path wrote: the pack hash and the
+    /// member name, joined as `"{pack_hash}:{member}"`.
+    ///
+    /// Absent for every other output, and for records an older build wrote.
+    /// It is what lets a later run prove a zip-member target unchanged without
+    /// reading and inflating the pack again: the same pack and member name
+    /// cannot yield different member bytes, so the recorded hash still
+    /// describes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) zip_member_source: Option<String>,
 }
 
 /// The cache file as it sits on disk.
@@ -259,10 +269,80 @@ impl OutputCache {
             Ok(confirmed) => confirmed,
             Err(poisoned) => poisoned.into_inner(),
         };
+        // A later confirmation of the same bytes does not change where they
+        // came from: the verification pass re-stamps a file the write path
+        // already proved, and dropping the provenance there would make the
+        // next run inflate the pack again. A record naming other bytes keeps
+        // nothing, because its source describes content this one is not.
+        let hash_text = hash.to_string();
+        let zip_member_source = self
+            .remembered
+            .get(relative_path)
+            .filter(|record| record.hash == hash_text)
+            .and_then(|record| record.zip_member_source.clone());
         confirmed.insert(
             relative_path.to_string(),
-            OutputRecord { hash: hash.to_string(), len, mtime_nanos },
+            OutputRecord { hash: hash_text, len, mtime_nanos, zip_member_source },
         );
+    }
+
+    /// Record that `relative_path` was just written from the ZIP member named
+    /// by `zip_member_source` (the pack hash and member name, joined with
+    /// `:`), so a later run can decide it without inflating the pack.
+    ///
+    /// The hash, length and modification time mean what they do in
+    /// [`Self::confirm`]; the source is what makes them reusable for a member
+    /// whose bytes are only knowable by extraction.
+    pub(super) fn confirm_zip_member(
+        &self,
+        relative_path: &str,
+        hash: &Hash,
+        len: u64,
+        mtime_nanos: Option<u64>,
+        zip_member_source: &str,
+    ) {
+        let Some(mtime_nanos) = mtime_nanos else {
+            return;
+        };
+        let mut confirmed = match self.confirmed.lock() {
+            Ok(confirmed) => confirmed,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        confirmed.insert(
+            relative_path.to_string(),
+            OutputRecord {
+                hash: hash.to_string(),
+                len,
+                mtime_nanos,
+                zip_member_source: Some(zip_member_source.to_string()),
+            },
+        );
+    }
+
+    /// The recorded hash for `relative_path` when it was written from this
+    /// same pack and member and still holds the recorded length and
+    /// modification time.
+    ///
+    /// `None` means the answer has to come from the bytes: no record, a record
+    /// from another source, one describing another file, or a filesystem that
+    /// reports no modification time. A hash that does not parse reads the
+    /// same way, because a record this build cannot interpret proves nothing.
+    pub(super) fn current_zip_member(
+        &self,
+        relative_path: &str,
+        zip_member_source: &str,
+        len: u64,
+        mtime_nanos: Option<u64>,
+    ) -> Option<Hash> {
+        let mtime_nanos = mtime_nanos?;
+        let record = self.remembered.get(relative_path)?;
+        if record.zip_member_source.as_deref() != Some(zip_member_source)
+            || record.len != len
+            || record.mtime_nanos != mtime_nanos
+        {
+            return None;
+        }
+        record.hash.parse().ok()
     }
 
     /// Write this run's records, and only this run's.
@@ -366,7 +446,12 @@ mod tests {
             version: CACHE_VERSION,
             outputs: BTreeMap::from([(
                 relative_path.to_string(),
-                OutputRecord { hash: "blake3:recorded".to_string(), len: 7, mtime_nanos: 7 },
+                OutputRecord {
+                    hash: "blake3:recorded".to_string(),
+                    len: 7,
+                    mtime_nanos: 7,
+                    zip_member_source: None,
+                },
             )]),
         })
         .unwrap()
@@ -387,7 +472,12 @@ mod tests {
             version: CACHE_VERSION + 1,
             outputs: BTreeMap::from([(
                 "song".to_string(),
-                OutputRecord { hash: "blake3:nonsense".to_string(), len: 7, mtime_nanos: 7 },
+                OutputRecord {
+                    hash: "blake3:nonsense".to_string(),
+                    len: 7,
+                    mtime_nanos: 7,
+                    zip_member_source: None,
+                },
             )]),
         })
         .unwrap();

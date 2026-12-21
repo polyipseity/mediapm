@@ -954,42 +954,86 @@ async fn prepare_hierarchy_entry(
                     lookup.ffmpeg_slot_limits.max_input_slots,
                     lookup.ffmpeg_slot_limits.max_output_slots,
                 )?;
-                let extracted_bytes = match binding
-                    .as_ref()
-                    .and_then(|binding| binding.zip_member.as_deref())
-                {
-                    Some(zip_member) => {
-                        let zip_bytes = shared.cas.get(hash).await.map_err(|source| {
-                            MediaPmError::Workflow(format!(
-                                "reading ZIP variant '{hash}' for media '{media_id}' \
-                                     variant '{effective_variant}' member extraction: {source}"
-                            ))
-                        })?;
-                        Some(extract_zip_member_bytes(&zip_bytes, zip_member).map_err(|error| {
-                            MediaPmError::Workflow(format!(
-                                "extracting ZIP member '{zip_member}' for media \
-                                             '{media_id}' variant '{effective_variant}': {error}"
-                            ))
-                        })?)
+                let zip_member = binding.as_ref().and_then(|binding| binding.zip_member.as_deref());
+                // A record an earlier run wrote names the pack and member it
+                // came from. When both are unchanged the member's bytes cannot
+                // differ, so the target is judged against the recorded hash,
+                // length and time without reading the pack at all. A filesystem
+                // that reports no modification time has no record to trust and
+                // falls through to extraction.
+                let target_metadata = tokio::fs::metadata(&target_path).await.ok();
+                let recorded_member_hash = match (zip_member, &target_metadata) {
+                    (Some(zip_member), Some(metadata)) if metadata.is_file() => {
+                        let len = metadata.len();
+                        let mtime_nanos = outputs::mtime_nanos(metadata);
+                        let source = format!("{hash}:{zip_member}");
+                        let hit = shared.outputs.current_zip_member(
+                            &relative_path,
+                            &source,
+                            len,
+                            mtime_nanos,
+                        );
+                        if let Some(member_hash) = hit {
+                            // Re-confirm the record the hit answered from, as
+                            // the non-member skip path does: the flush drops
+                            // paths this run never confirmed.
+                            shared.outputs.confirm(&relative_path, &member_hash, len, mtime_nanos);
+                        }
+                        hit
                     }
-                    None => None,
+                    _ => None,
                 };
-                // The hash and length the target must hold: the member's for
-                // a zip-member variant, the store object's otherwise.
-                let expected_hash = extracted_bytes.as_deref().map_or(hash, Hash::from_content);
-
-                let already_correct = match extracted_bytes.as_deref() {
-                    Some(bytes) => {
-                        shared
-                            .target_already_holds_with_len(
-                                &relative_path,
-                                &expected_hash,
-                                &target_path,
-                                bytes.len() as u64,
-                            )
-                            .await
+                let extracted_bytes = if recorded_member_hash.is_some() {
+                    None
+                } else {
+                    match zip_member {
+                        Some(zip_member) => {
+                            let zip_bytes = shared.cas.get(hash).await.map_err(|source| {
+                                MediaPmError::Workflow(format!(
+                                    "reading ZIP variant '{hash}' for media '{media_id}' \
+                                     variant '{effective_variant}' member extraction: {source}"
+                                ))
+                            })?;
+                            Some(extract_zip_member_bytes(&zip_bytes, zip_member).map_err(
+                                |error| {
+                                    MediaPmError::Workflow(format!(
+                                        "extracting ZIP member '{zip_member}' for media \
+                                             '{media_id}' variant '{effective_variant}': {error}"
+                                    ))
+                                },
+                            )?)
+                        }
+                        None => None,
                     }
-                    None => shared.target_already_holds(&relative_path, &hash, &target_path).await,
+                };
+                // The hash and length the target must hold: the recorded
+                // member's for a proven-unchanged zip-member variant, the
+                // member's for a fresh extraction, the store object's
+                // otherwise.
+                let expected_hash = match (&recorded_member_hash, extracted_bytes.as_deref()) {
+                    (Some(member_hash), _) => *member_hash,
+                    (None, Some(bytes)) => Hash::from_content(bytes),
+                    (None, None) => hash,
+                };
+
+                let already_correct = if recorded_member_hash.is_some() {
+                    true
+                } else {
+                    match extracted_bytes.as_deref() {
+                        Some(bytes) => {
+                            shared
+                                .target_already_holds_with_len(
+                                    &relative_path,
+                                    &expected_hash,
+                                    &target_path,
+                                    bytes.len() as u64,
+                                )
+                                .await
+                        }
+                        None => {
+                            shared.target_already_holds(&relative_path, &hash, &target_path).await
+                        }
+                    }
                 };
 
                 if already_correct {
@@ -1030,7 +1074,15 @@ async fn prepare_hierarchy_entry(
                         }
                     })?;
                     crate::materializer::commit::ensure_managed_path_readonly(&target_path)?;
-                    shared.confirm(&relative_path, &target_path, &expected_hash).await;
+                    shared
+                        .confirm_zip_member(
+                            &relative_path,
+                            &target_path,
+                            &expected_hash,
+                            &hash,
+                            zip_member,
+                        )
+                        .await;
                     expected_hash
                 } else {
                     materialize_file_entry(&target_path, &relative_path, &hash, shared).await?;
@@ -2358,6 +2410,37 @@ impl SyncSharedState {
         };
         let mtime_nanos = outputs::mtime_nanos(&metadata);
         self.outputs.confirm(relative_path, hash, metadata.len(), mtime_nanos);
+    }
+
+    /// Record that `target_path` was just written from `zip_member` of the pack
+    /// `pack_hash` names, or from `hash` directly when `zip_member` is `None`.
+    ///
+    /// The provenance is what a later run needs to decide the target without
+    /// inflating the pack, so it is recorded here rather than left to a caller.
+    /// Metadata is read after the write landed, for the reason
+    /// [`Self::confirm`] gives.
+    async fn confirm_zip_member(
+        &self,
+        relative_path: &str,
+        target_path: &Path,
+        hash: &Hash,
+        pack_hash: &Hash,
+        zip_member: Option<&str>,
+    ) {
+        let Ok(metadata) = tokio::fs::metadata(target_path).await else {
+            return;
+        };
+        let mtime_nanos = outputs::mtime_nanos(&metadata);
+        match zip_member {
+            Some(zip_member) => self.outputs.confirm_zip_member(
+                relative_path,
+                hash,
+                metadata.len(),
+                mtime_nanos,
+                &format!("{pack_hash}:{zip_member}"),
+            ),
+            None => self.outputs.confirm(relative_path, hash, metadata.len(), mtime_nanos),
+        }
     }
 
     /// Whether every file an entry resolves to is already on disk holding what

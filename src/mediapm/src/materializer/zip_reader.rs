@@ -38,6 +38,25 @@ use std::collections::BTreeSet;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
+// How many ZIP members this thread inflated, counted for tests only.
+//
+// A skip that still inflates the pack is invisible in the materialize report
+// (the path is counted as skipped either way), so the cost is pinned here
+// instead: the zip-member tests assert it does not grow on an unchanged
+// second sync. Per thread rather than global so tests running in parallel in
+// one process do not count each other's extractions; the async tests run on
+// the current thread, and the extraction is synchronous inside the task.
+#[cfg(test)]
+thread_local! {
+    static ZIP_MEMBER_INFLATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// This thread's ZIP-member inflation count (tests only).
+#[cfg(test)]
+pub(super) fn zip_member_inflations() -> usize {
+    ZIP_MEMBER_INFLATIONS.with(std::cell::Cell::get)
+}
+
 use mediapm_cas::Hash;
 use regex::Regex;
 use zip::ZipArchive;
@@ -234,6 +253,8 @@ pub(super) fn extract_zip_member_bytes(
     zip_bytes: &[u8],
     member_key: &str,
 ) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    ZIP_MEMBER_INFLATIONS.with(|count| count.set(count.get() + 1));
     if member_key.is_empty() || member_key.contains('/') || member_key.contains('\\') {
         return Err(
             "ZIP member key must be non-empty and must not contain path separators".to_string()

@@ -161,7 +161,14 @@ async fn a_zip_member_variant_that_is_unchanged_is_skipped_on_the_next_sync() {
     let document = zip_member_media_document(&input_hash.to_string(), &pack_hash.to_string());
     let mut state = MediaPmState::default();
 
+    let inflations_before = super::zip_reader::zip_member_inflations();
     let first = run_sync(&paths, &document, &mut state, &cas, None, None).await;
+    let inflations_after_first = super::zip_reader::zip_member_inflations();
+    assert!(
+        inflations_after_first > inflations_before,
+        "the first run has no record to trust, so it must read and inflate the pack: \
+         {inflations_before} -> {inflations_after_first}"
+    );
     assert_eq!(
         (first.materialized_paths, first.skipped_paths, first.missing_paths),
         (1, 0, 0),
@@ -196,6 +203,12 @@ async fn a_zip_member_variant_that_is_unchanged_is_skipped_on_the_next_sync() {
     let written_mtime = metadata.modified().unwrap();
 
     let second = run_sync(&paths, &document, &mut state, &cas, None, None).await;
+    assert_eq!(
+        super::zip_reader::zip_member_inflations(),
+        inflations_after_first,
+        "the record the first run wrote names this pack and member, so the skip must be decided \
+         from it without inflating the pack again"
+    );
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
         (0, 1, 0),
