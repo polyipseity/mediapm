@@ -337,7 +337,11 @@ async fn mocked_online_musicbrainz_cli_login_status_logout_use_the_mock() {
         )
         .await
         .expect("CLI logout");
-    assert!(logout.render_plain().contains("revoked"), "logout must report revocation");
+    assert_eq!(
+        logout.render_plain(),
+        "\u{2713} MusicBrainz: not logged in",
+        "logout must report the shared state line"
+    );
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
     assert!(stored.services.musicbrainz.is_none(), "logout must remove the local record");
 }
@@ -373,7 +377,11 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         )
         .await
         .expect("CLI login");
-    assert!(login.render_plain().contains("validated"), "login must report a validated key");
+    assert_eq!(
+        login.render_plain(),
+        "\u{2713} AcoustID: logged in",
+        "login must report the shared state line"
+    );
     assert_eq!(mock.acoustid_probe_count(), 1, "login probes the key once");
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");
     let credential = stored.services.acoustid.expect("stored credential");
@@ -418,9 +426,10 @@ async fn mocked_online_acoustid_cli_login_status_logout_keep_logout_local() {
         )
         .await
         .expect("CLI logout");
-    assert!(
-        logout.render_plain().contains("https://acoustid.org/api-key"),
-        "logout must direct the user to the API-key page"
+    assert_eq!(
+        logout.render_plain(),
+        "\u{2713} AcoustID: not logged in",
+        "logout must report the shared state line"
     );
     assert_eq!(mock.acoustid_probe_count(), 1, "logout must not call the service");
     let stored = load_auth_file(&auth_file).expect("load auth file").expect("auth file");

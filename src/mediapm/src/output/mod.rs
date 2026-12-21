@@ -28,7 +28,7 @@ pub use progress::{
 };
 
 use crate::auth::error::AuthError;
-use crate::auth::service::AuthServiceId;
+use crate::auth::service::{AuthReportEntry, AuthServiceId, AuthSessionState};
 use crate::auth::store::{AuthFile, load_auth_file};
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use std::fmt::Write;
@@ -455,59 +455,64 @@ pub fn render_step_outputs_line(run_dir: &Path) -> String {
     format_note_line(mediapm_conductor::step_outputs_line(run_dir))
 }
 
-/// Renders the auth-in-use banner: one line per stored service, in a fixed
-/// `GitHub`, `MusicBrainz`, `AcoustID` order.
+/// Renders the auth-in-use banner: one note line per logged-in service, in a
+/// fixed `GitHub`, `MusicBrainz`, `AcoustID` order.
 ///
 /// Every line comes from the stored `auth.json` alone, so rendering never
-/// touches the network: a service is named because a credential is stored for
-/// it, not because a request just succeeded. Secrets are never rendered; a line
-/// carries only an account name, a session marker, or the fact that keys exist.
+/// touches the network: a service is named because a stored credential is
+/// usable, not because a request just succeeded. Each line is the shared
+/// `<Service>: <state>` template behind the `→` note marker: `logged in as
+/// <account>` when an identity is cached, plain `logged in` when it is not.
 ///
-/// A `MusicBrainz` record without a session is not logged in (the same rule
-/// `auth status` applies), so it adds no line. A `GitHub` token stored offline
-/// has an empty login and reads `account unknown`; a `MusicBrainz` session with
-/// no cached identity reads `account name unavailable`. An expired cached
-/// identity still names its account, exactly as offline status does.
+/// The `MusicBrainz` state is [`crate::auth::musicbrainz::offline_session_state`],
+/// the same builder `auth status --offline` uses, so the banner can never claim
+/// a login status reports as expired. Only logged-in services are announced: a
+/// `GitHub` or `AcoustID` credential is logged in when stored, and an expired
+/// `MusicBrainz` session adds no line.
 ///
-/// Returns an empty string when nothing is stored: a logged-out run has no auth
-/// to announce.
+/// Returns an empty string when nothing is logged in: a logged-out run has no
+/// auth to announce.
 #[must_use]
 pub fn render_auth_in_use(auth: Option<&AuthFile>) -> String {
     let Some(auth) = auth else {
         return String::new();
     };
-    let mut rendered = String::new();
+    let mut entries = Vec::new();
     if let Some(github) = &auth.services.github {
-        let account = match github.login.trim() {
-            "" => "account unknown",
-            login => login,
-        };
-        rendered.push_str(&render_auth_line(AuthServiceId::GitHub, account));
+        entries.push(AuthReportEntry {
+            service: AuthServiceId::GitHub,
+            state: AuthSessionState::LoggedIn,
+            account: (!github.login.trim().is_empty()).then(|| github.login.clone()),
+        });
     }
-    if let Some(musicbrainz) = &auth.services.musicbrainz
-        && musicbrainz.session.is_some()
-    {
-        let account = auth
-            .cache
-            .musicbrainz_identity
-            .as_ref()
-            .map(|entry| entry.value.username.trim())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("account name unavailable");
-        rendered.push_str(&render_auth_line(
-            AuthServiceId::MusicBrainz,
-            &format!("{account} (session stored)"),
-        ));
+    if let Some(entry) = musicbrainz_banner_entry(auth) {
+        entries.push(entry);
     }
     if auth.services.acoustid.is_some() {
-        rendered.push_str(&render_auth_line(AuthServiceId::AcoustId, "keys stored"));
+        entries.push(AuthReportEntry {
+            service: AuthServiceId::AcoustId,
+            state: AuthSessionState::LoggedIn,
+            account: None,
+        });
     }
-    rendered
+    entries.iter().filter(|entry| entry.state == AuthSessionState::LoggedIn).fold(
+        String::new(),
+        |mut rendered, entry| {
+            writeln!(rendered, "{}", format_note_line(entry.message()))
+                .expect("writing to a String cannot fail");
+            rendered
+        },
+    )
 }
 
-/// One banner line: the shared `→` note marker and the service's display label.
-fn render_auth_line(service: AuthServiceId, detail: &str) -> String {
-    format!("{}\n", format_note_line(format!("Auth: {} {detail}", service.label())))
+/// The `MusicBrainz` banner entry for a stored session, if any.
+///
+/// Shares the offline state builder with `auth status --offline` so the two
+/// cannot drift.
+fn musicbrainz_banner_entry(auth: &AuthFile) -> Option<AuthReportEntry> {
+    let token = &auth.services.musicbrainz.as_ref()?.session.as_ref()?.token;
+    let (state, account) = crate::auth::musicbrainz::offline_session_state(auth, token);
+    Some(AuthReportEntry { service: AuthServiceId::MusicBrainz, state, account })
 }
 
 /// Loads and renders the auth-in-use banner for `auth_file`.
@@ -936,7 +941,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&github)),
-            "\u{2192} Auth: GitHub octocat\n"
+            "\u{2192} GitHub: logged in as octocat\n"
         );
 
         let musicbrainz = AuthFile {
@@ -947,7 +952,7 @@ mod tests {
                     session: Some(MusicBrainzSession {
                         token: MusicBrainzToken {
                             access_token: "access".to_string(),
-                            refresh_token: None,
+                            refresh_token: Some("refresh".to_string()),
                             expires_at_unix: u64::MAX,
                             scopes: Vec::new(),
                             token_type: "Bearer".to_string(),
@@ -965,7 +970,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&musicbrainz)),
-            "\u{2192} Auth: MusicBrainz alice (session stored)\n"
+            "\u{2192} MusicBrainz: logged in as alice\n"
         );
 
         let acoustid = AuthFile {
@@ -980,7 +985,7 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&acoustid)),
-            "\u{2192} Auth: AcoustID keys stored\n"
+            "\u{2192} AcoustID: logged in\n"
         );
     }
 
@@ -1000,7 +1005,7 @@ mod tests {
                     session: Some(MusicBrainzSession {
                         token: MusicBrainzToken {
                             access_token: "access".to_string(),
-                            refresh_token: None,
+                            refresh_token: Some("refresh".to_string()),
                             expires_at_unix: u64::MAX,
                             scopes: Vec::new(),
                             token_type: "Bearer".to_string(),
@@ -1022,17 +1027,18 @@ mod tests {
         assert_eq!(
             crate::output::render_auth_in_use(Some(&auth)),
             concat!(
-                "\u{2192} Auth: GitHub octocat\n",
-                "\u{2192} Auth: MusicBrainz alice (session stored)\n",
-                "\u{2192} Auth: AcoustID keys stored\n",
+                "\u{2192} GitHub: logged in as octocat\n",
+                "\u{2192} MusicBrainz: logged in as alice\n",
+                "\u{2192} AcoustID: logged in\n",
             )
         );
     }
 
     /// An offline-stored `GitHub` token has no login, and a session with no
-    /// cached identity has no name: both lines say so instead of going blank.
+    /// cached identity has no name: both lines render the generic `logged in`
+    /// template rather than a placeholder word.
     #[test]
-    fn auth_banner_words_missing_identity() {
+    fn auth_banner_omits_an_unknown_account() {
         let github = AuthFile {
             services: AuthServices {
                 github: Some(GitHubCredential { token: "token".to_string(), login: String::new() }),
@@ -1042,10 +1048,40 @@ mod tests {
         };
         assert_eq!(
             crate::output::render_auth_in_use(Some(&github)),
-            "\u{2192} Auth: GitHub account unknown\n"
+            "\u{2192} GitHub: logged in\n"
         );
 
         let musicbrainz = AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_string(),
+                            refresh_token: Some("refresh".to_string()),
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&musicbrainz)),
+            "\u{2192} MusicBrainz: logged in\n"
+        );
+    }
+
+    /// A stored `MusicBrainz` session with no refresh token is expired, not
+    /// logged in, so the banner says nothing about it: the same mapping
+    /// `auth status --offline` reports, shared so the two cannot drift.
+    #[test]
+    fn auth_banner_is_silent_for_an_expired_musicbrainz_session() {
+        let auth = AuthFile {
             services: AuthServices {
                 musicbrainz: Some(MusicBrainzCredential {
                     client_id: "client".to_string(),
@@ -1062,12 +1098,14 @@ mod tests {
                 }),
                 ..AuthServices::default()
             },
-            ..AuthFile::default()
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "alice".to_string() },
+                    expires_at_unix: u64::MAX,
+                }),
+            },
         };
-        assert_eq!(
-            crate::output::render_auth_in_use(Some(&musicbrainz)),
-            "\u{2192} Auth: MusicBrainz account name unavailable (session stored)\n"
-        );
+        assert_eq!(crate::output::render_auth_in_use(Some(&auth)), "");
     }
 
     /// A `MusicBrainz` record with client credentials but no session is not a

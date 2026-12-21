@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use console::style;
-use mediapm_utils::report::StatusIcon;
+use mediapm_utils::report::{StatusIcon, format_state_line};
 use reqwest::Url;
 
 use super::error::AuthError;
@@ -277,6 +277,21 @@ pub enum AuthOutcome {
 }
 
 impl AuthOutcome {
+    /// One service's resulting state as the shared one-line message.
+    ///
+    /// Login and logout report through this so their success line is the same
+    /// template as `auth status` and the start banner; the success glyph is
+    /// added at render time.
+    pub(super) fn state(
+        service: AuthServiceId,
+        state: AuthSessionState,
+        account: Option<&str>,
+    ) -> Self {
+        Self::Message(
+            AuthReportEntry { service, state, account: account.map(str::to_owned) }.message(),
+        )
+    }
+
     /// Renders the outcome as plain text with glyphs and no ANSI escapes.
     #[must_use]
     pub fn render_plain(&self) -> String {
@@ -303,7 +318,7 @@ impl AuthOutcome {
                 if starts_with_status_glyph(text) {
                     text.clone()
                 } else {
-                    format!("{} {text}", StatusIcon::Success.styled_glyph())
+                    format_state_line(StatusIcon::Success, text)
                 }
             }
             Self::Report(report) => report.render_styled(),
@@ -332,98 +347,86 @@ impl AuthReport {
     }
 }
 
-/// Session state shown in an auth status report.
+/// Session state shown in an auth status report or the start banner.
+///
+/// Three states only, because the reader needs three answers: the session
+/// works (or can be refreshed), nothing is stored, or the refresh token is
+/// gone or was rejected and the human must log in again. A stored session
+/// whose access token merely expired is [`Self::LoggedIn`]: the refresh token
+/// recovers it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthSessionState {
-    /// The stored session is usable now.
+    /// The stored session is usable now, or recoverable by refreshing.
     LoggedIn,
     /// No stored session or credentials.
     LoggedOut,
-    /// A stored session exists, but the access token is not confirmed usable.
-    SessionStored,
     /// The refresh token is gone or was rejected; the human must log in again.
-    LoginExpired,
+    Expired,
+}
+
+impl AuthSessionState {
+    /// The icon this state renders with.
+    ///
+    /// Expired is the shared warning `Δ` ([`StatusIcon::Warning`]), never a
+    /// hand-written `!`: the state is degraded, not failed.
+    fn icon(self) -> StatusIcon {
+        match self {
+            Self::LoggedIn => StatusIcon::Success,
+            Self::LoggedOut => StatusIcon::NoChange,
+            Self::Expired => StatusIcon::Warning,
+        }
+    }
 }
 
 /// One service's status inside an [`AuthReport`].
+///
+/// The account is an identity name only, never a secret. It is `None` when no
+/// identity is known (offline `GitHub` login, unavailable userinfo); the
+/// template then renders the generic `logged in`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthReportEntry {
     /// Service whose status is reported.
     pub service: AuthServiceId,
     /// Session state for the service.
     pub state: AuthSessionState,
-    /// Ordered key/value details rendered on the second line.
-    pub details: Vec<(&'static str, String)>,
+    /// Account name when it is known.
+    pub account: Option<String>,
 }
 
 impl AuthReportEntry {
-    fn status_icon(&self) -> StatusIcon {
-        match self.state {
-            AuthSessionState::LoggedIn => StatusIcon::Success,
-            AuthSessionState::LoggedOut | AuthSessionState::SessionStored => StatusIcon::NoChange,
-            AuthSessionState::LoginExpired => StatusIcon::Warning,
-        }
+    /// The one `<Service>: <state>` template shared by the status report,
+    /// the start banner, and the login/logout outcome lines.
+    #[must_use]
+    pub(crate) fn message(&self) -> String {
+        self.message_with(self.service.label())
     }
 
-    fn status_text(&self) -> &'static str {
+    /// The template with `service` in place of the label, so styled rendering
+    /// can bold the label without a second copy of the wording.
+    fn message_with(&self, service: &str) -> String {
         match self.state {
-            AuthSessionState::LoggedIn => "logged in",
-            AuthSessionState::LoggedOut => "not logged in",
-            AuthSessionState::SessionStored => "session stored",
-            AuthSessionState::LoginExpired => "login expired",
+            AuthSessionState::LoggedIn => match self.account.as_deref() {
+                Some(account) => format!("{service}: logged in as {account}"),
+                None => format!("{service}: logged in"),
+            },
+            AuthSessionState::LoggedOut => format!("{service}: not logged in"),
+            AuthSessionState::Expired => format!("{service}: expired"),
         }
-    }
-
-    fn detail_plain(&self) -> Option<String> {
-        if self.details.is_empty() {
-            return None;
-        }
-        let pairs = self
-            .details
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}"))
-            .collect::<Vec<_>>()
-            .join("  ");
-        Some(format!("    {pairs}"))
     }
 
     /// Renders this entry as plain text with no ANSI escapes.
     #[must_use]
     pub fn render_plain(&self) -> String {
-        let mut line = format!(
-            "{} {}: {}",
-            self.status_icon().glyph(),
-            self.service.label(),
-            self.status_text()
-        );
-        if let Some(details) = self.detail_plain() {
-            line.push('\n');
-            line.push_str(&details);
-        }
-        line
+        format!("{} {}", self.state.icon().glyph(), self.message())
     }
 
     /// Renders this entry with terminal styling.
     #[must_use]
     pub fn render_styled(&self) -> String {
-        let mut line = format!(
-            "{} {}: {}",
-            self.status_icon().styled_glyph(),
-            style(self.service.label()).bold(),
-            self.status_text()
-        );
-        if !self.details.is_empty() {
-            let pairs = self
-                .details
-                .iter()
-                .map(|(key, value)| format!("{}: {value}", style(*key).bold()))
-                .collect::<Vec<_>>()
-                .join("  ");
-            line.push('\n');
-            line.push_str("    ");
-            line.push_str(&pairs);
-        }
-        line
+        format_state_line(
+            self.state.icon(),
+            self.message_with(&style(self.service.label()).bold().to_string()),
+        )
     }
 }
 
@@ -532,6 +535,7 @@ mod tests {
         MusicBrainzIdentity, MusicBrainzSession, MusicBrainzToken, save_auth_file,
     };
     use crate::auth::test_support::COLOUR_LOCK;
+    use mediapm_utils::report::StatusIcon;
 
     #[test]
     fn auth_service_ids_use_the_wire_keys() {
@@ -858,24 +862,26 @@ mod tests {
         );
     }
 
-    /// A status report renders the two-line block shape described by the auth
-    /// rendering spec.
+    /// Every state renders the one `<Service>: <state>` template, with the
+    /// account appended only when it is known.
     #[test]
-    fn render_plain_matches_the_two_line_status_block() {
+    fn render_plain_uses_the_shared_state_template() {
         let outcome = AuthOutcome::Report(AuthReport {
             entries: vec![
                 AuthReportEntry {
                     service: AuthServiceId::MusicBrainz,
                     state: AuthSessionState::LoggedIn,
-                    details: vec![
-                        ("account", "alice".to_owned()),
-                        ("scopes", "profile tag rating collection".to_owned()),
-                    ],
+                    account: Some("alice".to_owned()),
                 },
                 AuthReportEntry {
                     service: AuthServiceId::AcoustId,
+                    state: AuthSessionState::LoggedIn,
+                    account: None,
+                },
+                AuthReportEntry {
+                    service: AuthServiceId::GitHub,
                     state: AuthSessionState::LoggedOut,
-                    details: Vec::new(),
+                    account: None,
                 },
             ],
         });
@@ -883,37 +889,50 @@ mod tests {
         assert_eq!(
             outcome.render_plain(),
             concat!(
-                "\u{2713} MusicBrainz: logged in\n",
-                "    account: alice  scopes: profile tag rating collection\n",
-                "\u{2013} AcoustID: not logged in",
+                "\u{2713} MusicBrainz: logged in as alice\n",
+                "\u{2713} AcoustID: logged in\n",
+                "\u{2013} GitHub: not logged in",
             )
         );
     }
 
-    /// A logged-in report entry with no details renders as one line.
+    /// An expired session renders the shared warning `Δ`, never a hand-written
+    /// `!`, and never its account: the template is state-only.
     #[test]
-    fn render_plain_matches_a_logged_in_service_without_details() {
-        let outcome = AuthOutcome::Report(AuthReport {
-            entries: vec![AuthReportEntry {
-                service: AuthServiceId::AcoustId,
-                state: AuthSessionState::LoggedIn,
-                details: Vec::new(),
-            }],
-        });
+    fn expired_renders_the_shared_warning_icon() {
+        let entry = AuthReportEntry {
+            service: AuthServiceId::MusicBrainz,
+            state: AuthSessionState::Expired,
+            account: Some("alice".to_owned()),
+        };
 
-        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
+        assert_eq!(entry.state.icon(), StatusIcon::Warning);
+        assert_eq!(entry.render_plain(), "\u{0394} MusicBrainz: expired");
+    }
+
+    /// A status line is one line: no detail block, scopes, or token text.
+    #[test]
+    fn a_status_entry_renders_no_detail_line() {
+        let entry = AuthReportEntry {
+            service: AuthServiceId::MusicBrainz,
+            state: AuthSessionState::LoggedIn,
+            account: Some("alice".to_owned()),
+        };
+
+        let rendered = entry.render_plain();
+        assert_eq!(rendered, "\u{2713} MusicBrainz: logged in as alice");
+        assert!(!rendered.contains('\n'), "a status entry is one line: {rendered:?}");
+        for forbidden in ["scopes", "token", "session"] {
+            assert!(!rendered.contains(forbidden), "{forbidden} leaked: {rendered}");
+        }
     }
 
     /// Single-line success messages get the success glyph in plain rendering.
     #[test]
     fn render_plain_wraps_a_message_with_the_success_glyph() {
-        let outcome =
-            AuthOutcome::Message("MusicBrainz: logged in; account name unavailable".to_owned());
+        let outcome = AuthOutcome::Message("MusicBrainz: logged in".to_owned());
 
-        assert_eq!(
-            outcome.render_plain(),
-            "\u{2713} MusicBrainz: logged in; account name unavailable"
-        );
+        assert_eq!(outcome.render_plain(), "\u{2713} MusicBrainz: logged in");
     }
 
     /// Styled rendering keeps the plain text and only adds ANSI around it.
@@ -937,7 +956,7 @@ mod tests {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::MusicBrainz,
                 state: AuthSessionState::LoggedIn,
-                details: vec![("account", "alice".to_owned())],
+                account: Some("alice".to_owned()),
             }],
         });
 
@@ -980,7 +999,7 @@ mod tests {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::MusicBrainz,
                 state: AuthSessionState::LoggedIn,
-                details: vec![("account", "alice".to_owned())],
+                account: Some("alice".to_owned()),
             }],
         });
 
@@ -1015,7 +1034,7 @@ mod tests {
             entries: vec![AuthReportEntry {
                 service: AuthServiceId::MusicBrainz,
                 state: AuthSessionState::LoggedIn,
-                details: vec![("account", "alice".to_owned())],
+                account: Some("alice".to_owned()),
             }],
         });
 

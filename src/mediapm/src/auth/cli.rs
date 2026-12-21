@@ -310,10 +310,8 @@ mod tests {
 
         let plain = outcome.render_plain();
         assert!(
-            plain.starts_with(
-                "\u{2713} AcoustID application and user API keys stored without validation"
-            ),
-            "offline login must report stored-without-validation; got: {plain}",
+            plain == "\u{2713} AcoustID: logged in",
+            "offline login must report the shared logged-in template; got: {plain}",
         );
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         let credential = stored.services.acoustid.expect("credential");

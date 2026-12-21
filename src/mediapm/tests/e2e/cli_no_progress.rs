@@ -95,7 +95,7 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         "the sync must reach its three-line report, so the phases that would have drawn all ran; stdout:\n{stdout}"
     );
     assert!(
-        !stdout.contains("Auth:"),
+        !["GitHub: ", "MusicBrainz: ", "AcoustID: "].iter().any(|service| stdout.contains(service)),
         "logged out means the banner is silent, not a 'none' line; stdout:\n{stdout}"
     );
     let report_at =

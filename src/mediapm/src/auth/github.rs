@@ -141,13 +141,14 @@ async fn login_with_endpoint(
     prompt.write_notice(GITHUB_LOGIN_HELP)?;
     let token = prompt.read_secret("GitHub personal access token: ")?;
     let login = if offline { String::new() } else { validate_token(endpoint, &token).await? };
+    let account = (!login.trim().is_empty()).then(|| login.clone());
     auth.services.github = Some(GitHubCredential { token, login });
     save_auth_file(auth_file, &auth)?;
-    Ok(AuthOutcome::Message(if offline {
-        "GitHub token stored without validation".to_owned()
-    } else {
-        "GitHub token validated and stored".to_owned()
-    }))
+    Ok(AuthOutcome::state(
+        AuthServiceId::GitHub,
+        super::service::AuthSessionState::LoggedIn,
+        account.as_deref(),
+    ))
 }
 
 /// Reads the stored `GitHub` credential, if any.
@@ -168,22 +169,28 @@ pub fn credentials(auth_file: &Path) -> Result<Option<GitHubCredential>, AuthErr
 /// Returns [`AuthError`] when the auth file cannot be read or decoded.
 pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
     let stored = load_auth_file(auth_file)?.and_then(|auth| auth.services.github);
-    let (state, details) = match stored {
-        Some(credential) if credential.login.trim().is_empty() => {
-            (super::service::AuthSessionState::LoggedIn, Vec::new())
-        }
-        Some(credential) => {
-            (super::service::AuthSessionState::LoggedIn, vec![("account", credential.login)])
-        }
-        None => (super::service::AuthSessionState::LoggedOut, Vec::new()),
+    let entry = match stored {
+        Some(credential) if credential.login.trim().is_empty() => AuthReportEntry {
+            service: AuthServiceId::GitHub,
+            state: super::service::AuthSessionState::LoggedIn,
+            account: None,
+        },
+        Some(credential) => AuthReportEntry {
+            service: AuthServiceId::GitHub,
+            state: super::service::AuthSessionState::LoggedIn,
+            account: Some(credential.login),
+        },
+        None => AuthReportEntry {
+            service: AuthServiceId::GitHub,
+            state: super::service::AuthSessionState::LoggedOut,
+            account: None,
+        },
     };
-    Ok(AuthOutcome::Report(AuthReport {
-        entries: vec![AuthReportEntry { service: AuthServiceId::GitHub, state, details }],
-    }))
+    Ok(AuthOutcome::Report(AuthReport { entries: vec![entry] }))
 }
 
 /// Removes the stored `GitHub` token. There is no remote revocation step; the
-/// outcome points the user to the page where the token itself is managed.
+/// logout notice points the user to the page where the token itself is managed.
 ///
 /// # Errors
 ///
@@ -198,9 +205,7 @@ pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome
     }
     prompt.write_notice(GITHUB_LOGOUT_HELP)?;
     remove_service(auth_file, AuthServiceId::GitHub.as_str())?;
-    Ok(AuthOutcome::Message(format!(
-        "GitHub: logged out locally; the token stays valid until it is deleted at {GITHUB_TOKEN_URL}"
-    )))
+    Ok(AuthOutcome::state(AuthServiceId::GitHub, super::service::AuthSessionState::LoggedOut, None))
 }
 
 #[cfg(test)]
@@ -245,7 +250,7 @@ mod tests {
         let outcome = login_with_endpoint(&auth_file, &prompt, false, &server.uri())
             .await
             .expect("login stores the account");
-        assert_eq!(outcome.render_plain(), "\u{2713} GitHub token validated and stored");
+        assert_eq!(outcome.render_plain(), "\u{2713} GitHub: logged in as octocat");
 
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         let credential = stored.services.github.expect("stored credential");
@@ -307,7 +312,7 @@ mod tests {
         let outcome = login_with_endpoint(&auth_file, &prompt, true, "http://127.0.0.1:1")
             .await
             .expect("offline login");
-        assert!(outcome.render_plain().contains("stored without validation"));
+        assert_eq!(outcome.render_plain(), "\u{2713} GitHub: logged in");
 
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         let credential = stored.services.github.expect("stored credential");
@@ -341,7 +346,7 @@ mod tests {
         .expect("seed");
 
         let outcome = status(&auth_file).expect("status");
-        assert_eq!(outcome.render_plain(), "\u{2713} GitHub: logged in\n    account: octocat");
+        assert_eq!(outcome.render_plain(), "\u{2713} GitHub: logged in as octocat");
         assert!(!outcome.render_plain().contains(TOKEN));
         assert!(!format!("{outcome:?}").contains(TOKEN));
 
@@ -399,7 +404,7 @@ mod tests {
 
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let outcome = logout(&auth_file, &prompt).expect("logout");
-        assert!(outcome.render_plain().contains(GITHUB_TOKEN_URL));
+        assert_eq!(outcome.render_plain(), "\u{2713} GitHub: not logged in");
 
         let stored = load_auth_file(&auth_file).expect("load").expect("auth file");
         assert!(stored.services.github.is_none());

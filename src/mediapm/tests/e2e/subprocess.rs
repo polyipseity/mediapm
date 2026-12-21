@@ -47,12 +47,13 @@ fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: 
 ///
 /// The banner names a service, never its credential, so every test that seeds
 /// this file can assert none of these strings reaches a captured stream.
-pub(crate) const AUTH_SENTINEL_SECRETS: [&str; 5] = [
+pub(crate) const AUTH_SENTINEL_SECRETS: [&str; 6] = [
     "sentinel-github-token",
     "sentinel-mb-secret",
     "sentinel-mb-access",
     "sentinel-acoustid-key",
     "sentinel-acoustid-user-key",
+    "sentinel-mb-refresh",
 ];
 
 /// Writes one auth file, holding all three services, into `workspace`.
@@ -80,7 +81,7 @@ pub(crate) fn seed_auth_file(workspace: &Path) {
                 session: Some(MusicBrainzSession {
                     token: MusicBrainzToken {
                         access_token: AUTH_SENTINEL_SECRETS[2].to_string(),
-                        refresh_token: None,
+                        refresh_token: Some(AUTH_SENTINEL_SECRETS[5].to_string()),
                         expires_at_unix: u64::MAX,
                         scopes: Vec::new(),
                         token_type: "Bearer".to_string(),
@@ -105,7 +106,7 @@ pub(crate) fn seed_auth_file(workspace: &Path) {
 
 /// The banner a [`seed_auth_file`] workspace must print, in order.
 pub(crate) const SEEDED_AUTH_BANNER: [&str; 3] = [
-    "\u{2192} Auth: GitHub octocat",
-    "\u{2192} Auth: MusicBrainz alice (session stored)",
-    "\u{2192} Auth: AcoustID keys stored",
+    "\u{2192} GitHub: logged in as octocat",
+    "\u{2192} MusicBrainz: logged in as alice",
+    "\u{2192} AcoustID: logged in",
 ];

@@ -259,25 +259,16 @@ async fn login_with_endpoint(
     prompt.write_notice(ACOUSTID_LOGIN_HELP)?;
     let api_key = prompt.read_secret("AcoustID application API key: ")?;
     let user_api_key = prompt.read_secret("AcoustID user API key: ")?;
-    let probe_outcome = if offline {
-        None
-    } else {
-        Some(validate_api_keys(endpoint, &api_key, &user_api_key).await?)
-    };
+    if !offline {
+        validate_api_keys(endpoint, &api_key, &user_api_key).await?;
+    }
     auth.services.acoustid = Some(AcoustIdCredential { api_key, user_api_key });
     save_auth_file(auth_file, &auth)?;
-    let message = match probe_outcome {
-        None => "AcoustID application and user API keys stored without validation".to_owned(),
-        Some(ProbeOutcome::BothKeysAccepted) => {
-            "AcoustID application and user API keys validated and stored".to_owned()
-        }
-        Some(ProbeOutcome::ApplicationKeyAccepted) => {
-            "AcoustID application API key accepted; the dummy fingerprint was rejected; \
-             both keys stored"
-                .to_owned()
-        }
-    };
-    Ok(AuthOutcome::Message(message))
+    Ok(AuthOutcome::state(
+        AuthServiceId::AcoustId,
+        super::service::AuthSessionState::LoggedIn,
+        None,
+    ))
 }
 
 /// Reports whether the auth file holds an `AcoustID` key, without printing it.
@@ -293,16 +284,12 @@ pub fn status(auth_file: &Path) -> Result<AuthOutcome, AuthError> {
         super::service::AuthSessionState::LoggedOut
     };
     Ok(AuthOutcome::Report(AuthReport {
-        entries: vec![AuthReportEntry {
-            service: AuthServiceId::AcoustId,
-            state,
-            details: Vec::new(),
-        }],
+        entries: vec![AuthReportEntry { service: AuthServiceId::AcoustId, state, account: None }],
     }))
 }
 
 /// Removes the stored `AcoustID` key. There is no remote revocation step; the
-/// outcome points the user to the page where the key itself is managed.
+/// logout notice points the user to the page where the key itself is managed.
 ///
 /// # Errors
 ///
@@ -317,10 +304,11 @@ pub fn logout(auth_file: &Path, prompt: &dyn SecretPrompt) -> Result<AuthOutcome
     }
     prompt.write_notice(ACOUSTID_LOGOUT_HELP)?;
     remove_service(auth_file, AuthServiceId::AcoustId.as_str())?;
-    Ok(AuthOutcome::Message(format!(
-        "AcoustID: logged out locally; the keys stay valid until they are replaced at \
-         {ACOUSTID_USER_KEY_URL}"
-    )))
+    Ok(AuthOutcome::state(
+        AuthServiceId::AcoustId,
+        super::service::AuthSessionState::LoggedOut,
+        None,
+    ))
 }
 
 /// Returns the stored `AcoustID` credential, or `None` when not logged in.
@@ -501,10 +489,7 @@ mod tests {
             .await
             .expect("code 3 accepts the application key");
 
-        assert_eq!(
-            outcome.render_plain(),
-            "\u{2713} AcoustID application API key accepted; the dummy fingerprint was rejected; both keys stored"
-        );
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
     }
 
     #[tokio::test]
@@ -737,7 +722,7 @@ mod tests {
             "offline-user-key".to_owned(),
         ]);
         let outcome = login(&path, &prompt, true).await.expect("offline login");
-        assert!(outcome.render_plain().contains("stored without validation"));
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
         let stored = credentials(&path).expect("load").expect("present");
         assert_eq!(stored.api_key, "offline-key");
         assert_eq!(stored.user_api_key, "offline-user-key");
@@ -762,10 +747,7 @@ mod tests {
             crate::auth::prompt::FixedPrompt::new(vec![KEY.to_owned(), USER_KEY.to_owned()]);
         let outcome =
             login_with_endpoint(&path, &prompt, false, &server.uri()).await.expect("online login");
-        assert_eq!(
-            outcome.render_plain(),
-            "\u{2713} AcoustID application and user API keys validated and stored"
-        );
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: logged in");
         let stored = credentials(&path).expect("credentials").expect("present");
         assert_eq!(stored.api_key, KEY);
         assert_eq!(stored.user_api_key, USER_KEY);
@@ -830,7 +812,7 @@ mod tests {
 
         let prompt = crate::auth::prompt::FixedPrompt::new(Vec::new());
         let outcome = logout(&path, &prompt).expect("logout");
-        assert!(outcome.render_plain().contains("logged out"));
+        assert_eq!(outcome.render_plain(), "\u{2713} AcoustID: not logged in");
         assert!(credentials(&path).expect("credentials").is_none());
     }
 
