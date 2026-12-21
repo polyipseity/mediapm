@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use mediapm_cas::{BackgroundMaintenanceGuard, CasApi, CasMaintenanceApi, ConstraintApi, Hash};
 use mediapm_utils::dir_gate::DirGate;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 
 use crate::api::{
     ConductorApi, InstanceMarkerCounts, RunSummary, RunWorkflowOptions, RuntimeDiagnostics,
@@ -74,6 +74,17 @@ where
     /// Cancellation guard for the background maintenance task, if it was
     /// started. Dropping the facade drops the guard, which aborts the task.
     background_maintenance: std::sync::Mutex<Option<BackgroundMaintenanceGuard>>,
+    /// Wakes the first background maintenance pass once a workflow run has
+    /// finished.
+    ///
+    /// The run that spawns the actor holds [`Self::state_gate`] for its whole
+    /// length, so a pass started at spawn would queue on that gate inside the
+    /// tool-sync -> first-step gap. The loop's first pass waits here (or for
+    /// the interval, whichever comes first) instead, and
+    /// [`Self::run_workflow`] notifies after releasing the gate. Later passes
+    /// keep the interval and never read it, so a permit left behind after the
+    /// first pass is harmless.
+    maintenance_wakeup: Arc<Notify>,
     /// Seconds the background maintenance loop waits after each pass.
     ///
     /// Production leaves this at
@@ -121,6 +132,7 @@ where
             runtime_gate: Arc::new(DirGate::new()),
             step_cancellation: StepCancellation::new(),
             background_maintenance: std::sync::Mutex::new(None),
+            maintenance_wakeup: Arc::new(Notify::new()),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
             instance_key_mode,
@@ -201,8 +213,14 @@ where
     /// conductor's own. Failures are logged and the next pass tries again —
     /// maintenance is not the reason a workflow fails.
     ///
-    /// A pass is started as soon as the loop is, not after the first interval,
-    /// so a long-lived process collects on the run that creates it.
+    /// A pass is not started at spawn: the first one waits for
+    /// [`Self::maintenance_wakeup`] (a finished workflow run) or for one
+    /// interval, whichever comes first, and later passes run on the interval.
+    /// The run that spawns the actor holds [`Self::state_gate`] until it
+    /// returns, so a pass started with it would only queue on that gate inside
+    /// the tool-sync -> first-step gap; a long-lived process still collects
+    /// after its first run, and one with no run at all collects after an
+    /// interval.
     ///
     /// # Panics
     ///
@@ -222,13 +240,32 @@ where
         let paths = self.storage_paths.clone();
         let interval = self.background_gc_interval_secs;
         let ttl = self.gc_ttl_seconds;
+        let wakeup = Arc::clone(&self.maintenance_wakeup);
         let handle = tokio::spawn(async move {
+            let mut first_pass = true;
             loop {
                 if cancelled_flag.load(Ordering::Relaxed) {
                     break;
                 }
                 if runtime_root_is_gone(&paths) {
                     break;
+                }
+                if first_pass {
+                    first_pass = false;
+                    // Whichever comes first: the first workflow run finishing,
+                    // or one interval. The permit a run leaves is what makes
+                    // this wake immediately when the run finished before the
+                    // loop reached this wait.
+                    tokio::select! {
+                        () = wakeup.notified() => {}
+                        () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+                    }
+                    if cancelled_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if runtime_root_is_gone(&paths) {
+                        break;
+                    }
                 }
                 if let Err(error) =
                     maintenance_pass(&*cas, &paths, &state, &gate, &runtime_gate, ttl).await
@@ -281,6 +318,35 @@ where
     ///
     /// Panics if the in-memory orchestration state mutex is poisoned.
     pub async fn run_workflow(
+        &self,
+        workflow_name: &str,
+        options: RunWorkflowOptions,
+    ) -> Result<RunSummary, ConductorError> {
+        let result = self.run_workflow_gated(workflow_name, options).await;
+        // Only after the run released `state_gate`: the first maintenance pass
+        // takes the same gate, so notifying while the run still holds it would
+        // wake the pass into the same queue it was already waiting in. Every
+        // run notifies, but only the loop's first wait reads the permit; later
+        // passes keep the interval.
+        self.maintenance_wakeup.notify_one();
+        result
+    }
+
+    /// The body of [`Self::run_workflow`], holding [`Self::state_gate`] from
+    /// the moment the actor is ensured until it returns.
+    ///
+    /// Split out so the caller can wake background maintenance after the gate
+    /// is released rather than while it is held.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to the conductor actor; returns an error when delivery or
+    /// execution fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the in-memory orchestration state mutex is poisoned.
+    async fn run_workflow_gated(
         &self,
         workflow_name: &str,
         options: RunWorkflowOptions,
