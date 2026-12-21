@@ -136,22 +136,33 @@ fn print_tool_sync_summary(summary: &mediapm::ToolsSyncSummary) {
 }
 
 fn main() {
-    let worker = std::thread::Builder::new()
-        .stack_size(32 * 1024 * 1024)
-        .spawn(run)
-        .expect("failed to spawn the mediapm worker thread");
+    let worker = match std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(run) {
+        Ok(worker) => worker,
+        Err(err) => {
+            // A spawn failure is a process failure like any other: one shared
+            // error line, then exit 1, so the status agrees with the glyph.
+            print_error(format!("failed to spawn the mediapm worker thread: {err}"));
+            std::process::exit(1);
+        }
+    };
     if let Err(payload) = worker.join() {
         std::panic::resume_unwind(payload);
     }
 }
 
 fn run() {
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(32 * 1024 * 1024)
         .enable_all()
         .build()
-        .expect("failed to build the mediapm tokio runtime")
-        .block_on(async_main());
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            print_error(format!("failed to build the mediapm tokio runtime: {err}"));
+            std::process::exit(1);
+        }
+    };
+    runtime.block_on(async_main());
 }
 
 async fn async_main() {
