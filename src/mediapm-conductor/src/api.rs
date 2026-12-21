@@ -277,7 +277,6 @@ pub trait ConductorApi<C: CasApi>: Send + Sync {
     ) -> impl std::future::Future<Output = Result<RuntimeDiagnostics, ConductorError>> + Send;
 }
 
-/// Options for a single workflow run.
 /// One config document a caller already holds decoded, with the path it came
 /// from, so a run can merge it without reading and evaluating that file again.
 #[derive(Debug, Clone)]
@@ -288,6 +287,7 @@ pub struct DecodedConfigDocument {
     pub document: crate::config::NickelDocument,
 }
 
+/// Options for a single workflow run.
 #[derive(Default)]
 pub struct RunWorkflowOptions {
     /// Explicit invalidation for this run: skip the per-step instance-cache
