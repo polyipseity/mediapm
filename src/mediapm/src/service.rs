@@ -20,7 +20,7 @@ use mediapm_conductor::runtime_env::{ensure_runtime_env_files, extend_runtime_gi
 use mediapm_conductor::state::versions::decode_state_json_with_cas;
 use mediapm_conductor::tools::provider::{ConfigVersionSpec, VersionSpec};
 use mediapm_conductor::{
-    Conductor, ConductorState, RuntimeStoragePaths, StepRef, encode_state_json,
+    Conductor, ConductorState, NickelDocument, RuntimeStoragePaths, StepRef, encode_state_json,
 };
 use url::Url;
 
@@ -1467,6 +1467,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             cache_ttls,
         )
         .await
+        .map(|(summary, _generated_doc)| summary)
     }
 
     /// Internal tool-sync implementation that reconciles desired tools from
@@ -1499,7 +1500,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         repin_tools: bool,
         deadline: Option<PhaseDeadline>,
         cache_ttls: CacheTtls,
-    ) -> Result<ToolsSyncSummary, MediaPmError> {
+    ) -> Result<(ToolsSyncSummary, NickelDocument), MediaPmError> {
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // conductor load so ${env.*} step-input references resolve.
         export_payload_env(effective_paths)?;
@@ -1566,6 +1567,10 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         let outcome =
             join_phase_screen(outcome_result, Some(tool_overall.as_ref()), Some(&tool_screen))?;
         let report = outcome.report;
+        // The pass rewrote and saved the generated document itself; its final
+        // value is the file's content, so the media reconcile below works on it
+        // directly instead of re-reading and re-evaluating the file.
+        let mut generated_doc = outcome.generated_doc;
 
         // Merge deployment records from the provisioning pipeline into the
         // persisted managed-tool registry and save.
@@ -1584,12 +1589,12 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         save_mediapm_state_document(&effective_paths.mediapm_state_json, &state)?;
 
         // Synthesize managed media workflows into the conductor generated
-        // doc. Tool reconciliation (reconcile_desired_tools_until) loads, mutates,
-        // and saves the generated doc internally, so reload both conductor
-        // docs fresh here. The mediapm document is the caller's already-loaded
+        // doc, which `reconcile_desired_tools_until` has already loaded,
+        // rewritten, and saved: `generated_doc` is that saved value. The
+        // user document is still read here because the tool pass only
+        // validated it. The mediapm document is the caller's already-loaded
         // value: nothing in this phase writes it, so it cannot be stale.
         let user_doc = load_conductor_user_document(effective_paths)?;
-        let mut generated_doc = load_conductor_generated_document(effective_paths)?;
         let deployments = ToolDeployments::from_records(&state.managed_tools);
         let (invalidated_steps, reuse_evidence) = {
             // The conductor keeps state in memory; a freshly constructed service
@@ -1624,15 +1629,18 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             runtime_storage.step_output,
         )?;
 
-        Ok(ToolsSyncSummary {
-            added_tools: report.tools_added,
-            updated_tools: report.tools_updated,
-            pruned_tools: report.pruned_tools,
-            removed_tools: report.tools_removed,
-            unchanged_tools: report.tools_skipped,
-            failed_tools: report.tools_failed,
-            warnings: report.warnings,
-        })
+        Ok((
+            ToolsSyncSummary {
+                added_tools: report.tools_added,
+                updated_tools: report.tools_updated,
+                pruned_tools: report.pruned_tools,
+                removed_tools: report.tools_removed,
+                unchanged_tools: report.tools_skipped,
+                failed_tools: report.tools_failed,
+                warnings: report.warnings,
+            },
+            generated_doc,
+        ))
     }
 
     /// Validates and normalizes a source URI, returning a [`MediaPackage`].
@@ -2048,14 +2056,14 @@ impl MediaPmService<FileSystemCas> {
         // 2. Sync tools, when selected. The phase derives its screen from the
         // sync's terminal, so the user's `--no-progress` flag reaches it through
         // the terminal rather than through a separate flag.
-        let tools_report = if run_tools {
+        let tools_outcome = if run_tools {
             let tools_deadline = tools_timeout.map(phase_deadline).transpose()?;
             // The deadline is enforced inside the phase, around the provisioning
             // pool, so the download cache the phase opens is always shut down
             // before a timeout returns. Cancelling the phase from outside would
             // drop an open loop-starting cache, whose `Drop` panics.
-            let report = self
-                .sync_tools_from_document(
+            Some(
+                self.sync_tools_from_document(
                     &effective_paths,
                     &merged,
                     &document,
@@ -2065,10 +2073,18 @@ impl MediaPmService<FileSystemCas> {
                     tools_deadline,
                     cache_ttls,
                 )
-                .await?;
-            Some(report)
+                .await?,
+            )
         } else {
             None
+        };
+        // The generated document the tool phase finished with, if it ran. It is
+        // the workflow phase's input: the file it was saved to holds exactly
+        // this content, so re-reading it would only re-evaluate the same
+        // document.
+        let (tools_report, tools_generated_doc) = match tools_outcome {
+            Some((report, generated_doc)) => (Some(report), Some(generated_doc)),
+            None => (None, None),
         };
         if let Some(tools_report) = &tools_report {
             // Tool-phase notices lead the list: that phase runs first, so the
@@ -2114,7 +2130,14 @@ impl MediaPmService<FileSystemCas> {
             // budget the caller set bounds the phase, and every managed
             // workflow runs inside it.
             let workflow_deadline = workflow_timeout.map(phase_deadline).transpose()?;
-            let generated_doc = load_conductor_generated_document(&effective_paths)?;
+            // The tool pass already produced this document, media workflows
+            // included; reuse it instead of re-reading and re-evaluating the
+            // file. When the tools step did not run, the file is the only
+            // source.
+            let generated_doc = match tools_generated_doc {
+                Some(generated_doc) => generated_doc,
+                None => load_conductor_generated_document(&effective_paths)?,
+            };
             let workflow_names: Vec<String> = generated_doc
                 .workflows
                 .iter()

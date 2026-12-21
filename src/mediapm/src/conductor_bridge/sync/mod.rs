@@ -1664,6 +1664,13 @@ async fn workspace_content_map_is_available(
 pub(crate) struct ToolSyncOutcome {
     /// What the pass recorded, for the summary and the persisted registry.
     pub(crate) report: ToolSyncReport,
+    /// The generated document exactly as the pass last wrote it.
+    ///
+    /// The pass loads, rewrites, and saves this document itself; handing the
+    /// final value back lets the caller reconcile the media workflows into the
+    /// same content instead of re-reading and re-evaluating the file it just
+    /// wrote.
+    pub(crate) generated_doc: mediapm_conductor::NickelDocument,
 }
 
 #[cfg(test)]
@@ -3137,7 +3144,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // a tail that fails ends the overall bar red, exactly as a resolve or fetch
     // failure above does, instead of leaving the caller's row animating while
     // an error unwinds past it. The bar is never finished inside the block.
-    let tail_result: Result<(), MediaPmError> = async {
+    let tail_result: Result<mediapm_conductor::NickelDocument, MediaPmError> = async {
         // 4. Ensure the tools runtime directory exists.
         std::fs::create_dir_all(&paths.tools_dir).map_err(|source| MediaPmError::Io {
             operation: "creating tools directory".to_string(),
@@ -3238,12 +3245,12 @@ pub(crate) async fn reconcile_desired_tools_until(
         }
         report.warnings.extend(sweep_warnings);
 
-        Ok(())
+        Ok(generated_doc)
     }
     .await;
 
-    match tail_result {
-        Ok(()) => {}
+    let generated_doc = match tail_result {
+        Ok(generated_doc) => generated_doc,
         Err(error) => {
             // The tail is where the pass writes, so a failure there leaves the
             // caller nothing it can execute from and the pass is over: both bars
@@ -3258,7 +3265,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             pb.finish_error();
             return Err(error);
         }
-    }
+    };
 
     report.pruned_tools = pruned_tools;
     record_github_auth(&mut report, github_auth.as_ref());
@@ -3268,7 +3275,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     // notice is a tool directory that survived removal must not end green.
     finish_bar_with_warnings(pb.as_ref(), &report.warnings);
 
-    Ok(ToolSyncOutcome { report })
+    Ok(ToolSyncOutcome { report, generated_doc })
 }
 
 /// Records the staging choice on the generated document.

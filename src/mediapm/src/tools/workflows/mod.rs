@@ -1742,6 +1742,7 @@ pub(crate) fn reconcile_media_workflows(
     )?;
 
     generated_doc.workflows.extend(plan.workflows.into_values());
+
     for (hash, entry) in plan.external_data {
         generated_doc.external_data.entry(hash).or_insert(entry);
     }
@@ -1821,6 +1822,34 @@ mod tests {
             mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
             "the reconcile save must carry the caller's policy, not the conductor defaults"
         );
+    }
+
+    /// The reconcile hands back the document it saved.
+    ///
+    /// The workflow phase runs from this value instead of re-reading the file,
+    /// so it must be exactly the saved content: a reconcile that mutated a
+    /// copy would leave the run on a document the disk does not hold.
+    #[test]
+    fn reconcile_hands_back_the_document_it_saved() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = MediaPmPaths::from_root(tmp.path());
+        let mut generated_doc = NickelDocument::default();
+        reconcile_media_workflows(
+            &paths,
+            &MediaPmDocument::default(),
+            &mut generated_doc,
+            None,
+            &ToolDeployments::default(),
+            false,
+            &BTreeSet::new(),
+            &ReuseEvidence::default(),
+            RuntimeStepOutputConfig::default(),
+        )
+        .expect("reconcile media workflows");
+        let saved = std::fs::read(&paths.conductor_generated_ncl).expect("read saved document");
+        let handed =
+            mediapm_conductor::encode_document(generated_doc).expect("encode handed document");
+        assert_eq!(handed, saved, "the handed document must be the saved file content");
     }
 
     /// The index of a step id round-trips through the parser.
