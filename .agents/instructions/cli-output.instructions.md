@@ -16,4 +16,4 @@ One glyph per line, one classifier: `✓` did work and succeeded, `–` nothing 
 
 Raw fields map in: tools `added`, `updated`, `unchanged`, `removed`; `failed` drives the glyph; workflow `executed`, `cached`, `failed` (`blocked` in); materialize `written` (`paths`), `unchanged` (`skipped`), `removed` (`removed`+`removed_empty`); `missing` is hidden (it errors) but still feeds `sync_outcome` and exit status.
 
-The workflow phase announces the outputs root and prints one `Step outputs: <dir>` line per written run; an export failure is a `Δ` warning, not a failed sync.
+The workflow phase announces the outputs root and prints one `Step outputs: <dir>` line per written run (all-cached: none); an export failure is a `Δ` warning, not a failed sync.

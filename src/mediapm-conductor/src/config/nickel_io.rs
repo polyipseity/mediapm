@@ -14,6 +14,8 @@
 //! # Cache discipline
 //!
 //! - `eval_cache`: (`source_hash`, version) → JSON value for migrated/decode results
+//! - `version_cache`: `source_hash` → source schema version, so a document
+//!   decoded several times probes its version once
 
 use std::collections::HashMap;
 use std::fs;
@@ -54,6 +56,16 @@ fn eval_cache() -> &'static Mutex<HashMap<EvalCacheKey, Value>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// In-memory cache for `evaluate_source_version` results, keyed by source hash.
+///
+/// The version is a pure function of the source text, so a document decoded
+/// several times per run (the generated document is) pays for its version probe
+/// once instead of once per decode.
+fn version_cache() -> &'static Mutex<HashMap<blake3::Hash, u32>> {
+    static CACHE: OnceLock<Mutex<HashMap<blake3::Hash, u32>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Writes one Nickel source file into the temporary workspace.
 pub(super) fn write_nickel_file(
     path: &Path,
@@ -88,6 +100,8 @@ pub(super) fn evaluate_main_file_as<T>(main_file: &Path, context: &str) -> Resul
 where
     T: DeserializeOwned,
 {
+    #[cfg(test)]
+    NICKEL_EVALUATIONS.with(|count| count.set(count.get() + 1));
     let mut program: Program<CacheImpl> =
         ProgramBuilder::new().add_path(main_file.as_os_str()).build().map_err(|err| match err {
             BuilderError::Io { path: _, error } => ConductorError::Io {
@@ -116,6 +130,15 @@ where
 thread_local! {
     static WORKSPACE_ROOT_OVERRIDE: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
+}
+
+// Test-only per-thread count of Nickel evaluations, so a test can assert a
+// repeated decode was served from the caches instead of evaluating again. A
+// thread-local, like the workspace override, keeps sibling lib-test threads
+// from disturbing the count.
+#[cfg(test)]
+thread_local! {
+    static NICKEL_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Creates the per-evaluation scratch workspace directory.
@@ -246,8 +269,15 @@ where
 /// Reads the `version` field from a raw Nickel document source without migration.
 ///
 /// Used to detect the original schema version so version-specific Rust-side
-/// migration post-passes can run before defaults/validation.
+/// migration post-passes can run before defaults/validation. The answer is
+/// cached by source hash: one document source is decoded many times per run, and
+/// the version probe is a full Nickel evaluation of its own.
 pub(super) fn evaluate_source_version(source: &str) -> Result<u32, ConductorError> {
+    let source_hash = blake3::hash(source.as_bytes());
+    if let Some(version) = version_cache().lock().unwrap().get(&source_hash).copied() {
+        return Ok(version);
+    }
+
     let workspace = scratch_workspace_dir().map_err(|source_err| ConductorError::Io {
         operation: "creating Nickel workspace for version probe".to_string(),
         path: std::env::temp_dir(),
@@ -262,7 +292,10 @@ let document = import "document_input.ncl" in
 document.version
 "#;
     write_nickel_file(&wrapper_path, wrapper_source, "writing temporary Nickel version wrapper")?;
-    evaluate_main_file_as(&wrapper_path, "reading configuration document version")
+    let version: u32 =
+        evaluate_main_file_as(&wrapper_path, "reading configuration document version")?;
+    version_cache().lock().unwrap().insert(source_hash, version);
+    Ok(version)
 }
 
 #[cfg(test)]
@@ -452,5 +485,30 @@ mod tests {
             );
             assert!(decoded.is_err(), "syntax-broken doc must fail decode");
         });
+    }
+
+    /// A repeated version probe of one source evaluates Nickel once.
+    ///
+    /// The source is unique to this test, so the process-wide caches start
+    /// empty for it and the count is the probe's own work, not another test's.
+    #[test]
+    fn a_repeated_version_probe_evaluates_once() {
+        let _root = WorkspaceRootOverride::new();
+        let source = "{ version = 9 } # version-probe-cache-test";
+        let evaluations = || NICKEL_EVALUATIONS.with(std::cell::Cell::get);
+
+        let before = evaluations();
+        let first = evaluate_source_version(source).expect("first version probe");
+        let after_first = evaluations();
+        let second = evaluate_source_version(source).expect("second version probe");
+        let after_second = evaluations();
+
+        assert_eq!(first, 9, "the probe reads the source's version");
+        assert_eq!(second, first, "the cached probe answers the same version");
+        assert_eq!(after_first - before, 1, "the first probe is one evaluation");
+        assert_eq!(
+            after_second, after_first,
+            "the second probe is served from the version cache, not evaluated again"
+        );
     }
 }

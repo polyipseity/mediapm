@@ -763,6 +763,17 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         self.append_tool_sync_hint_warning_with(warnings, state, &effective, &auth_file).await
     }
 
+    /// Whether a completed tool phase leaves the sync hint anything to check.
+    ///
+    /// The phase reconciles every declared tool: it deploys what changed and
+    /// records the resolved identity of what it skipped. A phase that deployed
+    /// nothing new therefore leaves no tool behind that requires sync, and
+    /// re-resolving each one would only reopen the download cache to reach the
+    /// answer the phase already recorded.
+    fn tool_phase_leaves_sync_hint_work(report: &ToolsSyncSummary) -> bool {
+        report.added_tools + report.updated_tools + report.failed_tools > 0
+    }
+
     /// Appends the tool-sync hint against already-resolved storage and paths.
     ///
     /// The half of [`Self::append_tool_sync_hint_warning`] that needs no
@@ -2194,16 +2205,22 @@ impl MediaPmService<FileSystemCas> {
         // `mediapm.ncl` could not change what the tools this run reconciled
         // require. The materialization phase below re-reads the document for
         // its own, post-workflow view.
-        let tool_sync_hint_result = if run_tools {
-            self.append_tool_sync_hint_warning_with(
-                &mut warnings,
-                &state,
-                &merged,
-                &effective_paths.auth_file,
-            )
-            .await
-        } else {
-            Ok(())
+        //
+        // A phase that deployed nothing new already answered the question: it
+        // reconciled every declared tool against this same storage and cache
+        // root, so re-resolving each tool serially would reopen the download
+        // cache only to re-derive its recorded composite.
+        let tool_sync_hint_result = match &tools_report {
+            Some(report) if Self::tool_phase_leaves_sync_hint_work(report) => {
+                self.append_tool_sync_hint_warning_with(
+                    &mut warnings,
+                    &state,
+                    &merged,
+                    &effective_paths.auth_file,
+                )
+                .await
+            }
+            Some(_) | None => Ok(()),
         };
 
         if workflow_failed_steps > 0 {
@@ -2837,6 +2854,37 @@ mod tests {
             "a fetched tool whose record has an empty content map still needs a sync"
         );
         service.shutdown().await.expect("service shutdown");
+    }
+
+    /// A tool phase that deployed nothing new leaves the sync hint no work.
+    ///
+    /// The hint exists to catch a tool left behind by a run that did not
+    /// reconcile it; a phase that reconciled every tool and deployed nothing
+    /// new cannot leave one, so re-resolving each tool is pure repetition.
+    #[test]
+    fn tool_phase_without_changes_leaves_no_sync_hint_work() {
+        let summary =
+            |added: usize, updated: usize, failed: usize, unchanged: usize| ToolsSyncSummary {
+                added_tools: added,
+                updated_tools: updated,
+                pruned_tools: 1,
+                removed_tools: 1,
+                unchanged_tools: unchanged,
+                failed_tools: failed,
+                warnings: Vec::new(),
+            };
+        assert!(
+            !MediaPmService::<FileSystemCas>::tool_phase_leaves_sync_hint_work(&summary(
+                0, 0, 0, 3
+            )),
+            "a phase with no deployment change leaves nothing to re-resolve"
+        );
+        for changed in [summary(1, 0, 0, 0), summary(0, 1, 0, 0), summary(0, 0, 1, 0)] {
+            assert!(
+                MediaPmService::<FileSystemCas>::tool_phase_leaves_sync_hint_work(&changed),
+                "a phase that changed or failed a tool keeps the hint: {changed:?}"
+            );
+        }
     }
 
     /// Checks the registry-owned example shape: no credential name is

@@ -39,8 +39,14 @@ pub(super) fn resolve_hierarchy_source<'a>(
     })
 }
 
+/// Reports whether `cas` holds the object `hash` names.
+///
+/// Presence, not integrity: `stat` answers from the store's metadata without
+/// reading the payload. A caller deciding whether recorded bytes are still
+/// there only needs to know the object exists; verifying the bytes is the
+/// store's read policy when they are actually read.
 async fn cas_hash_is_readable(cas: &FileSystemCas, hash: Hash) -> bool {
-    cas.get(hash).await.is_ok()
+    cas.stat(hash).await.is_ok()
 }
 
 /// Resolves the CAS hash for one variant (local backfill first, then conductor state).
@@ -175,7 +181,7 @@ pub(crate) async fn backfill_source_variant_hashes_from_workflow_outputs(
                     .and_then(|outputs| outputs.get(&binding.output_name))
                     .copied()
                     .flatten()
-                    && cas.get(hash).await.is_ok()
+                    && cas_hash_is_readable(cas, hash).await
                 {
                     source.variant_hashes.insert(variant_name.clone(), hash.to_string());
                 }
@@ -1288,6 +1294,21 @@ mod tests {
 
     fn fixture_path(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    }
+
+    /// The readability check answers by metadata presence: a stored object is
+    /// readable and an unstored hash is not.
+    #[tokio::test]
+    async fn cas_hash_readability_answers_by_presence() {
+        let cas_root = mediapm_utils::temp::output_dir().expect("temp cas dir");
+        let cas = FileSystemCas::open(cas_root.path()).await.expect("open cas");
+        let stored = cas.put(bytes::Bytes::from_static(b"present")).await.expect("store");
+
+        assert!(cas_hash_is_readable(&cas, stored).await, "a stored object is readable");
+        assert!(
+            !cas_hash_is_readable(&cas, Hash::from_content(b"absent")).await,
+            "a hash nothing stored is not readable"
+        );
     }
 
     /// Returns whether `instance` records serving `step_id`, whatever workflow

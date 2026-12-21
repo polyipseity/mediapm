@@ -296,8 +296,8 @@ fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
 /// `None` when it wrote nothing.
 ///
 /// Pure so the printed line is asserted rather than only compiled: one line
-/// per written run directory, and no line at all for a failed, unsaved, or
-/// empty run.
+/// per written run directory, and no line at all for a failed, unsaved, empty,
+/// or all-cached run.
 fn step_outputs_line(summary: &RunSummary) -> Option<String> {
     summary.step_outputs_dir.as_ref().map(|dir| format!("Step outputs: {}", dir.display()))
 }

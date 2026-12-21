@@ -1642,13 +1642,20 @@ fn apply_entry_outcome(
 }
 
 /// Returns whether every hash in a string content map is present in `cas`.
+///
+/// Presence, not integrity: `stat` answers from the store's metadata without
+/// reading the payload, which is all a skip decision needs. Whether the bytes
+/// behind a present object verify is the store's own read policy
+/// (verify-on-read), applied when a step actually reads them; paying a full
+/// read here would verify every tool payload on every pass just to decide
+/// whether to reuse it.
 async fn workspace_content_map_is_available(
     cas: &impl CasApi,
     content_map: &BTreeMap<String, String>,
 ) -> bool {
     for hash_str in content_map.values() {
         if let Ok(hash) = hash_str.parse::<Hash>()
-            && cas.get(hash).await.is_err()
+            && cas.stat(hash).await.is_err()
         {
             return false;
         }

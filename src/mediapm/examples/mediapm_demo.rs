@@ -1410,8 +1410,21 @@ mod tests {
         );
     }
 
+    /// Counts the conductor run directories under one outputs root.
+    ///
+    /// A missing root is zero: no run wrote anything yet. Any other read error
+    /// panics rather than reading as "no outputs".
+    fn run_output_dir_count(outputs_root: &std::path::Path) -> usize {
+        match std::fs::read_dir(outputs_root) {
+            Ok(entries) => entries.filter_map(Result::ok).filter(|e| e.path().is_dir()).count(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("reading {}: {error}", outputs_root.display()),
+        }
+    }
+
     /// Proves the offline demo is idempotent: an immediate second sync does
-    /// no workflow work, rewrites no library paths, and churns no tool state.
+    /// no workflow work, rewrites no library paths, writes no new step-output
+    /// run folder, and churns no tool state.
     ///
     /// The demo's own contract is that re-running it against an unchanged
     /// workspace is a no-op a user can watch: every conductor instance is
@@ -1468,6 +1481,10 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&state_json).expect("read state.json"))
                 .expect("state.json parses");
 
+        // The step-output run folders are conductor-owned: the re-run must not
+        // create another one for outputs it already recorded.
+        let outputs_root = second_service.paths().runtime_root.join("outputs");
+        let run_dirs_before = run_output_dir_count(&outputs_root);
         let second = second_service
             .sync_library_with_options(mediapm::SyncLibraryOptions {
                 no_progress: true,
@@ -1475,6 +1492,11 @@ mod tests {
             })
             .await
             .expect("second demo sync");
+        assert_eq!(
+            run_output_dir_count(&outputs_root),
+            run_dirs_before,
+            "an all-cached second sync must create no step-output run folder"
+        );
 
         assert_eq!(
             second.workflow.executed, 0,
@@ -1520,37 +1542,19 @@ mod tests {
             "second sync must count the re-registered import builtin as skipped"
         );
         // The report's three step lines all read as no-change on the re-run,
-        // the same glyph rule the sync summary unit tests pin. The step-output
-        // lines are not step lines: cached steps still have captured outputs,
-        // so one `Step outputs:` line per written run folder follows them.
+        // the same glyph rule the sync summary unit tests pin. The re-run wrote
+        // no step outputs, so no `Step outputs:` path line follows them.
         assert!(
-            !second.step_outputs_dirs.is_empty(),
-            "cached steps still write their captured outputs"
+            second.step_outputs_dirs.is_empty(),
+            "an all-cached second sync writes no step-output folder: {second:?}"
         );
-        for directory in &second.step_outputs_dirs {
-            assert!(directory.is_dir(), "the printed directory must exist");
-        }
         let second_report = mediapm::output::render_sync_report(&second);
-        let mut report_lines = second_report.lines();
-        let step_lines: Vec<&str> = report_lines.by_ref().take(3).collect();
-        assert_eq!(step_lines.len(), 3, "three step lines: {second_report}");
-        for line in step_lines {
+        let report_lines: Vec<&str> = second_report.lines().collect();
+        assert_eq!(report_lines.len(), 3, "three step lines and no path line: {second_report}");
+        for line in report_lines {
             assert!(
                 line.starts_with('\u{2013}'),
                 "the second demo sync must be a no-change line: {line}"
-            );
-        }
-        let trailing: Vec<&str> = report_lines.collect();
-        assert_eq!(
-            trailing.len(),
-            second.step_outputs_dirs.len(),
-            "one path line per run folder after the step lines: {second_report}"
-        );
-        for (line, directory) in trailing.iter().zip(&second.step_outputs_dirs) {
-            assert_eq!(
-                *line,
-                format!("  \u{2192} Step outputs: {}", directory.display()),
-                "the trailing line names its run folder"
             );
         }
 

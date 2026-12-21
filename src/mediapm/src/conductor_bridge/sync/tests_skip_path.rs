@@ -1318,3 +1318,77 @@ fn superseded_prefixed_entry_survives_two_syncs_map_cleared_entry_resolvable() {
         "second sync pass must be byte-identical"
     );
 }
+
+/// A CAS wrapper that counts payload reads and metadata probes.
+///
+/// The point of the skip path's availability check is which operation it
+/// uses, so the count is the observable: a full read shows up in `gets`, a
+/// presence probe in `stats`.
+struct CountingCas {
+    inner: mediapm_cas::InMemoryCas,
+    gets: std::sync::atomic::AtomicUsize,
+    stats: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingCas {
+    fn new() -> Self {
+        Self {
+            inner: mediapm_cas::new_in_memory_cas(),
+            gets: std::sync::atomic::AtomicUsize::new(0),
+            stats: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn gets(&self) -> usize {
+        self.gets.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn stats(&self) -> usize {
+        self.stats.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl CasApi for CountingCas {
+    async fn put(&self, data: bytes::Bytes) -> Result<Hash, mediapm_cas::CasError> {
+        self.inner.put(data).await
+    }
+
+    async fn stat(&self, hash: Hash) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+        self.stats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.stat(hash).await
+    }
+
+    async fn delete(&self, hash: Hash) -> Result<(), mediapm_cas::CasError> {
+        self.inner.delete(hash).await
+    }
+
+    async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+        &self,
+        hash: Hash,
+        writer: W,
+    ) -> Result<(), mediapm_cas::CasError> {
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.get_to_writer(hash, writer).await
+    }
+}
+
+/// The skip path's availability check probes metadata and never reads a
+/// payload: reading every content-map blob is what made a no-op re-sync pay
+/// for gigabytes of tool payload.
+#[tokio::test]
+async fn content_map_availability_stats_and_never_reads_payloads() {
+    let cas = CountingCas::new();
+    let hash = cas.put(bytes::Bytes::from_static(b"payload")).await.expect("store payload");
+    let present = BTreeMap::from([("bin/tool".to_string(), hash.to_string())]);
+
+    assert!(workspace_content_map_is_available(&cas, &present).await);
+    assert_eq!(cas.stats(), 1, "one hash is one metadata probe");
+    assert_eq!(cas.gets(), 0, "an availability check must not read the payload");
+
+    let missing = Hash::from_content(b"never stored");
+    let absent = BTreeMap::from([("bin/tool".to_string(), missing.to_string())]);
+    assert!(!workspace_content_map_is_available(&cas, &absent).await);
+    assert_eq!(cas.stats(), 2, "the missing hash is decided by a metadata probe too");
+    assert_eq!(cas.gets(), 0, "a missing payload is not discovered by reading it");
+}

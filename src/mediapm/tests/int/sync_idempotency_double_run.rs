@@ -219,8 +219,18 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     let first_run_materialized = first.materialize.paths;
 
     let before = read_witness(&materialized)?;
+    // The step-output run folders are conductor-owned: the re-run must not
+    // create another one for outputs it already recorded.
+    let outputs_root = service.paths().runtime_root.join("outputs");
+    let run_dirs_before = run_output_dir_count(&outputs_root);
 
     let second = sync_library_with_test_terminal(&mut service, false).await?;
+
+    assert_eq!(
+        run_output_dir_count(&outputs_root),
+        run_dirs_before,
+        "an all-cached re-run must create no step-output run folder"
+    );
 
     // Workflow half: every instance is served from cache, none re-executed.
     assert_eq!(
@@ -283,6 +293,18 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
     Ok(())
 }
 
+/// Counts the run directories the conductor wrote under its outputs root.
+///
+/// A missing root is zero: no run wrote anything yet. Any other read error is
+/// a real failure and panics rather than reading as "no outputs".
+fn run_output_dir_count(outputs_root: &Path) -> usize {
+    match std::fs::read_dir(outputs_root) {
+        Ok(entries) => entries.filter_map(Result::ok).filter(|e| e.path().is_dir()).count(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("reading {}: {error}", outputs_root.display()),
+    }
+}
+
 /// Asserts the report lines follow the step glyph rule across the double run.
 ///
 /// The first sync did work, and the second had nothing to do on any of the
@@ -319,67 +341,22 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         StatusIcon::NoChange,
         "the re-run wrote nothing: {second:?}"
     );
-    // The step-output lines are not step lines: the re-run executed nothing,
-    // so the three step lines are no-change, but cached steps' captured outputs
-    // are written again into fresh conductor run folders. Assert the folders
-    // are real and under the conductor's `outputs/` first, so a field that
-    // silently became empty cannot pass this.
+    // An all-cached re-run wrote no step outputs: every cached step's captured
+    // outputs are already recorded in the previous run's folder, so the re-run
+    // creates no new folder and prints no `Step outputs:` line.
     assert!(
-        !second.step_outputs_dirs.is_empty(),
-        "cached steps still write their captured outputs: {second:?}"
+        second.step_outputs_dirs.is_empty(),
+        "an all-cached re-run must write no step-output folder: {second:?}"
     );
-    let outputs_root = second
-        .step_outputs_dirs
-        .first()
-        .and_then(|dir| dir.parent())
-        .expect("a written run folder has a parent");
-    assert_eq!(
-        outputs_root.file_name().and_then(|name| name.to_str()),
-        Some("outputs"),
-        "run folders live under the conductor's outputs dir: {second:?}"
-    );
-    for directory in &second.step_outputs_dirs {
-        assert_eq!(
-            directory.parent(),
-            Some(outputs_root),
-            "every run folder shares the conductor outputs root"
-        );
-        assert!(
-            directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.chars().all(|c| c.is_ascii_digit())),
-            "a run folder is named by unix milliseconds: {}",
-            directory.display()
-        );
-        assert!(
-            directory.is_dir(),
-            "the printed step-output directory must exist: {}",
-            directory.display()
-        );
-        assert!(
-            directory.join("manifest.json").is_file(),
-            "every run folder carries its manifest: {}",
-            directory.display()
-        );
-    }
-    let mut step_output_lines = String::new();
-    for dir in &second.step_outputs_dirs {
-        std::fmt::Write::write_fmt(
-            &mut step_output_lines,
-            format_args!("  \u{2192} Step outputs: {}\n", dir.display()),
-        )
-        .expect("writing to a String cannot fail");
-    }
     assert_eq!(
         render_sync_report(second),
         format!(
             "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n\
              \u{2013} workflow     executed=0 cached={} failed=0\n\
-             \u{2013} materialize  written=0 unchanged={} removed=0\n{step_output_lines}",
+             \u{2013} materialize  written=0 unchanged={} removed=0\n",
             first.workflow.executed, first.materialize.paths,
         ),
-        "the second sync is three no-change step lines plus one line per run folder"
+        "the second sync is exactly three no-change step lines and no path line"
     );
     assert_eq!(
         sync_outcome(second),

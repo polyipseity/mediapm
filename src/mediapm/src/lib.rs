@@ -248,9 +248,11 @@ pub struct SyncSummary {
     /// that wrote a run folder.
     ///
     /// The final summary prints one `Step outputs: <dir>` line per directory;
-    /// an empty list prints nothing, so a run with no captured outputs adds no
-    /// line. Each directory holds one readable file per text output plus a
-    /// manifest that names every captured output by CAS hash.
+    /// an empty list prints nothing, so a run that wrote no folder (no captured
+    /// outputs, or an all-cached re-run whose outputs the previous run folder
+    /// already records) adds no line. Each directory holds one readable file
+    /// per text output plus a manifest that names every captured output by CAS
+    /// hash.
     pub step_outputs_dirs: Vec<PathBuf>,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.

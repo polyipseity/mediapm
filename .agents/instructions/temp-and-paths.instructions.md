@@ -6,7 +6,7 @@ applyTo: "src/**/*.rs, scripts/**"
 
 # Temp, paths, and isolation
 
-Spec for mediapm temp roots, isolation, and `MediaPmPaths`. Helpers/prefix: `src/mediapm-utils/src/temp.rs`; example env: `src/mediapm/src/example_isolation.rs`; paths: `src/mediapm/src/paths.rs`.
+Spec for mediapm temp roots, isolation, and `MediaPmPaths`. Helpers/prefix: `src/mediapm-utils/src/temp.rs`; example env: `src/mediapm/src/example_isolation.rs`.
 
 ## Temp contract
 
@@ -32,7 +32,7 @@ Twins `scripts/clean-mediapm-temp.{sh,ps1}`: `[--dry-run] [--root <dir>]`. Defau
 
 - `--dry-run`: `would remove:` lines + count, exit 0, no removal. Real run probes first; a surviving probe prints `cannot remove directories under <root>: the probe <path> survived` on stderr, exits 1, no `removed:` lines. Otherwise clear readonly, retry 30 times at 100 ms intervals in `clean-mediapm-temp.ps1` (same policy as `remove_dir_all_with_retry` and `ManagedTempDir` drop in `src/mediapm-utils/src/temp.rs`; `clean-mediapm-temp.sh` has no retry), print `removed:` lines + count; a survivor prints `failed to remove: <path>`, continues, exits 1 with `<N> director(ies) could not be removed`.
 - No matches: `no mediapm temp directories found`, exit 0. Unknown arg: stderr, exit 1. Bad root: exit 1 naming it. POSIX spelling `C:/...`.
-- Self-match: tests seed dirs in nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), since depth-1 `mediapm-*` matches the sandbox root. Root via `--root`, never env; twins identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
+- Self-match: tests seed dirs in nested `scope` under a `mediapm-` sandbox and pass `scope` via `--root` (or child `TMPDIR`), since depth-1 `mediapm-*` matches the sandbox root; twins identical. Self-tests in `tests/scripts/`, gate `cargo --locked test-pkg mediapm-tests`.
 
 ## Gates and authoring
 
@@ -70,7 +70,7 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 | `hierarchy_root_dir` | `{root_dir}` | Library root |
 | `tools_dir` | `{runtime_root}/tools/` | Tool unpack dir |
 
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`); derive from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`, root prints before runs: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning; summary prints one `Step outputs: <dir>` line per run.
+Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`); derive from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`, root prints before runs: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning; summary prints one `Step outputs: <dir>` line per written folder (all-cached: none).
 
 `MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` default, `Some(None)` disables, `Some(Some(path))` override. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), resolved against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 

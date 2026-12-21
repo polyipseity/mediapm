@@ -406,7 +406,7 @@ where
             &self.step_outputs_root(),
             &updated_state,
             &workflow_names,
-            summary.failed_steps + summary.blocked_steps > 0,
+            crate::outputs::ExportWork::of_run(&summary),
             step_output_policy,
             crate::outputs::unix_now_ms(),
         )

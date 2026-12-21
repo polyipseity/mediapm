@@ -205,6 +205,11 @@ pub struct RunSummary {
     #[serde(default)]
     pub blocked_step_details: Vec<BlockedStepDetail>,
     /// Directory this run's step outputs were written to, when one was.
+    ///
+    /// A run that executed no step writes nothing: cached steps' outputs are
+    /// already recorded in the previous run's directory, so this stays `None`
+    /// on an all-cached rerun, as it does for a failed, blocked, unsaved, or
+    /// empty run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_outputs_dir: Option<PathBuf>,
     /// Non-fatal problems from writing or pruning step outputs.

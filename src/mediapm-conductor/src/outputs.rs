@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use mediapm_cas::{CasApi, Hash};
 use serde::Serialize;
 
+use crate::api::RunSummary;
 use crate::config::StepOutputPolicy;
 use crate::state::ConductorState;
 
@@ -161,25 +162,61 @@ pub(crate) fn unix_now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+/// What the finished workflow run leaves the step-output export.
+///
+/// The three are exclusive and only [`Self::Executed`] writes: a run that
+/// served everything from the cache captured nothing new, and a failed or
+/// blocked run leaves the previous state alone. Pruning runs for all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExportWork {
+    /// At least one step executed, so captured outputs may be new.
+    Executed,
+    /// Every step was served from the cache.
+    ///
+    /// The previous run's directory already records their captured outputs
+    /// (and retention may have aged it out on purpose), so rewriting them into
+    /// a fresh directory would repeat byte-identical work and resurrect what
+    /// retention removed.
+    AllCached,
+    /// Steps failed or were blocked, so the run's outputs are incomplete.
+    FailedOrBlocked,
+}
+
+impl ExportWork {
+    /// Classifies a finished run: a failed or blocked run first (its outputs
+    /// are incomplete), then a run that executed nothing.
+    pub(crate) fn of_run(summary: &RunSummary) -> Self {
+        if summary.failed_steps + summary.blocked_steps > 0 {
+            Self::FailedOrBlocked
+        } else if summary.executed_steps == 0 {
+            // Every step was cached: the previous run directory already
+            // records their captured outputs.
+            Self::AllCached
+        } else {
+            Self::Executed
+        }
+    }
+}
+
 /// Writes this run's captured outputs and prunes expired run directories.
 ///
-/// `outputs_root` is `<conductor_dir>/outputs`. `failed_or_blocked` suppresses
-/// writing, not pruning: a failed run leaves the previous run's mixed state
-/// alone but still ages the directory out. `now_ms` is the clock seam tests
-/// drive; production passes [`unix_now_ms`].
+/// `outputs_root` is `<conductor_dir>/outputs`. [`ExportWork`] says what the
+/// run leaves to export: only an executing run writes a directory, while every
+/// outcome prunes. `now_ms` is the clock seam tests drive; production passes
+/// [`unix_now_ms`].
 pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     cas: &Cas,
     outputs_root: &Path,
     state: &ConductorState,
     workflow_names: &[String],
-    failed_or_blocked: bool,
+    work: ExportWork,
     policy: StepOutputPolicy,
     now_ms: u64,
 ) -> StepOutputOutcome {
     let mut outcome = StepOutputOutcome::default();
     let captured = collect_captured_outputs(state, workflow_names);
 
-    if !failed_or_blocked && policy.save && !captured.is_empty() {
+    if work == ExportWork::Executed && policy.save && !captured.is_empty() {
         match create_unique_run_dir(outputs_root, now_ms) {
             Ok(dir) => {
                 if let Err(error) =
@@ -651,7 +688,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("mediapm.media.demo"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             1_000,
         )
@@ -691,7 +728,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             42,
         )
@@ -701,7 +738,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             42,
         )
@@ -730,7 +767,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             7,
         )
@@ -760,7 +797,7 @@ mod tests {
             &outputs_root,
             &run_state,
             &names("w"),
-            true,
+            ExportWork::FailedOrBlocked,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
             10_000,
         )
@@ -788,7 +825,7 @@ mod tests {
             &outputs_root,
             &captured_state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: false, retention_seconds: Some(1) },
             10_000,
         )
@@ -801,7 +838,7 @@ mod tests {
             &outputs_root,
             &empty,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             10_000,
         )
@@ -810,6 +847,50 @@ mod tests {
         assert!(
             !outputs_root.exists() || std::fs::read_dir(&outputs_root).expect("root").count() == 0
         );
+    }
+
+    /// A run that executed nothing writes no directory, even when cached steps
+    /// have captured outputs, but retention still prunes.
+    #[tokio::test]
+    async fn an_all_cached_run_writes_no_directory_but_prunes() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        let previous = outputs_root.join("100");
+        std::fs::create_dir_all(&previous).expect("previous run dir");
+        let cas = InMemoryCas::new();
+        let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
+        // The state still points at the cached step's captured output.
+        let cached_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
+
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &cached_state,
+            &names("w"),
+            ExportWork::AllCached,
+            default_policy(),
+            10_000,
+        )
+        .await;
+
+        assert_eq!(outcome.dir, None, "an all-cached run exports nothing");
+        assert_eq!(
+            std::fs::read_dir(&outputs_root).expect("root").count(),
+            1,
+            "the previous run directory stays and no new one appears"
+        );
+
+        export_step_outputs(
+            &cas,
+            &outputs_root,
+            &cached_state,
+            &names("w"),
+            ExportWork::AllCached,
+            StepOutputPolicy { save: true, retention_seconds: Some(1) },
+            10_000,
+        )
+        .await;
+        assert!(!previous.exists(), "retention still ages out an expired directory");
     }
 
     /// A manifest write failure removes the run directory it had created.
@@ -849,7 +930,7 @@ mod tests {
             &outputs_root,
             &empty,
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: None },
             500_000,
         )
@@ -862,7 +943,7 @@ mod tests {
             &outputs_root,
             &empty,
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
             2_000,
         )
@@ -888,7 +969,7 @@ mod tests {
             &outputs_root,
             &ConductorState::new_empty(),
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
             10_000,
         )
@@ -919,7 +1000,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             5,
         )
@@ -957,7 +1038,7 @@ mod tests {
             &outputs_root,
             &ConductorState::new_empty(),
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
             10_000,
         )
@@ -986,7 +1067,7 @@ mod tests {
             &outputs_root,
             &ConductorState::new_empty(),
             &names("w"),
-            false,
+            ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
             10_000,
         )
@@ -1027,7 +1108,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             3,
         )
@@ -1081,7 +1162,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             4,
         )
@@ -1134,7 +1215,7 @@ mod tests {
             &outputs_root,
             &state,
             &names("w"),
-            false,
+            ExportWork::Executed,
             default_policy(),
             6,
         )
