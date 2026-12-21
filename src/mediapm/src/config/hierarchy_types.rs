@@ -305,7 +305,7 @@ impl HierarchyPath {
     ///
     /// A template component interpolates `${media.id}` and
     /// `${media.metadata.<key>}` placeholders; the language is validated by
-    /// [`parse_path_template`] at document load. The internal representation is
+    /// `parse_path_template` at document load. The internal representation is
     /// the same as [`simple`](Self::simple) — the template/literal distinction
     /// is semantic only.
     #[must_use]
