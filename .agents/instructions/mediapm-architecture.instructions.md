@@ -33,7 +33,7 @@ applyTo: "src/**/*.rs"
 
 ## Cache policy and downloads
 
-No entry-count cap. Tool caches clock-expire; materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, with current-run confirmations only. User cache evicts after 7d, workspace tools after 24h (`tool-provisioning.instructions.md`). Download and CAS-import on all OSes; never host-filter.
+No entry-count cap. Tool caches clock-expire; materializer records (`<runtime>/cache/mediapm/materialization.json`) expire on change, with current-run confirmations only. User cache evicts after 7d; workspace tools on `lifecycle.provisioned_tool_ttl_seconds`. Download and CAS-import on all OSes; never host-filter.
 
 ## Tag/image and tool identity contracts
 

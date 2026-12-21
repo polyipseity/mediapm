@@ -29,7 +29,7 @@ Versioned `auth.json` (default path in `temp-and-paths.instructions.md`; overrid
 
 ## mediapm state shape
 
-- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 5`; V1-V4 state read-only migration, V5 written; config V1-V4 -> V5; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
+- `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 13`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
 - No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `mediapm_utils::fs::write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
 
