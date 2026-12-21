@@ -85,6 +85,10 @@ where
     /// keep the interval and never read it, so a permit left behind after the
     /// first pass is harmless.
     maintenance_wakeup: Arc<Notify>,
+    /// Test-only probe the background maintenance tests synchronize on instead
+    /// of sleeping on the wall clock.
+    #[cfg(test)]
+    maintenance_probe: Arc<MaintenanceProbe>,
     /// Seconds the background maintenance loop waits after each pass.
     ///
     /// Production leaves this at
@@ -133,6 +137,8 @@ where
             step_cancellation: StepCancellation::new(),
             background_maintenance: std::sync::Mutex::new(None),
             maintenance_wakeup: Arc::new(Notify::new()),
+            #[cfg(test)]
+            maintenance_probe: Arc::new(MaintenanceProbe::default()),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
             instance_key_mode,
@@ -241,7 +247,13 @@ where
         let interval = self.background_gc_interval_secs;
         let ttl = self.gc_ttl_seconds;
         let wakeup = Arc::clone(&self.maintenance_wakeup);
+        #[cfg(test)]
+        let probe = Arc::clone(&self.maintenance_probe);
         let handle = tokio::spawn(async move {
+            // Set `stopped` when this task is dropped, so a test can tell a task
+            // `shutdown` joined from one that was only cancelled.
+            #[cfg(test)]
+            let _probe_drop = MaintenanceProbeDrop(Arc::clone(&probe));
             let mut first_pass = true;
             loop {
                 if cancelled_flag.load(Ordering::Relaxed) {
@@ -252,6 +264,8 @@ where
                 }
                 if first_pass {
                     first_pass = false;
+                    #[cfg(test)]
+                    probe.waiting.notify_one();
                     // Whichever comes first: the first workflow run finishing,
                     // or one interval. The permit a run leaves is what makes
                     // this wake immediately when the run finished before the
@@ -267,6 +281,8 @@ where
                         break;
                     }
                 }
+                #[cfg(test)]
+                probe.record_pass();
                 if let Err(error) =
                     maintenance_pass(&*cas, &paths, &state, &gate, &runtime_gate, ttl).await
                 {
@@ -1090,6 +1106,45 @@ impl<C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Cond
 // ---------------------------------------------------------------------------
 // Loading / saving helpers
 // ---------------------------------------------------------------------------
+
+/// Test-only probe into the background maintenance loop.
+///
+/// The loop's production observables are the GC epoch it publishes after a
+/// completed pass and the state file it writes, and neither can prove that no
+/// pass *started* before a run or that `shutdown` joined the task. Tests
+/// synchronize on this probe instead of sleeping on the wall clock.
+#[cfg(test)]
+#[derive(Default)]
+struct MaintenanceProbe {
+    /// Passes the loop has started.
+    passes: std::sync::atomic::AtomicUsize,
+    /// Notified once, when the first pass reaches its wait.
+    waiting: Notify,
+    /// Notified at the start of every pass.
+    started: Notify,
+    /// Set when the loop task is dropped.
+    stopped: AtomicBool,
+}
+
+#[cfg(test)]
+impl MaintenanceProbe {
+    /// Records a pass starting, after any first-pass wait.
+    fn record_pass(&self) {
+        self.passes.fetch_add(1, Ordering::SeqCst);
+        self.started.notify_one();
+    }
+}
+
+/// Marks [`MaintenanceProbe::stopped`] when the maintenance task is dropped.
+#[cfg(test)]
+struct MaintenanceProbeDrop(Arc<MaintenanceProbe>);
+
+#[cfg(test)]
+impl Drop for MaintenanceProbeDrop {
+    fn drop(&mut self) {
+        self.0.stopped.store(true, Ordering::SeqCst);
+    }
+}
 
 /// Runs one background maintenance pass and publishes its result.
 ///
@@ -2744,6 +2799,105 @@ mod tests {
         assert_eq!(
             on_disk.conductor_gc_ran_at, after.conductor_gc_ran_at,
             "the pass must publish the state it computed",
+        );
+    }
+
+    /// The first maintenance pass waits for the first workflow run.
+    ///
+    /// The interval is an hour, so it cannot elapse during the test. That makes
+    /// the two halves deterministic: after the loop reaches its wait no pass can
+    /// have started (a pass at spawn would never reach the wait at all), and the
+    /// only thing that can start one afterwards is the notify a finished run
+    /// sends once it has released `state_gate`. The probe reports a pass when it
+    /// starts, so this asserts ordering rather than the GC epoch a completed
+    /// pass would leave behind, which cannot tell "started after the run" from
+    /// "started before it and finished after".
+    #[tokio::test]
+    async fn the_first_maintenance_pass_waits_for_the_first_workflow_run() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.background_gc_interval_secs = 3600;
+        conductor.start_background_maintenance();
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            conductor.maintenance_probe.waiting.notified(),
+        )
+        .await
+        .expect("the first pass must reach its wait before running");
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            0,
+            "no pass may start before a run has finished",
+        );
+
+        conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("workflow run");
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            conductor.maintenance_probe.started.notified(),
+        )
+        .await
+        .expect("the finished run must wake the first pass");
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            1,
+            "exactly the first pass runs, woken by the run rather than the interval",
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// Shutting down joins the maintenance task instead of only cancelling it.
+    ///
+    /// The probe records the loop task's drop, so the assertion is about the
+    /// task having been awaited: a `shutdown` that aborted without awaiting
+    /// would return with the task still alive. The wakeup permit left afterwards
+    /// would start a pass on a live loop, so no pass after the join is the second
+    /// half of the same property.
+    #[tokio::test]
+    async fn shutdown_joins_the_background_maintenance_task() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let mut conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor.background_gc_interval_secs = 3600;
+        conductor.start_background_maintenance();
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            conductor.maintenance_probe.waiting.notified(),
+        )
+        .await
+        .expect("the first pass must reach its wait before running");
+        conductor.shutdown().await.expect("conductor shutdown");
+
+        assert!(
+            conductor.maintenance_probe.stopped.load(Ordering::SeqCst),
+            "shutdown must await the maintenance task, not only cancel it",
+        );
+        conductor.maintenance_wakeup.notify_one();
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            conductor.maintenance_probe.passes.load(Ordering::SeqCst),
+            0,
+            "a task the shutdown joined cannot consume the leftover wakeup",
         );
     }
 
