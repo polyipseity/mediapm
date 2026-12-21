@@ -2605,6 +2605,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "media-tagger")]
     use crate::config::ToolRegistryEntry;
+    #[cfg(feature = "media-tagger")]
     use mediapm_conductor::cache::CacheDomainConfig;
 
     /// A false on either side narrows the policy; force switches remain an
