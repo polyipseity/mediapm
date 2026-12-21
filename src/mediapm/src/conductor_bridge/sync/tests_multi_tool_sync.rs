@@ -860,7 +860,16 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
         std::env::remove_var(crate::tools::provider::GITHUB_API_BASE_ENV);
     }
 
-    assert!(result.is_ok(), "reconcile failed: {:?}", result.err());
+    let report = result.expect("reconcile must succeed").report;
+    // `always` resolves even when nothing has to be fetched, so the run leaves
+    // resolve evidence: a backfilled record (resolved then skipped) or the
+    // deployment it recorded. Without this, the zero-HTTP assertion alone would
+    // also hold if the policy were dropped and the tool were simply reused.
+    assert!(
+        report.resolved_field_backfills.iter().any(|entry| entry.tool_id == "yt-dlp")
+            || report.tool_records.iter().any(|entry| entry.tool_id == "yt-dlp"),
+        "recheck = always must resolve the tool, not reuse it unseen: {report:?}"
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
