@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use mediapm_cas::{CasApi, Hash};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::RunSummary;
 use crate::config::StepOutputPolicy;
@@ -90,8 +90,29 @@ struct CapturedStepOutput {
     saved: bool,
 }
 
+/// What makes one manifest row the record of one captured output.
+///
+/// Excludes the exported file path: a row is written even when the payload
+/// could not be exported, and the identity is about what was captured, not
+/// where a copy landed.
+type RecordedOutput = (String, String, String, String, Option<String>, bool);
+
+impl CapturedStepOutput {
+    /// This output's [`RecordedOutput`] identity, spelled as the manifest.
+    fn identity(&self) -> RecordedOutput {
+        (
+            self.workflow.clone(),
+            self.step.clone(),
+            self.name.clone(),
+            self.capture.clone(),
+            self.hash.map(|hash| hash.to_string()),
+            self.saved,
+        )
+    }
+}
+
 /// One manifest row: what was captured, where it came from, and where it landed.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct StepOutputManifestEntry {
     /// Managed workflow the step belongs to.
     workflow: String,
@@ -110,8 +131,15 @@ struct StepOutputManifestEntry {
     file: Option<String>,
 }
 
+impl StepOutputManifestEntry {
+    /// This row's [`RecordedOutput`] identity.
+    fn identity(self) -> RecordedOutput {
+        (self.workflow, self.step, self.name, self.capture, self.cas_hash, self.saved)
+    }
+}
+
 /// The manifest written into every run directory.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct StepOutputManifest {
     /// Shape version of this manifest.
     version: u32,
@@ -164,19 +192,21 @@ pub(crate) fn unix_now_ms() -> u64 {
 
 /// What the finished workflow run leaves the step-output export.
 ///
-/// The three are exclusive and only [`Self::Executed`] writes: a run that
-/// served everything from the cache captured nothing new, and a failed or
-/// blocked run leaves the previous state alone. Pruning runs for all three.
+/// The three are exclusive, and [`Self::AllCached`] is a candidate rather than
+/// a final verdict: [`export_step_outputs`] narrows it to a write when the
+/// newest run directory does not record every captured output. Every outcome
+/// prunes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportWork {
     /// At least one step executed, so captured outputs may be new.
     Executed,
     /// Every step was served from the cache.
     ///
-    /// The previous run's directory already records their captured outputs
-    /// (and retention may have aged it out on purpose), so rewriting them into
-    /// a fresh directory would repeat byte-identical work and resurrect what
-    /// retention removed.
+    /// The newest run directory usually already records their captured
+    /// outputs, so rewriting them would repeat byte-identical work. It may not:
+    /// the previous run had `save = false`, its export failed, or retention
+    /// pruned the folder. Those runs export, because a live output with no
+    /// recorded row is exactly what the directory exists to prevent.
     AllCached,
     /// Steps failed or were blocked, so the run's outputs are incomplete.
     FailedOrBlocked,
@@ -189,8 +219,8 @@ impl ExportWork {
         if summary.failed_steps + summary.blocked_steps > 0 {
             Self::FailedOrBlocked
         } else if summary.executed_steps == 0 {
-            // Every step was cached: the previous run directory already
-            // records their captured outputs.
+            // Every step was cached; whether their outputs are already
+            // recorded is answered against the newest run directory.
             Self::AllCached
         } else {
             Self::Executed
@@ -198,12 +228,118 @@ impl ExportWork {
     }
 }
 
+/// Narrows an [`ExportWork::AllCached`] verdict against what the newest run
+/// directory records.
+///
+/// A cached run captured nothing new, so it writes nothing only when the
+/// newest directory's manifest holds every captured output. Otherwise it
+/// exports: no directory (a first run with `save = false`, a failed export, or
+/// retention expiry) leaves the captured outputs unrecorded, and writing them
+/// once is cheaper than losing the record. A manifest that exists but cannot be
+/// read is a warning, not a failure; the export that follows repairs it.
+fn resolve_export_work(
+    work: ExportWork,
+    policy: StepOutputPolicy,
+    outputs_root: &Path,
+    captured: &[CapturedStepOutput],
+    warnings: &mut Vec<String>,
+) -> ExportWork {
+    if work != ExportWork::AllCached || !policy.save || captured.is_empty() {
+        return work;
+    }
+    match newest_recorded_outputs(outputs_root, warnings) {
+        Some(recorded) if captured.iter().all(|output| recorded.contains(&output.identity())) => {
+            ExportWork::AllCached
+        }
+        _ => ExportWork::Executed,
+    }
+}
+
+/// Every output the newest numeric run directory records.
+///
+/// Returns `None` when there is no run directory or no readable manifest, which
+/// the caller treats as "nothing recorded". A missing directory is ordinary;
+/// any other read or parse failure is a warning.
+fn newest_recorded_outputs(
+    outputs_root: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<BTreeSet<RecordedOutput>> {
+    let entries = match std::fs::read_dir(outputs_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warnings.push(format!(
+                "step outputs: reading '{}' for the cached-run check failed: {error}",
+                outputs_root.display()
+            ));
+            return None;
+        }
+    };
+    let mut newest: Option<(u64, PathBuf)> = None;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!(
+                    "step outputs: reading an entry of '{}' for the cached-run check failed: {error}",
+                    outputs_root.display()
+                ));
+                continue;
+            }
+        };
+        if !matches!(entry.file_type(), Ok(kind) if kind.is_dir()) {
+            continue;
+        }
+        let Some(stamp) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(newer, _)| stamp > *newer) {
+            newest = Some((stamp, entry.path()));
+        }
+    }
+    let (_, directory) = newest?;
+    let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
+    let bytes = match std::fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warnings.push(format!(
+                "step outputs: reading '{}' for the cached-run check failed: {error}",
+                manifest_path.display()
+            ));
+            return None;
+        }
+    };
+    let manifest: StepOutputManifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            warnings.push(format!(
+                "step outputs: '{}' is not a readable manifest, exporting again: {error}",
+                manifest_path.display()
+            ));
+            return None;
+        }
+    };
+    if manifest.version != STEP_OUTPUT_MANIFEST_VERSION {
+        warnings.push(format!(
+            "step outputs: '{}' has manifest version {}, expected {}; exporting again",
+            manifest_path.display(),
+            manifest.version,
+            STEP_OUTPUT_MANIFEST_VERSION
+        ));
+        return None;
+    }
+    Some(manifest.outputs.into_iter().map(StepOutputManifestEntry::identity).collect())
+}
+
 /// Writes this run's captured outputs and prunes expired run directories.
 ///
 /// `outputs_root` is `<conductor_dir>/outputs`. [`ExportWork`] says what the
-/// run leaves to export: only an executing run writes a directory, while every
-/// outcome prunes. `now_ms` is the clock seam tests drive; production passes
-/// [`unix_now_ms`].
+/// run leaves to export: an executing run writes a directory, a cached run
+/// writes one only when the newest directory does not already record its
+/// captured outputs, and every outcome prunes. `now_ms` is the clock seam
+/// tests drive; production passes [`unix_now_ms`].
 pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     cas: &Cas,
     outputs_root: &Path,
@@ -215,6 +351,7 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
 ) -> StepOutputOutcome {
     let mut outcome = StepOutputOutcome::default();
     let captured = collect_captured_outputs(state, workflow_names);
+    let work = resolve_export_work(work, policy, outputs_root, &captured, &mut outcome.warnings);
 
     if work == ExportWork::Executed && policy.save && !captured.is_empty() {
         match create_unique_run_dir(outputs_root, now_ms) {
@@ -849,18 +986,31 @@ mod tests {
         );
     }
 
-    /// A run that executed nothing writes no directory, even when cached steps
-    /// have captured outputs, but retention still prunes.
+    /// A run that executed nothing writes no directory when the newest run
+    /// directory already records its captured outputs, but retention still
+    /// prunes.
     #[tokio::test]
     async fn an_all_cached_run_writes_no_directory_but_prunes() {
         let root = mediapm_utils::temp::output_dir().expect("temp output root");
         let outputs_root = root.path().join("outputs");
-        let previous = outputs_root.join("100");
-        std::fs::create_dir_all(&previous).expect("previous run dir");
         let cas = InMemoryCas::new();
         let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
         // The state still points at the cached step's captured output.
         let cached_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
+
+        // The previous run wrote the same output, so its manifest is the record.
+        let previous = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &cached_state,
+            &names("w"),
+            ExportWork::Executed,
+            default_policy(),
+            100,
+        )
+        .await
+        .dir
+        .expect("the previous run writes its directory");
 
         let outcome = export_step_outputs(
             &cas,
@@ -873,7 +1023,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(outcome.dir, None, "an all-cached run exports nothing");
+        assert_eq!(outcome.dir, None, "an all-cached run exports nothing already recorded");
         assert_eq!(
             std::fs::read_dir(&outputs_root).expect("root").count(),
             1,
@@ -891,6 +1041,72 @@ mod tests {
         )
         .await;
         assert!(!previous.exists(), "retention still ages out an expired directory");
+    }
+
+    /// A cached run exports when the newest directory does not record its
+    /// captured outputs: no directory at all, a manifest from another run, or
+    /// an unreadable manifest.
+    #[tokio::test]
+    async fn an_all_cached_run_exports_what_the_newest_directory_does_not_record() {
+        let root = mediapm_utils::temp::output_dir().expect("temp output root");
+        let outputs_root = root.path().join("outputs");
+        let cas = InMemoryCas::new();
+        let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
+        let cached_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
+
+        // No directory: a previous run with `save = false`, a failed export, or
+        // retention expiry leaves the cached output unrecorded.
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &cached_state,
+            &names("w"),
+            ExportWork::AllCached,
+            default_policy(),
+            100,
+        )
+        .await;
+        assert_eq!(
+            outcome.dir,
+            Some(outputs_root.join("100")),
+            "an unrecorded cached output is exported instead of lost"
+        );
+
+        // The newest directory records a different output of the same step.
+        let other_state = state_with_outputs("w", "s", [("other", "stdout", Some(hash), true)]);
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &other_state,
+            &names("w"),
+            ExportWork::AllCached,
+            default_policy(),
+            200,
+        )
+        .await;
+        assert_eq!(outcome.dir, Some(outputs_root.join("200")));
+
+        // An unreadable manifest is a warning, and the run exports rather than
+        // trusting a record it cannot read.
+        let broken = outputs_root.join("300");
+        std::fs::create_dir_all(&broken).expect("broken run dir");
+        std::fs::write(broken.join(STEP_OUTPUT_MANIFEST_FILE), b"not json").expect("write");
+        let outcome = export_step_outputs(
+            &cas,
+            &outputs_root,
+            &cached_state,
+            &names("w"),
+            ExportWork::AllCached,
+            default_policy(),
+            400,
+        )
+        .await;
+        assert_eq!(outcome.dir, Some(outputs_root.join("400")));
+        assert!(
+            outcome.warnings.iter().any(|warning| warning.contains("not a readable manifest")),
+            "a corrupt manifest is reported: {:?}",
+            outcome.warnings
+        );
     }
 
     /// A manifest write failure removes the run directory it had created.

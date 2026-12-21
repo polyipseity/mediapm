@@ -44,8 +44,10 @@ pub(super) fn resolve_hierarchy_source<'a>(
 /// Presence, not integrity: `stat` answers from the store's metadata without
 /// reading the payload. A caller deciding whether recorded bytes are still
 /// there only needs to know the object exists; verifying the bytes is the
-/// store's read policy when they are actually read.
-async fn cas_hash_is_readable(cas: &FileSystemCas, hash: Hash) -> bool {
+/// store's read policy when they are actually read. A present-but-corrupt
+/// object therefore answers present here, and the store reports the
+/// corruption on the read that follows.
+async fn cas_hash_is_readable<Cas: CasApi + ?Sized>(cas: &Cas, hash: Hash) -> bool {
     cas.stat(hash).await.is_ok()
 }
 
@@ -118,9 +120,11 @@ pub(super) async fn resolve_variant_hash(
 /// both promise bytes the library cannot hold. Only the second is this error.
 ///
 /// "Could not read" and not "does not hold", because the cause is any failed
-/// store read: a miss, a corrupted object the store refuses to verify, and an
-/// I/O failure all arrive here, and only the first is an absence. The store's own
-/// error says which of the three it was.
+/// metadata probe: a miss and an I/O failure both arrive here, and only the
+/// first is an absence. A corrupt-but-present object does not arrive here: the
+/// presence probe answers from metadata, so corruption is reported by the
+/// store on the read that follows. The store's own error says which failure it
+/// was.
 fn missing_object_error(media_id: &str, variant: &str, hash: Hash) -> MediaPmError {
     MediaPmError::Workflow(format!(
         "media '{media_id}' variant '{variant}' resolved to CAS object {hash}, and the store could \
@@ -1296,8 +1300,47 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
     }
 
+    /// A CAS that reports every object present by metadata but refuses every
+    /// payload read: the shape of a corrupt-but-present object.
+    struct PresentButUnreadableCas {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl CasApi for PresentButUnreadableCas {
+        async fn put(&self, data: bytes::Bytes) -> Result<Hash, mediapm_cas::CasError> {
+            Ok(Hash::from_content(&data))
+        }
+
+        async fn get(&self, hash: Hash) -> Result<bytes::Bytes, mediapm_cas::CasError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(mediapm_cas::CasError::NotFound(hash))
+        }
+
+        async fn get_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+            &self,
+            hash: Hash,
+            _writer: W,
+        ) -> Result<(), mediapm_cas::CasError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(mediapm_cas::CasError::NotFound(hash))
+        }
+
+        async fn stat(
+            &self,
+            _hash: Hash,
+        ) -> Result<mediapm_cas::ObjectMeta, mediapm_cas::CasError> {
+            Ok(mediapm_cas::ObjectMeta { len: 1, encoding: mediapm_cas::ObjectEncoding::Full })
+        }
+
+        async fn delete(&self, _hash: Hash) -> Result<(), mediapm_cas::CasError> {
+            Ok(())
+        }
+    }
+
     /// The readability check answers by metadata presence: a stored object is
-    /// readable and an unstored hash is not.
+    /// readable, an unstored hash is not, and a present object whose payload
+    /// cannot be read is readable too, without a payload read.
     #[tokio::test]
     async fn cas_hash_readability_answers_by_presence() {
         let cas_root = mediapm_utils::temp::output_dir().expect("temp cas dir");
@@ -1308,6 +1351,17 @@ mod tests {
         assert!(
             !cas_hash_is_readable(&cas, Hash::from_content(b"absent")).await,
             "a hash nothing stored is not readable"
+        );
+
+        let unreadable = PresentButUnreadableCas { reads: std::sync::atomic::AtomicUsize::new(0) };
+        assert!(
+            cas_hash_is_readable(&unreadable, Hash::from_content(b"corrupt")).await,
+            "a present object is readable even when its payload cannot be read"
+        );
+        assert_eq!(
+            unreadable.reads.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "presence must be answered without reading the payload"
         );
     }
 

@@ -740,6 +740,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     ) -> Result<Vec<String>, MediaPmError> {
         let mut needing_sync = Vec::new();
         for tool_id in effective.tools.keys() {
+            #[cfg(test)]
+            hint_resolutions::record();
             if self.logical_tool_requires_sync_with(tool_id, state, effective, auth_file).await? {
                 needing_sync.push(tool_id.clone());
             }
@@ -2480,6 +2482,31 @@ impl<Cas: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Dr
     }
 }
 
+/// Counts tool-sync-hint resolutions on the current thread.
+///
+/// A regression guard for the sync call site: the hint reopens the download
+/// cache and re-resolves every declared tool, so it must run only when the
+/// tool phase left work. Thread-local because lib tests run in parallel, and
+/// the sync path it guards is synchronous on the caller's thread.
+#[cfg(test)]
+mod hint_resolutions {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Records one tool resolution attempted by the hint.
+    pub(super) fn record() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// Returns the resolutions recorded since the last call and resets to zero.
+    pub(super) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use indicatif::InMemoryTerm;
@@ -2548,7 +2575,11 @@ mod tests {
     ///
     /// The second sync also has to stay a no-op: no executed step and no
     /// written library path. A tool is declared so the recorded import entry
-    /// exists and the hint's per-tool path is really exercised.
+    /// exists and the hint's per-tool path is really exercised. The hint's own
+    /// resolutions are counted as well: the first sync must resolve the tool
+    /// (the phase deployed it), and the second must resolve none, which fails
+    /// if the call site starts running the hint after a phase that left no
+    /// work.
     ///
     /// The counter is thread-local, so this assumes the sync runs on the test's
     /// own thread: `#[tokio::test]` uses a current-thread runtime, and every
@@ -2578,9 +2609,22 @@ mod tests {
 
         service.sync_library_with_options(options()).await.expect("first sync");
         let _ = crate::config::nickel_io::document_evaluations::take();
+        let first_hint_resolutions = hint_resolutions::take();
+        assert!(
+            first_hint_resolutions > 0,
+            "the first sync deploys the declared tool, so the hint must resolve it: \
+             {first_hint_resolutions}"
+        );
 
         let second = service.sync_library_with_options(options()).await.expect("second sync");
         let evaluations = crate::config::nickel_io::document_evaluations::take();
+        let second_hint_resolutions = hint_resolutions::take();
+
+        assert_eq!(
+            second_hint_resolutions, 0,
+            "a tool phase that deployed nothing new leaves the hint no tool to resolve; \
+             a non-zero count means the hint ran anyway"
+        );
 
         assert!(
             (1..=2).contains(&evaluations),

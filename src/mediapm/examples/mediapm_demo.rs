@@ -957,7 +957,11 @@ async fn generate_demo_outputs(
             ..options
         };
         Some({
+            let started = std::time::Instant::now();
             let summary = ingest_service.sync_library_with_options(options).await?;
+            if cfg!(test) {
+                eprintln!("demo sync timing: first sync took {:?}", started.elapsed());
+            }
             mediapm::output::print_sync_summary(&summary);
             summary
         })
@@ -978,7 +982,11 @@ async fn generate_demo_outputs(
             observer: Some(std::sync::Arc::new(mediapm::output::observer::CliSyncObserver)),
             ..Default::default()
         };
+        let started = std::time::Instant::now();
         let second = ingest_service.sync_library_with_options(second_options).await?;
+        if cfg!(test) {
+            eprintln!("demo sync timing: second sync took {:?}", started.elapsed());
+        }
         mediapm::output::print_sync_summary(&second);
         if second.workflow.executed != 0 {
             return Err(format!(
