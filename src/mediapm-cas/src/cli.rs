@@ -62,10 +62,23 @@ pub async fn run_from_passthrough_args(args: &[String]) -> anyhow::Result<()> {
             return Ok(());
         }
         Err(err) => {
-            return Err(anyhow::anyhow!("CLI parse error: {err}"));
+            return Err(anyhow::anyhow!("CLI parse error: {}", parse_error_reason(&err)));
         }
     };
     run(cli).await
+}
+
+/// clap's first rendered line without its `error:` label.
+///
+/// The shared error line adds its own marker, and clap continues with usage
+/// text after the first line, which a caller can get from `--help` instead.
+fn parse_error_reason(err: &clap::Error) -> String {
+    let rendered = err.to_string();
+    let first_line = rendered.lines().next().expect("a clap error renders at least one line");
+    match first_line.trim().split_once(": ") {
+        Some((_, reason)) => reason.to_string(),
+        None => first_line.trim().to_string(),
+    }
 }
 
 /// Renders the convergence snapshot the `status` command prints.
@@ -220,30 +233,37 @@ fn print_corrupted_objects(cas: &ConfiguredCas, corrupted: &[Hash]) {
         )
     );
     for hash in corrupted {
-        let full = match cas.object_path_for_hash(*hash) {
-            Some(full) => full.display().to_string(),
-            None => "(this backend has no on-disk path)".to_string(),
-        };
-        match cas.delta_path_for_hash(*hash) {
-            Some(delta) => {
-                let delta = delta.display().to_string();
-                println!(
-                    "{}",
-                    format_report_item(&hash.to_string(), &[("full", &full), ("delta", &delta)])
-                );
-            }
-            None => {
-                println!("{}", format_report_item(&hash.to_string(), &[("full", &full)]));
-            }
+        println!("{}", corrupted_object_item(cas, *hash));
+    }
+}
+
+/// One item block for a recorded hash.
+///
+/// The file-system backend names both candidate paths, because the diagnostic
+/// is which file reads wrong and it cannot say more than "one of these two, or
+/// both". A backend that exposes no delta path gets the full path alone.
+fn corrupted_object_item(cas: &ConfiguredCas, hash: Hash) -> String {
+    let full = match cas.object_path_for_hash(hash) {
+        Some(full) => full.display().to_string(),
+        None => "(this backend has no on-disk path)".to_string(),
+    };
+    match cas.delta_path_for_hash(hash) {
+        Some(delta) => {
+            let delta = delta.display().to_string();
+            format_report_item(&hash.to_string(), &[("full", &full), ("delta", &delta)])
         }
+        None => format_report_item(&hash.to_string(), &[("full", &full)]),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ConvergenceReport, ConvergenceStatus, format_convergence_report, format_convergence_status,
+        ConvergenceReport, ConvergenceStatus, corrupted_object_item, format_convergence_report,
+        format_convergence_status,
     };
+    use crate::config::ConfiguredCas;
+    use crate::hash::Hash;
 
     /// The status snapshot is a report block: a heading and indented facts, in
     /// the order the struct declares them.
@@ -265,6 +285,30 @@ mod tests {
                 "  idle: false",
             ),
         );
+    }
+
+    /// A backend without a delta path renders the item with the full path
+    /// alone, so the `delta` line appears only where a delta candidate can be.
+    #[test]
+    fn corrupted_item_omits_the_delta_line_without_a_delta_candidate() {
+        let cas = ConfiguredCas::InMemory(Box::default());
+        let hash = Hash::empty();
+        assert_eq!(
+            corrupted_object_item(&cas, hash),
+            format!("  {hash}:\n    full: (this backend has no on-disk path)"),
+        );
+    }
+
+    /// A parse error renders as one line: the shared error class allows no
+    /// trailing usage text, which a caller can get from `--help`.
+    #[tokio::test]
+    async fn a_parse_error_is_a_one_line_message() {
+        let error = super::run_from_passthrough_args(&["definitely-not-a-command".to_string()])
+            .await
+            .expect_err("an unknown subcommand is rejected");
+        let message = error.to_string();
+        assert_eq!(message.lines().count(), 1, "the shared error line stays one line: {message}");
+        assert!(message.starts_with("CLI parse error: "), "{message}");
     }
 
     /// Every drain field is rendered, so a count can neither be dropped nor

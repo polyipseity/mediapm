@@ -416,3 +416,67 @@ fn put_and_get_keep_machine_output_undecorated() {
         "a completion script is machine output, with no human glyph",
     );
 }
+
+/// `corrupted` renders every recorded hash: two records, one item block each.
+///
+/// The single-record test cannot tell a list from its first element, so this
+/// one records two objects. Both are plain full-encoded blobs, and the
+/// file-system backend still names the delta candidate for each (the store
+/// cannot say which file reads wrong), so the block shape is `full` plus
+/// `delta` while only the full file exists. The no-delta branch is covered by
+/// `corrupted_item_omits_the_delta_line_without_a_delta_candidate` (unit), since
+/// only an in-memory backend has no delta path and a spawned CLI cannot carry
+/// one across processes. The sort is the store's own (`list_corrupted` sorts
+/// the hashes), so the expected order is derived the same way instead of
+/// assumed.
+#[tokio::test]
+async fn corrupted_lists_multiple_records() {
+    use std::fmt::Write as _;
+
+    let dir = common::output_dir();
+    let mut records = Vec::new();
+    {
+        let cas = common::open_file_cas_verifying_at(dir.path()).await;
+        let mut hashes = Vec::new();
+        for payload in [&b"first corrupt payload"[..], &b"second corrupt payload"[..]] {
+            hashes.push(cas.put(Bytes::copy_from_slice(payload)).await.unwrap());
+        }
+        // A put stages the payload; the cycle commits it at its object path,
+        // which is where an external tamper can reach it.
+        cas.run_maintenance_cycle().await.unwrap();
+
+        for hash in hashes {
+            let (full, delta) = common::form_paths(&cas, hash);
+            assert!(!delta.exists(), "a plain object has no delta path to corrupt");
+            common::corrupt(&full);
+            records.push((hash, full, delta));
+        }
+        // A read that finds no sound form records the corruption; maintenance
+        // only does so for an object holding both forms, and these hold one.
+        for (hash, _, _) in &records {
+            assert!(cas.get(*hash).await.is_err(), "the tampered payload no longer verifies");
+        }
+        assert_eq!(
+            cas.list_corrupted_objects().await.unwrap().len(),
+            2,
+            "both corrupted objects are recorded"
+        );
+    }
+    records.sort_by_key(|(hash, _, _)| *hash);
+
+    let storage = dir.path().to_str().expect("artifact dir is utf-8");
+    let run = run_binary(&["--storage", storage, "corrupted"]);
+    assert!(run.success, "`corrupted` exited with failure; stderr: {}", run.stderr);
+
+    let mut expected = String::from("\u{0394} corrupt objects    count=2\n");
+    for (hash, full, delta) in &records {
+        write!(
+            expected,
+            "  {hash}:\n    full: {}\n    delta: {}\n",
+            full.display(),
+            delta.display()
+        )
+        .expect("writing to a String cannot fail");
+    }
+    assert_eq!(run.stdout, expected, "one item block per recorded hash, sorted");
+}
