@@ -183,16 +183,6 @@ pub fn print_heading(heading: &str) {
     eprintln!("{}", style("\u{2500}".repeat(heading.len())).dim());
 }
 
-/// Print an aligned key-value status report to **stdout**.
-///
-/// All keys are left-aligned to the width of the longest key.
-pub fn print_status_report(entries: &[(&str, &dyn std::fmt::Display)]) {
-    let max_key_len = entries.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-    for (key, value) in entries {
-        println!("{key:<max_key_len$}  {value}");
-    }
-}
-
 /// Print an error line to **stderr**.
 pub fn print_error(msg: impl std::fmt::Display) {
     eprintln!("{}", format_error_line(msg));
