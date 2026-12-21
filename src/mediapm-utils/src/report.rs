@@ -1,21 +1,44 @@
-//! CLI-friendly result output for operation summaries and diagnostics.
+//! One CLI output vocabulary for `mediapm`, `mediapm-conductor`, and `mediapm-cas`.
 //!
-//! This module is the single source of truth for the result-line format
-//! used by both `mediapm` and `mediapm-conductor` binaries. Moving these
-//! primitives here ensures the format is consistent across all binaries
-//! without creating a dependency on `mediapm`.
+//! This module is the single owner of every human-facing glyph, prefix,
+//! spacing, style, stream, and block shape the three binaries print. Each line
+//! class has a pure `format_*` function, exact-string testable without
+//! capturing a stream, and a thin `print_*` wrapper where the line is printed
+//! directly. No CLI or output module hand-writes `→`, `Δ`, `✓`, `–`, `✗`,
+//! `warning:`, `error:`, or leading indentation on these lines.
 //!
-//! Every result line follows a uniform structure:
+//! # Line classes
 //!
-//! ```text
-//! {icon} {op}    {k}={v}  {k}={v}    in {duration}
-//! ```
+//! - **Machine output** (raw stdout, never decorated or mixed with human
+//!   lines): hashes from `mediapm-cas put`, blob bytes from `get`,
+//!   tab-separated tables such as `conductor tool list`, JSON from `--json` or
+//!   `conductor state compile`, shell completions, and `tool run`/`cas`
+//!   passthrough streams.
+//! - **Result line** ([`format_result_line`], stdout):
+//!   `{icon} {op}    {k}={v}  {k}={v}    in {duration}`. [`StatusIcon`]
+//!   carries the vocabulary: `✓` did work and succeeded, `–` nothing to do,
+//!   `Δ` completed with warnings, `✗` failed or left work short.
+//! - **State line** ([`format_state_line`], stdout): an icon plus a fixed
+//!   `<Subject>: <state>` template.
+//! - **Note line** ([`format_note_line`], column 0, `→ {message}`): contextual
+//!   information; stdout when part of a report or pre-run context, stderr as
+//!   standalone guidance through [`print_hint`].
+//! - **Warning line** ([`format_warning_line`], stderr, column 0,
+//!   `Δ {message}`): non-fatal degradation, with no `warning:` word prefix.
+//! - **Error line** ([`format_error_line`], stderr, column 0, `✗ {message}`):
+//!   every binary's top-level error path prints exactly one and exits non-zero.
+//! - **Report block** ([`format_report_block`], stdout): a `<subject>:`
+//!   heading followed by two-space-indented `  <key>: <value>` lines in stable
+//!   order; [`format_report_item`] nests an item's facts one level deeper.
 //!
-//! Warnings and hints appear as indented lines below the result.
+//! Progress rendering is separate and unchanged.
 
 use std::time::Duration;
 
 use console::style;
+
+/// The note-line marker (`→`), defined once for every note in all three CLIs.
+const NOTE_GLYPH: &str = "\u{2192}";
 
 /// Semantic status indicator used as the first visual element of a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +138,43 @@ pub fn print_result(
 
 /// Print a non-fatal warning line to **stderr**.
 pub fn print_warning(msg: impl std::fmt::Display) {
-    eprintln!("  {} {}", style("\u{0394}").yellow(), msg);
+    eprintln!("{}", format_warning_line(msg));
+}
+
+/// Renders a warning line at column 0 without printing it.
+///
+/// `Δ {message}` with the yellow bold glyph of [`StatusIcon::Warning`].
+#[must_use]
+pub fn format_warning_line(message: impl std::fmt::Display) -> String {
+    format!("{} {message}", StatusIcon::Warning.styled_glyph())
 }
 
 /// Print a hint line to **stderr** (suppressed by `--quiet`).
 pub fn print_hint(msg: impl std::fmt::Display) {
-    eprintln!("  {} {}", style("\u{2192}").cyan().bold(), msg);
+    eprintln!("{}", format_note_line(msg));
+}
+
+/// Prints a note line to **stdout**.
+pub fn print_note(message: impl std::fmt::Display) {
+    println!("{}", format_note_line(message));
+}
+
+/// Renders a note line at column 0 without printing it.
+///
+/// `→ {message}` with a cyan bold marker. Report and pre-run notes go to
+/// stdout; standalone guidance goes to stderr through [`print_hint`].
+#[must_use]
+pub fn format_note_line(message: impl std::fmt::Display) -> String {
+    format!("{} {message}", style(NOTE_GLYPH).cyan().bold())
+}
+
+/// Renders a state line without printing it.
+///
+/// `{icon} {message}` for a fixed `<Subject>: <state>` template, such as the
+/// auth summary (`✓ GitHub: logged in as octocat`). Goes to stdout.
+#[must_use]
+pub fn format_state_line(icon: StatusIcon, message: impl std::fmt::Display) -> String {
+    format!("{} {message}", icon.styled_glyph())
 }
 
 /// Print a section heading to **stderr** with a dim underline.
@@ -139,9 +193,72 @@ pub fn print_status_report(entries: &[(&str, &dyn std::fmt::Display)]) {
     }
 }
 
-/// Print an error summary to **stderr**.
+/// Print an error line to **stderr**.
 pub fn print_error(msg: impl std::fmt::Display) {
-    eprintln!("{} {}", style("\u{2717}").red().bold(), msg);
+    eprintln!("{}", format_error_line(msg));
+}
+
+/// Renders an error line at column 0 without printing it.
+///
+/// `✗ {message}` with the red bold glyph of [`StatusIcon::Error`]. This is the
+/// one line every binary's top-level error path prints before exiting 1.
+#[must_use]
+pub fn format_error_line(message: impl std::fmt::Display) -> String {
+    format!("{} {message}", StatusIcon::Error.styled_glyph())
+}
+
+/// Renders a multi-field report block without printing it.
+///
+/// `<subject>:` followed by one `  <key>: <value>` line per entry, in the
+/// order given (no cross-key alignment). The block carries no trailing
+/// newline; a caller printing it with `println!` supplies one.
+#[must_use]
+pub fn format_report_block(subject: &str, entries: &[(&str, &dyn std::fmt::Display)]) -> String {
+    use std::fmt::Write;
+    let mut rendered = String::new();
+    write!(rendered, "{subject}:").expect("writing to a String cannot fail");
+    for (key, value) in entries {
+        write!(rendered, "\n  {key}: {value}").expect("writing to a String cannot fail");
+    }
+    rendered
+}
+
+/// Renders one nested report item without printing it.
+///
+/// `  <item>:` followed by one `    <key>: <value>` line per entry. The item
+/// starts at the two-space depth a report block's fields use, so it can follow
+/// a block or a result line directly.
+#[must_use]
+pub fn format_report_item(item: &str, entries: &[(&str, &dyn std::fmt::Display)]) -> String {
+    use std::fmt::Write;
+    let mut rendered = String::new();
+    write!(rendered, "  {item}:").expect("writing to a String cannot fail");
+    for (key, value) in entries {
+        write!(rendered, "\n    {key}: {value}").expect("writing to a String cannot fail");
+    }
+    rendered
+}
+
+/// Renders diagnostic streams: warnings first, then errors, one line each.
+///
+/// The returned string ends with a newline per line so it can be printed to
+/// stderr as a whole, which is what a report's captured diagnostics need.
+#[must_use]
+pub fn render_diagnostics(
+    warnings: &[impl std::fmt::Display],
+    errors: &[impl std::fmt::Display],
+) -> String {
+    use std::fmt::Write;
+    let mut rendered = String::new();
+    for warning in warnings {
+        writeln!(rendered, "{}", format_warning_line(warning))
+            .expect("writing to a String cannot fail");
+    }
+    for error in errors {
+        writeln!(rendered, "{}", format_error_line(error))
+            .expect("writing to a String cannot fail");
+    }
+    rendered
 }
 
 /// Format a duration in a human-friendly compact form.
@@ -183,6 +300,11 @@ pub fn format_duration(d: Duration) -> String {
 mod tests {
     use super::*;
 
+    /// Strips styling so an assertion reads the grammar, not the terminal.
+    fn plain(line: &str) -> String {
+        console::strip_ansi_codes(line).into_owned()
+    }
+
     #[test]
     fn format_duration_sub_second() {
         assert_eq!(format_duration(Duration::from_millis(5)), "0.01s");
@@ -209,5 +331,108 @@ mod tests {
     fn format_duration_hours() {
         assert_eq!(format_duration(Duration::from_hours(1)), "1h 0m 0s");
         assert_eq!(format_duration(Duration::from_secs(3661)), "1h 1m 1s");
+    }
+
+    #[test]
+    fn note_line_starts_at_column_zero_with_the_arrow() {
+        assert_eq!(
+            plain(&format_note_line("Step outputs: /tmp/run")),
+            "\u{2192} Step outputs: /tmp/run"
+        );
+    }
+
+    #[test]
+    fn warning_line_starts_at_column_zero_with_delta() {
+        assert_eq!(
+            plain(&format_warning_line("tool sync degraded")),
+            "\u{0394} tool sync degraded"
+        );
+    }
+
+    #[test]
+    fn error_line_starts_at_column_zero_with_cross() {
+        assert_eq!(plain(&format_error_line("store unavailable")), "\u{2717} store unavailable");
+    }
+
+    #[test]
+    fn state_line_pairs_the_icon_with_a_fixed_state_template() {
+        assert_eq!(
+            plain(&format_state_line(StatusIcon::Success, "GitHub: logged in")),
+            "\u{2713} GitHub: logged in"
+        );
+        assert_eq!(
+            plain(&format_state_line(StatusIcon::NoChange, "GitHub: not logged in")),
+            "\u{2013} GitHub: not logged in"
+        );
+        assert_eq!(
+            plain(&format_state_line(StatusIcon::Warning, "MusicBrainz: expired")),
+            "\u{0394} MusicBrainz: expired"
+        );
+        assert_eq!(
+            plain(&format_state_line(StatusIcon::Error, "AcoustID: rejected")),
+            "\u{2717} AcoustID: rejected"
+        );
+    }
+
+    #[test]
+    fn result_line_keeps_its_field_grammar() {
+        assert_eq!(
+            plain(&format_result_line(
+                StatusIcon::Success,
+                "gc",
+                &[("status", &"completed"), ("orphans_removed", &0usize)],
+                None,
+            )),
+            "\u{2713} gc    status=completed  orphans_removed=0",
+        );
+        assert_eq!(
+            plain(&format_result_line(StatusIcon::NoChange, "gc", &[], None)),
+            "\u{2013} gc",
+        );
+    }
+
+    #[test]
+    fn report_block_indents_fields_under_its_subject_in_given_order() {
+        assert_eq!(
+            plain(&format_report_block(
+                "conductor gc",
+                &[("last converged epoch", &42u64), ("recorded instances", &0usize)],
+            )),
+            "conductor gc:\n  last converged epoch: 42\n  recorded instances: 0",
+        );
+    }
+
+    #[test]
+    fn report_item_indents_nested_facts_one_level_deeper() {
+        assert_eq!(
+            plain(&format_report_item(
+                "abc123",
+                &[("full", &"/store/abc123"), ("delta", &"/store/abc123.delta")],
+            )),
+            "  abc123:\n    full: /store/abc123\n    delta: /store/abc123.delta",
+        );
+    }
+
+    #[test]
+    fn diagnostics_render_warnings_before_errors_one_per_line() {
+        assert_eq!(
+            plain(&render_diagnostics(
+                &["slow network".to_string()],
+                &["blob unreadable".to_string()]
+            )),
+            "\u{0394} slow network\n\u{2717} blob unreadable\n",
+        );
+    }
+
+    #[test]
+    fn every_status_icon_has_a_distinct_glyph() {
+        let glyphs = [
+            StatusIcon::Success.glyph(),
+            StatusIcon::NoChange.glyph(),
+            StatusIcon::Warning.glyph(),
+            StatusIcon::Error.glyph(),
+        ];
+        let unique: std::collections::BTreeSet<_> = glyphs.iter().collect();
+        assert_eq!(unique.len(), glyphs.len(), "the icon vocabulary must not repeat a glyph");
     }
 }
