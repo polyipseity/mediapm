@@ -26,7 +26,9 @@
 # `${media.metadata.<key>}`; the V12 contract validates that syntax at load
 # time (no reference resolution, no metadata-key existence check) instead of
 # accepting any string. Migration from v11 restamps the marker: the template
-# language did not change, only its enforcement.
+# language did not change, only its enforcement. This file also owns the
+# migration down from v13, which drops the v13-only provisioned-tool TTL
+# before restamping.
 
 # ||| String enum contract: restricts a string value to one of the `allowed`
 # values.
@@ -628,6 +630,39 @@ let migrate_v11_to_v12_fn = fun data =>
   (drop_field_v12 "version" data) & { version = 12 }
 in
 
+# ||| Removes `runtime.lifecycle.provisioned_tool_ttl_seconds` when every
+# ||| record on the way holds it: the v12 closed contracts have no room for
+# ||| the v13-only field, so the down migration drops it before restamping.
+let drop_provisioned_tool_ttl_v12 = fun data =>
+  if !(std.record.has_field "runtime" data) then
+    data
+  else
+    let old_runtime = data.runtime in
+    if !(std.record.has_field "lifecycle" old_runtime) then
+      data
+    else
+      let old_lifecycle = old_runtime.lifecycle in
+      if !(std.record.has_field "provisioned_tool_ttl_seconds" old_lifecycle) then
+        data
+      else
+        # Merge is recursive, so a field that must disappear is removed from
+        # every record on the way before the rebuilt ones are merged in.
+        (std.record.remove "runtime" data) & {
+          runtime = (std.record.remove "lifecycle" old_runtime) & {
+            lifecycle = std.record.remove "provisioned_tool_ttl_seconds" old_lifecycle,
+          },
+        }
+in
+
+# ||| Migration edge OUT OF V13 into V12 (the target-version file owns the
+# ||| migration into itself; `mod.ncl` only dispatches).
+# |||
+# ||| V13 added the provisioned-tool TTL, which v12 does not declare, so this
+# ||| hop drops it and restamps the marker.
+let migrate_v13_to_v12_fn = fun data =>
+  (drop_field_v12 "version" (drop_provisioned_tool_ttl_v12 data)) & { version = 12 }
+in
+
 {
   # ||| Validates one V12 mediapm document, filling in defaults.
   validate_document_v12 = fun document => document | _media_pm_document_v12,
@@ -635,6 +670,8 @@ in
   envelope_contract_v12 = _media_pm_document_v12,
   # ||| Migrates one V11 document to V12.
   migrate_v11_to_v12 = migrate_v11_to_v12_fn,
+  # ||| Migrates one V13 document down to V12.
+  migrate_v13_to_v12 = migrate_v13_to_v12_fn,
   MbidV12 = MbidV12,
   IsrcV12 = IsrcV12,
   DiscIdV12 = DiscIdV12,

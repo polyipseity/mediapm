@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v12.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v13.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v12.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v13.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -187,11 +187,21 @@ pub struct RuntimeCachingConfigLatest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "every lifecycle knob is a duration in seconds; the unit belongs in the name"
+)]
 pub struct RuntimeLifecycleConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_ttl_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_gc_interval_seconds: Option<u64>,
+    /// How long an unused provisioned tool entry survives a sweep.
+    ///
+    /// `None` means the document did not choose, and
+    /// [`defaults::default_provisioned_tool_ttl_seconds`] applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioned_tool_ttl_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -441,6 +451,10 @@ pub fn resolve_runtime_storage(
                 .lifecycle
                 .background_gc_interval_seconds
                 .unwrap_or_else(defaults::default_background_gc_interval_seconds),
+            provisioned_tool_ttl_seconds: latest
+                .lifecycle
+                .provisioned_tool_ttl_seconds
+                .unwrap_or_else(defaults::default_provisioned_tool_ttl_seconds),
         },
         environment: super::super::RuntimeEnvironmentConfig {
             inherited_env_vars: latest.environment.inherited_env_vars.clone().unwrap_or_default(),
@@ -466,6 +480,7 @@ pub fn resolve_runtime_storage(
 
         tools: latest.tools.clone(),
         cache_root_override: None,
+        provisioned_tool_ttl_override: None,
         self_binary_dir_override: None,
     }
 }

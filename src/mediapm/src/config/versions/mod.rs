@@ -3,7 +3,7 @@
 //! ## Where the version ladder lives
 //!
 //! The migration ladder for `mediapm.ncl` is **Nickel**, not Rust. The
-//! versioned contracts are `v1.ncl` through `v12.ncl`; `mod.ncl` is the
+//! versioned contracts are `v1.ncl` through `v13.ncl`; `mod.ncl` is the
 //! registry that owns `current_version`, `supported_versions`, and the
 //! `migrate_to` dispatch. Each version file owns the migration *into* itself
 //! (`v2.ncl` exports `migrate_v1_to_v2` and `migrate_v3_to_v2`, `v3.ncl`
@@ -16,7 +16,8 @@
 //! `migrate_v8_to_v9` and `migrate_v10_to_v9`, `v10.ncl` exports
 //! `migrate_v9_to_v10` and `migrate_v11_to_v10`, `v11.ncl` exports
 //! `migrate_v10_to_v11` and `migrate_v12_to_v11`, `v12.ncl` exports
-//! `migrate_v11_to_v12`, `v1.ncl` exports `migrate_v2_to_v1`) and
+//! `migrate_v11_to_v12` and `migrate_v13_to_v12`, `v13.ncl` exports
+//! `migrate_v12_to_v13`, `v1.ncl` exports `migrate_v2_to_v1`) and
 //! `mod.ncl` only dispatches.
 //!
 //! This module exposes the Rust-side surface of that Nickel ladder: it writes
@@ -115,9 +116,12 @@ pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 /// The `v11.ncl` contract, which owns the migration up from `v10` and down
 /// from `v12`.
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
-/// The `v12.ncl` contract, the active version, which owns the migration up
-/// from `v11`.
+/// The `v12.ncl` contract, which owns the migrations up from `v11` and down
+/// from `v13`.
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
+/// The `v13.ncl` contract, the active version, which owns the migration up
+/// from `v12`.
+pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -139,6 +143,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v10.ncl", V10_NCL_SOURCE),
     ("v11.ncl", V11_NCL_SOURCE),
     ("v12.ncl", V12_NCL_SOURCE),
+    ("v13.ncl", V13_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -395,6 +400,7 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
                 instance_ttl_seconds.unwrap_or(defaults::default_instance_ttl_seconds()),
             ),
             background_gc_interval_seconds: Some(defaults::default_background_gc_interval_seconds()),
+            provisioned_tool_ttl_seconds: Some(defaults::default_provisioned_tool_ttl_seconds()),
         },
         environment: RuntimeEnvironmentConfigLatest {
             inherited_env_vars,
@@ -457,6 +463,7 @@ fn apply_version_contract(
     let v10_path = dir.path().join("v10.ncl");
     let v11_path = dir.path().join("v11.ncl");
     let v12_path = dir.path().join("v12.ncl");
+    let v13_path = dir.path().join("v13.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -520,6 +527,11 @@ fn apply_version_contract(
     std::fs::write(&v12_path, V12_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v12.ncl".to_string(),
         path: v12_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v13_path, V13_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v13.ncl".to_string(),
+        path: v13_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -811,8 +823,29 @@ pub fn validate_v12_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v12_contract("validate_document_v12", source)
 }
 
+/// Applies one V13 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v13_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v13", contract_name, source)
+}
+
+/// Validates one V13 mediapm document source against the embedded `v13.ncl`
+/// `MediaPmDocumentV13` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v13_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v13_contract("validate_document_v13", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
-/// module (importing `mod.ncl` and `v1.ncl` through `v12.ncl`).
+/// module (importing `mod.ncl` and `v1.ncl` through `v13.ncl`).
 ///
 /// # Errors
 ///
@@ -837,6 +870,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
     let v10_path = dir.path().join("v10.ncl");
     let v11_path = dir.path().join("v11.ncl");
     let v12_path = dir.path().join("v12.ncl");
+    let v13_path = dir.path().join("v13.ncl");
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded mod.ncl".to_string(),
@@ -903,6 +937,11 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         path: v12_path.clone(),
         source: err,
     })?;
+    std::fs::write(&v13_path, V13_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v13.ncl".to_string(),
+        path: v13_path.clone(),
+        source: err,
+    })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
             operation: "write registry expression wrapper".to_string(),
@@ -921,10 +960,10 @@ mod tests {
         RuntimePathsConfigLatest, StepOutputRetentionLatest,
     };
     use super::{
-        RuntimeBoundaryDeviations, apply_v11_contract, apply_v12_contract,
+        RuntimeBoundaryDeviations, apply_v11_contract, apply_v12_contract, apply_v13_contract,
         evaluate_mod_ncl_expression, resolve_materialization_preference_order,
         resolve_runtime_storage, runtime_boundary, spelled_path, validate_v9_document,
-        validate_v11_document, validate_v12_document,
+        validate_v12_document, validate_v13_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -996,6 +1035,10 @@ mod tests {
         assert_eq!(
             resolved.lifecycle.background_gc_interval_seconds,
             crate::config::defaults::default_background_gc_interval_seconds()
+        );
+        assert_eq!(
+            resolved.lifecycle.provisioned_tool_ttl_seconds,
+            crate::config::defaults::default_provisioned_tool_ttl_seconds()
         );
         assert_eq!(
             resolved.environment.profiler_enabled,
@@ -1274,6 +1317,10 @@ mod tests {
         assert!(boundary.verification.verify_on_read_stale_timeout_secs.is_some());
         assert!(boundary.caching.reconstructed_cache_ttl_seconds.is_some());
         assert!(boundary.lifecycle.instance_ttl_seconds.is_some());
+        assert!(
+            boundary.lifecycle.provisioned_tool_ttl_seconds.is_some(),
+            "the write direction spells out the provisioned-tool TTL"
+        );
         assert!(boundary.environment.profiler_enabled.is_some());
         assert!(boundary.step_output.save.is_some());
         assert!(boundary.step_output.retention_seconds.is_some());
@@ -1289,7 +1336,7 @@ mod tests {
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset legacy `auth_file` and satisfies the active v11 contract.
+    /// unset legacy `auth_file` and satisfies the active v13 contract.
     #[test]
     fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
@@ -1311,8 +1358,8 @@ mod tests {
             "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v11_document(&source)
-            .expect("a boundary-built document must satisfy the active v11 contract");
+        let validated = validate_v13_document(&source)
+            .expect("a boundary-built document must satisfy the active v13 contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"
@@ -1669,5 +1716,146 @@ mod tests {
         let value = validate_v12_document("{ version = 12 }")
             .expect("a minimal v12 document satisfies the active contract");
         assert_eq!(value["version"], 12);
+    }
+
+    /// A v12 document migrates to v13 by restamping: the new lifecycle field is
+    /// optional, so the migration neither invents a policy nor drops what the
+    /// document stated.
+    #[test]
+    fn v12_to_v13_migration_restamps_and_keeps_the_record() {
+        let value = evaluate_mod_ncl_expression(
+            "shared.migrate_to 13 ({ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 17 } } })",
+        )
+        .expect("v12 document migrates to v13");
+        assert_eq!(value["version"], 13);
+        assert_eq!(value["runtime"]["lifecycle"]["instance_ttl_seconds"], 17);
+        assert!(
+            value["runtime"]["lifecycle"].get("provisioned_tool_ttl_seconds").is_none(),
+            "the migration must not invent a TTL: {value}"
+        );
+    }
+
+    /// The reverse hop drops the v13-only field, because the v12 closed contract
+    /// has no room for it, and keeps the rest of the lifecycle record.
+    #[test]
+    fn v13_to_v12_migration_drops_the_provisioned_tool_ttl() {
+        let value = evaluate_mod_ncl_expression(
+            "shared.migrate_to 12 ({ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 17, provisioned_tool_ttl_seconds = 0 } } })",
+        )
+        .expect("v13 document migrates down");
+        assert_eq!(value["version"], 12);
+        assert_eq!(value["runtime"]["lifecycle"]["instance_ttl_seconds"], 17);
+        assert!(
+            value["runtime"]["lifecycle"].get("provisioned_tool_ttl_seconds").is_none(),
+            "v12 has no provisioned-tool TTL: {value}"
+        );
+
+        // The migrated document satisfies the v12 closed contract, which is
+        // what makes the down edge usable rather than merely shape-preserving.
+        apply_v12_contract(
+            "validate_document_v12",
+            "{ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 17 } } }",
+        )
+        .expect("the migrated shape is a valid v12 document");
+    }
+
+    /// A v12 document round-trips through v13 and back with its content intact.
+    #[test]
+    fn v12_document_round_trips_through_v13() {
+        let source = r#"{
+          version = 12,
+          runtime = { lifecycle = { instance_ttl_seconds = 17, background_gc_interval_seconds = 5 } },
+          hierarchy = [{ kind = "folder", path = "media" }],
+        }"#;
+        let up = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
+            .expect("migrate up");
+        assert_eq!(up["version"], 13);
+        let document: MediaPmDocument = serde_json::from_value(up.clone())
+            .expect("the v13 boundary accepts the migrated document");
+        let resolved = resolve_runtime_storage(
+            &document.runtime,
+            &document.auth,
+            &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
+        );
+        assert_eq!(resolved.lifecycle.instance_ttl_seconds, 17);
+        assert_eq!(
+            resolved.lifecycle.provisioned_tool_ttl_seconds,
+            crate::config::defaults::default_provisioned_tool_ttl_seconds(),
+            "an absent TTL resolves to the built-in default"
+        );
+
+        // The boundary document rendered back to Nickel is the down hop's
+        // input: a raw JSON body would parse `"key": "value"` as an annotation.
+        let rendered =
+            mediapm_utils::nickel::render_document_as_nickel(&document, "mediapm document")
+                .expect("render the migrated document");
+        let source = String::from_utf8(rendered).expect("rendered Nickel source is UTF-8");
+        let back = evaluate_mod_ncl_expression(&format!("shared.migrate_to 12 ({source})"))
+            .expect("migrate down");
+        assert_eq!(back["version"], 12);
+        assert_eq!(back["runtime"]["lifecycle"]["instance_ttl_seconds"], 17);
+        assert_eq!(back["hierarchy"][0]["path"], "media");
+    }
+
+    /// The v13 lifecycle field is a whole, non-negative number: zero is a real
+    /// TTL, and a fraction, a negative, a string, or an unknown key is refused.
+    #[test]
+    fn v13_provisioned_tool_ttl_is_a_whole_non_negative_number() {
+        for good in [0, 1, 86_400] {
+            let value = apply_v13_contract(
+                "validate_document_v13",
+                &format!(
+                    "{{ version = 13, runtime = {{ lifecycle = {{ provisioned_tool_ttl_seconds = {good} }} }} }}"
+                ),
+            )
+            .expect("a whole, non-negative TTL is valid");
+            assert_eq!(value["runtime"]["lifecycle"]["provisioned_tool_ttl_seconds"], good);
+        }
+
+        for bad in ["-1", "1.5", "\"60\""] {
+            let error = apply_v13_contract(
+                "validate_document_v13",
+                &format!(
+                    "{{ version = 13, runtime = {{ lifecycle = {{ provisioned_tool_ttl_seconds = {bad} }} }} }}"
+                ),
+            )
+            .expect_err("a bad TTL must be rejected");
+            assert!(
+                error.to_string().contains("provisioned_tool_ttl_seconds"),
+                "the error must name the field: {error}"
+            );
+        }
+
+        let unknown = apply_v13_contract(
+            "validate_document_v13",
+            "{ version = 13, runtime = { lifecycle = { provisioned_tool_ttl = 60 } } }",
+        )
+        .expect_err("an unknown lifecycle key must be rejected");
+        assert!(
+            unknown.to_string().contains("provisioned_tool_ttl"),
+            "the error must name the unknown field: {unknown}"
+        );
+    }
+
+    /// `validate_v13_document` accepts a minimal document and the active
+    /// registry aliases point at it.
+    #[test]
+    fn validate_v13_document_accepts_a_minimal_document() {
+        let value = validate_v13_document("{ version = 13 }")
+            .expect("a minimal v13 document satisfies the active contract");
+        assert_eq!(value["version"], 13);
+        let current = evaluate_mod_ncl_expression("shared.current_version")
+            .expect("the registry states its current version");
+        assert_eq!(current, 13);
+    }
+
+    /// The mediapm serde default delegates to the conductor's sweep constant,
+    /// so a document that says nothing and a default-built conductor agree.
+    #[test]
+    fn provisioned_tool_ttl_default_agrees_with_the_conductor() {
+        assert_eq!(
+            crate::config::defaults::default_provisioned_tool_ttl_seconds(),
+            mediapm_conductor::provision::DEFAULT_PROVISION_TTL_SECONDS
+        );
     }
 }

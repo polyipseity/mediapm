@@ -543,6 +543,8 @@ pub fn media_id_from_local_path(hash: &mediapm_cas::Hash) -> String {
 /// service override (a non-default value) > `mediapm.ncl` > built-in
 /// default. The one expression this cannot make is forcing exactly the
 /// built-in default over a document that states something else.
+/// `provisioned_tool_ttl_seconds` is the exception: it reads the explicit
+/// `provisioned_tool_ttl_override`, so an explicit value always wins.
 ///
 /// The `instance_key_secret` booleans are the exception to override precedence.
 /// They combine with AND, so a false on either side turns that flag off. An
@@ -629,6 +631,12 @@ pub fn merge_runtime_storage(
                 config_value.lifecycle.background_gc_interval_seconds,
                 config::defaults::default_background_gc_interval_seconds(),
             ),
+            // Unlike the two above, this one reads the explicit override rather
+            // than a default-valued sentinel, so an explicit 86400 still beats
+            // a document that states another value.
+            provisioned_tool_ttl_seconds: override_value
+                .provisioned_tool_ttl_override
+                .unwrap_or(config_value.lifecycle.provisioned_tool_ttl_seconds),
         },
         environment: config::RuntimeEnvironmentConfig {
             inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
@@ -664,6 +672,9 @@ pub fn merge_runtime_storage(
         path_sanitization: override_value.path_sanitization.clone(),
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),
+        // Consumed into `lifecycle.provisioned_tool_ttl_seconds` above, so the
+        // merged value carries no pending override.
+        provisioned_tool_ttl_override: None,
         self_binary_dir_override: override_value.self_binary_dir_override.clone(),
     }
 }

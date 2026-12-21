@@ -407,6 +407,7 @@ pub(crate) async fn spawn_conductor_actor<C>(
     conductor_tools_dir: PathBuf,
     runtime_gate: Arc<DirGate>,
     cancellation: StepCancellation,
+    provisioned_tool_ttl_seconds: u64,
 ) -> Result<ConductorActorClient, ConductorError>
 where
     C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static,
@@ -417,6 +418,7 @@ where
         conductor_tools_dir,
         runtime_gate,
         cancellation,
+        provisioned_tool_ttl_seconds,
     );
     // Use anonymous spawn to avoid ractor global name registry conflicts
     // when multiple Conductor instances coexist (e.g. in tests).

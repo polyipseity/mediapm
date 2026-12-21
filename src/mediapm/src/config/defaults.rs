@@ -11,7 +11,7 @@ use super::VerifyStrategy;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 12;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 13;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -142,6 +142,20 @@ pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 = 259_200;
 
 /// Default interval between background GC passes in seconds (1 day).
 pub const DEFAULT_BACKGROUND_GC_INTERVAL_SECONDS: u64 = 86_400;
+
+/// Default TTL (seconds) for unused provisioned tool entries in a workspace.
+///
+/// The conductor owns the sweep and its constant, so this delegates rather
+/// than restating the number: a document that says nothing and a conductor
+/// built with no override must age entries the same way.
+pub const DEFAULT_PROVISIONED_TOOL_TTL_SECONDS: u64 =
+    mediapm_conductor::provision::DEFAULT_PROVISION_TTL_SECONDS;
+
+/// Serde default function for `runtime.lifecycle.provisioned_tool_ttl_seconds`.
+#[must_use]
+pub const fn default_provisioned_tool_ttl_seconds() -> u64 {
+    DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
+}
 
 /// Default profiler enabled state.
 pub const DEFAULT_PROFILER_ENABLED: bool = false;

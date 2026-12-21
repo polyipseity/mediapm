@@ -63,7 +63,11 @@ pub const PAYLOAD_DIR_NAME: &str = "payload";
 
 /// How long since last use before a provisioned entry is considered expired
 /// (24 hours).
-pub(crate) const TTL_SECONDS: u64 = 86_400;
+///
+/// This is the default a [`ProvisionCache`] sweeps with and the value
+/// `mediapm.ncl`'s `runtime.lifecycle.provisioned_tool_ttl_seconds` defaults
+/// to.
+pub const DEFAULT_PROVISION_TTL_SECONDS: u64 = 86_400;
 
 /// Minimum interval between automatic prune sweeps (5 minutes).
 pub(crate) const PRUNE_COOLDOWN_SECONDS: u64 = 300;

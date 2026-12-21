@@ -375,6 +375,7 @@ async fn main_cli() -> anyhow::Result<()> {
         },
         materialization: RuntimeMaterializationConfig::default(),
         cache_root_override: cli_tool_cache_dir.clone(),
+        provisioned_tool_ttl_override: cli.provisioned_tool_ttl_seconds,
 
         ..MediaRuntimeStorage::default()
     };

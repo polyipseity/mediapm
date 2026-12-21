@@ -167,6 +167,12 @@ pub struct Cli {
     /// entry stale, and unset keeps the 7-day default.
     #[arg(long, env = "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS")]
     pub content_cache_ttl_seconds: Option<u64>,
+    /// Overrides the workspace provisioned-tool TTL, in seconds: unused
+    /// provisioned tool entries at least this old are swept, `0` expires
+    /// every entry at the next sweep, and unset keeps the document's value
+    /// (1 day when it says nothing).
+    #[arg(long, env = "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS")]
+    pub provisioned_tool_ttl_seconds: Option<u64>,
     /// Use a conductor-owned secret for instance-key derivation.
     #[arg(
         long,
@@ -1229,7 +1235,7 @@ mod sync_only_tests {
 }
 
 #[cfg(test)]
-mod cache_ttl_tests {
+mod ttl_flag_tests {
     use std::sync::Mutex;
 
     use clap::{CommandFactory, Parser};
@@ -1242,39 +1248,44 @@ mod cache_ttl_tests {
     /// for the plain runner.)
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// Both TTL flags are run-wide options accepted before the subcommand.
+    /// Every TTL flag is a run-wide option accepted before the subcommand.
     #[test]
-    fn cache_ttl_flags_parse_before_the_subcommand() {
+    fn ttl_flags_parse_before_the_subcommand() {
         let cli = Cli::try_parse_from([
             "mediapm",
             "--metadata-cache-ttl-seconds",
             "60",
             "--content-cache-ttl-seconds",
             "90",
+            "--provisioned-tool-ttl-seconds",
+            "120",
             "sync",
         ])
-        .expect("both TTL flags parse ahead of the subcommand");
+        .expect("every TTL flag parses ahead of the subcommand");
         assert_eq!(cli.metadata_cache_ttl_seconds, Some(60));
         assert_eq!(cli.content_cache_ttl_seconds, Some(90));
+        assert_eq!(cli.provisioned_tool_ttl_seconds, Some(120));
     }
 
     /// Absent flags stay `None`, which the caller resolves to the built-in
     /// defaults; they are not defaulted here, so `0` remains distinguishable.
     #[test]
-    fn cache_ttl_flags_default_to_unset() {
+    fn ttl_flags_default_to_unset() {
         let _env = ENV_LOCK.lock().expect("env lock");
         let cli = Cli::try_parse_from(["mediapm", "sync"]).expect("sync parses");
         assert_eq!(cli.metadata_cache_ttl_seconds, None);
         assert_eq!(cli.content_cache_ttl_seconds, None);
+        assert_eq!(cli.provisioned_tool_ttl_seconds, None);
     }
 
-    /// The precedence table for both TTLs is CLI > env > built-in default:
+    /// The precedence table for every TTL is CLI > env > (for the two cache
+    /// TTLs) built-in default, or > the document (for the provision TTL):
     /// clap reads the environment into the same field, and an explicit flag
-    /// wins over it; the built-in default is applied later by
-    /// `CacheTtls::resolve`, never by the CLI definition. An invalid
-    /// environment value fails at parse exactly like an invalid flag.
+    /// wins over it; the default is applied later, never by the CLI
+    /// definition. An invalid environment value fails at parse exactly like
+    /// an invalid flag.
     #[test]
-    fn cache_ttl_precedence_is_cli_over_env() {
+    fn ttl_precedence_is_cli_over_env() {
         /// Restores one variable on every exit path.
         struct EnvRestore(&'static str, Option<std::ffi::OsString>);
         impl Drop for EnvRestore {
@@ -1299,16 +1310,25 @@ mod cache_ttl_tests {
             "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS",
             std::env::var_os("MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS"),
         );
-        // SAFETY: `ENV_LOCK` is held and the guards restore both variables.
+        let provision = EnvRestore(
+            "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS",
+            std::env::var_os("MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS"),
+        );
+        // SAFETY: `ENV_LOCK` is held and the guards restore every variable.
         unsafe {
             std::env::set_var(metadata.0, "60");
             std::env::set_var(content.0, "90");
+            std::env::set_var(provision.0, "180");
         }
 
         let from_env = Cli::try_parse_from(["mediapm", "sync"]).expect("env-backed TTLs parse");
         assert_eq!(
-            (from_env.metadata_cache_ttl_seconds, from_env.content_cache_ttl_seconds),
-            (Some(60), Some(90)),
+            (
+                from_env.metadata_cache_ttl_seconds,
+                from_env.content_cache_ttl_seconds,
+                from_env.provisioned_tool_ttl_seconds,
+            ),
+            (Some(60), Some(90), Some(180)),
             "the environment supplies the value when no flag does"
         );
 
@@ -1318,12 +1338,18 @@ mod cache_ttl_tests {
             "120",
             "--content-cache-ttl-seconds",
             "240",
+            "--provisioned-tool-ttl-seconds",
+            "360",
             "sync",
         ])
         .expect("flags win over env");
         assert_eq!(
-            (from_cli.metadata_cache_ttl_seconds, from_cli.content_cache_ttl_seconds),
-            (Some(120), Some(240)),
+            (
+                from_cli.metadata_cache_ttl_seconds,
+                from_cli.content_cache_ttl_seconds,
+                from_cli.provisioned_tool_ttl_seconds,
+            ),
+            (Some(120), Some(240), Some(360)),
             "an explicit flag beats the environment"
         );
 
@@ -1335,24 +1361,31 @@ mod cache_ttl_tests {
 
     /// `0` is a real TTL (every entry stale), not "unset".
     #[test]
-    fn cache_ttl_flags_accept_zero() {
+    fn ttl_flags_accept_zero() {
         let cli = Cli::try_parse_from([
             "mediapm",
             "--metadata-cache-ttl-seconds",
             "0",
             "--content-cache-ttl-seconds",
             "0",
+            "--provisioned-tool-ttl-seconds",
+            "0",
             "sync",
         ])
         .expect("zero is a valid TTL");
         assert_eq!(cli.metadata_cache_ttl_seconds, Some(0));
         assert_eq!(cli.content_cache_ttl_seconds, Some(0));
+        assert_eq!(cli.provisioned_tool_ttl_seconds, Some(0));
     }
 
     /// Invalid values fail at clap parse: a TTL is a non-negative integer.
     #[test]
-    fn cache_ttl_flags_reject_invalid_values() {
-        for flag in ["--metadata-cache-ttl-seconds", "--content-cache-ttl-seconds"] {
+    fn ttl_flags_reject_invalid_values() {
+        for flag in [
+            "--metadata-cache-ttl-seconds",
+            "--content-cache-ttl-seconds",
+            "--provisioned-tool-ttl-seconds",
+        ] {
             for bad in ["-1", "1.5", "abc", ""] {
                 let assignment = format!("{flag}={bad}");
                 let error = Cli::try_parse_from(["mediapm", &assignment, "sync"])
@@ -1369,10 +1402,11 @@ mod cache_ttl_tests {
     /// Each flag reads its documented environment variable; `clap` then ranks
     /// CLI over env, which is why the resolver receives one `Option` per TTL.
     #[test]
-    fn cache_ttl_flags_read_their_env_names() {
+    fn ttl_flags_read_their_env_names() {
         for (flag, variable) in [
             ("metadata_cache_ttl_seconds", "MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS"),
             ("content_cache_ttl_seconds", "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS"),
+            ("provisioned_tool_ttl_seconds", "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS"),
         ] {
             let command = Cli::command();
             let arg = command

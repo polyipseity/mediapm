@@ -143,6 +143,41 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
     assert!(!merged_reverse.instance_key_secret.use_secret);
 }
 
+/// The provisioned-tool TTL precedence is document < env/CLI override, and
+/// the override is an explicit `Option`: a stated default still wins over a
+/// different document value, which the default-valued sentinel used by the
+/// other lifecycle knobs cannot express.
+#[test]
+fn provisioned_tool_ttl_precedence_is_override_then_document() {
+    let document = MediaRuntimeStorage {
+        lifecycle: mediapm::config::RuntimeLifecycleConfig {
+            provisioned_tool_ttl_seconds: 3_600,
+            ..Default::default()
+        },
+        ..MediaRuntimeStorage::default()
+    };
+
+    let no_override = merge_runtime_storage(&document, &MediaRuntimeStorage::default());
+    assert_eq!(
+        no_override.lifecycle.provisioned_tool_ttl_seconds, 3_600,
+        "the document's value applies when nothing overrides it"
+    );
+
+    for stated in [mediapm::config::defaults::default_provisioned_tool_ttl_seconds(), 0, 7] {
+        let override_value = MediaRuntimeStorage {
+            provisioned_tool_ttl_override: Some(stated),
+            ..MediaRuntimeStorage::default()
+        };
+        assert_eq!(
+            merge_runtime_storage(&document, &override_value)
+                .lifecycle
+                .provisioned_tool_ttl_seconds,
+            stated,
+            "an explicit {stated} wins over the document's 3600"
+        );
+    }
+}
+
 /// A malformed identifier is rejected at deserialize and names the field/problem.
 #[test]
 fn mediapm_v7_malformed_identifier_rejected_naming_field() {

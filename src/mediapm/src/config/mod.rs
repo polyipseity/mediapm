@@ -382,21 +382,26 @@ pub struct RuntimeLifecycleConfig {
     /// Seconds between background GC passes (default 86400, one day).
     #[serde(default = "defaults::default_background_gc_interval_seconds")]
     pub background_gc_interval_seconds: u64,
+    /// How long an unused provisioned tool entry survives a sweep (default
+    /// 86400, one day). Zero expires every entry at the next sweep.
+    #[serde(default = "defaults::default_provisioned_tool_ttl_seconds")]
+    pub provisioned_tool_ttl_seconds: u64,
 }
 
-/// Both lifecycle knobs default to the documented values rather than `0`.
+/// Every lifecycle knob defaults to the documented value rather than `0`.
 ///
 /// The derived `Default` would zero the plain `u64` fields, and this type sits
 /// behind `MediaRuntimeStorage::default()`, which every constructor path and
 /// the CLI's `MediaRuntimeStorage { ..Default::default() }` build on. A zero
 /// TTL handed to the conductor means immediate eviction on the first sweep, so
-/// the built-in defaults (259200 / 86400) are what an unset lifecycle must
-/// resolve to.
+/// the built-in defaults (259200 / 86400 / 86400) are what an unset lifecycle
+/// must resolve to.
 impl Default for RuntimeLifecycleConfig {
     fn default() -> Self {
         Self {
             instance_ttl_seconds: defaults::default_instance_ttl_seconds(),
             background_gc_interval_seconds: defaults::default_background_gc_interval_seconds(),
+            provisioned_tool_ttl_seconds: defaults::default_provisioned_tool_ttl_seconds(),
         }
     }
 }
@@ -492,7 +497,7 @@ pub struct MediaRuntimeStorage {
 
     #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
-    /// One of two exceptions to the no-`Option` policy (see
+    /// One of three exceptions to the no-`Option` policy (see
     /// [`Self::self_binary_dir_override`]): a field a caller sets after the
     /// document is resolved, because a cache root is a host fact rather than
     /// document policy. `mediapm --tool-cache-dir` and every hermetic test
@@ -500,9 +505,22 @@ pub struct MediaRuntimeStorage {
     #[doc(hidden)]
     #[serde(skip)]
     pub cache_root_override: Option<PathBuf>,
+    /// Provisioned-tool TTL set by `--provisioned-tool-ttl-seconds` or its
+    /// environment variable.
+    ///
+    /// The third field a caller sets after the document is resolved, beside
+    /// [`Self::cache_root_override`] and
+    /// [`Self::self_binary_dir_override`]: an `Option` rather than a
+    /// sentinel value, because `0` and the built-in default are both real TTLs
+    /// an explicit flag may mean.
+    /// [`merge_runtime_storage`](crate::merge_runtime_storage) lets it win over
+    /// the document's `lifecycle.provisioned_tool_ttl_seconds`.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub provisioned_tool_ttl_override: Option<u64>,
     /// Directory standing in for the running binary's directory.
     ///
-    /// The second field a caller sets after the document is resolved, beside
+    /// Another field a caller sets after the document is resolved, beside
     /// [`Self::cache_root_override`]: where the executable's per-platform
     /// siblings live is a host fact, not document policy. The provisioner
     /// resolves `libexec/mediapm/<release-name>` under it. Hermetic tests point
@@ -574,6 +592,7 @@ impl Default for MediaRuntimeStorage {
 
             tools: BTreeMap::new(),
             cache_root_override: None,
+            provisioned_tool_ttl_override: None,
             self_binary_dir_override: None,
         }
     }

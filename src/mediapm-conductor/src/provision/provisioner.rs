@@ -33,6 +33,8 @@ pub struct ProvisionCache<C> {
     pending: Arc<DashMap<String, Arc<Notify>>>,
     /// Global concurrency limiter for extraction tasks.
     semaphore: Arc<Semaphore>,
+    /// How long an unused entry survives before a sweep removes it.
+    ttl_seconds: u64,
 }
 
 impl<C: std::fmt::Debug> std::fmt::Debug for ProvisionCache<C> {
@@ -42,6 +44,7 @@ impl<C: std::fmt::Debug> std::fmt::Debug for ProvisionCache<C> {
             .field("pending", &self.pending)
             .field("cas", &self.cas)
             .field("semaphore", &self.semaphore)
+            .field("ttl_seconds", &self.ttl_seconds)
             .finish()
     }
 }
@@ -123,14 +126,42 @@ fn reset_automatic_sweep() {
 }
 
 impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
+    /// Builds a cache that expires entries after
+    /// [`DEFAULT_PROVISION_TTL_SECONDS`](super::DEFAULT_PROVISION_TTL_SECONDS).
     #[must_use]
     pub fn new(tools_dir: PathBuf, cas: Arc<C>, max_concurrent: Option<usize>) -> Self {
+        Self::new_with_ttl_seconds(
+            tools_dir,
+            cas,
+            max_concurrent,
+            super::DEFAULT_PROVISION_TTL_SECONDS,
+        )
+    }
+
+    /// Builds a cache whose sweeps expire entries unused for `ttl_seconds`.
+    ///
+    /// A TTL of `0` expires every entry at the next sweep, because the cutoff is
+    /// then `now` and an entry's last use is never in the future.
+    #[must_use]
+    pub fn new_with_ttl_seconds(
+        tools_dir: PathBuf,
+        cas: Arc<C>,
+        max_concurrent: Option<usize>,
+        ttl_seconds: u64,
+    ) -> Self {
         Self {
             tools_dir,
             cas,
             pending: Arc::new(DashMap::new()),
             semaphore: Arc::new(Semaphore::new(max_concurrent.unwrap_or(DEFAULT_MAX_CONCURRENT))),
+            ttl_seconds,
         }
+    }
+
+    /// Returns the TTL this cache's sweeps age entries against.
+    #[must_use]
+    pub fn ttl_seconds(&self) -> u64 {
+        self.ttl_seconds
     }
 
     // -----------------------------------------------------------------------
@@ -284,11 +315,16 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
         }
 
         let tools_dir = self.tools_dir.clone();
+        let ttl_seconds = self.ttl_seconds;
         // The automatic sweep is best effort: a failure leaves entries on disk for
         // the next run rather than failing the provision that triggered it. It is
         // still reported, because a sweep that fails every time is a tools root
         // that only grows, and nothing else would say so.
-        match tokio::task::spawn_blocking(move || sweep_expired_entries(&tools_dir, now)).await {
+        match tokio::task::spawn_blocking(move || {
+            sweep_expired_entries(&tools_dir, now, ttl_seconds)
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(
@@ -308,11 +344,14 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
     /// did.
     async fn prune_internal(&self, now: u64) -> Result<(), ConductorError> {
         let tools_dir = self.tools_dir.clone();
+        let ttl_seconds = self.ttl_seconds;
         record_sweep(&self.tools_dir);
 
-        tokio::task::spawn_blocking(move || sweep_expired_entries(&tools_dir, now)).await.map_err(
-            |join_err| ConductorError::Internal(format!("prune task panicked: {join_err}")),
-        )?
+        tokio::task::spawn_blocking(move || sweep_expired_entries(&tools_dir, now, ttl_seconds))
+            .await
+            .map_err(|join_err| {
+                ConductorError::Internal(format!("prune task panicked: {join_err}"))
+            })?
     }
 
     async fn do_extract(
@@ -410,10 +449,14 @@ impl<C: CasApi + Send + Sync + 'static> ProvisionCache<C> {
 /// sweep it precedes is the work a caller is waiting on, and a stamp that will
 /// not go is one directory entry rather than a failed prune; the next sweep
 /// tries it again.
-fn sweep_expired_entries(tools_dir: &Path, now: u64) -> Result<(), ConductorError> {
+fn sweep_expired_entries(
+    tools_dir: &Path,
+    now: u64,
+    ttl_seconds: u64,
+) -> Result<(), ConductorError> {
     let _ = fs::create_dir_all(tools_dir);
     remove_legacy_prune_marker(tools_dir);
-    for warning in prune_expired_entries(tools_dir, now)? {
+    for warning in prune_expired_entries(tools_dir, now, ttl_seconds)? {
         tracing::warn!("{warning}");
     }
     Ok(())
@@ -481,6 +524,28 @@ mod tests {
 
         assert_eq!(contents, LOCK_FILE_HEADER);
         drop(guard);
+    }
+
+    /// The cache ages entries against the TTL it carries: a zero TTL reclaims
+    /// an entry that was used this very second, where the default would keep
+    /// it.
+    #[tokio::test]
+    async fn a_cache_sweeps_with_the_ttl_it_carries() {
+        let _serialized = SWEEP_STATE_LOCK.lock().await;
+        reset_automatic_sweep();
+        let tools_dir = mediapm_utils::temp::output_dir().expect("tools dir");
+        let cas = Arc::new(mediapm_cas::InMemoryCas::new());
+        let cache =
+            ProvisionCache::new_with_ttl_seconds(tools_dir.path().to_path_buf(), cas, None, 0);
+        assert_eq!(cache.ttl_seconds(), 0, "the cache carries the TTL it was built with");
+
+        seed_entry(tools_dir.path(), "just-used", now_unix_seconds());
+        let _guard = cache.materialize("trigger", &BTreeMap::new()).await.expect("materialize");
+
+        assert!(
+            !tools_dir.path().join("just-used").exists(),
+            "a zero TTL expires an entry at the next sweep"
+        );
     }
 
     /// A cache hit leaves the entry's lock file bytes alone.

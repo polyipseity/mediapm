@@ -161,6 +161,7 @@ async fn a_stated_override_beats_the_document() {
         lifecycle: RuntimeLifecycleConfig {
             instance_ttl_seconds: 77,
             background_gc_interval_seconds: 88,
+            ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()
     };
@@ -194,9 +195,59 @@ async fn defaults_hold_when_nothing_states_a_value() {
         ),
         "an unstated pair resolves to the built-in defaults"
     );
+    assert_eq!(
+        service.conductor().provisioned_tool_ttl_seconds(),
+        mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
+        "an unstated provisioned-tool TTL resolves to the built-in default"
+    );
     service.shutdown().await.expect("service shutdown");
 
     drop(service);
+}
+
+/// The provisioned-tool TTL is the one lifecycle knob whose override is an
+/// explicit `Option` rather than a default-valued sentinel, so a CLI or env
+/// value equal to the built-in default still beats a document that states
+/// another value.
+#[tokio::test]
+async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
+    let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let service = MediaPmService::new_fs_at(root.path()).await.expect("scaffold");
+    service.shutdown().await.expect("scaffold shutdown");
+
+    drop(service);
+    let ncl = root.path().join("mediapm.ncl");
+    let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
+    doc.runtime.lifecycle.provisioned_tool_ttl_seconds = Some(3_600);
+    save_mediapm_document(&ncl, &doc).expect("stated document saves");
+
+    let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
+    assert_eq!(
+        service.conductor().provisioned_tool_ttl_seconds(),
+        3_600,
+        "a document-stated TTL must reach the sweep"
+    );
+    service.shutdown().await.expect("service shutdown");
+
+    drop(service);
+    let overrides = MediaRuntimeStorage {
+        provisioned_tool_ttl_override: Some(
+            mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
+        ),
+        ..MediaRuntimeStorage::default()
+    };
+    let service = MediaPmService::new_fs_at_with_runtime_storage_overrides(
+        root.path().to_path_buf(),
+        overrides,
+    )
+    .await
+    .expect("reopen with overrides");
+    assert_eq!(
+        service.conductor().provisioned_tool_ttl_seconds(),
+        mediapm::config::defaults::default_provisioned_tool_ttl_seconds(),
+        "an explicit default must win over the document's 3600"
+    );
+    service.shutdown().await.expect("service shutdown");
 }
 
 /// The merge keeps the document half when the override states nothing:
@@ -234,6 +285,7 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
             instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
             background_gc_interval_seconds:
                 mediapm::config::defaults::default_background_gc_interval_seconds(),
+            ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()
     };
@@ -274,6 +326,7 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
             instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
             // Stated side: not the default, so it wins over the document.
             background_gc_interval_seconds: 88,
+            ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()
     };

@@ -8,7 +8,7 @@ use crate::error::ConductorError;
 
 use super::helpers::sanitize_tool_id;
 use super::types::Metadata;
-use super::{LEGACY_LOCK_FILE_NAME, LOCK_FILE_NAME, METADATA_FILE_NAME, TTL_SECONDS, VERSION};
+use super::{LEGACY_LOCK_FILE_NAME, LOCK_FILE_NAME, METADATA_FILE_NAME, VERSION};
 
 /// One step of the retain sweep, for a caller that shows its progress.
 ///
@@ -447,7 +447,7 @@ fn legacy_entry_in_use_warning(entry_dir: &Path) -> String {
     )
 }
 
-/// Removes provisioning entries that have not been used within `TTL_SECONDS`,
+/// Removes provisioning entries that have not been used within `ttl_seconds`,
 /// answering one warning per directory it could not remove.
 ///
 /// The answer reaches a user only through the automatic sweep's log, because
@@ -457,13 +457,14 @@ fn legacy_entry_in_use_warning(entry_dir: &Path) -> String {
 pub(crate) fn prune_expired_entries(
     tools_dir: &Path,
     now: u64,
+    ttl_seconds: u64,
 ) -> Result<Vec<String>, ConductorError> {
     let mut warnings = Vec::new();
     if !tools_dir.exists() {
         return Ok(warnings);
     }
 
-    let cutoff = now.saturating_sub(TTL_SECONDS);
+    let cutoff = now.saturating_sub(ttl_seconds);
 
     let entries = fs::read_dir(tools_dir).map_err(|source| ConductorError::Io {
         operation: "enumerating tool-content cache root".to_string(),
@@ -558,6 +559,7 @@ mod tests {
     use mediapm_utils::temp::output_dir;
 
     use super::*;
+    use crate::provision::DEFAULT_PROVISION_TTL_SECONDS;
 
     /// Writes an entry directory with the files a sweep looks at.
     fn seed_entry(tools_dir: &Path, name: &str, lock_name: &str, last_used: u64) {
@@ -609,12 +611,55 @@ mod tests {
     fn a_legacy_lock_directory_is_reclaimed_only_after_its_ttl() {
         let tools_dir = output_dir().expect("tools dir");
         seed_entry(tools_dir.path(), "expired", LEGACY_LOCK_FILE_NAME, 0);
-        seed_entry(tools_dir.path(), "fresh", LEGACY_LOCK_FILE_NAME, 1_000 + TTL_SECONDS);
+        seed_entry(
+            tools_dir.path(),
+            "fresh",
+            LEGACY_LOCK_FILE_NAME,
+            1_000 + DEFAULT_PROVISION_TTL_SECONDS,
+        );
 
-        prune_expired_entries(tools_dir.path(), 1_000 + TTL_SECONDS + 1).expect("prune");
+        prune_expired_entries(
+            tools_dir.path(),
+            1_000 + DEFAULT_PROVISION_TTL_SECONDS + 1,
+            DEFAULT_PROVISION_TTL_SECONDS,
+        )
+        .expect("prune");
 
         assert!(!tools_dir.path().join("expired").exists());
         assert!(tools_dir.path().join("fresh").exists());
+    }
+
+    /// The sweep ages entries against the TTL it is given, not a fixed one,
+    /// and an entry exactly at the TTL is expired: the cutoff is inclusive.
+    #[test]
+    fn a_custom_ttl_decides_what_the_sweep_removes() {
+        let tools_dir = output_dir().expect("tools dir");
+        seed_entry(tools_dir.path(), "old", LOCK_FILE_NAME, 1_000);
+        seed_entry(tools_dir.path(), "boundary", LOCK_FILE_NAME, 1_100);
+        seed_entry(tools_dir.path(), "recent", LOCK_FILE_NAME, 1_500);
+
+        // now = 1600: ages are 600, 500 and 100, so a 500s TTL expires the
+        // first two and keeps the last.
+        prune_expired_entries(tools_dir.path(), 1_600, 500).expect("prune");
+
+        assert!(!tools_dir.path().join("old").exists());
+        assert!(
+            !tools_dir.path().join("boundary").exists(),
+            "an entry whose age equals the TTL is expired"
+        );
+        assert!(tools_dir.path().join("recent").exists());
+    }
+
+    /// A zero TTL expires every entry at the next sweep: the cutoff is `now`,
+    /// and no entry's last use is in the future.
+    #[test]
+    fn a_zero_ttl_expires_every_entry() {
+        let tools_dir = output_dir().expect("tools dir");
+        seed_entry(tools_dir.path(), "just-used", LOCK_FILE_NAME, 1_000);
+
+        prune_expired_entries(tools_dir.path(), 1_000, 0).expect("prune");
+
+        assert!(!tools_dir.path().join("just-used").exists());
     }
 
     /// A pre-rename entry whose old lock is still held is kept and reported.
@@ -957,7 +1002,12 @@ mod tests {
         fs::remove_file(entry.join(LOCK_FILE_NAME)).expect("remove the seeded lock");
         fs::create_dir(entry.join(LOCK_FILE_NAME)).expect("seed a directory named lock");
 
-        let warnings = prune_expired_entries(tools_dir.path(), TTL_SECONDS + 1).expect("prune");
+        let warnings = prune_expired_entries(
+            tools_dir.path(),
+            DEFAULT_PROVISION_TTL_SECONDS + 1,
+            DEFAULT_PROVISION_TTL_SECONDS,
+        )
+        .expect("prune");
 
         assert!(entry.exists(), "an entry whose lock cannot be opened is not removed");
         assert_eq!(warnings.len(), 1, "the unopenable entry has to be reported: {warnings:?}");
@@ -994,7 +1044,12 @@ mod tests {
         fs::write(unparseable.join(METADATA_FILE_NAME), b"{\"version\":")
             .expect("truncate metadata");
 
-        let warnings = prune_expired_entries(tools_dir.path(), TTL_SECONDS + 1).expect("prune");
+        let warnings = prune_expired_entries(
+            tools_dir.path(),
+            DEFAULT_PROVISION_TTL_SECONDS + 1,
+            DEFAULT_PROVISION_TTL_SECONDS,
+        )
+        .expect("prune");
 
         assert!(unreadable.exists(), "an entry whose metadata cannot be read is not removed");
         assert!(unparseable.exists(), "an entry whose metadata does not parse is not removed");
@@ -1037,7 +1092,12 @@ mod tests {
         )
         .expect("rewrite the seeded metadata under another version");
 
-        let warnings = prune_expired_entries(tools_dir.path(), TTL_SECONDS + 1).expect("prune");
+        let warnings = prune_expired_entries(
+            tools_dir.path(),
+            DEFAULT_PROVISION_TTL_SECONDS + 1,
+            DEFAULT_PROVISION_TTL_SECONDS,
+        )
+        .expect("prune");
 
         assert!(newer.exists(), "an entry from another metadata version is not removed");
         assert_eq!(warnings.len(), 1, "the retained entry has to be reported: {warnings:?}");

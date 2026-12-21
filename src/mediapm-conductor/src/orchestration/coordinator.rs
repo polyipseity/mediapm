@@ -680,9 +680,14 @@ where
         conductor_tools_dir: PathBuf,
         runtime_gate: Arc<DirGate>,
         cancellation: StepCancellation,
+        provisioned_tool_ttl_seconds: u64,
     ) -> Self {
-        let provision_cache =
-            Arc::new(ProvisionCache::new(conductor_tools_dir.clone(), Arc::clone(&cas), None));
+        let provision_cache = Arc::new(ProvisionCache::new_with_ttl_seconds(
+            conductor_tools_dir.clone(),
+            Arc::clone(&cas),
+            None,
+            provisioned_tool_ttl_seconds,
+        ));
         Self {
             cas,
             conductor_tmp_dir,

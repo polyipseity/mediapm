@@ -103,6 +103,13 @@ where
     /// [`DEFAULT_CONDUCTOR_GC_TTL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS);
     /// tests shorten it because seven days is not a test duration.
     gc_ttl_seconds: u64,
+    /// How long an unused provisioned tool entry survives a sweep.
+    ///
+    /// Production leaves this at
+    /// [`DEFAULT_PROVISION_TTL_SECONDS`](crate::provision::DEFAULT_PROVISION_TTL_SECONDS);
+    /// tests shorten it, and `mediapm` sets it from the resolved workspace
+    /// runtime.
+    provisioned_tool_ttl_seconds: u64,
     /// Instance-key mode resolved by the boot that created this facade.
     instance_key_mode: ResolvedSecretMode,
     /// Verifier resolved by that same boot, kept separately because a workflow
@@ -142,6 +149,7 @@ where
             maintenance_probe: Arc::new(MaintenanceProbe::default()),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
+            provisioned_tool_ttl_seconds: crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
             instance_key_mode,
             boot_verifier: verifier,
         }
@@ -174,6 +182,23 @@ where
         self
     }
 
+    /// Sets how long an unused provisioned tool entry survives a sweep.
+    ///
+    /// Like [`Self::with_gc_settings`], this must be set before the first
+    /// workflow run: the actor that owns the provisioning cache is spawned
+    /// then, and it captures the value.
+    #[must_use]
+    pub fn with_provisioned_tool_ttl_seconds(mut self, ttl_seconds: u64) -> Self {
+        self.provisioned_tool_ttl_seconds = ttl_seconds;
+        self
+    }
+
+    /// Returns the provisioned-tool TTL the next sweep will use.
+    #[must_use]
+    pub fn provisioned_tool_ttl_seconds(&self) -> u64 {
+        self.provisioned_tool_ttl_seconds
+    }
+
     /// The GC knobs this facade was built with, as
     /// `(instance_ttl_seconds, background_gc_interval_seconds)`.
     ///
@@ -200,6 +225,7 @@ where
                     self.storage_paths.conductor_tools_dir.clone(),
                     Arc::clone(&self.runtime_gate),
                     self.step_cancellation.clone(),
+                    self.provisioned_tool_ttl_seconds,
                 )
                 .await
             })
@@ -2426,6 +2452,32 @@ mod tests {
         assert_eq!(
             conductor.gc_ttl_seconds, 1,
             "both GC passes must age records against the configured TTL",
+        );
+    }
+
+    /// The provisioned-tool TTL starts at the conductor's sweep default and is
+    /// replaced by the builder, which is what mediapm wires the resolved
+    /// workspace value into.
+    #[test]
+    fn provisioned_tool_ttl_starts_at_the_default_and_the_builder_replaces_it() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        assert_eq!(
+            conductor.provisioned_tool_ttl_seconds(),
+            crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
+            "an unconfigured conductor keeps the sweep default"
+        );
+
+        let conductor = conductor.with_provisioned_tool_ttl_seconds(0);
+        assert_eq!(
+            conductor.provisioned_tool_ttl_seconds(),
+            0,
+            "the builder stores the configured TTL, including zero"
         );
     }
 

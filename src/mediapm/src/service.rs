@@ -1838,6 +1838,9 @@ impl MediaPmService<FileSystemCas> {
             .with_gc_settings(
                 merged_runtime.lifecycle.instance_ttl_seconds,
                 merged_runtime.lifecycle.background_gc_interval_seconds,
+            )
+            .with_provisioned_tool_ttl_seconds(
+                merged_runtime.lifecycle.provisioned_tool_ttl_seconds,
             );
 
         Ok(Self::new_with_runtime_storage_overrides(
@@ -2496,7 +2499,8 @@ impl MediaPmService<InMemoryCas> {
             .with_gc_settings(
                 lifecycle.instance_ttl_seconds,
                 lifecycle.background_gc_interval_seconds,
-            );
+            )
+            .with_provisioned_tool_ttl_seconds(lifecycle.provisioned_tool_ttl_seconds);
         Ok(Self::new(conductor, paths))
     }
 }

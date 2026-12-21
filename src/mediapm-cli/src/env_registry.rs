@@ -104,6 +104,12 @@ pub fn env_registry() -> &'static [EnvVarEntry] {
             group: EnvVarGroup::Timeouts,
         },
         EnvVarEntry {
+            name: "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS",
+            default: "86400",
+            doc: "Workspace provisioned-tool TTL in seconds; 1 day when unset, 0 expires every entry at the next sweep.",
+            group: EnvVarGroup::Timeouts,
+        },
+        EnvVarEntry {
             name: "MEDIAPM_NO_PROGRESS",
             default: "",
             doc: "Suppresses progress output when set.",
@@ -167,6 +173,7 @@ mod tests {
             "MEDIAPM_TOOL_CACHE_DIR",
             "MEDIAPM_TOOL_METADATA_CACHE_TTL_SECONDS",
             "MEDIAPM_TOOL_CONTENT_CACHE_TTL_SECONDS",
+            "MEDIAPM_PROVISIONED_TOOL_TTL_SECONDS",
             "MEDIAPM_NO_PROGRESS",
             "MEDIAPM_CONDUCTOR_USE_INSTANCE_KEY_SECRET",
             "MEDIAPM_CONDUCTOR_NO_USE_INSTANCE_KEY_SECRET",
