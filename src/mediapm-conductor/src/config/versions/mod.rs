@@ -212,6 +212,41 @@ pub(crate) fn merge_document_sources(
     merge::merge_documents(&sources)
 }
 
+/// Merges the configuration documents at `paths`, using an already-decoded
+/// document for `override_path` instead of reading and evaluating that file.
+///
+/// The caller that decoded the document is the one that just wrote it, so the
+/// value is the file's content and the merge sees the same envelope a read
+/// would produce (`encode_document` renders the boundary envelope with
+/// defaults materialized). Every other path is still loaded from disk, and a
+/// path absent from `paths` is ignored rather than added.
+///
+/// # Errors
+///
+/// Returns the same errors as [`merge_document_sources`].
+pub(crate) fn merge_document_sources_with_override(
+    paths: &[PathBuf],
+    override_path: &Path,
+    document: crate::config::NickelDocument,
+) -> Result<crate::config::NickelDocument, ConductorError> {
+    let envelope = into_boundary(document);
+    let sources = paths
+        .iter()
+        .map(|path| {
+            if path == override_path {
+                Ok(merge::SourceDocument {
+                    path: path.clone(),
+                    envelope: envelope.clone(),
+                    source_version: latest_version(),
+                })
+            } else {
+                merge::load_source(path.as_path())
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    merge::merge_documents(&sources)
+}
+
 /// Loads the restrictive instance-key policy from the given documents.
 ///
 /// An empty document list means the built-in policy. Merging goes through
@@ -2255,5 +2290,48 @@ mod tests {
             "stripped builtin default_input is not restored; step omitted `kind` so it is absent after migration"
         );
         assert_eq!(merged.get("path").map(String::as_str), Some("/tmp/in.bin"));
+    }
+
+    /// A pre-decoded override merges exactly like the file it came from.
+    ///
+    /// The workflow run hands over the generated document it just saved, so
+    /// this path must produce the same merged configuration as reading the
+    /// file, and a different override value must win over the file.
+    #[test]
+    fn merge_with_override_matches_the_file_and_the_override_wins() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let path = tmp.path().join("generated.ncl");
+        let on_disk = crate::config::NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                step_output: crate::config::StepOutputPolicy {
+                    save: true,
+                    retention_seconds: None,
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..crate::config::NickelDocument::default()
+        };
+        std::fs::write(&path, encode_document(on_disk.clone()).expect("encode"))
+            .expect("write document");
+        let paths = vec![path.clone()];
+
+        let from_file = merge_document_sources(&paths).expect("merge from file");
+        let decoded = decode_document(&std::fs::read(&path).expect("read")).expect("decode");
+        let from_override = merge_document_sources_with_override(&paths, &path, decoded.clone())
+            .expect("merge override");
+        assert_eq!(
+            encode_document(from_override).expect("encode override"),
+            encode_document(from_file).expect("encode file"),
+            "the override must merge like the file it was decoded from"
+        );
+
+        let mut changed = decoded;
+        changed.runtime.step_output.save = false;
+        let merged = merge_document_sources_with_override(&paths, &path, changed)
+            .expect("merge changed override");
+        assert!(
+            !merged.runtime.step_output.save,
+            "the handed override, not the file, must be what the run sees"
+        );
     }
 }

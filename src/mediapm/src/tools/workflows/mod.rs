@@ -1740,7 +1740,6 @@ pub(crate) fn reconcile_media_workflows(
         &paths.workspace_media_tagger_cache_dir(),
         &pinning,
     )?;
-
     generated_doc.workflows.extend(plan.workflows.into_values());
 
     for (hash, entry) in plan.external_data {
@@ -1831,14 +1830,41 @@ mod tests {
     /// copy would leave the run on a document the disk does not hold.
     #[test]
     fn reconcile_hands_back_the_document_it_saved() {
+        const USER_HASH: &str =
+            "blake3:0000000000000000000000000000000000000000000000000000000000000000";
         let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
         let paths = MediaPmPaths::from_root(tmp.path());
-        let mut generated_doc = NickelDocument::default();
+        // A stale managed workflow proves the rebuild replaced it, and a user
+        // tool binding an external-data hash exercises the user-document branch
+        // that adds placeholder entries.
+        let mut generated_doc = NickelDocument {
+            workflows: vec![mediapm_conductor::WorkflowSpec {
+                name: format!("{MANAGED_WORKFLOW_PREFIX}stale"),
+                ..mediapm_conductor::WorkflowSpec::default()
+            }],
+            ..NickelDocument::default()
+        };
+        let user_doc = NickelDocument {
+            tools: BTreeMap::from([(
+                "user_tool".to_string(),
+                ToolSpec {
+                    name: "user_tool".to_string(),
+                    default_inputs: BTreeMap::from([(
+                        "path".to_string(),
+                        mediapm_conductor::config::InputBinding::String(format!(
+                            "${{external_data.{USER_HASH}}}"
+                        )),
+                    )]),
+                    ..ToolSpec::default()
+                },
+            )]),
+            ..NickelDocument::default()
+        };
         reconcile_media_workflows(
             &paths,
             &MediaPmDocument::default(),
             &mut generated_doc,
-            None,
+            Some(&user_doc),
             &ToolDeployments::default(),
             false,
             &BTreeSet::new(),
@@ -1846,10 +1872,23 @@ mod tests {
             RuntimeStepOutputConfig::default(),
         )
         .expect("reconcile media workflows");
-        let saved = std::fs::read(&paths.conductor_generated_ncl).expect("read saved document");
+        let saved_bytes =
+            std::fs::read(&paths.conductor_generated_ncl).expect("read saved document");
+        let saved = mediapm_conductor::decode_document(&saved_bytes).expect("decode saved");
+        assert!(
+            saved
+                .workflows
+                .iter()
+                .all(|workflow| !workflow.name.starts_with(MANAGED_WORKFLOW_PREFIX)),
+            "the stale managed workflow must be dropped before the plan is rebuilt"
+        );
+        assert!(
+            saved.external_data.keys().any(|hash| hash.to_string() == USER_HASH),
+            "the user document's referenced hash must be added as a placeholder"
+        );
         let handed =
             mediapm_conductor::encode_document(generated_doc).expect("encode handed document");
-        assert_eq!(handed, saved, "the handed document must be the saved file content");
+        assert_eq!(handed, saved_bytes, "the handed document must be the saved file content");
     }
 
     /// The index of a step id round-trips through the parser.

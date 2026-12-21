@@ -1682,6 +1682,15 @@ impl ToolSyncOutcome {
     pub(crate) fn into_report(self) -> ToolSyncReport {
         self.report
     }
+
+    /// Answers the report and the generated document the pass finished with.
+    ///
+    /// The document is what the pass last saved; a caller that reconciles more
+    /// into it (or runs from it) asserts against the same content the file holds
+    /// by encoding this value and comparing it with the file bytes.
+    pub(crate) fn into_parts(self) -> (ToolSyncReport, mediapm_conductor::NickelDocument) {
+        (self.report, self.generated_doc)
+    }
 }
 
 /// Summary of one `mediapm tool sync` reconciliation pass.

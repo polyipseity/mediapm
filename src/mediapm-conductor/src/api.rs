@@ -278,6 +278,16 @@ pub trait ConductorApi<C: CasApi>: Send + Sync {
 }
 
 /// Options for a single workflow run.
+/// One config document a caller already holds decoded, with the path it came
+/// from, so a run can merge it without reading and evaluating that file again.
+#[derive(Debug, Clone)]
+pub struct DecodedConfigDocument {
+    /// Path of the file this document was decoded from.
+    pub path: PathBuf,
+    /// The decoded document; must be the file's current content.
+    pub document: crate::config::NickelDocument,
+}
+
 #[derive(Default)]
 pub struct RunWorkflowOptions {
     /// Explicit invalidation for this run: skip the per-step instance-cache
@@ -325,6 +335,14 @@ pub struct RunWorkflowOptions {
     /// [`RunSummary::step_outputs_dir`]. Boxed so the run options stay small
     /// inside the actor message enum.
     pub step_outputs_run: Option<Box<crate::PreparedStepOutputsRun>>,
+    /// Config document the caller already holds decoded, with its path.
+    ///
+    /// The run prelude merges the conductor documents from disk. A caller that
+    /// has just written one of them can pass the value it saved, so the prelude
+    /// does not evaluate the same document again. The value must be the file's
+    /// content: `encode_document` renders exactly this boundary envelope, so a
+    /// stale value would run a document the disk does not hold.
+    pub decoded_config_document: Option<Box<DecodedConfigDocument>>,
     /// Optional progress group the conductor composes its own workflow
     /// progress screen into (one overall bar + one child bar per step).
     /// When `None`, the conductor runs silently with no progress output.
@@ -353,7 +371,8 @@ impl std::fmt::Debug for RunWorkflowOptions {
             .field(
                 "step_outputs_run",
                 &self.step_outputs_run.as_deref().map(PreparedStepOutputsRun::dir),
-            );
+            )
+            .field("decoded_config_document", &self.decoded_config_document.as_ref().map(|_| "…"));
         #[cfg(feature = "progress")]
         {
             dbg.field("progress_group", &self.progress_group.as_ref().map(|_| "…"));

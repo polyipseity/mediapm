@@ -421,6 +421,10 @@ where
     /// # Panics
     ///
     /// Panics if the in-memory orchestration state mutex is poisoned.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the run prelude, the actor call, and the state/output persistence are one ordered sequence whose steps share local state; splitting it would thread that state through helpers"
+    )]
     async fn run_workflow_gated(
         &self,
         workflow_name: &str,
@@ -464,6 +468,7 @@ where
             self.storage_paths(),
             &config_paths,
             &self.runtime_gate,
+            options.decoded_config_document.as_deref(),
         )
         .await
         {
@@ -473,7 +478,6 @@ where
                 return Err(error);
             }
         };
-        // Apply conductor runtime config defaults to options.
         let mut options = options;
         // The run directory is allocated before the workflow starts: a caller
         // can announce it, and one that supplies none gets it here so a
@@ -1307,8 +1311,20 @@ async fn load_unified_config_and_state_async<C: CasApi>(
     storage_paths: &RuntimeStoragePaths,
     config_paths: &[PathBuf],
     runtime_gate: &Arc<DirGate>,
+    decoded_config_document: Option<&crate::api::DecodedConfigDocument>,
 ) -> Result<(UnifiedNickelDocument, ConductorState), ConductorError> {
-    let unified = load_unified_config_from_paths(config_paths)?;
+    // A caller that just wrote the generated document hands it over decoded;
+    // merging it in place of the file keeps the run on the same content
+    // without a second Nickel evaluation of it.
+    let merged = match decoded_config_document {
+        Some(decoded) => versions::merge_document_sources_with_override(
+            config_paths,
+            &decoded.path,
+            decoded.document.clone(),
+        )?,
+        None => versions::merge_document_sources(config_paths)?,
+    };
+    let unified = merged.to_unified();
     let state =
         load_state_file_async(cas, storage_paths, Some(runtime_gate)).await?.unwrap_or_default();
     Ok((unified, state))

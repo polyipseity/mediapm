@@ -366,6 +366,18 @@ fn join_phase_screen<T, S: ProgressScreenApi + ?Sized>(
     result
 }
 
+/// What one tool phase answers: its summary and the generated conductor
+/// document it finished with.
+///
+/// The document is the file's content, so the workflow phase that follows can
+/// run from it instead of reading and evaluating the file again.
+struct ToolsPhaseOutcome {
+    /// Counts and notices the phase reports to the caller.
+    summary: ToolsSyncSummary,
+    /// Generated document as the phase last saved it.
+    generated_doc: NickelDocument,
+}
+
 #[expect(
     private_bounds,
     reason = "WorkspaceProvisioningCas is an internal workspace-provisioning seam and widening its visibility is outside this cleanup"
@@ -1467,7 +1479,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             cache_ttls,
         )
         .await
-        .map(|(summary, _generated_doc)| summary)
+        .map(|outcome| outcome.summary)
     }
 
     /// Internal tool-sync implementation that reconciles desired tools from
@@ -1500,7 +1512,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
         repin_tools: bool,
         deadline: Option<PhaseDeadline>,
         cache_ttls: CacheTtls,
-    ) -> Result<(ToolsSyncSummary, NickelDocument), MediaPmError> {
+    ) -> Result<ToolsPhaseOutcome, MediaPmError> {
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // conductor load so ${env.*} step-input references resolve.
         export_payload_env(effective_paths)?;
@@ -1629,8 +1641,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             runtime_storage.step_output,
         )?;
 
-        Ok((
-            ToolsSyncSummary {
+        Ok(ToolsPhaseOutcome {
+            summary: ToolsSyncSummary {
                 added_tools: report.tools_added,
                 updated_tools: report.tools_updated,
                 pruned_tools: report.pruned_tools,
@@ -1640,7 +1652,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
                 warnings: report.warnings,
             },
             generated_doc,
-        ))
+        })
     }
 
     /// Validates and normalizes a source URI, returning a [`MediaPackage`].
@@ -2082,10 +2094,8 @@ impl MediaPmService<FileSystemCas> {
         // the workflow phase's input: the file it was saved to holds exactly
         // this content, so re-reading it would only re-evaluate the same
         // document.
-        let (tools_report, tools_generated_doc) = match tools_outcome {
-            Some((report, generated_doc)) => (Some(report), Some(generated_doc)),
-            None => (None, None),
-        };
+        let (tools_report, tools_generated_doc) = tools_outcome
+            .map_or((None, None), |outcome| (Some(outcome.summary), Some(outcome.generated_doc)));
         if let Some(tools_report) = &tools_report {
             // Tool-phase notices lead the list: that phase runs first, so the
             // summary reads in run order.
@@ -2183,11 +2193,18 @@ impl MediaPmService<FileSystemCas> {
                     }
                 };
                 let workflow_screen = WorkflowScreen::open(&terminal);
+                // The generated document is handed to the run decoded: it is
+                // exactly the file content the tool phase saved, so the run
+                // prelude merges it without evaluating the file again.
                 let run_options = conductor_run_workflow_options(
                     workflow_screen.group(),
                     workflow_screen.overall(),
                     workflow_deadline.map(|deadline| deadline.at),
                     prepared_run,
+                    Some(Box::new(mediapm_conductor::api::DecodedConfigDocument {
+                        path: effective_paths.conductor_generated_ncl.clone(),
+                        document: generated_doc.clone(),
+                    })),
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;

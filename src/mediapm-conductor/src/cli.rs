@@ -271,6 +271,7 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         host_builtins: HostBuiltins::default(),
         deadline: None,
         step_outputs_run: prepared_run,
+        decoded_config_document: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };

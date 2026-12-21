@@ -787,10 +787,12 @@ pub(crate) fn conductor_run_workflow_options(
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
     deadline: Option<std::time::Instant>,
     step_outputs_run: Option<Box<mediapm_conductor::PreparedStepOutputsRun>>,
+    decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
         step_outputs_run,
+        decoded_config_document,
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),

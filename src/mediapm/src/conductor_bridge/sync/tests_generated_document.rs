@@ -395,6 +395,44 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
     );
 }
 
+/// The pass hands back the generated document it saved.
+///
+/// The sync reconciles the media workflows into this value instead of
+/// re-reading the file, so it must be exactly the saved content: a pass that
+/// returned a pre-write value would run the workflow phase on a stale document.
+#[tokio::test]
+async fn reconcile_hands_back_the_generated_document_it_saved() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let cache_root = mediapm_utils::temp::cache_dir().expect("cache dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let outcome = reconcile_desired_tools_until(
+        workspace_cas,
+        &paths,
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        PayloadStaging::InPlace,
+        None,
+        &MediaPmState::default(),
+        Some(cache_root.path()),
+        None,
+        &ProgressScreen::disabled(),
+        None,
+        None,
+        crate::config::RuntimeStepOutputConfig::default(),
+        crate::global::CacheTtls::default(),
+    )
+    .await
+    .expect("reconcile");
+
+    let (_report, generated_doc) = outcome.into_parts();
+    let saved = std::fs::read(&paths.conductor_generated_ncl).expect("read saved document");
+    let handed = mediapm_conductor::encode_document(generated_doc).expect("encode handed document");
+    assert_eq!(handed, saved, "the handed document must be the saved file content");
+}
+
 /// The generated conductor document carries mediapm's effective step-output
 /// policy, so a boot merges the same values the sync resolved.
 ///
