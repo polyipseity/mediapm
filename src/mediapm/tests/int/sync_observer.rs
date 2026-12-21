@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(
             render_summary_diagnostics(&summary.warnings, &summary.errors),
             concat!(
-                "  Δ workflow 'w' had 2 failed step(s)\n",
+                "Δ workflow 'w' had 2 failed step(s)\n",
                 "✗ workflow 'w' step 'step-1' failed: boom\n"
             ),
             "both phase lines must use the shared renderer's shapes: {summary:?}"
@@ -256,7 +256,7 @@ mod tests {
 
         assert_eq!(
             render_summary_diagnostics(&summary.warnings, &summary.errors),
-            concat!("  Δ entry fell back to copy\n", "✗ materialization left 1 path(s) missing\n"),
+            concat!("Δ entry fell back to copy\n", "✗ materialization left 1 path(s) missing\n"),
             "both phase lines must use the shared renderer's shapes: {summary:?}"
         );
     }

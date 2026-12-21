@@ -786,11 +786,22 @@ fn sync_exits_one_when_the_workspace_never_reached_a_sync() {
     let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
 
     let output = sync(workspace.path(), cache_home.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(
         output.status.code(),
         Some(1),
         "{}",
         describe("a run that never reached a sync outcome must stay off 3 and 4", &output)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a failed run writes no report to stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.starts_with('\u{2717}'), "the failure line is the shared error class: {stderr}");
+    assert!(
+        !stderr.contains("Error:"),
+        "Rust's default error rendering must not reach stderr: {stderr}"
     );
 }
