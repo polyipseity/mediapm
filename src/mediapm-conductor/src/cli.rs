@@ -1463,4 +1463,54 @@ mod tests {
         let cached = RunSummary { cached_steps: 5, ..RunSummary::default() };
         assert_eq!(workflow_run_exit_code(&cached), None, "a cache-only run exits 0");
     }
+
+    /// Both CLIs print the CAS convergence blocks from the one CAS-owned
+    /// formatter, so an identical snapshot renders byte-identically in either.
+    ///
+    /// The conductor's `status`/`drain` arms call these exact functions, and the
+    /// expected text here is the text `mediapm-cas`'s own tests pin for the same
+    /// snapshot: any drift between the two binaries would have to change this
+    /// literal in two crates at once.
+    #[test]
+    fn convergence_blocks_are_identical_in_both_clis() {
+        let status = mediapm_cas::ConvergenceStatus {
+            pending_wal_entries: 7,
+            pending_hashes: 3,
+            last_converged_epoch: 42,
+            idle: false,
+        };
+        assert_eq!(
+            mediapm_cas::cli::format_convergence_status(&status),
+            concat!(
+                "cas convergence:\n",
+                "  pending wal entries: 7\n",
+                "  pending hashes: 3\n",
+                "  last converged epoch: 42\n",
+                "  idle: false",
+            ),
+        );
+
+        let report = mediapm_cas::ConvergenceReport {
+            wal_entries_consumed: 11,
+            hashes_converged: 5,
+            ticks: 2,
+            maintenance_done: true,
+            streamed_objects: 1,
+            corrupted_objects: 4,
+            converged_epoch: 9,
+        };
+        assert_eq!(
+            mediapm_cas::cli::format_convergence_report(&report),
+            concat!(
+                "cas convergence drained:\n",
+                "  wal entries consumed: 11\n",
+                "  hashes converged: 5\n",
+                "  ticks: 2\n",
+                "  maintenance done: true\n",
+                "  streamed objects: 1\n",
+                "  corrupted objects: 4\n",
+                "  converged epoch: 9",
+            ),
+        );
+    }
 }
