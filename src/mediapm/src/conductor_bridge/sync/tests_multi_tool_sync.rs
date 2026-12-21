@@ -766,6 +766,30 @@ async fn sync_parallel_fetch_is_deterministic() {
 /// only reason to reach the network would be ignoring it.
 #[tokio::test]
 async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
+    assert_always_recheck_serves_a_fresh_metadata_entry(
+        ToolRecheck::AfterSeconds(86_400),
+        Some(ToolRecheck::Always),
+    )
+    .await;
+}
+
+/// The configured `recheck = always` (workspace `mediapm.ncl`, no CLI
+/// override) gets the same zero-HTTP guarantee as the `--recheck always`
+/// flag arm above.
+#[tokio::test]
+async fn recheck_always_from_config_serves_a_fresh_metadata_entry_without_a_request() {
+    assert_always_recheck_serves_a_fresh_metadata_entry(ToolRecheck::Always, None).await;
+}
+
+/// Shared body for the two `always` arms: a fresh metadata entry plus every
+/// payload seeded, and a mounted API route that counts any request.
+///
+/// `recheck_seconds` is the desired tool's configured policy and
+/// `override_recheck` the CLI-level one, so one call site exercises each arm.
+async fn assert_always_recheck_serves_a_fresh_metadata_entry(
+    recheck_seconds: ToolRecheck,
+    override_recheck: Option<ToolRecheck>,
+) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -802,6 +826,7 @@ async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
         "yt-dlp".to_string(),
         serde_json::to_value(ToolRequirement {
             version_spec: ConfigVersionSpec::Latest,
+            recheck_seconds,
             ..Default::default()
         })
         .unwrap(),
@@ -815,7 +840,7 @@ async fn recheck_always_serves_a_fresh_metadata_entry_without_a_request() {
         &desired_tools,
         &BTreeMap::new(),
         PayloadStaging::InPlace,
-        Some(ToolRecheck::Always),
+        override_recheck,
         &MediaPmState::default(),
         Some(cache_root_tmp.path()),
         None,
