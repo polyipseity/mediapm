@@ -1258,6 +1258,7 @@ fn rust_toolchain_targets_are_sorted_and_complete() {
 
 mod docs_budget;
 mod gitignore;
+mod output_vocabulary;
 
 /// Coverage-matrix reference gate.
 ///
