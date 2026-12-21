@@ -728,7 +728,7 @@ mod tests {
     use mediapm_utils::Timestamp;
 
     use super::{
-        Cli, MarkerChange, change_instance_invalidation, conductor_gc_state_block,
+        Cli, MarkerChange, StatusIcon, change_instance_invalidation, conductor_gc_state_block,
         exported_schemas_line, gc_summary_line, imported_tool_line, marker_change_line,
         removed_external_data_line, removed_tool_line, set_instance_invalidation,
         step_outputs_line, workflow_run_exit_code, workflow_run_line,
@@ -1206,6 +1206,16 @@ mod tests {
         assert_eq!(before, after, "a malformed key must not rewrite the state file");
     }
 
+    /// Builds the expected line from the shared styled glyph.
+    ///
+    /// Composing the expectation keeps these assertions independent of whether
+    /// the test process has colours enabled: both sides make the same styling
+    /// decision, so only the operation, gutter, and fields are compared here.
+    /// The glyph's own style is pinned in `mediapm-utils::report`.
+    fn expected_line(icon: StatusIcon, rest: &str) -> String {
+        format!("{} {rest}", icon.styled_glyph())
+    }
+
     /// Both message polarities say what happened.
     ///
     /// The two call sites pass a literal, so swapping one would print "not
@@ -1215,19 +1225,25 @@ mod tests {
     fn the_reported_line_agrees_with_the_request() {
         assert_eq!(
             marker_change_line("k", true, MarkerChange::Changed),
-            "\u{2713} invalidate tool call instance    key=k",
+            expected_line(StatusIcon::Success, "invalidate tool call instance    key=k"),
         );
         assert_eq!(
             marker_change_line("k", true, MarkerChange::AlreadyInRequestedState),
-            "\u{2013} invalidate tool call instance    key=k  state=already invalidated",
+            expected_line(
+                StatusIcon::NoChange,
+                "invalidate tool call instance    key=k  state=already invalidated",
+            ),
         );
         assert_eq!(
             marker_change_line("k", false, MarkerChange::Changed),
-            "\u{2713} revalidate tool call instance    key=k",
+            expected_line(StatusIcon::Success, "revalidate tool call instance    key=k"),
         );
         assert_eq!(
             marker_change_line("k", false, MarkerChange::AlreadyInRequestedState),
-            "\u{2013} revalidate tool call instance    key=k  state=not marked invalid",
+            expected_line(
+                StatusIcon::NoChange,
+                "revalidate tool call instance    key=k  state=not marked invalid",
+            ),
         );
     }
 
@@ -1238,17 +1254,20 @@ mod tests {
         let hash = Hash::from_content(b"line hash");
         assert_eq!(
             removed_external_data_line(&hash),
-            format!("\u{2713} remove external data    hash={hash}"),
+            expected_line(StatusIcon::Success, &format!("remove external data    hash={hash}")),
         );
         assert_eq!(
             removed_tool_line("echo", true),
-            "\u{2713} remove tool    name=echo  metadata=true",
+            expected_line(StatusIcon::Success, "remove tool    name=echo  metadata=true"),
         );
         assert_eq!(
             exported_schemas_line(std::path::Path::new("schemas")),
-            "\u{2713} export schemas    output=schemas",
+            expected_line(StatusIcon::Success, "export schemas    output=schemas"),
         );
-        assert_eq!(imported_tool_line("acme", 3), "\u{2713} import tool    name=acme  files=3",);
+        assert_eq!(
+            imported_tool_line("acme", 3),
+            expected_line(StatusIcon::Success, "import tool    name=acme  files=3"),
+        );
     }
 
     /// The conductor GC state prints as a report block with a stable subject
@@ -1266,9 +1285,9 @@ mod tests {
     /// Builds a report for the summary tests with every count zero except the
     /// ones a case states.
     ///
-    /// A count left at its zero also has to be one the sentence may ignore: the
-    /// assertions that follow read the line, so a case that should not mention a
-    /// count leaves it zero and the wording has nothing to mention.
+    /// A count left at zero is still printed as `=0`: the line has a fixed
+    /// shape, so a case that does not state a count asserts the zero explicitly
+    /// rather than relying on it being omitted.
     fn report_with(classification: GcClassification, orphans_removed: usize) -> ConductorGcReport {
         ConductorGcReport {
             instances_removed: 0,
@@ -1285,7 +1304,31 @@ mod tests {
     fn a_classified_pass_reports_completion() {
         let line = gc_summary_line(&report_with(GcClassification::Classified, 0));
 
-        assert_eq!(line, "\u{2713} gc    status=completed  instances_removed=0  orphans_removed=0");
+        assert_eq!(
+            line,
+            expected_line(
+                StatusIcon::Success,
+                "gc    status=completed  instances_removed=0  orphans_removed=0"
+            ),
+        );
+    }
+
+    /// A completed pass renders every count it carries, including a non-zero
+    /// removed-instance count.
+    #[test]
+    fn a_classified_pass_renders_the_instances_it_removed() {
+        let report = ConductorGcReport {
+            instances_removed: 2,
+            ..report_with(GcClassification::Classified, 1)
+        };
+
+        assert_eq!(
+            gc_summary_line(&report),
+            expected_line(
+                StatusIcon::Success,
+                "gc    status=completed  instances_removed=2  orphans_removed=1"
+            ),
+        );
     }
 
     /// An abstained pass is not a completion and not a failure.
@@ -1305,7 +1348,10 @@ mod tests {
 
         assert_eq!(
             line,
-            "\u{2013} gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=0",
+            expected_line(
+                StatusIcon::NoChange,
+                "gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=0",
+            ),
         );
         assert!(!line.contains("completed"), "an abstained pass must not claim completion: {line}");
         let lowered = line.to_lowercase();
@@ -1330,7 +1376,10 @@ mod tests {
 
         assert_eq!(
             line,
-            "\u{2013} gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=3",
+            expected_line(
+                StatusIcon::NoChange,
+                "gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=3",
+            ),
         );
     }
 

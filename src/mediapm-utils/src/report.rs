@@ -435,4 +435,36 @@ mod tests {
         let unique: std::collections::BTreeSet<_> = glyphs.iter().collect();
         assert_eq!(unique.len(), glyphs.len(), "the icon vocabulary must not repeat a glyph");
     }
+
+    /// The styled contract is real, not only the plain grammar the other tests
+    /// read: with colours forced on, every icon and the note marker emits ANSI.
+    ///
+    /// Other tests strip styling, so this is the one place the cyan/yellow/red
+    /// bold decision is observed. They remain correct while colours are on
+    /// because `plain` strips whatever was emitted.
+    #[test]
+    fn glyphs_carry_their_style_when_colors_are_enabled() {
+        console::set_colors_enabled(true);
+        let styled = [
+            StatusIcon::Success.styled_glyph(),
+            StatusIcon::NoChange.styled_glyph(),
+            StatusIcon::Warning.styled_glyph(),
+            StatusIcon::Error.styled_glyph(),
+        ];
+        let note = format_note_line("note");
+        console::set_colors_enabled(false);
+
+        for glyph in &styled {
+            assert!(
+                glyph.contains('\u{1b}'),
+                "a styled glyph must emit ANSI when colours are on: {glyph:?}",
+            );
+        }
+        assert!(
+            note.contains('\u{1b}'),
+            "the note marker must emit ANSI when colours are on: {note:?}",
+        );
+        assert_eq!(plain(&styled[2]), "\u{0394}");
+        assert_eq!(plain(&note), "\u{2192} note");
+    }
 }

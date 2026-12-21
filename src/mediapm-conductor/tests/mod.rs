@@ -35,6 +35,8 @@ mod int;
 struct BinaryRun {
     /// Whether the process exited with a success status.
     success: bool,
+    /// The process exit code, or `None` when it was killed by a signal.
+    code: Option<i32>,
     /// Everything the process wrote to standard output.
     stdout: String,
     /// Everything the process wrote to standard error.
@@ -55,6 +57,7 @@ fn run_binary(args: &[&str]) -> BinaryRun {
         .expect("spawn the conductor binary");
     BinaryRun {
         success: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("conductor stdout is utf-8"),
         stderr: String::from_utf8(output.stderr).expect("conductor stderr is utf-8"),
     }

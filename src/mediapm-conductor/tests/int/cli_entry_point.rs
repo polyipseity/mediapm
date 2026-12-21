@@ -13,10 +13,19 @@
 //! `std::env::args()`, which an in-process test cannot set. They are the only
 //! coverage of the path a user actually takes.
 
-use mediapm_conductor::{ConductorState, encode_state_json};
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use mediapm_cas::{CasApi, FileSystemCas, Hash};
+use mediapm_conductor::derived_hash::DerivedHash;
+use mediapm_conductor::{
+    ConductorState, ExternalDataEntry, NickelDocument, OutputSaveMode, RuntimeStoragePaths,
+    encode_state_json,
+};
 use mediapm_utils::Timestamp;
 
-use crate::run_binary;
+use super::gc::sample_instance;
+use crate::{doc_with_workflows, echo_tool, run_binary, write_conductor_config};
 
 /// Seeds a conductor directory whose GC clock is a known value.
 ///
@@ -29,6 +38,18 @@ fn conductor_dir_with_gc_epoch(epoch_nanos: u64) -> mediapm_utils::temp::Managed
     let mut state = ConductorState::new_empty();
     state.conductor_gc_ran_at = Timestamp::from_unix_nanos(epoch_nanos);
     std::fs::write(dir.path().join("state.json"), encode_state_json(&state).expect("encode state"))
+        .expect("write state");
+    dir
+}
+
+/// Seeds a conductor directory whose state records one instance under `key`,
+/// so the marker commands can be driven to both of their outcomes.
+fn conductor_dir_with_one_instance(key: Hash) -> mediapm_utils::temp::ManagedTempDir {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = RuntimeStoragePaths::new(dir.path());
+    let mut state = ConductorState::new_empty();
+    state.tool_call_instances.insert(DerivedHash::from(key), sample_instance(key));
+    std::fs::write(&paths.state_file_path, encode_state_json(&state).expect("encode state"))
         .expect("write state");
     dir
 }
@@ -146,6 +167,7 @@ fn a_failed_command_prints_one_error_line_and_exits_non_zero() {
     ]);
 
     assert!(!run.success, "an unknown instance key must exit non-zero");
+    assert_eq!(run.code, Some(1), "the shared error path exits 1, never clap's 2 or a panic code");
     assert!(run.stdout.is_empty(), "a failed state command prints no stdout: {}", run.stdout);
     assert!(
         run.stderr.starts_with("\u{2717} "),
@@ -157,6 +179,171 @@ fn a_failed_command_prints_one_error_line_and_exits_non_zero() {
         "the error path must not fall back to Rust's debug block: {}",
         run.stderr,
     );
+}
+
+/// The marker commands print one exact result line per outcome, on stdout.
+///
+/// Both polarities of both commands run against the same seeded instance: a
+/// call site that printed nothing, printed to stderr, or swapped "already
+/// invalidated" with "not marked invalid" fails an exact assertion.
+#[test]
+fn marker_commands_print_exact_result_lines_for_both_polarities() {
+    let key = Hash::from_content(b"marker command instance");
+    let dir = conductor_dir_with_one_instance(key);
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let key = key.to_string();
+    let base = ["--no-use-instance-key-secret", "--conductor-dir", root, "state"];
+
+    let changed = run_binary(&[&base[..], &["invalidate-tool-call", key.as_str()]].concat());
+    assert!(changed.success, "invalidate failed; stderr: {}", changed.stderr);
+    assert_eq!(changed.stdout, format!("\u{2713} invalidate tool call instance    key={key}\n"));
+    assert_eq!(changed.stderr, "");
+
+    let repeated = run_binary(&[&base[..], &["invalidate-tool-call", key.as_str()]].concat());
+    assert!(repeated.success, "a repeated invalidate must succeed; stderr: {}", repeated.stderr);
+    assert_eq!(
+        repeated.stdout,
+        format!("\u{2013} invalidate tool call instance    key={key}  state=already invalidated\n"),
+    );
+
+    let cleared = run_binary(&[&base[..], &["revalidate-tool-call", key.as_str()]].concat());
+    assert!(cleared.success, "revalidate failed; stderr: {}", cleared.stderr);
+    assert_eq!(cleared.stdout, format!("\u{2713} revalidate tool call instance    key={key}\n"));
+
+    let nothing_to_clear =
+        run_binary(&[&base[..], &["revalidate-tool-call", key.as_str()]].concat());
+    assert!(
+        nothing_to_clear.success,
+        "a repeated revalidate must succeed; stderr: {}",
+        nothing_to_clear.stderr,
+    );
+    assert_eq!(
+        nothing_to_clear.stdout,
+        format!("\u{2013} revalidate tool call instance    key={key}  state=not marked invalid\n"),
+    );
+}
+
+/// `remove data` prints the exact result line after deleting the blob.
+#[tokio::test]
+async fn remove_data_prints_an_exact_result_line() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let paths = RuntimeStoragePaths::new(dir.path());
+    let store = FileSystemCas::open(&paths.cas_store_dir).await.expect("open the store");
+    let hash = store.put(Bytes::from_static(b"removable external data")).await.expect("stage");
+    store.flush().await.expect("flush");
+    drop(store);
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let hash_text = hash.to_string();
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "remove",
+        "data",
+        &hash_text,
+    ]);
+
+    assert!(run.success, "remove data failed; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("\u{2713} remove external data    hash={hash_text}\n"));
+}
+
+/// `remove tool` prints the exact result line for the name and metadata flag.
+#[test]
+fn remove_tool_prints_an_exact_result_line() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("echo@v1".to_string(), echo_tool("echo@v1"))]),
+            Vec::new(),
+        ),
+    );
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "remove",
+        "tool",
+        "echo@v1",
+        "--metadata",
+    ]);
+
+    assert!(run.success, "remove tool failed; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "\u{2713} remove tool    name=echo@v1  metadata=true\n");
+}
+
+/// `export-schemas` prints the exact result line naming its output directory.
+#[test]
+fn export_schemas_prints_an_exact_result_line() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let output = dir.path().join("schemas");
+    let output_arg = output.to_str().expect("output path is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "export-schemas",
+        output_arg,
+    ]);
+
+    assert!(run.success, "export-schemas failed; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, format!("\u{2713} export schemas    output={output_arg}\n"));
+}
+
+/// `import tool` was silent before the conversion; it now prints the exact
+/// result line with the defaulted name and the imported file count.
+///
+/// The document declares the two imported blobs as external data. The import
+/// writes a tool content map but no `external_data` entries, and save-time
+/// validation refuses a content-map hash the document does not declare, so a
+/// bare import would fail before printing anything.
+#[tokio::test]
+async fn import_tool_prints_an_exact_result_line() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let source = dir.path().join("acme");
+    std::fs::create_dir_all(&source).expect("create the tool directory");
+    std::fs::write(source.join("a.txt"), "a").expect("write a");
+    std::fs::write(source.join("b.txt"), "b").expect("write b");
+    // Skipped by the import, so it proves the count is imported files rather
+    // than every file in the directory.
+    std::fs::write(source.join("metadata.json"), "{}").expect("write metadata");
+
+    let paths = RuntimeStoragePaths::new(dir.path());
+    let store = FileSystemCas::open(&paths.cas_store_dir).await.expect("open the store");
+    let a = store.put(Bytes::from_static(b"a")).await.expect("stage a");
+    let b = store.put(Bytes::from_static(b"b")).await.expect("stage b");
+    store.flush().await.expect("flush");
+    drop(store);
+    write_conductor_config(
+        dir.path(),
+        NickelDocument {
+            external_data: BTreeMap::from([
+                (a, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
+                (b, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
+            ]),
+            ..NickelDocument::default()
+        },
+    );
+
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let source_arg = source.to_str().expect("source path is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "import",
+        "tool",
+        source_arg,
+    ]);
+
+    assert!(run.success, "import tool failed; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "\u{2713} import tool    name=acme  files=2\n");
 }
 
 /// `status` prints the CAS convergence snapshot followed by conductor GC state.
