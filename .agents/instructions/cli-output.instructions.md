@@ -6,14 +6,16 @@ applyTo: "src/**/*.rs, src/**/AGENTS.md"
 
 # CLI output
 
-- Structured output and colour come from `mediapm_utils::report`/`console::style` and degrade to plain text; every result line uses the shared glyph vocabulary; never hand-roll ANSI escapes or add a formatting dependency.
+`mediapm_utils::report` owns every human glyph, prefix, spacing, style, stream, and block shape in `mediapm`, `mediapm-conductor`, and `mediapm-cas`. Never hand-write `→`, `Δ`, `✓`, `✗`, `–`, `warning:`, `error:`, indentation, or ANSI escapes.
 
-## Summary design principles
+- Result (stdout): `{icon} {op}    {k}={v}`; `✓` did work, `–` nothing to do, `Δ` warnings, `✗` shortfall wins. A warning never changes a step glyph.
+- State (stdout): icon plus a fixed `<Subject>: <state>` template.
+- Note: `→ {message}` at column 0, stdout in a report, stderr as guidance.
+- Warning/error (stderr): `Δ {message}` / `✗ {message}`.
+- Report block (stdout): `<subject>:` then `<key>: <value>`; nested items indent deeper.
 
-Counters partition a step's items into disjoint outcomes: no derived or always-zero counter, one fixed shape per step, past-tense outcome-noun names (`added`, `written`) over field names. A new step defines its whole partition, maps details in, and adds no counters or lines.
+Reports go to stdout, diagnostics to stderr. Machine output stays raw: CAS `put` hashes and `get` bytes, `tool list` TSV, `--json`, `state compile`, completions, passthrough. A top-level failure prints one `✗` line and exits 1; the exit status agrees with the glyph (`sync` warnings 3, incomplete library 4).
 
-One glyph per line, one classifier: `✓` did work and succeeded, `–` nothing to do (all unchanged/cached/skipped), `✗` left the library short; shortfall wins, and `Δ` warnings are notes, never a glyph change. A new step reuses these meanings and names its work, no-op, and shortfall counters.
+Summary counters partition each step into disjoint outcomes: no derived or always-zero counter, one fixed shape, past-tense outcome-noun names. The workflow phase prints one `Step outputs: <dir>` per written run; an export failure is a `Δ` warning, not a failed sync.
 
-Raw fields map in: tools `added`, `updated`, `unchanged`, `removed`; `failed` drives the glyph; workflow `executed`, `cached`, `failed` (`blocked` in); materialize `written` (`paths`), `unchanged` (`skipped`), `removed` (`removed`+`removed_empty`); `missing` is hidden (it errors) but still feeds `sync_outcome` and exit status.
-
-The workflow phase announces the outputs root and prints one `Step outputs: <dir>` line per written run (all-cached: none); an export failure is a `Δ` warning, not a failed sync.
+`tests/scripts/output_vocabulary.rs` enforces it.
