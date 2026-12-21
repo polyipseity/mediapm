@@ -70,7 +70,7 @@ Test-runner `test` gates: nextest, then unprefixed-tempdir (`scripts/test-runner
 | `hierarchy_root_dir` | `{root_dir}` | Library root |
 | `tools_dir` | `{runtime_root}/tools/` | Tool unpack dir |
 
-Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`); derive from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`, root prints before runs: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning; summary prints one `Step outputs: <dir>` line per written folder (all-cached: none).
+Cache dirs are method outputs, not fields (`workspace_*_cache_dir()`); derive from `runtime_root`, no overrides. Step outputs are conductor-owned under `{runtime_root}/outputs/<unix_ms>/`, one folder per run announced as `→ Step outputs: <dir>` before it starts: `runtime.step_output` (`save`, `retention_seconds`; null = never expire) decides writing and pruning.
 
 `MediaPmPathOverrides` resolve relative to `mediapm.ncl` parent. `schema_export_dir`: `None` default, `Some(None)` disables, `Some(Some(path))` override. `auth_file` names the file (`auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), resolved against that parent; repo-root uses `<repo>/.mediapm/auth.json`.
 

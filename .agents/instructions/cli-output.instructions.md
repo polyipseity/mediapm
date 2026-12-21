@@ -16,6 +16,6 @@ applyTo: "src/**/*.rs, src/**/AGENTS.md"
 
 Report to stdout, diagnostics to stderr. Machine output stays raw: CAS `put`/`get`, `tool list` TSV, `--json`, `state compile`, completions, passthrough. A top-level failure prints one `✗` line, exits 1; status matches glyph (`sync` warnings 3, incomplete library 4).
 
-Counters: one fixed shape, no derived or always-zero counter, past-tense outcome nouns. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints one `Step outputs: <dir>` per run; an export failure is a `Δ` warning.
+Counters: one fixed shape, no derived or always-zero counter, past-tense outcome nouns. Mapping: tools `added updated unchanged removed` (`failed` glyph); workflow `executed cached failed` (`blocked` in); materialize `written unchanged removed`; `missing` hidden but gates status. Workflow prints one `→ Step outputs: <dir>` note before each run; an export failure is a `Δ` warning.
 
 `tests/scripts/output_vocabulary.rs` enforces it.
