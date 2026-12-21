@@ -406,14 +406,16 @@ fn drain_prints_exact_report_and_conductor_gc_state() {
     );
 }
 
-/// `run` announces the step-outputs root as its first stdout line.
+/// `run` announces its step-outputs run directory once, before the workflow.
 ///
-/// The root is the only path known before a run; the run folder is printed
-/// afterwards. Reading the first line from the real binary's stdout proves the
-/// announcement precedes the work rather than only compiling, and
-/// `starts_with` would fail if it moved after the first workflow started.
+/// The conductor allocates the folder before the run, so the announcement names
+/// the exact `<outputs>/<unix_ms>` directory mediapm names too, through the same
+/// shared wording and note formatter. Reading the first line from the real
+/// binary's stdout proves the announcement precedes the work rather than only
+/// compiling, and the single-occurrence count proves the end-of-run repeat is
+/// gone.
 #[test]
-fn run_announces_the_step_outputs_root_before_the_workflow_line() {
+fn run_announces_the_step_outputs_run_before_the_workflow_line() {
     let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
     crate::write_conductor_config(dir.path(), crate::single_echo_doc("echo@v1", "default"));
     let root = dir.path().to_str().expect("artifact dir is utf-8");
@@ -422,10 +424,34 @@ fn run_announces_the_step_outputs_root_before_the_workflow_line() {
         run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "run", "default"]);
 
     assert!(run.success, "`run` exited with failure; stderr: {}", run.stderr);
-    let expected = mediapm_conductor::step_outputs_root_line(&dir.path().join("outputs"));
+    let first = run
+        .stdout
+        .lines()
+        .next()
+        .unwrap_or_else(|| panic!("`run` printed nothing; stdout: {}", run.stdout));
+    let announced = first.strip_prefix("\u{2192} Step outputs: ").unwrap_or_else(|| {
+        panic!("the first stdout line must be the step-outputs note; stdout: {}", run.stdout)
+    });
+    let announced = std::path::Path::new(announced);
+    let outputs_root = dir.path().join("outputs");
     assert!(
-        run.stdout.starts_with(&expected),
-        "the root must be the first stdout line; stdout: {}",
+        announced.starts_with(&outputs_root),
+        "the announced run directory must live under the conductor outputs root: {}",
+        announced.display(),
+    );
+    assert!(
+        announced
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.parse::<u64>().is_ok()),
+        "the run directory is named by a Unix millisecond: {}",
+        announced.display(),
+    );
+    assert!(announced.is_dir(), "the announced directory must exist before the run");
+    assert_eq!(
+        run.stdout.matches("Step outputs:").count(),
+        1,
+        "the run directory is announced once, never repeated at the end; stdout: {}",
         run.stdout,
     );
     let workflow_at = run
@@ -433,8 +459,8 @@ fn run_announces_the_step_outputs_root_before_the_workflow_line() {
         .find("workflow 'default'")
         .unwrap_or_else(|| panic!("`run` printed no workflow line; stdout: {}", run.stdout));
     assert!(
-        expected.len() < workflow_at,
-        "the root must precede the workflow line; stdout: {}",
+        first.len() < workflow_at,
+        "the run directory must precede the workflow line; stdout: {}",
         run.stdout,
     );
 }

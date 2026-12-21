@@ -178,12 +178,14 @@ async fn two_steps_over_identical_work_share_one_instance_and_both_names_materia
 }
 
 /// The wiring, not the writer: a sync over two steps that captured stdout
-/// renders one `Step outputs:` line per conductor-written run folder.
+/// reports its conductor-written run folders on the summary and prints no
+/// end-of-sync `Step outputs:` lines.
 ///
 /// The conductor's own tests cover the writer; this drives the whole sync so a
-/// field that is never populated or a line printed per step would fail here.
+/// field that is never populated would fail here, while the report is asserted
+/// to stay at its three step lines.
 #[tokio::test]
-async fn step_outputs_render_one_line_per_run_directory() -> Result<(), MediaPmError> {
+async fn step_output_folders_are_reported_without_end_of_sync_lines() -> Result<(), MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(MediaRuntimeStorage::default()).await?;
     let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
     seed_union_workspace(&mut service, &uri).await?;
@@ -196,9 +198,10 @@ async fn step_outputs_render_one_line_per_run_directory() -> Result<(), MediaPmE
     let report = mediapm::output::render_sync_report(&summary);
     assert_eq!(
         report.matches("Step outputs:").count(),
-        summary.step_outputs_dirs.len(),
-        "one path line per run folder, not one per step:\n{report}"
+        0,
+        "the run folders are announced before their runs, not at the end of the report:\n{report}"
     );
+    assert_eq!(report.lines().count(), 3, "the report stays three step lines:\n{report}");
 
     for directory in &summary.step_outputs_dirs {
         assert!(directory.is_dir(), "the printed directory must exist: {}", directory.display());

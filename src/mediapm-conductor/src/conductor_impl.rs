@@ -28,6 +28,7 @@ use crate::orchestration::node::ConductorActorClient;
 use crate::orchestration::protocol::UnifiedNickelDocument;
 use crate::orchestration::step_worker::StepCancellation;
 use crate::orchestration::step_worker::process::set_child_environment;
+use crate::outputs::PreparedStepOutputsRun;
 use crate::state::{ConductorState, StepRef};
 
 /// Concrete facade over the conductor orchestration runtime.
@@ -313,11 +314,43 @@ where
     ///
     /// This is `<conductor_dir>/outputs`, the parent of each run's
     /// `<unix_ms>/` folder. It is computed from the runtime paths and creates
-    /// nothing, so a caller can announce where outputs will land before a
-    /// workflow runs; the per-run folder is only known afterwards.
+    /// nothing; [`Self::prepare_step_outputs_run`] allocates a run folder under
+    /// it.
     #[must_use]
     pub fn step_outputs_root(&self) -> PathBuf {
         crate::outputs::step_outputs_root(&self.storage_paths.conductor_dir)
+    }
+
+    /// Allocates this run's step-output directory before the workflow starts.
+    ///
+    /// Creates `<conductor_dir>/outputs/<unix_ms>`, bumping the millisecond
+    /// while a candidate is taken, so two runs never share a folder. The
+    /// directory exists for every run, an all-cached one included. Pass the
+    /// value through [`RunWorkflowOptions::step_outputs_run`] to have the run
+    /// export into it, or let the run allocate its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when the directory cannot be created.
+    pub fn prepare_step_outputs_run(&self) -> Result<PreparedStepOutputsRun, ConductorError> {
+        crate::outputs::prepare_step_outputs_run(&self.storage_paths.conductor_dir)
+    }
+
+    /// Takes the caller's prepared run directory, or allocates one.
+    ///
+    /// Returns the directory to export into and, when allocation failed, the
+    /// warning the summary carries instead of the run failing.
+    fn take_or_prepare_step_outputs_run(
+        &self,
+        options: &mut RunWorkflowOptions,
+    ) -> (Option<PreparedStepOutputsRun>, Option<String>) {
+        if let Some(run) = options.step_outputs_run.take() {
+            return (Some(*run), None);
+        }
+        match self.prepare_step_outputs_run() {
+            Ok(run) => (Some(run), None),
+            Err(error) => (None, Some(format!("step outputs: {error}"))),
+        }
     }
 
     /// Runs a workflow and returns a summary.
@@ -415,7 +448,13 @@ where
             }
         };
         // Apply conductor runtime config defaults to options.
-        let options = options;
+        let mut options = options;
+        // The run directory is allocated before the workflow starts: a caller
+        // can announce it, and one that supplies none gets it here so a
+        // successful run always reports where its outputs live. An allocation
+        // failure is a warning, never a failed run.
+        let (prepared_run, allocation_warning) =
+            self.take_or_prepare_step_outputs_run(&mut options);
         // Seed the in-memory state from the freshly loaded file state when no
         // session state exists yet, so the actor receives the latest cached
         // instances from disk.
@@ -490,11 +529,12 @@ where
             &workflow_names,
             crate::outputs::ExportWork::of_run(&summary),
             step_output_policy,
-            crate::outputs::unix_now_ms(),
+            prepared_run.as_ref(),
         )
         .await;
         summary.step_outputs_dir = outcome.dir;
         summary.warnings.extend(outcome.warnings);
+        summary.warnings.extend(allocation_warning);
         finish_overall(summary.failed_steps > 0);
         Ok(summary)
     }
@@ -1655,6 +1695,28 @@ mod tests {
 
         assert_eq!(conductor.step_outputs_root(), runtime_root.join("outputs"));
         assert!(!conductor.step_outputs_root().exists(), "announcing the root must not create it");
+    }
+
+    /// Two allocations in one millisecond get distinct existing directories
+    /// under the outputs root.
+    #[test]
+    fn prepare_step_outputs_run_creates_distinct_directories() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let first = conductor.prepare_step_outputs_run().expect("first run dir");
+        let second = conductor.prepare_step_outputs_run().expect("second run dir");
+
+        assert!(first.dir().is_dir());
+        assert!(second.dir().is_dir());
+        assert_ne!(first.dir(), second.dir(), "two runs never share a directory");
+        assert!(first.dir().starts_with(conductor.step_outputs_root()));
+        assert!(second.dir().starts_with(conductor.step_outputs_root()));
     }
 
     /// A keyed boot must record its verifier in the state file after a run.

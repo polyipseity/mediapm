@@ -17,6 +17,7 @@ use mediapm_utils::progress::{ProgressBarApi, ProgressScreenApi};
 use crate::config::ToolContentMap;
 use crate::defaults;
 use crate::error::ConductorError;
+use crate::outputs::PreparedStepOutputsRun;
 use crate::provision::ProvisionCache;
 use crate::tools::HostBuiltins;
 
@@ -204,12 +205,13 @@ pub struct RunSummary {
     /// Steps that never ran because an ancestor failed.
     #[serde(default)]
     pub blocked_step_details: Vec<BlockedStepDetail>,
-    /// Directory this run's step outputs were written to, when one was.
+    /// Run output directory prepared for this run, when one could be.
     ///
-    /// A run that executed no step writes nothing: cached steps' outputs are
-    /// already recorded in the previous run's directory, so this stays `None`
-    /// on an all-cached rerun, as it does for a failed, blocked, unsaved, or
-    /// empty run.
+    /// The conductor allocates the folder before the workflow runs, so a
+    /// successful run reports it even when it wrote no files: an all-cached
+    /// rerun, a failed or blocked run, and an unsaved run all leave the folder
+    /// empty. It is `None` only when the allocation itself failed, which is
+    /// reported in [`Self::warnings`] rather than failing the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_outputs_dir: Option<PathBuf>,
     /// Non-fatal problems from writing or pruning step outputs.
@@ -314,6 +316,15 @@ pub struct RunWorkflowOptions {
     /// does not abandon a run the actor is still stopping; the per-child
     /// executable watchdog still applies to every process.
     pub deadline: Option<std::time::Instant>,
+    /// Run output directory already allocated for this run.
+    ///
+    /// A caller that wants to announce the exact folder before the run calls
+    /// [`Conductor::prepare_step_outputs_run`](crate::Conductor::prepare_step_outputs_run)
+    /// and passes the value here. `None` allocates one at run start, so a
+    /// successful run always reports a directory in
+    /// [`RunSummary::step_outputs_dir`]. Boxed so the run options stay small
+    /// inside the actor message enum.
+    pub step_outputs_run: Option<Box<crate::PreparedStepOutputsRun>>,
     /// Optional progress group the conductor composes its own workflow
     /// progress screen into (one overall bar + one child bar per step).
     /// When `None`, the conductor runs silently with no progress output.
@@ -338,7 +349,11 @@ impl std::fmt::Debug for RunWorkflowOptions {
         dbg.field("force_rerun", &self.force_rerun)
             .field("tool_selector", &self.tool_selector)
             .field("host_builtins", &self.host_builtins)
-            .field("deadline", &self.deadline);
+            .field("deadline", &self.deadline)
+            .field(
+                "step_outputs_run",
+                &self.step_outputs_run.as_deref().map(PreparedStepOutputsRun::dir),
+            );
         #[cfg(feature = "progress")]
         {
             dbg.field("progress_group", &self.progress_group.as_ref().map(|_| "…"));

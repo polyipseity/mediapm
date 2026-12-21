@@ -1489,8 +1489,8 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&state_json).expect("read state.json"))
                 .expect("state.json parses");
 
-        // The step-output run folders are conductor-owned: the re-run must not
-        // create another one for outputs it already recorded.
+        // The step-output run folders are conductor-owned: the re-run prepares
+        // its own empty folder even when every step is cached.
         let outputs_root = second_service.paths().runtime_root.join("outputs");
         let run_dirs_before = run_output_dir_count(&outputs_root);
         let second = second_service
@@ -1502,8 +1502,8 @@ mod tests {
             .expect("second demo sync");
         assert_eq!(
             run_output_dir_count(&outputs_root),
-            run_dirs_before,
-            "an all-cached second sync must create no step-output run folder"
+            run_dirs_before + 1,
+            "an all-cached second sync still creates the prepared empty run folder"
         );
 
         assert_eq!(
@@ -1550,11 +1550,20 @@ mod tests {
             "second sync must count the re-registered import builtin as skipped"
         );
         // The report's three step lines all read as no-change on the re-run,
-        // the same glyph rule the sync summary unit tests pin. The re-run wrote
-        // no step outputs, so no `Step outputs:` path line follows them.
-        assert!(
-            second.step_outputs_dirs.is_empty(),
-            "an all-cached second sync writes no step-output folder: {second:?}"
+        // the same glyph rule the sync summary unit tests pin. The prepared run
+        // folder stays empty and is never repeated as a `Step outputs:` line
+        // after the report.
+        assert_eq!(
+            second.step_outputs_dirs.len(),
+            1,
+            "the all-cached second sync reports its prepared run folder: {second:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&second.step_outputs_dirs[0])
+                .expect("read the prepared run folder")
+                .count(),
+            0,
+            "an all-cached second sync writes no file into its prepared folder"
         );
         let second_report = mediapm::output::render_sync_report(&second);
         let report_lines: Vec<&str> = second_report.lines().collect();

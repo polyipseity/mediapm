@@ -25,7 +25,9 @@ use mediapm_cas::cli::{format_convergence_report, format_convergence_status};
 use mediapm_cas::{
     CasApi, CasConvergenceApi, CasMaintenanceApi, ConfiguredCas, ConstraintApi, FileSystemCas, Hash,
 };
-use mediapm_utils::report::{StatusIcon, format_report_block, format_result_line, print_warning};
+use mediapm_utils::report::{
+    StatusIcon, format_note_line, format_report_block, format_result_line, print_warning,
+};
 use tokio::sync::OnceCell;
 
 use crate::api::{PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths};
@@ -236,10 +238,20 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     use mediapm_utils::progress::ProgressTerminal;
     let conductor = ensure_conductor().await?;
 
-    // Announce the root before any workflow starts: a run's own folder is
-    // only known afterwards, and a run that writes nothing still leaves
-    // earlier folders under this root.
-    println!("{}", crate::outputs::step_outputs_root_line(&conductor.step_outputs_root()));
+    // Announce the run folder the conductor allocates before any workflow
+    // starts: the line names the exact directory, and the same note formatter
+    // and wording are used by the mediapm sync. An allocation failure is
+    // reported with the run's warnings instead of aborting it.
+    let prepared_run = match conductor.prepare_step_outputs_run() {
+        Ok(run) => {
+            println!("{}", format_note_line(crate::outputs::step_outputs_line(run.dir())));
+            Some(Box::new(run))
+        }
+        Err(error) => {
+            print_warning(format!("step outputs: {error}"));
+            None
+        }
+    };
 
     // The terminal owns the draw target for the workflow screen, so it must
     // outlive every frame the coordinator draws through that screen: dropping
@@ -258,15 +270,13 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         // step, naming the registration it is missing.
         host_builtins: HostBuiltins::default(),
         deadline: None,
+        step_outputs_run: prepared_run,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };
     let summary = conductor.run_workflow(workflow_name, options).await?;
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
-    if let Some(line) = step_outputs_line(&summary) {
-        println!("{line}");
-    }
     for warning in &summary.warnings {
         print_warning(warning);
     }
@@ -291,16 +301,6 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
 /// reason the line folds them: they never ran because an ancestor failed.
 fn workflow_run_exit_code(summary: &RunSummary) -> Option<i32> {
     (summary.failed_steps + summary.blocked_steps > 0).then_some(1)
-}
-
-/// Renders the `Step outputs:` line for a run that wrote a directory, or
-/// `None` when it wrote nothing.
-///
-/// Pure so the printed line is asserted rather than only compiled: one line
-/// per written run directory, and no line at all for a failed, unsaved, empty,
-/// or all-cached run.
-fn step_outputs_line(summary: &RunSummary) -> Option<String> {
-    summary.step_outputs_dir.as_ref().map(|dir| format!("Step outputs: {}", dir.display()))
 }
 
 /// Renders the one line `conductor run` prints for a finished workflow run.
@@ -729,9 +729,9 @@ mod tests {
 
     use super::{
         Cli, MarkerChange, StatusIcon, change_instance_invalidation, conductor_gc_state_block,
-        exported_schemas_line, gc_summary_line, imported_tool_line, marker_change_line,
-        removed_external_data_line, removed_tool_line, set_instance_invalidation,
-        step_outputs_line, workflow_run_exit_code, workflow_run_line,
+        exported_schemas_line, format_note_line, gc_summary_line, imported_tool_line,
+        marker_change_line, removed_external_data_line, removed_tool_line,
+        set_instance_invalidation, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1422,31 +1422,15 @@ mod tests {
         }
     }
 
-    /// The step-outputs root line names the root directory before a run.
+    /// The run-directory note is column 0 and names the folder: only the shared
+    /// formatter adds the arrow, and the wording comes from the conductor so
+    /// mediapm prints the same string.
     #[test]
-    fn step_outputs_root_line_names_the_root() {
-        let root = std::path::PathBuf::from("runtime").join("outputs");
+    fn step_outputs_note_names_the_run_directory_at_column_zero() {
+        let dir = std::path::PathBuf::from("runtime").join("outputs").join("1000");
         assert_eq!(
-            crate::outputs::step_outputs_root_line(&root),
-            format!("Step outputs root: {}", root.display())
-        );
-    }
-
-    /// The step-output line appears exactly when a run wrote a directory.
-    #[test]
-    fn step_outputs_line_reports_only_a_written_directory() {
-        assert_eq!(
-            step_outputs_line(&RunSummary::default()),
-            None,
-            "a run that wrote nothing prints no line"
-        );
-
-        let dir = std::path::PathBuf::from("outputs").join("1000");
-        let written = RunSummary { step_outputs_dir: Some(dir.clone()), ..RunSummary::default() };
-        assert_eq!(
-            step_outputs_line(&written),
-            Some(format!("Step outputs: {}", dir.display())),
-            "a written directory prints its path"
+            format_note_line(crate::outputs::step_outputs_line(&dir)),
+            format!("\u{2192} Step outputs: {}", dir.display())
         );
     }
 

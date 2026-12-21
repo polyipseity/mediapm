@@ -78,8 +78,8 @@ pub fn workflow_icon(summary: &WorkflowSyncSummary) -> StatusIcon {
 impl SyncPhaseObserver for CliSyncObserver {
     fn on_phase(&self, _report: SyncPhaseReport) {}
 
-    fn on_workflow_phase_start(&self, step_outputs_root: &Path) {
-        println!("{}", crate::output::render_step_outputs_root_line(step_outputs_root));
+    fn on_workflow_run_start(&self, step_outputs_run: &Path) {
+        println!("{}", crate::output::render_step_outputs_line(step_outputs_run));
     }
 }
 

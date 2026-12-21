@@ -625,9 +625,12 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: Some(3600) },
         "the first written generated document must carry the resolved policy"
     );
-    assert!(
-        summary.step_outputs_dirs.is_empty(),
-        "a disabled policy must write no run directory: {summary:?}"
+    // The run folder is allocated before the run, so it exists even when the
+    // policy saves nothing into it; only its contents are suppressed.
+    assert_eq!(
+        summary.step_outputs_dirs.len(),
+        1,
+        "the run reports its prepared directory even with saving disabled: {summary:?}"
     );
     assert!(
         !stale_run.exists(),
@@ -635,8 +638,15 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
     );
     assert_eq!(
         run_output_dirs(&paths),
-        Vec::<std::path::PathBuf>::new(),
-        "no run directory may remain under the outputs root"
+        summary.step_outputs_dirs,
+        "the prepared run directory is the only one left under the outputs root"
+    );
+    assert_eq!(
+        std::fs::read_dir(&summary.step_outputs_dirs[0])
+            .expect("read the prepared run directory")
+            .count(),
+        0,
+        "a disabled policy writes no file into the prepared directory"
     );
 
     service.shutdown().await.expect("service shutdown");

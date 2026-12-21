@@ -1941,8 +1941,8 @@ impl MediaPmService<FileSystemCas> {
     ///
     /// # Output ownership
     ///
-    /// The service never prints. Result lines, including the workflow-phase
-    /// `Step outputs root:` announcement, are rendered by the
+    /// The service never prints. Result lines, including the per-run
+    /// `Step outputs:` note line, are rendered by the
     /// [`SyncPhaseObserver`](crate::SyncPhaseObserver) the caller supplies:
     /// a library caller that passes no observer gets the summaries but no
     /// rendered line, and nothing is written to stdout unconditionally.
@@ -2091,16 +2091,11 @@ impl MediaPmService<FileSystemCas> {
                 .map(|workflow| workflow.name.clone())
                 .collect();
 
-            // The run folder is only known after a workflow writes outputs,
-            // so announce the root they land under before the first one
-            // starts: a run that writes nothing still leaves earlier folders
-            // readable under this path. Only the CLI observer renders it, so a
-            // library caller gets no unconditional stdout write.
-            let step_outputs_root = self.conductor.step_outputs_root();
-            if let Some(observer) = &observer {
-                observer.on_workflow_phase_start(&step_outputs_root);
-            }
-
+            // The conductor allocates each run folder before its workflow
+            // starts, so the exact directory is known up front and announced
+            // once per managed workflow, ahead of the workflow screen. Only
+            // the CLI observer renders it, so a library caller gets no
+            // unconditional stdout write.
             // Surface the conductor-owned workflow progress screen during sync.
             // Each managed workflow gets a fresh workflow screen and overall
             // bar, joined before the next one starts: a terminal allows exactly
@@ -2116,11 +2111,29 @@ impl MediaPmService<FileSystemCas> {
             let mut workflow_warnings = Vec::new();
             let mut workflow_errors = Vec::new();
             for workflow_name in &workflow_names {
+                // The conductor owns the run folder's name and creation. An
+                // allocation failure is a warning, not a run failure: the run
+                // still proceeds and allocates again at its start.
+                let prepared_run = match self.conductor.prepare_step_outputs_run() {
+                    Ok(run) => {
+                        if let Some(observer) = &observer {
+                            observer.on_workflow_run_start(run.dir());
+                        }
+                        Some(Box::new(run))
+                    }
+                    Err(error) => {
+                        let warning = format!("step outputs: {error}");
+                        warnings.push(warning.clone());
+                        workflow_warnings.push(warning);
+                        None
+                    }
+                };
                 let workflow_screen = WorkflowScreen::open(&terminal);
                 let run_options = conductor_run_workflow_options(
                     workflow_screen.group(),
                     workflow_screen.overall(),
                     workflow_deadline.map(|deadline| deadline.at),
+                    prepared_run,
                 );
                 // `repin_tools` (R40) repins workflow step tool ids during
                 // reconciliation/pinning so repinned steps derive new instance keys;

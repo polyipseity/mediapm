@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use mediapm::output::observer::{materialization_icon, workflow_icon};
@@ -24,6 +25,7 @@ mod tests {
     use crate::common::{
         service_with_cache, sync_library_with_test_terminal, test_progress_terminal,
     };
+    use crate::int::sync_idempotency_double_run::{SOURCE_URI, seed_probe_workspace};
 
     /// Observer that records every phase report it receives, for assertion.
     struct RecordingObserver {
@@ -40,6 +42,113 @@ mod tests {
         fn on_phase(&self, report: SyncPhaseReport) {
             self.reports.lock().unwrap().push(report);
         }
+    }
+
+    /// Observer that records run announcements and phase reports in order.
+    struct RunStartObserver {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl SyncPhaseObserver for RunStartObserver {
+        fn on_phase(&self, report: SyncPhaseReport) {
+            let name = match report {
+                SyncPhaseReport::Tools(_) => "tools",
+                SyncPhaseReport::Workflow(_) => "workflow",
+                SyncPhaseReport::Materialization(_) => "materialization",
+            };
+            self.events.lock().unwrap().push(format!("phase:{name}"));
+        }
+
+        fn on_workflow_run_start(&self, step_outputs_run: &std::path::Path) {
+            self.events.lock().unwrap().push(format!("run:{}", step_outputs_run.display()));
+        }
+    }
+
+    /// Runs one sync with a [`RunStartObserver`], returning the summary and
+    /// the events in the order the sync produced them.
+    async fn sync_recording_run_starts(
+        service: &mut mediapm::MediaPmService<mediapm_cas::FileSystemCas>,
+    ) -> (SyncSummary, Vec<String>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let summary = service
+            .sync_library_with_progress_overrides(
+                SyncLibraryOptions {
+                    observer: Some(Arc::new(RunStartObserver { events: Arc::clone(&events) })),
+                    ..SyncLibraryOptions::default()
+                },
+                SyncProgressOverrides {
+                    terminal: Some(test_progress_terminal()),
+                    no_progress: true,
+                },
+            )
+            .await
+            .expect("library sync");
+        let events = events.lock().unwrap().clone();
+        (summary, events)
+    }
+
+    /// The conductor-prepared run folder is announced once per managed
+    /// workflow, before the workflow phase reports, and it is the folder the
+    /// summary carries for JSON and library consumers. An all-cached re-run
+    /// announces its own empty folder once and prints no end-of-sync repeat.
+    #[tokio::test]
+    async fn the_workflow_run_folder_is_announced_before_the_workflow_phase_report() {
+        let (mut service, _root, _cache) =
+            service_with_cache(MediaRuntimeStorage::default()).await.expect("service");
+        let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+        seed_probe_workspace(&mut service, &uri).await.expect("seed probe workspace");
+
+        let (first, first_events) = sync_recording_run_starts(&mut service).await;
+        let runs: Vec<&String> =
+            first_events.iter().filter(|event| event.starts_with("run:")).collect();
+        assert_eq!(runs.len(), 1, "one managed workflow is announced once: {first_events:?}");
+        let run_dir = PathBuf::from(runs[0].strip_prefix("run:").expect("the run prefix"));
+        assert!(run_dir.is_dir(), "the announced folder exists: {}", run_dir.display());
+        assert_eq!(
+            first.step_outputs_dirs,
+            vec![run_dir.clone()],
+            "the summary carries the announced folder: {first:?}"
+        );
+        assert_eq!(
+            mediapm::output::render_step_outputs_line(&run_dir),
+            format!("\u{2192} Step outputs: {}", run_dir.display()),
+            "the announcement is the shared note line at column 0"
+        );
+        let run_at =
+            first_events.iter().position(|event| event.starts_with("run:")).expect("run event");
+        let workflow_at = first_events
+            .iter()
+            .position(|event| event == "phase:workflow")
+            .expect("workflow phase event");
+        assert!(
+            run_at < workflow_at,
+            "the announcement precedes the workflow phase report: {first_events:?}"
+        );
+
+        let (second, second_events) = sync_recording_run_starts(&mut service).await;
+        assert_eq!(second.workflow.executed, 0, "the re-run is all cached: {second:?}");
+        let rerun_starts: Vec<&String> =
+            second_events.iter().filter(|event| event.starts_with("run:")).collect();
+        assert_eq!(
+            rerun_starts.len(),
+            1,
+            "the all-cached re-run announces its prepared folder once: {second_events:?}"
+        );
+        let rerun_dir =
+            PathBuf::from(rerun_starts[0].strip_prefix("run:").expect("the run prefix"));
+        assert_ne!(rerun_dir, run_dir, "each run gets its own folder");
+        assert!(rerun_dir.is_dir(), "the prepared folder exists: {}", rerun_dir.display());
+        assert_eq!(
+            std::fs::read_dir(&rerun_dir).expect("read the prepared folder").count(),
+            0,
+            "an all-cached re-run writes no file into its prepared folder"
+        );
+        assert!(
+            !mediapm::output::render_sync_report(&second).contains("Step outputs:"),
+            "the report never repeats the folder at the end"
+        );
+
+        service.shutdown().await.expect("service shutdown");
     }
 
     /// `format_result_line` produces the expected `icon op k=v` shape.

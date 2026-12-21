@@ -73,16 +73,16 @@ pub trait SyncPhaseObserver: Send + Sync {
     /// Called once per completed phase, in execution order.
     fn on_phase(&self, report: SyncPhaseReport);
 
-    /// Called when the workflow phase starts, before any workflow runs.
+    /// Called once per managed workflow, before it starts.
     ///
-    /// `step_outputs_root` is the directory run folders land under; the run
-    /// folder itself is only known after a workflow writes one. It is
-    /// announced even when the phase manages no workflow, since the root is
-    /// meaningful on its own. Rendering is the observer's job: the default
-    /// does nothing, so a caller that passes no observer (or keeps the
-    /// default) gets no announcement at all. The CLI observer is the one that
-    /// prints it, and a library observer is not forced to write to stdout.
-    fn on_workflow_phase_start(&self, _step_outputs_root: &Path) {}
+    /// `step_outputs_run` is the run folder the conductor allocated for this
+    /// workflow; it exists and is empty, and the run fills it with the outputs
+    /// it captures. Rendering is the observer's job: the default does nothing,
+    /// so a caller that passes no observer (or keeps the default) gets no
+    /// announcement at all. The CLI observer is the one that prints the shared
+    /// `→ Step outputs: <dir>` note line, and a library observer is not forced
+    /// to write to stdout.
+    fn on_workflow_run_start(&self, _step_outputs_run: &Path) {}
 }
 
 /// Outcome of one sync phase, delivered to a [`SyncPhaseObserver`].

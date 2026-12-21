@@ -20,8 +20,6 @@
 //! that control run, so the empty stderr of the suppressed run reads as "the
 //! flag worked" rather than "nothing drew".
 
-use std::path::Path;
-
 use super::subprocess::{AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, run_sync, seed_auth_file};
 
 /// A V2 document with no media, no hierarchy and no tools. A sync over it
@@ -38,14 +36,6 @@ const MINIMAL_CONFIG: &str = "{ version = 2 }\n";
 /// drawn.
 const SYNC_REPORT_STEP_MARKERS: [&str; 3] =
     ["tools        added=", "workflow     executed=", "materialize  written="];
-
-/// The line the workflow phase prints before it starts any workflow.
-///
-/// Only the root is known then: a run folder is named after the run writes
-/// it, so the announcement must be the parent directory, never a child.
-fn step_outputs_root_line(workspace: &Path) -> String {
-    mediapm::output::render_step_outputs_root_line(&workspace.join(".mediapm").join("outputs"))
-}
 
 /// Creates an isolated workspace holding [`MINIMAL_CONFIG`].
 ///
@@ -108,20 +98,18 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         !stdout.contains("Auth:"),
         "logged out means the banner is silent, not a 'none' line; stdout:\n{stdout}"
     );
-    let root_line = step_outputs_root_line(workspace.path());
-    let root_at = stdout
-        .find(&root_line)
-        .unwrap_or_else(|| panic!("--no-progress must still announce the root; stdout:\n{stdout}"));
     let report_at =
         stdout.find("workflow     executed=").expect("the workflow report line was asserted above");
-    // This minimal config manages no workflow, so the only workflow-phase line
-    // is the end-of-phase report: the assertion proves the root precedes that
-    // report. The conductor integration test
-    // (`run_announces_the_step_outputs_root_before_the_workflow_line`) proves
-    // the stronger ordering against a real workflow's first step.
+    // This minimal config manages no workflow, so no run folder is allocated
+    // and the step-outputs note never prints. The note is per run, not a root
+    // announcement: a config with no run has nothing to announce.
     assert!(
-        root_at < report_at,
-        "the root must be announced before the workflow phase reports; stdout:\n{stdout}"
+        !stdout.contains("Step outputs:"),
+        "no managed workflow means no step-outputs note; stdout:\n{stdout}"
+    );
+    assert!(
+        report_at > 0,
+        "the workflow report is located, so the absence above is not a truncated run; stdout:\n{stdout}"
     );
     assert!(
         !stream_carries_drawn_frame(&stderr),
@@ -214,9 +202,9 @@ fn sync_draws_a_frame_on_stderr_when_progress_is_allowed() {
 
     assert!(output.status.success(), "sync must succeed, stderr:\n{stderr}");
     assert!(
-        stdout.contains(&step_outputs_root_line(workspace.path())),
-        "the same root announcement appears with progress on: the line is not tied to \
-         --no-progress; stdout:\n{stdout}"
+        !stdout.contains("Step outputs:"),
+        "the same absence with progress on: the note is per run, not tied to --no-progress; \
+         stdout:\n{stdout}"
     );
     assert!(
         stream_carries_drawn_frame(&stderr),

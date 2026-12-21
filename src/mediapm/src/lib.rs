@@ -244,15 +244,15 @@ pub struct SyncSummary {
     /// non-empty list did not run, and the report renders its line as skipped
     /// instead of as a row of zero counters. See [`SyncStep::is_selected`].
     pub steps: Vec<SyncStep>,
-    /// Conductor-written step-output directories, one per managed workflow
-    /// that wrote a run folder.
+    /// Conductor-prepared step-output directories, one per managed workflow.
     ///
-    /// The final summary prints one `Step outputs: <dir>` line per directory;
-    /// an empty list prints nothing, so a run that wrote no folder (no captured
-    /// outputs, or an all-cached re-run whose outputs the previous run folder
-    /// already records) adds no line. Each directory holds one readable file
-    /// per text output plus a manifest that names every captured output by CAS
-    /// hash.
+    /// Each run folder is announced before its workflow through the CLI
+    /// observer's `→ Step outputs: <dir>` note line, never repeated at the end
+    /// of the report; this list stays for JSON and library consumers. An
+    /// all-cached re-run keeps its prepared empty folder, because the previous
+    /// folder already records the cached steps' outputs. Each directory holds
+    /// one readable file per text output plus a manifest that names every
+    /// captured output by CAS hash.
     pub step_outputs_dirs: Vec<PathBuf>,
     /// Warnings surfaced during sync, one `Δ` line each. A run that carries
     /// warnings and nothing worse is a warning, not an error.
@@ -767,16 +767,20 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
-/// The options carry the progress wiring the run reports through, plus the
-/// phase deadline when the caller set one: the conductor enforces it, so a run
-/// that outlives its budget drains and answers instead of executing on.
+/// The options carry the progress wiring the run reports through, the phase
+/// deadline when the caller set one, and the run folder a caller allocated
+/// ahead of the run: the conductor enforces the deadline, so a run that
+/// outlives its budget drains and answers instead of executing on, and it
+/// fills the supplied folder instead of allocating a second one.
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
     deadline: Option<std::time::Instant>,
+    step_outputs_run: Option<Box<mediapm_conductor::PreparedStepOutputsRun>>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
+        step_outputs_run,
         progress_group,
         overall_bar,
         host_builtins: mediapm_conductor::tools::HostBuiltins::default(),

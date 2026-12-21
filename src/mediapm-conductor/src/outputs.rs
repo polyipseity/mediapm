@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::RunSummary;
 use crate::config::StepOutputPolicy;
+use crate::error::ConductorError;
 use crate::state::ConductorState;
 
 /// Subdirectory of the conductor directory that holds run output folders.
@@ -27,20 +28,57 @@ pub(crate) const STEP_OUTPUTS_DIR_NAME: &str = "outputs";
 /// Root directory holding every run output folder: `<conductor_dir>/outputs`.
 ///
 /// The single derivation of the root, shared by the export below and the
-/// facade accessor callers announce it with. It creates nothing: the export
-/// makes the directory only when a run actually writes outputs.
+/// facade accessor callers announce it with. It creates nothing;
+/// [`prepare_step_outputs_run`] allocates a run folder under it.
 pub(crate) fn step_outputs_root(conductor_dir: &Path) -> PathBuf {
     conductor_dir.join(STEP_OUTPUTS_DIR_NAME)
 }
 
-/// Renders the line announcing where step outputs will be written.
+/// Renders the line announcing the run directory step outputs go to.
 ///
-/// The root is all that is known before a run; the end-of-run `Step outputs:`
-/// line names the run folder that was actually written. The conductor CLI and
-/// the mediapm sync share this wording so the two binaries cannot drift apart.
+/// The conductor allocates the directory before a workflow runs, so both the
+/// conductor CLI and the mediapm sync can name the exact folder up front. The
+/// shared wording keeps the two binaries from drifting; the caller adds the
+/// `→` note marker through [`mediapm_utils::report::format_note_line`].
 #[must_use]
-pub fn step_outputs_root_line(root: &Path) -> String {
-    format!("Step outputs root: {}", root.display())
+pub fn step_outputs_line(run_dir: &Path) -> String {
+    format!("Step outputs: {}", run_dir.display())
+}
+
+/// A run output directory allocated before its workflow runs.
+///
+/// The conductor owns both the millisecond name and the directory creation, so
+/// two runs, even in one millisecond, never share a folder and a caller never
+/// invents a path. [`Self::dir`] is the empty directory the export later fills;
+/// it exists for every run, an all-cached one included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedStepOutputsRun {
+    /// The created `<conductor_dir>/outputs/<unix_ms>` directory.
+    dir: PathBuf,
+    /// Allocation clock in Unix milliseconds, used for retention.
+    now_ms: u64,
+}
+
+impl PreparedStepOutputsRun {
+    /// The created run directory.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// Allocates this run's output directory under `conductor_dir`.
+///
+/// Creates `<conductor_dir>/outputs/<unix_ms>`, stepping the millisecond
+/// forward while a candidate is taken, so two allocations in one millisecond
+/// cannot collide. Called before the workflow, so a caller can announce the
+/// exact folder.
+pub(crate) fn prepare_step_outputs_run(
+    conductor_dir: &Path,
+) -> Result<PreparedStepOutputsRun, ConductorError> {
+    let now_ms = unix_now_ms();
+    let dir = create_unique_run_dir(&step_outputs_root(conductor_dir), now_ms)?;
+    Ok(PreparedStepOutputsRun { dir, now_ms })
 }
 
 /// How many millisecond names a colliding run directory may try before giving up.
@@ -68,7 +106,7 @@ const WINDOWS_RESERVED_COMPONENT_NAMES: [&str; 22] = [
 /// What one export attempt produced.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct StepOutputOutcome {
-    /// Run directory written this time, when one was.
+    /// Run directory prepared for this run, when one was.
     pub(crate) dir: Option<PathBuf>,
     /// Non-fatal problems, already phrased for the run summary.
     pub(crate) warnings: Vec<String>,
@@ -255,11 +293,13 @@ fn resolve_export_work(
     }
 }
 
-/// Every output the newest numeric run directory records.
+/// Every output the newest run directory with a manifest records.
 ///
-/// Returns `None` when there is no run directory or no readable manifest, which
-/// the caller treats as "nothing recorded". A missing directory is ordinary;
-/// any other read or parse failure is a warning.
+/// Empty run directories are ordinary: the conductor prepares one before every
+/// run, and an all-cached or failed run leaves it empty, so a directory without
+/// a manifest is skipped rather than read as "nothing recorded yet". Returns
+/// `None` when no readable manifest exists, which the caller treats as "nothing
+/// recorded". Any other read or parse failure is a warning.
 fn newest_recorded_outputs(
     outputs_root: &Path,
     warnings: &mut Vec<String>,
@@ -275,7 +315,7 @@ fn newest_recorded_outputs(
             return None;
         }
     };
-    let mut newest: Option<(u64, PathBuf)> = None;
+    let mut directories = Vec::new();
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -294,52 +334,57 @@ fn newest_recorded_outputs(
         else {
             continue;
         };
-        if newest.as_ref().is_none_or(|(newer, _)| stamp > *newer) {
-            newest = Some((stamp, entry.path()));
-        }
+        directories.push((stamp, entry.path()));
     }
-    let (_, directory) = newest?;
-    let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
-    let bytes = match std::fs::read(&manifest_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
+    // Newest first: the first directory carrying a manifest is the newest run
+    // record, and the empty prepared directories above it say nothing.
+    directories.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
+    for (_, directory) in directories {
+        let manifest_path = directory.join(STEP_OUTPUT_MANIFEST_FILE);
+        let bytes = match std::fs::read(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                warnings.push(format!(
+                    "step outputs: reading '{}' for the cached-run check failed: {error}",
+                    manifest_path.display()
+                ));
+                return None;
+            }
+        };
+        let manifest: StepOutputManifest = match serde_json::from_slice(&bytes) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                warnings.push(format!(
+                    "step outputs: '{}' is not a readable manifest, exporting again: {error}",
+                    manifest_path.display()
+                ));
+                return None;
+            }
+        };
+        if manifest.version != STEP_OUTPUT_MANIFEST_VERSION {
             warnings.push(format!(
-                "step outputs: reading '{}' for the cached-run check failed: {error}",
-                manifest_path.display()
+                "step outputs: '{}' has manifest version {}, expected {}; exporting again",
+                manifest_path.display(),
+                manifest.version,
+                STEP_OUTPUT_MANIFEST_VERSION
             ));
             return None;
         }
-    };
-    let manifest: StepOutputManifest = match serde_json::from_slice(&bytes) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            warnings.push(format!(
-                "step outputs: '{}' is not a readable manifest, exporting again: {error}",
-                manifest_path.display()
-            ));
-            return None;
-        }
-    };
-    if manifest.version != STEP_OUTPUT_MANIFEST_VERSION {
-        warnings.push(format!(
-            "step outputs: '{}' has manifest version {}, expected {}; exporting again",
-            manifest_path.display(),
-            manifest.version,
-            STEP_OUTPUT_MANIFEST_VERSION
-        ));
-        return None;
+        return Some(manifest.outputs.into_iter().map(StepOutputManifestEntry::identity).collect());
     }
-    Some(manifest.outputs.into_iter().map(StepOutputManifestEntry::identity).collect())
+    None
 }
 
 /// Writes this run's captured outputs and prunes expired run directories.
 ///
 /// `outputs_root` is `<conductor_dir>/outputs`. [`ExportWork`] says what the
-/// run leaves to export: an executing run writes a directory, a cached run
-/// writes one only when the newest directory does not already record its
-/// captured outputs, and every outcome prunes. `now_ms` is the clock seam
-/// tests drive; production passes [`unix_now_ms`].
+/// run leaves to export: an executing run writes into the prepared run
+/// directory, a cached run writes only when the newest recorded manifest does
+/// not already record its captured outputs, and every outcome prunes. `run` is
+/// the directory [`prepare_step_outputs_run`] allocated; `None` is an
+/// allocation that failed before the run, which still prunes but writes
+/// nothing.
 pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     cas: &Cas,
     outputs_root: &Path,
@@ -347,35 +392,35 @@ pub(crate) async fn export_step_outputs<Cas: CasApi + ?Sized>(
     workflow_names: &[String],
     work: ExportWork,
     policy: StepOutputPolicy,
-    now_ms: u64,
+    run: Option<&PreparedStepOutputsRun>,
 ) -> StepOutputOutcome {
-    let mut outcome = StepOutputOutcome::default();
+    let mut outcome =
+        StepOutputOutcome { dir: run.map(|run| run.dir.clone()), warnings: Vec::new() };
     let captured = collect_captured_outputs(state, workflow_names);
     let work = resolve_export_work(work, policy, outputs_root, &captured, &mut outcome.warnings);
 
-    if work == ExportWork::Executed && policy.save && !captured.is_empty() {
-        match create_unique_run_dir(outputs_root, now_ms) {
-            Ok(dir) => {
-                if let Err(error) =
-                    write_run_outputs(cas, &dir, &captured, &mut outcome.warnings).await
-                {
-                    outcome
-                        .warnings
-                        .push(format!("step outputs: writing '{}' failed: {error}", dir.display()));
-                } else {
-                    outcome.dir = Some(dir);
-                }
-            }
-            Err(error) => outcome.warnings.push(format!("step outputs: {error}")),
-        }
+    if work == ExportWork::Executed
+        && policy.save
+        && !captured.is_empty()
+        && let Some(run) = run
+        && let Err(error) = write_run_outputs(cas, &run.dir, &captured, &mut outcome.warnings).await
+    {
+        // A directory is only useful with its manifest, so a failed manifest
+        // write removes it and the summary reports no run dir.
+        outcome.dir = None;
+        outcome
+            .warnings
+            .push(format!("step outputs: writing '{}' failed: {error}", run.dir.display()));
     }
 
     if let Some(retention_seconds) = policy.retention_seconds {
         prune_run_dirs(
             outputs_root,
-            now_ms,
+            // The prepared directory carries the allocation clock; the
+            // fallback only times retention when nothing was allocated.
+            run.map_or_else(unix_now_ms, |run| run.now_ms),
             retention_seconds,
-            outcome.dir.as_deref(),
+            run.map(|run| run.dir.as_path()),
             &mut outcome.warnings,
         );
     }
@@ -424,11 +469,9 @@ fn collect_captured_outputs(
 ///
 /// A second run in the same millisecond must not share a directory, and the
 /// name stays a bare Unix-millisecond number so retention can read it back.
-fn create_unique_run_dir(outputs_root: &Path, now_ms: u64) -> Result<PathBuf, StepOutputError> {
-    std::fs::create_dir_all(outputs_root).map_err(|source| StepOutputError::Io {
-        operation: "create the step-output root",
-        path: outputs_root.to_path_buf(),
-        source,
+fn create_unique_run_dir(outputs_root: &Path, now_ms: u64) -> Result<PathBuf, ConductorError> {
+    std::fs::create_dir_all(outputs_root).map_err(|source| {
+        ConductorError::io("create the step-output root", outputs_root, source)
     })?;
     // Collisions are rare and each retry consumes the next millisecond; the
     // bound keeps a pathological filesystem from spinning forever.
@@ -438,22 +481,22 @@ fn create_unique_run_dir(outputs_root: &Path, now_ms: u64) -> Result<PathBuf, St
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(source) => {
-                return Err(StepOutputError::Io {
-                    operation: "create a step-output run directory",
-                    path: candidate,
+                return Err(ConductorError::io(
+                    "create a step-output run directory",
+                    candidate,
                     source,
-                });
+                ));
             }
         }
     }
-    Err(StepOutputError::Io {
-        operation: "create a unique step-output run directory",
-        path: outputs_root.to_path_buf(),
-        source: std::io::Error::new(
+    Err(ConductorError::io(
+        "create a unique step-output run directory",
+        outputs_root,
+        std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "every candidate millisecond name is taken",
         ),
-    })
+    ))
 }
 
 /// Writes every captured output into `directory`, then its manifest.
@@ -793,6 +836,23 @@ mod tests {
         vec![workflow.to_string()]
     }
 
+    /// A prepared run directory at a fixed clock, so tests keep deterministic
+    /// folder names without driving the wall clock.
+    fn prepared(outputs_root: &Path, now_ms: u64) -> PreparedStepOutputsRun {
+        let dir = create_unique_run_dir(outputs_root, now_ms).expect("create prepared run dir");
+        PreparedStepOutputsRun { dir, now_ms }
+    }
+
+    /// The shared wording names the run directory, without the note marker the
+    /// CLI formatter adds.
+    #[test]
+    fn step_outputs_line_names_the_run_directory() {
+        assert_eq!(
+            step_outputs_line(Path::new("/tmp/mediapm/outputs/1000")),
+            "Step outputs: /tmp/mediapm/outputs/1000"
+        );
+    }
+
     fn manifest(dir: &Path) -> serde_json::Value {
         serde_json::from_slice(
             &std::fs::read(dir.join(STEP_OUTPUT_MANIFEST_FILE)).expect("read manifest"),
@@ -827,11 +887,11 @@ mod tests {
             &names("mediapm.media.demo"),
             ExportWork::Executed,
             default_policy(),
-            1_000,
+            Some(&prepared(&outputs_root, 1_000)),
         )
         .await;
 
-        let dir = outcome.dir.expect("a run with captured outputs writes a directory");
+        let dir = outcome.dir.expect("a run with captured outputs reports its directory");
         assert_eq!(dir, outputs_root.join("1000"));
         assert_eq!(outcome.warnings.len(), 0, "{:?}", outcome.warnings);
         let written = dir.join("mediapm.media.demo").join("tag-edit").join("stdout.stdout.txt");
@@ -851,38 +911,21 @@ mod tests {
         assert_eq!(row("empty")["cas_hash"], serde_json::Value::Null);
     }
 
-    /// Two runs in one millisecond get distinct numeric directories.
-    #[tokio::test]
-    async fn same_millisecond_runs_do_not_share_a_directory() {
+    /// Two allocations in one millisecond get distinct numeric directories.
+    #[test]
+    fn same_millisecond_allocations_do_not_share_a_directory() {
         let root = mediapm_utils::temp::output_dir().expect("temp output root");
         let outputs_root = root.path().join("outputs");
-        let cas = InMemoryCas::new();
-        let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
-        let state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
 
-        let first = export_step_outputs(
-            &cas,
-            &outputs_root,
-            &state,
-            &names("w"),
-            ExportWork::Executed,
-            default_policy(),
-            42,
-        )
-        .await;
-        let second = export_step_outputs(
-            &cas,
-            &outputs_root,
-            &state,
-            &names("w"),
-            ExportWork::Executed,
-            default_policy(),
-            42,
-        )
-        .await;
+        let first = create_unique_run_dir(&outputs_root, 42).expect("first allocation");
+        let second = create_unique_run_dir(&outputs_root, 42).expect("second allocation");
 
-        assert_eq!(first.dir, Some(outputs_root.join("42")));
-        assert_eq!(second.dir, Some(outputs_root.join("43")));
+        assert_eq!(first, outputs_root.join("42"));
+        assert_eq!(
+            second,
+            outputs_root.join("43"),
+            "the taken millisecond is bumped, never shared"
+        );
     }
 
     /// Two output names that sanitize onto one file get distinct files.
@@ -906,7 +949,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            7,
+            Some(&prepared(&outputs_root, 7)),
         )
         .await;
 
@@ -918,9 +961,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("w/s/a_b-2.stdout.txt")).expect("read"), "two");
     }
 
-    /// A failed or blocked run writes no directory, but still prunes.
+    /// A failed or blocked run writes no files, but leaves the prepared
+    /// directory and still prunes.
     #[tokio::test]
-    async fn failed_workflow_writes_no_directory_but_prunes() {
+    async fn failed_workflow_writes_no_files_but_prunes() {
         let root = mediapm_utils::temp::output_dir().expect("temp output root");
         let outputs_root = root.path().join("outputs");
         let stale = outputs_root.join("100");
@@ -929,6 +973,7 @@ mod tests {
         let hash = cas.put(bytes::Bytes::from_static(b"x")).await.expect("store");
         let run_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
 
+        let run = prepared(&outputs_root, 10_000);
         let outcome = export_step_outputs(
             &cas,
             &outputs_root,
@@ -936,18 +981,26 @@ mod tests {
             &names("w"),
             ExportWork::FailedOrBlocked,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            10_000,
+            Some(&run),
         )
         .await;
 
-        assert_eq!(outcome.dir, None, "a failed run exports nothing");
+        assert_eq!(
+            outcome.dir.as_deref(),
+            Some(run.dir()),
+            "the prepared directory is reported even though the run wrote no files"
+        );
         assert!(!stale.exists(), "pruning still runs on a failed run");
-        assert_eq!(std::fs::read_dir(&outputs_root).expect("root").count(), 0);
+        assert_eq!(
+            std::fs::read_dir(run.dir()).expect("run dir").count(),
+            0,
+            "a failed run writes no files"
+        );
     }
 
-    /// `save = false` and an empty capture both write nothing.
+    /// `save = false` and an empty capture both write no files.
     #[tokio::test]
-    async fn save_false_and_empty_capture_write_no_directory() {
+    async fn save_false_and_empty_capture_write_no_files() {
         let root = mediapm_utils::temp::output_dir().expect("temp output root");
         let outputs_root = root.path().join("outputs");
         let cas = InMemoryCas::new();
@@ -957,6 +1010,7 @@ mod tests {
         let stale = outputs_root.join("100");
         std::fs::create_dir_all(&stale).expect("stale dir");
 
+        let unsaved_run = prepared(&outputs_root, 10_000);
         let unsaved = export_step_outputs(
             &cas,
             &outputs_root,
@@ -964,12 +1018,14 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: false, retention_seconds: Some(1) },
-            10_000,
+            Some(&unsaved_run),
         )
         .await;
-        assert_eq!(unsaved.dir, None);
+        assert_eq!(unsaved.dir.as_deref(), Some(unsaved_run.dir()));
+        assert_eq!(std::fs::read_dir(unsaved_run.dir()).expect("run dir").count(), 0);
         assert!(!stale.exists(), "retention prunes even when save is false");
 
+        let empty_run = prepared(&outputs_root, 10_001);
         let nothing = export_step_outputs(
             &cas,
             &outputs_root,
@@ -977,20 +1033,18 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            10_000,
+            Some(&empty_run),
         )
         .await;
-        assert_eq!(nothing.dir, None);
-        assert!(
-            !outputs_root.exists() || std::fs::read_dir(&outputs_root).expect("root").count() == 0
-        );
+        assert_eq!(nothing.dir.as_deref(), Some(empty_run.dir()));
+        assert_eq!(std::fs::read_dir(empty_run.dir()).expect("run dir").count(), 0);
     }
 
-    /// A run that executed nothing writes no directory when the newest run
-    /// directory already records its captured outputs, but retention still
-    /// prunes.
+    /// A run that executed nothing writes no files when the newest recorded
+    /// directory already records its captured outputs, but its prepared
+    /// directory exists and retention still prunes.
     #[tokio::test]
-    async fn an_all_cached_run_writes_no_directory_but_prunes() {
+    async fn an_all_cached_run_creates_the_prepared_dir_writes_no_files_but_prunes() {
         let root = mediapm_utils::temp::output_dir().expect("temp output root");
         let outputs_root = root.path().join("outputs");
         let cas = InMemoryCas::new();
@@ -999,6 +1053,7 @@ mod tests {
         let cached_state = state_with_outputs("w", "s", [("o", "stdout", Some(hash), true)]);
 
         // The previous run wrote the same output, so its manifest is the record.
+        let previous_run = prepared(&outputs_root, 100);
         let previous = export_step_outputs(
             &cas,
             &outputs_root,
@@ -1006,12 +1061,13 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            100,
+            Some(&previous_run),
         )
         .await
         .dir
-        .expect("the previous run writes its directory");
+        .expect("the previous run reports its directory");
 
+        let cached_run = prepared(&outputs_root, 10_000);
         let outcome = export_step_outputs(
             &cas,
             &outputs_root,
@@ -1019,15 +1075,24 @@ mod tests {
             &names("w"),
             ExportWork::AllCached,
             default_policy(),
-            10_000,
+            Some(&cached_run),
         )
         .await;
 
-        assert_eq!(outcome.dir, None, "an all-cached run exports nothing already recorded");
+        assert_eq!(
+            outcome.dir.as_deref(),
+            Some(cached_run.dir()),
+            "the prepared directory is reported even when the run writes no files"
+        );
+        assert_eq!(
+            std::fs::read_dir(cached_run.dir()).expect("run dir").count(),
+            0,
+            "an all-cached run writes no files into its prepared directory"
+        );
         assert_eq!(
             std::fs::read_dir(&outputs_root).expect("root").count(),
-            1,
-            "the previous run directory stays and no new one appears"
+            2,
+            "the previous run directory stays and the empty prepared one appears"
         );
 
         export_step_outputs(
@@ -1037,10 +1102,11 @@ mod tests {
             &names("w"),
             ExportWork::AllCached,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            10_000,
+            Some(&cached_run),
         )
         .await;
         assert!(!previous.exists(), "retention still ages out an expired directory");
+        assert!(cached_run.dir().exists(), "retention keeps the run it is exporting");
     }
 
     /// A cached run exports when the newest directory does not record its
@@ -1056,6 +1122,7 @@ mod tests {
 
         // No directory: a previous run with `save = false`, a failed export, or
         // retention expiry leaves the cached output unrecorded.
+        let first_run = prepared(&outputs_root, 100);
         let outcome = export_step_outputs(
             &cas,
             &outputs_root,
@@ -1063,17 +1130,19 @@ mod tests {
             &names("w"),
             ExportWork::AllCached,
             default_policy(),
-            100,
+            Some(&first_run),
         )
         .await;
         assert_eq!(
-            outcome.dir,
-            Some(outputs_root.join("100")),
+            outcome.dir.as_deref(),
+            Some(first_run.dir()),
             "an unrecorded cached output is exported instead of lost"
         );
 
-        // The newest directory records a different output of the same step.
+        // The newest recorded directory records a different output of the same
+        // step.
         let other_state = state_with_outputs("w", "s", [("other", "stdout", Some(hash), true)]);
+        let other_run = prepared(&outputs_root, 200);
         let outcome = export_step_outputs(
             &cas,
             &outputs_root,
@@ -1081,16 +1150,17 @@ mod tests {
             &names("w"),
             ExportWork::AllCached,
             default_policy(),
-            200,
+            Some(&other_run),
         )
         .await;
-        assert_eq!(outcome.dir, Some(outputs_root.join("200")));
+        assert_eq!(outcome.dir.as_deref(), Some(other_run.dir()));
 
         // An unreadable manifest is a warning, and the run exports rather than
         // trusting a record it cannot read.
         let broken = outputs_root.join("300");
         std::fs::create_dir_all(&broken).expect("broken run dir");
         std::fs::write(broken.join(STEP_OUTPUT_MANIFEST_FILE), b"not json").expect("write");
+        let broken_run = prepared(&outputs_root, 400);
         let outcome = export_step_outputs(
             &cas,
             &outputs_root,
@@ -1098,10 +1168,10 @@ mod tests {
             &names("w"),
             ExportWork::AllCached,
             default_policy(),
-            400,
+            Some(&broken_run),
         )
         .await;
-        assert_eq!(outcome.dir, Some(outputs_root.join("400")));
+        assert_eq!(outcome.dir.as_deref(), Some(broken_run.dir()));
         assert!(
             outcome.warnings.iter().any(|warning| warning.contains("not a readable manifest")),
             "a corrupt manifest is reported: {:?}",
@@ -1148,7 +1218,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: None },
-            500_000,
+            Some(&prepared(&outputs_root, 500_000)),
         )
         .await;
         assert_eq!(kept.warnings.len(), 0);
@@ -1161,7 +1231,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            2_000,
+            Some(&prepared(&outputs_root, 2_000)),
         )
         .await;
         assert!(at_boundary.exists(), "exactly at the boundary is kept");
@@ -1187,7 +1257,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            10_000,
+            Some(&prepared(&outputs_root, 10_000)),
         )
         .await;
 
@@ -1218,7 +1288,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            5,
+            Some(&prepared(&outputs_root, 5)),
         )
         .await;
 
@@ -1245,6 +1315,7 @@ mod tests {
         let outputs_root = root.path().join("outputs");
         let expired = outputs_root.join("1");
         std::fs::create_dir_all(&expired).expect("expired dir");
+        let run = prepared(&outputs_root, 10_000);
         std::fs::set_permissions(&outputs_root, std::fs::Permissions::from_mode(0o500))
             .expect("make root read-only");
         let cas = InMemoryCas::new();
@@ -1256,7 +1327,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            10_000,
+            Some(&run),
         )
         .await;
 
@@ -1285,7 +1356,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             StepOutputPolicy { save: true, retention_seconds: Some(1) },
-            10_000,
+            None,
         )
         .await;
 
@@ -1326,7 +1397,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            3,
+            Some(&prepared(&outputs_root, 3)),
         )
         .await;
 
@@ -1380,7 +1451,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            4,
+            Some(&prepared(&outputs_root, 4)),
         )
         .await;
 
@@ -1433,7 +1504,7 @@ mod tests {
             &names("w"),
             ExportWork::Executed,
             default_policy(),
-            6,
+            Some(&prepared(&outputs_root, 6)),
         )
         .await;
 

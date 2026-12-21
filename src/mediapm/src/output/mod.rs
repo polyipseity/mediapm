@@ -443,17 +443,16 @@ fn render_skipped_step_line(label: &str) -> String {
     format!("{} {label}  skipped\n", StatusIcon::NoChange.styled_glyph())
 }
 
-/// Renders the workflow-phase announcement of the step-outputs root.
+/// Renders the note line naming the run folder the conductor allocated.
 ///
-/// The root is the only path known before a run, so the workflow phase prints
-/// it before starting any workflow. It shares the `→` note vocabulary of the
-/// post-run [`render_sync_report`] lines through
-/// [`mediapm_utils::report::format_note_line`], and its wording comes from
-/// [`mediapm_conductor::step_outputs_root_line`] so the conductor CLI and the
-/// mediapm sync cannot drift apart.
+/// The CLI observer prints it once per managed workflow, before that
+/// workflow starts. The wording comes from
+/// [`mediapm_conductor::step_outputs_line`] so the conductor CLI and the
+/// mediapm sync cannot drift apart, and
+/// [`mediapm_utils::report::format_note_line`] owns the `→` marker at column 0.
 #[must_use]
-pub fn render_step_outputs_root_line(root: &Path) -> String {
-    format_note_line(mediapm_conductor::step_outputs_root_line(root))
+pub fn render_step_outputs_line(run_dir: &Path) -> String {
+    format_note_line(mediapm_conductor::step_outputs_line(run_dir))
 }
 
 /// Renders the auth-in-use banner: one line per stored service, in a fixed
@@ -583,13 +582,6 @@ pub fn render_sync_report(summary: &SyncSummary) -> String {
         "materialize",
         &materialize_step_counters(materialize),
     ));
-    // One line per written run folder, never one per step: each directory is
-    // where a reader looks, and the manifest inside indexes the rest. Printed
-    // only when the conductor wrote one, so an empty run says nothing.
-    for dir in &summary.step_outputs_dirs {
-        writeln!(rendered, "{}", format_note_line(format!("Step outputs: {}", dir.display())))
-            .expect("writing to a String cannot fail");
-    }
     rendered
 }
 
@@ -680,7 +672,7 @@ mod tests {
     /// captured nothing adds no line at all, which is why the empty case is
     /// asserted on the whole rendered report rather than on a substring.
     #[test]
-    fn sync_report_prints_the_step_output_directory_once() {
+    fn sync_report_renders_no_step_output_lines() {
         let summary = SyncSummary {
             step_outputs_dirs: vec![
                 std::path::PathBuf::from("/tmp/mediapm-outputs/1000"),
@@ -694,34 +686,26 @@ mod tests {
                 "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
                 "\u{2013} workflow     executed=0 cached=0 failed=0\n",
                 "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
-                "\u{2192} Step outputs: /tmp/mediapm-outputs/1000\n",
-                "\u{2192} Step outputs: /tmp/mediapm-outputs/2000\n",
             ),
-            "one directory line per written run folder, in summary order"
+            "the run folders are announced before their runs, never at the end of the report"
         );
         assert_eq!(
-            render_sync_report(&SyncSummary::default()),
-            concat!(
-                "\u{2013} tools        added=0 updated=0 unchanged=0 removed=0\n",
-                "\u{2013} workflow     executed=0 cached=0 failed=0\n",
-                "\u{2013} materialize  written=0 unchanged=0 removed=0\n",
-            ),
-            "no exported directory, no line"
+            summary.step_outputs_dirs.len(),
+            2,
+            "the summary still carries every run folder for JSON and library consumers"
         );
     }
 
-    /// The workflow-phase root announcement renders one literal line.
+    /// The per-run note line renders one literal line at column 0.
     ///
-    /// The end-to-end test compares the binary's stdout against this same
-    /// function, so only a literal assertion here catches a change to the
-    /// arrow, the indent, or the wording: a shared renderer always agrees
-    /// with itself.
+    /// Only a literal assertion catches a change to the arrow, the indent, or
+    /// the wording: a shared renderer always agrees with itself.
     #[test]
-    fn step_outputs_root_line_renders_the_literal_announcement() {
+    fn step_outputs_line_renders_the_literal_announcement() {
         assert_eq!(
-            super::render_step_outputs_root_line(std::path::Path::new("/tmp/mediapm-outputs")),
-            "\u{2192} Step outputs root: /tmp/mediapm-outputs",
-            "two-space indent, the note arrow, then the conductor's root wording"
+            super::render_step_outputs_line(std::path::Path::new("/tmp/mediapm-outputs/1000")),
+            "\u{2192} Step outputs: /tmp/mediapm-outputs/1000",
+            "column 0, the note arrow, then the conductor's run wording"
         );
     }
 

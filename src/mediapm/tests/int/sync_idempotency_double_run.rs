@@ -228,8 +228,8 @@ async fn an_immediate_second_sync_executes_nothing_and_rematerializes_nothing()
 
     assert_eq!(
         run_output_dir_count(&outputs_root),
-        run_dirs_before,
-        "an all-cached re-run must create no step-output run folder"
+        run_dirs_before + 1,
+        "an all-cached re-run still creates the empty run folder the conductor prepared"
     );
 
     // Workflow half: every instance is served from cache, none re-executed.
@@ -341,12 +341,21 @@ fn assert_double_run_report(first: &mediapm::SyncSummary, second: &mediapm::Sync
         StatusIcon::NoChange,
         "the re-run wrote nothing: {second:?}"
     );
-    // An all-cached re-run wrote no step outputs: every cached step's captured
-    // outputs are already recorded in the previous run's folder, so the re-run
-    // creates no new folder and prints no `Step outputs:` line.
-    assert!(
-        second.step_outputs_dirs.is_empty(),
-        "an all-cached re-run must write no step-output folder: {second:?}"
+    // An all-cached re-run writes no files: every cached step's captured
+    // outputs are already recorded in the previous run's folder, so the new
+    // run folder the conductor prepared stays empty. The summary still names
+    // it, and the report prints no `Step outputs:` line at the end.
+    assert_eq!(
+        second.step_outputs_dirs.len(),
+        1,
+        "the all-cached re-run reports the one prepared run folder: {second:?}"
+    );
+    let prepared = &second.step_outputs_dirs[0];
+    assert!(prepared.is_dir(), "the prepared folder exists: {}", prepared.display());
+    assert_eq!(
+        std::fs::read_dir(prepared).expect("read the prepared run folder").count(),
+        0,
+        "an all-cached re-run writes no file into its prepared folder"
     );
     assert_eq!(
         render_sync_report(second),
