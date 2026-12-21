@@ -1,6 +1,6 @@
 # Coverage matrix
 
-Every row carries a settled status. `[covered]` means a test asserts it and the row names that test. `[partial]` means a test asserts part of it, and the row names the half nothing asserts. `[by-design]` means no test asserts it, and the row names what the evidence is instead: a document, the compiler, a grep, or a single reading. `[missing]` means no test asserts it and the code does not yet do it; a row may carry it only with the decision it waits on named in the row. So a settled row may still record a gap the code has not closed: `[missing]` names that gap and its decision, and naming the decision is what settles the row. No row is deferred — a gap is written down with the decision it waits on rather than parked.
+Every row carries a settled status. `[covered]` means a test asserts it and the row names that test. `[partial]` means a test asserts part of it, and the row names the half nothing asserts. `[by-design]` means no test asserts it, and the row names what the evidence is instead: a document, the compiler, a grep, or a single reading. `[missing]` means no test asserts it and the code does not yet do it; a row may carry it only with the decision it waits on named in the row. So a settled row may still record a gap the code has not closed: `[missing]` names that gap and its decision, and naming the decision is what settles the row. No row parks a gap: it is written down with the decision it waits on.
 
 ## MultiItemBudget architecture
 
@@ -1709,7 +1709,7 @@ Step instance identity is derived from the step's logical tool name and key mate
 | A repository text comparison holds on an LF and a CRLF checkout | [covered] | `normalize_line_endings_collapses_only_crlf` (unit, `mediapm-test-support`), `the_wire_shape_check_tolerates_a_crlf_checkout`, `nextest_budget_check_reads_a_crlf_checkout` |
 | A CRLF fixture is synthesised exactly from an LF or CRLF checkout, and a malformed CRLF fixture fails with a line-ending diagnostic | [covered] | `crlf_checkout_of_is_exact_from_both_checkouts` (unit, `mediapm-test-support`), `the_wire_shape_check_tolerates_a_crlf_checkout` (unit, `mediapm`), `the_wire_shape_guard_rejects_a_doubled_crlf_fixture` (unit, `mediapm`), `nextest_budget_check_reads_a_crlf_checkout` (example test, `mediapm_demo_online`) |
 
-## Windows CI test parity: deferred minors absorbed (2026-11-25)
+## Windows CI test parity: absorbed minors (2026-11-25)
 
 | Item | Status | Test |
 | --- | --- | --- |
@@ -1829,7 +1829,7 @@ The rows below record the keyed-secret slice. Each test name is the one the suit
 | Materialization refuses a declared output with no hash, an undecodable or escaping ZIP member, an occupied path, or a folder variant with no bytes; empty variants and no-member ZIP folders stay notices | `declared_output_with_no_content_hash_is_an_error`, `undecodable_archive_member_is_an_error`, `archive_member_escaping_destination_is_an_error`, `media_output_occupied_by_a_directory_is_an_error`, `folder_variant_occupied_by_a_directory_is_an_error`, `zip_member_occupied_by_a_directory_is_an_error`, `playlist_output_occupied_by_a_directory_is_an_error`, `folder_variant_that_resolved_to_no_bytes_is_an_error`, `folder_with_no_variants_stays_a_notice`, `zip_variant_with_no_extractable_member_stays_a_notice` (`src/mediapm/src/materializer/tests_materialization_severity.rs`) | [covered] |
 | `missing_paths` stays zero in the materializer: content the run cannot produce raises an error, and the caller still receives the tallies | `the_overall_row_finishes_error_on_a_failed_entry` (`src/mediapm/src/materializer/tests_overall_row_finish.rs`) | [covered] |
 
-## Tag-edit deferred minors closure (2026-12-04, I25-I36)
+## Tag-edit minors closure (2026-12-04, I25-I36)
 
 | Spec item | Test(s) | Status |
 | --- | --- | --- |
@@ -2094,3 +2094,9 @@ Plan: `plan-2026-12-20T053948-ci-green-sync-progress-speed-template-syntax-and-c
 | The mediapm v13 lifecycle provisioned-tool TTL is optional and whole/non-negative (zero valid), the v12->v13 hop restamps without inventing it, the v13->v12 hop drops it and satisfies the v12 contract, and a v12 document round-trips through v13 | `v12_to_v13_migration_restamps_and_keeps_the_record`, `v13_to_v12_migration_drops_the_provisioned_tool_ttl`, `v12_document_round_trips_through_v13`, `v13_provisioned_tool_ttl_is_a_whole_non_negative_number`, `validate_v13_document_accepts_a_minimal_document`, `parity_boundary_document_omits_unset_auth_file_and_validates_active` (unit, `src/mediapm/src/config/versions/mod.rs`); `provisioned_tool_ttl_precedence_is_override_then_document` (mediapm `tests/int/config_versions.rs`); `an_explicit_default_provisioned_tool_ttl_beats_the_document` (mediapm `tests/int/conductor_gc_settings.rs`) | [covered] |
 | The mediapm Rust boundary rejects a malformed hierarchy template at load with node and field context, before any interpolation | `validate_hierarchy_templates_names_the_offending_field` (unit, `src/mediapm/src/config/hierarchy_types.rs`); `load_mediapm_document` calls it after deserialization | [covered] |
 | v11 -> v12 and v12 -> v11 restamp the marker and keep the template text, because the template language is unchanged | `v11_to_v12_migration_restamps_and_keeps_path_templates`, `v12_to_v11_migration_keeps_path_templates` (unit, `src/mediapm/src/config/versions/mod.rs`) | [covered] |
+
+## Step-output observability and the tag-edit report (2026-12-22)
+
+| Item | Test(s) or evidence | Status |
+| --- | --- | --- |
+| Step output is reachable outside the tag writer: the conductor-owned run folder under `<runtime>/outputs/<unix_ms>/` is announced as `→ Step outputs: <dir>` before the run, and the tag-edit report is captured there as JSON (`report` / `output/report.json`). `TagEditReport` stays internal to tag writing, and no code change exposes the type itself. | `report_json_shape_is_stable`, `counts_survive_the_captured_report_json_round_trip` (`src/mediapm/src/builtins/media_tag_edit/report.rs`); the I34 capture row above; `outputs::tests::step_outputs_line_names_the_run_directory` (`src/mediapm-conductor/src/outputs.rs`) | [covered] |
