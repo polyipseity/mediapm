@@ -25,6 +25,7 @@ use mediapm_cas::cli::{format_convergence_report, format_convergence_status};
 use mediapm_cas::{
     CasApi, CasConvergenceApi, CasMaintenanceApi, ConfiguredCas, ConstraintApi, FileSystemCas, Hash,
 };
+use mediapm_utils::report::{StatusIcon, format_report_block, format_result_line, print_warning};
 use tokio::sync::OnceCell;
 
 use crate::api::{PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths};
@@ -267,7 +268,7 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         println!("{line}");
     }
     for warning in &summary.warnings {
-        eprintln!("warning: {warning}");
+        print_warning(warning);
     }
     if let Some(code) = workflow_run_exit_code(&summary) {
         // `process::exit` runs no destructors, so release the two progress
@@ -313,13 +314,13 @@ fn step_outputs_line(summary: &RunSummary) -> Option<String> {
 fn workflow_run_line(workflow_name: &str, summary: &RunSummary) -> String {
     let failed = summary.failed_steps + summary.blocked_steps;
     let icon = if failed > 0 {
-        mediapm_utils::report::StatusIcon::Error
+        StatusIcon::Error
     } else if summary.executed_steps > 0 {
-        mediapm_utils::report::StatusIcon::Success
+        StatusIcon::Success
     } else {
-        mediapm_utils::report::StatusIcon::NoChange
+        StatusIcon::NoChange
     };
-    mediapm_utils::report::format_result_line(
+    format_result_line(
         icon,
         &format!("workflow '{workflow_name}'"),
         &[
@@ -437,40 +438,47 @@ where
     conductor.update_state(|state| set_instance_invalidation(state, &key, invalidated)).await
 }
 
-/// Prints the outcome of a marker request.
+/// Renders the outcome of a marker request.
 ///
 /// A change names the instance the operator asked about; an unchanged request
 /// says which state it found, so a script's log records that nothing was needed
 /// rather than leaving a silent success. The polarity is part of the message
-/// because "already invalidated" and "not marked" describe opposite states, and
-/// a shared wording would let a log be read backwards.
-fn marker_change_message(key: &str, invalidated: bool, change: MarkerChange) -> String {
+/// because "already invalidated" and "not marked invalid" describe opposite
+/// states, and a shared wording would let a log be read backwards.
+fn marker_change_line(key: &str, invalidated: bool, change: MarkerChange) -> String {
+    let mut fields: Vec<(&str, &dyn std::fmt::Display)> = vec![("key", &key)];
     match (invalidated, change) {
-        (true, MarkerChange::Changed) => format!("Invalidated tool call instance '{key}'"),
-        (true, MarkerChange::AlreadyInRequestedState) => {
-            format!("Tool call instance '{key}' is already invalidated")
+        (true, MarkerChange::Changed) => {
+            format_result_line(StatusIcon::Success, "invalidate tool call instance", &fields, None)
         }
-        (false, MarkerChange::Changed) => format!("Revalidated tool call instance '{key}'"),
+        (true, MarkerChange::AlreadyInRequestedState) => {
+            fields.push(("state", &"already invalidated"));
+            format_result_line(StatusIcon::NoChange, "invalidate tool call instance", &fields, None)
+        }
+        (false, MarkerChange::Changed) => {
+            format_result_line(StatusIcon::Success, "revalidate tool call instance", &fields, None)
+        }
         (false, MarkerChange::AlreadyInRequestedState) => {
-            format!("Tool call instance '{key}' is not marked invalid")
+            fields.push(("state", &"not marked invalid"));
+            format_result_line(StatusIcon::NoChange, "revalidate tool call instance", &fields, None)
         }
     }
 }
 
 /// Prints the outcome of a marker request.
 ///
-/// Split from [`marker_change_message`] so the wording of both polarities can be
+/// Split from [`marker_change_line`] so the wording of both polarities can be
 /// asserted without capturing stdout, which is the only way a swapped literal
 /// gets caught.
 fn report_marker_change(key: &str, invalidated: bool, change: MarkerChange) {
-    println!("{}", marker_change_message(key, invalidated, change));
+    println!("{}", marker_change_line(key, invalidated, change));
 }
 
 async fn cmd_import(args: ImportArgs) -> Result<(), ConductorError> {
     match args.command {
         ImportCommand::Tool { path: Some(p), name, process_name } => {
             let conductor = ensure_conductor().await?;
-            let (hash_map, _count) = crate::cli_tools::import_directory_to_content_map(
+            let (hash_map, count) = crate::cli_tools::import_directory_to_content_map(
                 conductor.cas().as_ref(),
                 &p,
                 &["metadata.json"],
@@ -481,14 +489,12 @@ async fn cmd_import(args: ImportArgs) -> Result<(), ConductorError> {
             let process_name = process_name.as_deref();
             let executable =
                 crate::cli_tools::resolve_import_process_name(&p, process_name, None).ok();
-            conductor.add_tool_config(
-                &name.unwrap_or_else(|| {
-                    p.file_stem()
-                        .map_or_else(|| "imported".to_string(), |s| s.to_string_lossy().to_string())
-                }),
-                executable.as_deref(),
-                content_map,
-            )?;
+            let name = name.unwrap_or_else(|| {
+                p.file_stem()
+                    .map_or_else(|| "imported".to_string(), |s| s.to_string_lossy().to_string())
+            });
+            conductor.add_tool_config(&name, executable.as_deref(), content_map)?;
+            println!("{}", imported_tool_line(&name, count));
         }
         ImportCommand::Tool { .. } => {
             return Err(ConductorError::Workflow(
@@ -499,6 +505,19 @@ async fn cmd_import(args: ImportArgs) -> Result<(), ConductorError> {
     Ok(())
 }
 
+/// Renders the result line for `import tool`.
+///
+/// `files` is the count the import already returned, so the line reports what
+/// was imported rather than re-walking the directory.
+fn imported_tool_line(name: &str, files: usize) -> String {
+    format_result_line(
+        StatusIcon::Success,
+        "import tool",
+        &[("name", &name), ("files", &files)],
+        None,
+    )
+}
+
 async fn cmd_remove(args: RemoveArgs) -> Result<(), ConductorError> {
     let conductor = ensure_conductor().await?;
     match args.command {
@@ -506,14 +525,29 @@ async fn cmd_remove(args: RemoveArgs) -> Result<(), ConductorError> {
             let hash: Hash =
                 hash.parse().map_err(|e| ConductorError::Workflow(format!("invalid hash: {e}")))?;
             conductor.remove_external_data(&hash).await?;
-            println!("Removed external data {hash}");
+            println!("{}", removed_external_data_line(&hash));
         }
         RemoveCommand::Tool { name, metadata } => {
             conductor.remove_tool_config(&name, metadata)?;
-            println!("Removed tool '{name}' (metadata={metadata})");
+            println!("{}", removed_tool_line(&name, metadata));
         }
     }
     Ok(())
+}
+
+/// Renders the result line for `remove data`.
+fn removed_external_data_line(hash: &Hash) -> String {
+    format_result_line(StatusIcon::Success, "remove external data", &[("hash", hash)], None)
+}
+
+/// Renders the result line for `remove tool`.
+fn removed_tool_line(name: &str, metadata: bool) -> String {
+    format_result_line(
+        StatusIcon::Success,
+        "remove tool",
+        &[("name", &name), ("metadata", &metadata)],
+        None,
+    )
 }
 
 async fn cmd_tool(args: ToolArgs) -> Result<(), ConductorError> {
@@ -550,8 +584,14 @@ async fn cmd_cas(args: Vec<String>) -> Result<(), ConductorError> {
 async fn cmd_export_schemas(output: PathBuf) -> Result<(), ConductorError> {
     let conductor = ensure_conductor().await?;
     conductor.export_schemas(&output)?;
-    println!("Contract sources exported to '{}'", output.display());
+    println!("{}", exported_schemas_line(&output));
     Ok(())
+}
+
+/// Renders the result line for `export-schemas`.
+fn exported_schemas_line(output: &std::path::Path) -> String {
+    let display = output.display();
+    format_result_line(StatusIcon::Success, "export schemas", &[("output", &display)], None)
 }
 
 /// Runs the full GC cycle and reports what the pass decided.
@@ -570,25 +610,34 @@ async fn cmd_gc() -> Result<(), ConductorError> {
 
 /// Renders the one line `conductor gc` prints for a finished pass.
 ///
-/// Pure so both outcomes can be asserted without running a sweep. The
-/// abstained wording is scoped to what the walk declined to do: an abstaining
-/// pass still reclaims every blob outside the root set, so a sentence saying
-/// nothing was evicted would be false whenever `orphans_removed` is above zero.
-/// It also carries no failure word, because abstaining is a legitimate
-/// outcome, not an error.
+/// Pure so both outcomes can be asserted without running a sweep. A classified
+/// pass is work (`✓`, `status=completed`, with the instance and orphan counts);
+/// an abstained pass decided nothing (`–`, `status=abstained`, with the reason
+/// and the orphan count it still reclaimed). The abstained line carries no
+/// failure word and keeps exit status 0: abstaining is a legitimate outcome,
+/// not an error.
 fn gc_summary_line(report: &ConductorGcReport) -> String {
     match &report.classification {
-        GcClassification::Classified => "Garbage collection completed".to_string(),
-        GcClassification::Abstained { reason } => {
-            let reclaimed = match report.orphans_removed {
-                0 => "no orphan blob was reclaimed".to_string(),
-                1 => "1 orphan blob was reclaimed".to_string(),
-                count => format!("{count} orphan blobs were reclaimed"),
-            };
-            format!(
-                "Garbage collection abstained: {reason}; no instance was classified; {reclaimed}",
-            )
-        }
+        GcClassification::Classified => format_result_line(
+            StatusIcon::Success,
+            "gc",
+            &[
+                ("status", &"completed"),
+                ("instances_removed", &report.instances_removed),
+                ("orphans_removed", &report.orphans_removed),
+            ],
+            None,
+        ),
+        GcClassification::Abstained { reason } => format_result_line(
+            StatusIcon::NoChange,
+            "gc",
+            &[
+                ("status", &"abstained"),
+                ("reason", reason),
+                ("orphans_removed", &report.orphans_removed),
+            ],
+            None,
+        ),
     }
 }
 
@@ -638,12 +687,22 @@ async fn print_conductor_gc_state(
 ) -> Result<(), ConductorError> {
     conductor.ensure_persisted_state_loaded().await?;
     let state = conductor.get_state()?;
-    println!(
-        "conductor gc:\n  last converged epoch: {}\n  recorded instances: {}",
-        state.conductor_gc_ran_at.as_unix_nanos(),
-        state.tool_call_instances.len(),
-    );
+    println!("{}", conductor_gc_state_block(&state));
     Ok(())
+}
+
+/// Renders the conductor GC facts as a report block.
+///
+/// Pure so the exact block the CLI prints can be asserted. The clock is the last
+/// epoch recorded in state, and the instance count is what the recorded state
+/// holds now.
+fn conductor_gc_state_block(state: &ConductorState) -> String {
+    let epoch = state.conductor_gc_ran_at.as_unix_nanos();
+    let instances = state.tool_call_instances.len();
+    format_report_block(
+        "conductor gc",
+        &[("last converged epoch", &epoch), ("recorded instances", &instances)],
+    )
 }
 
 /// Renders `shell`'s completion script for this CLI to stdout.
@@ -669,8 +728,10 @@ mod tests {
     use mediapm_utils::Timestamp;
 
     use super::{
-        Cli, MarkerChange, change_instance_invalidation, gc_summary_line, marker_change_message,
-        set_instance_invalidation, step_outputs_line, workflow_run_exit_code, workflow_run_line,
+        Cli, MarkerChange, change_instance_invalidation, conductor_gc_state_block,
+        exported_schemas_line, gc_summary_line, imported_tool_line, marker_change_line,
+        removed_external_data_line, removed_tool_line, set_instance_invalidation,
+        step_outputs_line, workflow_run_exit_code, workflow_run_line,
     };
     use crate::api::{RunSummary, RuntimeStoragePaths};
     use crate::conductor_impl::{Conductor, boot_secret_mode, merge_secret_policy};
@@ -1147,26 +1208,58 @@ mod tests {
 
     /// Both message polarities say what happened.
     ///
-    /// The two call sites pass a literal, so swapping one would print "is not
+    /// The two call sites pass a literal, so swapping one would print "not
     /// marked invalid" after a successful invalidation and no output-based test
     /// would notice.
     #[test]
-    fn the_reported_message_agrees_with_the_request() {
+    fn the_reported_line_agrees_with_the_request() {
         assert_eq!(
-            marker_change_message("k", true, MarkerChange::Changed),
-            "Invalidated tool call instance 'k'",
+            marker_change_line("k", true, MarkerChange::Changed),
+            "\u{2713} invalidate tool call instance    key=k",
         );
         assert_eq!(
-            marker_change_message("k", true, MarkerChange::AlreadyInRequestedState),
-            "Tool call instance 'k' is already invalidated",
+            marker_change_line("k", true, MarkerChange::AlreadyInRequestedState),
+            "\u{2013} invalidate tool call instance    key=k  state=already invalidated",
         );
         assert_eq!(
-            marker_change_message("k", false, MarkerChange::Changed),
-            "Revalidated tool call instance 'k'",
+            marker_change_line("k", false, MarkerChange::Changed),
+            "\u{2713} revalidate tool call instance    key=k",
         );
         assert_eq!(
-            marker_change_message("k", false, MarkerChange::AlreadyInRequestedState),
-            "Tool call instance 'k' is not marked invalid",
+            marker_change_line("k", false, MarkerChange::AlreadyInRequestedState),
+            "\u{2013} revalidate tool call instance    key=k  state=not marked invalid",
+        );
+    }
+
+    /// Every converted command line keeps the shared result grammar: icon,
+    /// bold operation, four-space field gutter, two-space field separator.
+    #[test]
+    fn every_converted_command_line_uses_the_result_grammar() {
+        let hash = Hash::from_content(b"line hash");
+        assert_eq!(
+            removed_external_data_line(&hash),
+            format!("\u{2713} remove external data    hash={hash}"),
+        );
+        assert_eq!(
+            removed_tool_line("echo", true),
+            "\u{2713} remove tool    name=echo  metadata=true",
+        );
+        assert_eq!(
+            exported_schemas_line(std::path::Path::new("schemas")),
+            "\u{2713} export schemas    output=schemas",
+        );
+        assert_eq!(imported_tool_line("acme", 3), "\u{2713} import tool    name=acme  files=3",);
+    }
+
+    /// The conductor GC state prints as a report block with a stable subject
+    /// and document order.
+    #[test]
+    fn the_conductor_gc_state_block_has_a_subject_and_ordered_fields() {
+        let mut state = ConductorState::new_empty();
+        state.conductor_gc_ran_at = Timestamp::from_unix_nanos(42);
+        assert_eq!(
+            conductor_gc_state_block(&state),
+            "conductor gc:\n  last converged epoch: 42\n  recorded instances: 0",
         );
     }
 
@@ -1192,14 +1285,15 @@ mod tests {
     fn a_classified_pass_reports_completion() {
         let line = gc_summary_line(&report_with(GcClassification::Classified, 0));
 
-        assert_eq!(line, "Garbage collection completed");
+        assert_eq!(line, "\u{2713} gc    status=completed  instances_removed=0  orphans_removed=0");
     }
 
     /// An abstained pass is not a completion and not a failure.
     ///
     /// Both wrong readings cost an operator something: "completed" says the
     /// walk judged the library when it declined to, and a failure word sends
-    /// them looking for a broken store after a legitimate refusal.
+    /// them looking for a broken store after a legitimate refusal. The no-change
+    /// glyph says nothing was decided, and the reason reaches the operator.
     #[test]
     fn an_abstained_pass_reports_neither_completion_nor_failure() {
         let line = gc_summary_line(&report_with(
@@ -1209,24 +1303,16 @@ mod tests {
             0,
         ));
 
-        assert!(line.contains("abstained"), "the outcome must be named, got {line:?}");
-        assert!(
-            line.contains("workflow 'declared' has no recorded seed"),
-            "the reason must reach the operator, got {line:?}",
+        assert_eq!(
+            line,
+            "\u{2013} gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=0",
         );
-        assert!(
-            line.contains("no orphan blob was reclaimed"),
-            "with no reclaimed blob the line must say so rather than go silent, got {line:?}",
-        );
-        assert!(
-            !line.contains("completed"),
-            "an abstained pass must not claim to have completed, got {line:?}",
-        );
+        assert!(!line.contains("completed"), "an abstained pass must not claim completion: {line}");
         let lowered = line.to_lowercase();
         for word in ["error", "fail", "failure"] {
             assert!(
                 !lowered.contains(word),
-                "an abstained pass is not a failure, and the line says {word:?}: {line:?}",
+                "an abstained pass is not a failure, and the line says {word:?}: {line}",
             );
         }
     }
@@ -1242,31 +1328,10 @@ mod tests {
             3,
         ));
 
-        assert!(
-            line.contains("3 orphan blobs were reclaimed"),
-            "the reclaimed count must be on the line, got {line:?}",
+        assert_eq!(
+            line,
+            "\u{2013} gc    status=abstained  reason=workflow 'declared' has no recorded seed  orphans_removed=3",
         );
-        assert!(
-            !line.contains("nothing was evicted"),
-            "the pass did evict blobs, so the line must not deny it: {line:?}",
-        );
-    }
-
-    /// One reclaimed blob is singular, because the line is read by a person.
-    #[test]
-    fn the_orphan_blob_count_is_singular_for_one() {
-        let line = gc_summary_line(&report_with(
-            GcClassification::Abstained {
-                reason: "workflow 'declared' has no recorded seed".into(),
-            },
-            1,
-        ));
-
-        assert!(
-            line.contains("1 orphan blob was reclaimed"),
-            "one blob is singular on the line, got {line:?}",
-        );
-        assert!(!line.contains("1 orphan blobs"), "one blob is not plural: {line:?}");
     }
 
     /// A run line carries the same three meanings as the sync report's

@@ -126,6 +126,39 @@ fn root_help_still_lists_subcommands() {
     );
 }
 
+/// The binary's top-level error path prints one shared `✗` line and exits 1.
+///
+/// Rust's default `Error: …` debug block and a bare `{err}` line are both
+/// rejected by the shape assertion, so a regression to either is caught here
+/// rather than only in the moved code.
+#[test]
+fn a_failed_command_prints_one_error_line_and_exits_non_zero() {
+    let dir = conductor_dir_with_gc_epoch(0);
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "state",
+        "invalidate-tool-call",
+        "not-a-hash",
+    ]);
+
+    assert!(!run.success, "an unknown instance key must exit non-zero");
+    assert!(run.stdout.is_empty(), "a failed state command prints no stdout: {}", run.stdout);
+    assert!(
+        run.stderr.starts_with("\u{2717} "),
+        "the error path must print the shared error line, got: {}",
+        run.stderr,
+    );
+    assert!(
+        !run.stderr.starts_with("Error:"),
+        "the error path must not fall back to Rust's debug block: {}",
+        run.stderr,
+    );
+}
+
 /// `status` prints the CAS convergence snapshot followed by conductor GC state.
 ///
 /// Both loops are in the output because the operator of this CLI owns both.

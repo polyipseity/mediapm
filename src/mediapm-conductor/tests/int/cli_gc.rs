@@ -230,7 +230,7 @@ async fn the_spawned_gc_pass_starts_the_clock_then_reclaims_the_aged_record() {
         first.stderr
     );
     assert!(
-        first.stdout.contains("Garbage collection completed"),
+        first.stdout.contains("\u{2713} gc    status=completed"),
         "every declared workflow has a seed, so the pass judges; stdout: {}",
         first.stdout
     );
@@ -249,7 +249,7 @@ async fn the_spawned_gc_pass_starts_the_clock_then_reclaims_the_aged_record() {
         second.stderr
     );
     assert!(
-        second.stdout.contains("Garbage collection completed"),
+        second.stdout.contains("\u{2713} gc    status=completed"),
         "the second pass judges too; stdout: {}",
         second.stdout
     );
@@ -309,7 +309,7 @@ async fn the_spawned_gc_pass_abstains_on_a_workflow_that_never_ran() {
         run.stderr
     );
     assert!(
-        run.stdout.contains("Garbage collection abstained"),
+        run.stdout.contains("\u{2013} gc    status=abstained"),
         "a declared workflow with no seed must abstain; stdout: {}",
         run.stdout
     );
