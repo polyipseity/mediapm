@@ -122,3 +122,9 @@ opt-level = 3
 
 [profile.dev.package.blake3]
 opt-level = 3
+
+# Nickel evaluation dominates the dev demo run: 75.7% of main-thread samples in
+# a macOS `sample` profile, the largest user-CPU owner by far. Revisit when the
+# demo's profile changes (e.g. another crate passes ~20% of user CPU).
+[profile.dev.package.nickel-lang-core]
+opt-level = 3
