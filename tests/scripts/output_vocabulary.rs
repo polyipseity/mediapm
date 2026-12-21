@@ -158,6 +158,7 @@ fn brace_delta(line: &str) -> (isize, bool) {
         match bytes[index] {
             b'/' if bytes.get(index + 1) == Some(&b'/') => break,
             b'"' => index = skip_plain_string(bytes, index + 1),
+            b'\'' => index = char_literal_end(bytes, index).unwrap_or(index + 1),
             b'r' if matches!(bytes.get(index + 1), Some(b'"' | b'#')) => {
                 let mut quote = index + 1;
                 let mut hashes = 0;
@@ -185,6 +186,26 @@ fn brace_delta(line: &str) -> (isize, bool) {
         }
     }
     (delta, has_brace)
+}
+
+/// Index just past a char literal whose opening quote is at `start`, or `None`
+/// when that quote opens a lifetime instead.
+///
+/// A lifetime is `'` plus an identifier, so a quote followed by one character
+/// and another quote is the literal. Escaped literals (`'\\n'`, `'\''`) are
+/// recognized by their backslash and run to the next quote. This is what keeps
+/// `'"'` from toggling a string in [`strip_line_comment`] and `'{'` from
+/// counting as a brace in [`brace_delta`].
+fn char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    if bytes.get(index) == Some(&b'\\') {
+        index += 2;
+        while bytes.get(index).is_some_and(|byte| *byte != b'\'') {
+            index += 1;
+        }
+        return bytes.get(index).map(|_| index + 1);
+    }
+    if bytes.get(index + 1) == Some(&b'\'') { Some(index + 2) } else { None }
 }
 
 /// Index just past the closing quote of a plain string whose body starts at
@@ -220,7 +241,8 @@ fn skip_raw_string(bytes: &[u8], start: usize, hashes: usize) -> usize {
 /// only a comment.
 ///
 /// A `//` inside a string literal is text, not a comment, so the split tracks
-/// quotes.
+/// quotes, and a char literal such as `'"'` or `'/'` is stepped over whole
+/// rather than read as a quote.
 fn strip_line_comment(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let mut index = 0;
@@ -232,6 +254,7 @@ fn strip_line_comment(line: &str) -> Option<String> {
                 in_string = !in_string;
                 index += 1;
             }
+            b'\'' if !in_string => index = char_literal_end(bytes, index).unwrap_or(index + 1),
             b'/' if !in_string && bytes.get(index + 1) == Some(&b'/') => break,
             _ => index += 1,
         }
@@ -292,6 +315,11 @@ fn cli_output_code_uses_only_the_shared_vocabulary() {
 
 /// The scan catches a seeded literal in code while leaving doc comments and
 /// `#[cfg(test)]` expectations alone, so a green run means something.
+///
+/// The source also carries a char literal holding a quote and a brace: a scan
+/// that read `'"'` as a string opener or `'{'` as a brace would report the
+/// comment's arrow or end the test skip early, so this one fixture covers those
+/// two shapes as well.
 #[test]
 fn the_scan_catches_code_and_exempts_docs_and_tests() {
     let source = concat!(
@@ -299,8 +327,10 @@ fn the_scan_catches_code_and_exempts_docs_and_tests() {
         "pub fn human_line() -> String {\n",
         "    format!(\"\u{2192} written\")\n",
         "}\n",
+        "pub fn quote() -> char { '\"' } // \u{2192} is prose here\n",
         "#[cfg(test)]\n",
         "mod tests {\n",
+        "    fn open() -> char { '{' }\n",
         "    #[test]\n",
         "    fn expectation() {\n",
         "        assert_eq!(render(), \"\u{2713} tools  added=1\");\n",
@@ -350,9 +380,14 @@ fn every_cli_build_enables_the_shared_report_vocabulary() {
 
     let mediapm_manifest =
         fs::read_to_string(root.join("src/mediapm/Cargo.toml")).expect("read mediapm manifest");
+    let dependency_line = mediapm_manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("mediapm-utils ="))
+        .expect("mediapm depends on mediapm-utils");
     assert!(
-        mediapm_manifest.contains("\"report\""),
-        "mediapm's mediapm-utils dependency must enable report"
+        dependency_line.contains("\"report\""),
+        "mediapm's mediapm-utils dependency must enable report, not another feature: \
+         {dependency_line}"
     );
 }
 
