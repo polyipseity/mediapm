@@ -2121,8 +2121,10 @@ impl MediaPmService<FileSystemCas> {
         let mut workflow_blocked_steps: usize = 0;
         let mut workflow_failed_step_details = Vec::new();
         let mut workflow_blocked_step_details = Vec::new();
-        // Conductor-written output directories, one per managed workflow that
-        // wrote step outputs; the final summary prints one line per directory.
+        // Conductor-prepared output directories, one per managed workflow.
+        // Each run folder is announced before its workflow, never repeated at
+        // the end of the summary; the list stays for JSON and library
+        // consumers.
         let mut step_outputs_dirs: Vec<PathBuf> = Vec::new();
         // Loaded *after* tool sync because that phase rewrites the managed-tool
         // registry and saves it. Loading earlier would leave this handle with a

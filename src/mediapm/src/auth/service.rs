@@ -393,6 +393,14 @@ pub struct AuthReportEntry {
     pub account: Option<String>,
 }
 
+/// Normalizes an account name for display: surrounding whitespace is dropped,
+/// and an empty name becomes `None` so the template renders plain `logged in`.
+#[must_use]
+pub(crate) fn normalize_account(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 impl AuthReportEntry {
     /// The one `<Service>: <state>` template shared by the status report,
     /// the start banner, and the login/logout outcome lines.

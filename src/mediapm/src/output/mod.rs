@@ -28,7 +28,7 @@ pub use progress::{
 };
 
 use crate::auth::error::AuthError;
-use crate::auth::service::{AuthReportEntry, AuthServiceId, AuthSessionState};
+use crate::auth::service::{AuthReportEntry, AuthServiceId, AuthSessionState, normalize_account};
 use crate::auth::store::{AuthFile, load_auth_file};
 use crate::{MaterializeStep, SyncStep, SyncSummary, ToolsStep, ToolsSyncSummary, WorkflowStep};
 use std::fmt::Write;
@@ -464,7 +464,7 @@ pub fn render_step_outputs_line(run_dir: &Path) -> String {
 /// `<Service>: <state>` template behind the `→` note marker: `logged in as
 /// <account>` when an identity is cached, plain `logged in` when it is not.
 ///
-/// The `MusicBrainz` state is [`crate::auth::musicbrainz::offline_session_state`],
+/// The `MusicBrainz` state is `crate::auth::musicbrainz::offline_session_state`,
 /// the same builder `auth status --offline` uses, so the banner can never claim
 /// a login status reports as expired. Only logged-in services are announced: a
 /// `GitHub` or `AcoustID` credential is logged in when stored, and an expired
@@ -482,7 +482,7 @@ pub fn render_auth_in_use(auth: Option<&AuthFile>) -> String {
         entries.push(AuthReportEntry {
             service: AuthServiceId::GitHub,
             state: AuthSessionState::LoggedIn,
-            account: (!github.login.trim().is_empty()).then(|| github.login.clone()),
+            account: normalize_account(&github.login),
         });
     }
     if let Some(entry) = musicbrainz_banner_entry(auth) {
@@ -1073,6 +1073,55 @@ mod tests {
         assert_eq!(
             crate::output::render_auth_in_use(Some(&musicbrainz)),
             "\u{2192} MusicBrainz: logged in\n"
+        );
+    }
+
+    /// Account names are normalized before rendering: a padded cached name
+    /// loses its whitespace, so the line never carries a padded suffix.
+    #[test]
+    fn auth_banner_normalizes_account_names() {
+        let github = AuthFile {
+            services: AuthServices {
+                github: Some(GitHubCredential {
+                    token: "token".to_string(),
+                    login: "  octocat  ".to_string(),
+                }),
+                ..AuthServices::default()
+            },
+            ..AuthFile::default()
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&github)),
+            "\u{2192} GitHub: logged in as octocat\n"
+        );
+
+        let musicbrainz = AuthFile {
+            services: AuthServices {
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_string(),
+                    client_secret: "secret".to_string(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_string(),
+                            refresh_token: Some("refresh".to_string()),
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_string(),
+                        },
+                    }),
+                }),
+                ..AuthServices::default()
+            },
+            cache: AuthCache {
+                musicbrainz_identity: Some(CacheEntry {
+                    value: MusicBrainzIdentity { username: "  alice  ".to_string() },
+                    expires_at_unix: u64::MAX,
+                }),
+            },
+        };
+        assert_eq!(
+            crate::output::render_auth_in_use(Some(&musicbrainz)),
+            "\u{2192} MusicBrainz: logged in as alice\n"
         );
     }
 

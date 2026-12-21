@@ -741,9 +741,9 @@ async fn status_with_base(
                 expires_at_unix: now_unix.saturating_add(identity_cache_ttl_seconds),
             });
             changed = true;
-            Some(username)
+            super::service::normalize_account(&username)
         }
-        ResolvedIdentity::Cached(identity) => Some(identity.username),
+        ResolvedIdentity::Cached(identity) => super::service::normalize_account(&identity.username),
         ResolvedIdentity::Unavailable => None,
     };
     if changed {
@@ -754,7 +754,8 @@ async fn status_with_base(
 }
 
 fn cached_identity_name(auth: &AuthFile) -> Option<String> {
-    auth.cache.musicbrainz_identity.as_ref().map(|entry| entry.value.username.clone())
+    let entry = auth.cache.musicbrainz_identity.as_ref()?;
+    super::service::normalize_account(&entry.value.username)
 }
 
 fn musicbrainz_status_report(
