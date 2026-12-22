@@ -45,13 +45,23 @@ pub fn step_outputs_line(run_dir: &Path) -> String {
     format!("Step outputs: {}", run_dir.display())
 }
 
+/// Renders a step-output allocation failure as the run summary's warning.
+///
+/// Shared by the run's own allocation failure and by a caller-supplied
+/// [`StepOutputsRequest::Failed`](crate::StepOutputsRequest::Failed) message,
+/// so both reach the summary, or the caller's error path, in one wording.
+#[must_use]
+pub fn step_outputs_warning(message: impl std::fmt::Display) -> String {
+    format!("step outputs: {message}")
+}
+
 /// A run output directory allocated before its workflow runs.
 ///
 /// The conductor owns both the millisecond name and the directory creation, so
 /// two runs, even in one millisecond, never share a folder and a caller never
 /// invents a path. [`Self::dir`] is the empty directory the export later fills;
 /// it exists for every run, an all-cached one included.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PreparedStepOutputsRun {
     /// The created `<conductor_dir>/outputs/<unix_ms>` directory.
     dir: PathBuf,

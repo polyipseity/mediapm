@@ -1994,7 +1994,9 @@ impl MediaPmService<FileSystemCas> {
     /// `Step outputs:` note line, are rendered by the
     /// [`SyncPhaseObserver`](crate::SyncPhaseObserver) the caller supplies:
     /// a library caller that passes no observer gets the summaries but no
-    /// rendered line, and nothing is written to stdout unconditionally.
+    /// rendered line, and nothing is written to stdout unconditionally. A
+    /// failed run has no summary to render, so a caller's failed step-outputs
+    /// allocation is delivered through the observer's `on_warning` instead.
     ///
     /// # Errors
     ///
@@ -2177,23 +2179,21 @@ impl MediaPmService<FileSystemCas> {
             let mut workflow_warnings = Vec::new();
             let mut workflow_errors = Vec::new();
             for workflow_name in &workflow_names {
-                // The conductor owns the run folder's name and creation. An
-                // allocation failure is a warning, not a run failure: the run
-                // still proceeds and allocates again at its start.
-                let prepared_run = match self.conductor.prepare_step_outputs_run() {
+                // The conductor owns the run folder's name and creation. A
+                // failed allocation is handed to the run as a request it must
+                // not retry, so it never exports into an unannounced folder;
+                // the run summary carries the warning instead of the sync
+                // failing. The observer only hears about a folder that exists.
+                let step_outputs_request = match self.conductor.prepare_step_outputs_run() {
                     Ok(run) => {
                         if let Some(observer) = &observer {
                             observer.on_workflow_run_start(run.dir());
                         }
-                        Some(Box::new(run))
+                        mediapm_conductor::StepOutputsRequest::Prepared(Box::new(run))
                     }
-                    Err(error) => {
-                        let warning = format!("step outputs: {error}");
-                        warnings.push(warning.clone());
-                        workflow_warnings.push(warning);
-                        None
-                    }
+                    Err(error) => mediapm_conductor::StepOutputsRequest::Failed(error.to_string()),
                 };
+                let step_outputs_warning = step_outputs_request.failure_warning();
                 let workflow_screen = WorkflowScreen::open(&terminal);
                 // The generated document is handed to the run decoded: it is
                 // exactly the file content the tool phase saved, so the run
@@ -2202,7 +2202,7 @@ impl MediaPmService<FileSystemCas> {
                     workflow_screen.group(),
                     workflow_screen.overall(),
                     workflow_deadline.map(|deadline| deadline.at),
-                    prepared_run,
+                    step_outputs_request,
                     Some(Box::new(mediapm_conductor::api::DecodedConfigDocument {
                         path: effective_paths.conductor_generated_ncl.clone(),
                         document: generated_doc.clone(),
@@ -2217,6 +2217,13 @@ impl MediaPmService<FileSystemCas> {
                 let summary = match run_result {
                     Ok(summary) => summary,
                     Err(error) => {
+                        // A failed run returns no summary, and the summary is
+                        // the only renderer of its warnings: hand the caller's
+                        // failed step-outputs allocation to the observer so it
+                        // does not vanish with the error.
+                        if let (Some(observer), Some(warning)) = (&observer, step_outputs_warning) {
+                            observer.on_warning(&warning);
+                        }
                         return Err(match (error, workflow_deadline) {
                             (
                                 mediapm_conductor::ConductorError::RunDeadlineExceeded,

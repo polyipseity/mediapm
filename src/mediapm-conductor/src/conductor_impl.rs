@@ -14,7 +14,7 @@ use tokio::sync::{Notify, OnceCell};
 
 use crate::api::{
     ConductorApi, InstanceMarkerCounts, RunSummary, RunWorkflowOptions, RuntimeDiagnostics,
-    RuntimeStoragePaths,
+    RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::config::InstanceKeySecretConfig;
 use crate::config::documents::NickelDocument;
@@ -352,8 +352,8 @@ where
     /// Creates `<conductor_dir>/outputs/<unix_ms>`, bumping the millisecond
     /// while a candidate is taken, so two runs never share a folder. The
     /// directory exists for every run, an all-cached one included. Pass the
-    /// value through [`RunWorkflowOptions::step_outputs_run`] to have the run
-    /// export into it, or let the run allocate its own.
+    /// value through [`RunWorkflowOptions::step_outputs_request`] to have the
+    /// run export into it, or let the run allocate its own.
     ///
     /// # Errors
     ///
@@ -362,20 +362,24 @@ where
         crate::outputs::prepare_step_outputs_run(&self.storage_paths.conductor_dir)
     }
 
-    /// Takes the caller's prepared run directory, or allocates one.
+    /// Takes the caller's step-outputs request, allocating only when absent.
     ///
     /// Returns the directory to export into and, when allocation failed, the
-    /// warning the summary carries instead of the run failing.
+    /// warning the summary carries instead of the run failing. A caller that
+    /// already tried and failed suppresses the run-start retry: exporting into
+    /// an unannounced folder would break the pre-run announcement contract.
     fn take_or_prepare_step_outputs_run(
         &self,
         options: &mut RunWorkflowOptions,
     ) -> (Option<PreparedStepOutputsRun>, Option<String>) {
-        if let Some(run) = options.step_outputs_run.take() {
-            return (Some(*run), None);
-        }
-        match self.prepare_step_outputs_run() {
-            Ok(run) => (Some(run), None),
-            Err(error) => (None, Some(format!("step outputs: {error}"))),
+        let request = std::mem::take(&mut options.step_outputs_request);
+        match request {
+            StepOutputsRequest::Prepared(run) => (Some(*run), None),
+            failed @ StepOutputsRequest::Failed(_) => (None, failed.failure_warning()),
+            StepOutputsRequest::NotRequested => match self.prepare_step_outputs_run() {
+                Ok(run) => (Some(run), None),
+                Err(error) => (None, Some(crate::outputs::step_outputs_warning(error))),
+            },
         }
     }
 
@@ -1879,6 +1883,11 @@ mod tests {
 
     /// A retention failure becomes a warning on the summary and the run stays
     /// `Ok`: output housekeeping never fails the workflow.
+    ///
+    /// The blocked outputs root also fails every allocation attempt, the
+    /// caller's pre-run one and the run's own retry at start, so the summary
+    /// reports no run directory and names the allocation failure among its
+    /// warnings. A run with nowhere to export is still a run.
     #[tokio::test]
     async fn a_step_output_prune_failure_is_a_summary_warning() {
         let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
@@ -1900,12 +1909,121 @@ mod tests {
             .await
             .expect("housekeeping problems must not fail the run");
 
+        let allocation_error = conductor
+            .prepare_step_outputs_run()
+            .expect_err("the blocked root must fail allocation, or this test pins nothing");
         assert!(summary.step_outputs_dir.is_none(), "nothing was written");
+        assert!(
+            summary.warnings.contains(&format!("step outputs: {allocation_error}")),
+            "the allocation failure must reach the summary verbatim: {:?}",
+            summary.warnings
+        );
         assert!(
             summary.warnings.iter().any(|warning| warning.contains("pruning")),
             "the prune failure must reach the summary: {:?}",
             summary.warnings
         );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// Counts the entries under a conductor outputs root, zero when absent.
+    ///
+    /// A run directory is the only thing a run creates there, so the count is
+    /// how a test tells "allocated once" from "allocated again" or "not at
+    /// all". A read error other than absence is a test failure, not zero.
+    fn run_dir_count(outputs_root: &Path) -> usize {
+        match std::fs::read_dir(outputs_root) {
+            Ok(entries) => entries.count(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("read outputs root {}: {error}", outputs_root.display()),
+        }
+    }
+
+    /// A prepared request is exported into as given: the run never allocates a
+    /// second folder under the outputs root.
+    #[tokio::test]
+    async fn a_prepared_step_outputs_request_is_used_without_a_second_allocation() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let prepared = conductor.prepare_step_outputs_run().expect("prepared run dir");
+        let expected = prepared.dir().to_path_buf();
+        let options = crate::RunWorkflowOptions {
+            step_outputs_request: crate::StepOutputsRequest::Prepared(Box::new(prepared)),
+            ..crate::RunWorkflowOptions::default()
+        };
+
+        let summary = conductor.run_workflow("default", options).await.expect("workflow run");
+
+        assert_eq!(summary.step_outputs_dir.as_deref(), Some(expected.as_path()));
+        assert_eq!(
+            run_dir_count(&conductor.step_outputs_root()),
+            1,
+            "the supplied folder is the only one allocated"
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// A caller's failed allocation is not retried: the run creates no folder
+    /// and carries the caller's message as its only step-outputs warning.
+    #[tokio::test]
+    async fn a_failed_step_outputs_request_is_not_retried() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        let options = crate::RunWorkflowOptions {
+            step_outputs_request: crate::StepOutputsRequest::Failed(
+                "the caller could not allocate".to_owned(),
+            ),
+            ..crate::RunWorkflowOptions::default()
+        };
+
+        let summary = conductor.run_workflow("default", options).await.expect("workflow run");
+
+        assert!(summary.step_outputs_dir.is_none(), "no folder was allocated");
+        assert_eq!(
+            summary.warnings,
+            vec!["step outputs: the caller could not allocate".to_owned()],
+            "the caller's failure is reported once, not replaced by a retry"
+        );
+        assert_eq!(
+            run_dir_count(&conductor.step_outputs_root()),
+            0,
+            "a failed request must not retry allocation"
+        );
+        conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// An absent request still allocates one folder at run start and reports it.
+    #[tokio::test]
+    async fn an_absent_step_outputs_request_allocates_its_own_run_directory() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let summary = conductor
+            .run_workflow("default", crate::RunWorkflowOptions::default())
+            .await
+            .expect("workflow run");
+
+        let outputs = summary.step_outputs_dir.expect("the run allocated a folder");
+        assert!(outputs.is_dir(), "the reported folder exists: {}", outputs.display());
+        assert_eq!(run_dir_count(&conductor.step_outputs_root()), 1);
         conductor.shutdown().await.expect("conductor shutdown");
     }
 

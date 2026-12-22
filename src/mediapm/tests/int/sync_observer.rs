@@ -14,10 +14,10 @@ mod tests {
         tool_sync_icon, tool_sync_outcome,
     };
     use mediapm::{
-        MaterializationSyncSummary, MediaRuntimeStorage, MediaSourceSpec, MediaStep, MediaStepTool,
-        OutputVariantValue, SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport,
-        SyncProgressOverrides, SyncSummary, ToolsSyncSummary, TransformInputValue,
-        WorkflowSyncSummary, YtDlpOutputVariantConfig, media_id_from_uri,
+        MaterializationSyncSummary, MediaPmError, MediaRuntimeStorage, MediaSourceSpec, MediaStep,
+        MediaStepTool, OutputVariantValue, SyncLibraryOptions, SyncPhaseObserver, SyncPhaseReport,
+        SyncPhaseTimeouts, SyncProgressOverrides, SyncStep, SyncSummary, ToolsSyncSummary,
+        TransformInputValue, WorkflowSyncSummary, YtDlpOutputVariantConfig, media_id_from_uri,
     };
     use mediapm_utils::report::{StatusIcon, format_duration, format_result_line};
     use url::Url;
@@ -61,6 +61,19 @@ mod tests {
 
         fn on_workflow_run_start(&self, step_outputs_run: &std::path::Path) {
             self.events.lock().unwrap().push(format!("run:{}", step_outputs_run.display()));
+        }
+    }
+
+    /// Observer that records the warnings delivered outside a phase report.
+    struct WarningObserver {
+        warnings: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl SyncPhaseObserver for WarningObserver {
+        fn on_phase(&self, _report: SyncPhaseReport) {}
+
+        fn on_warning(&self, warning: &str) {
+            self.warnings.lock().unwrap().push(warning.to_owned());
         }
     }
 
@@ -146,6 +159,63 @@ mod tests {
         assert!(
             !mediapm::output::render_sync_report(&second).contains("Step outputs:"),
             "the report never repeats the folder at the end"
+        );
+
+        service.shutdown().await.expect("service shutdown");
+    }
+
+    /// A failed run still delivers the caller's step-outputs failure.
+    ///
+    /// A successful run renders that warning from its summary; a failed one
+    /// returns no summary, so the observer is the only channel left. The
+    /// blocked outputs root makes the service's own allocation fail, and the
+    /// zero workflow budget makes the run fail after it: exactly the pairing
+    /// that used to drop the message. The timeout stays typed, because the
+    /// warning rides beside it instead of replacing it.
+    #[tokio::test]
+    async fn a_failed_run_still_delivers_the_caller_step_outputs_warning() {
+        let (mut service, _root, _cache) =
+            service_with_cache(MediaRuntimeStorage::default()).await.expect("service");
+        let outputs_root = service.paths().runtime_root.join("outputs");
+        std::fs::create_dir_all(outputs_root.parent().expect("runtime root has a parent"))
+            .expect("create the runtime root");
+        std::fs::write(&outputs_root, b"a file where the outputs root should be")
+            .expect("block the outputs root");
+        let uri = Url::parse(SOURCE_URI).expect("source URI must parse");
+        seed_probe_workspace(&mut service, &uri).await.expect("seed probe workspace");
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+
+        let error = service
+            .sync_library_with_progress_overrides(
+                SyncLibraryOptions {
+                    observer: Some(Arc::new(WarningObserver { warnings: Arc::clone(&warnings) })),
+                    phase_timeouts: SyncPhaseTimeouts {
+                        workflow: Some(std::time::Duration::ZERO),
+                        ..SyncPhaseTimeouts::default()
+                    },
+                    steps: vec![SyncStep::Tools, SyncStep::Workflow],
+                    ..SyncLibraryOptions::default()
+                },
+                SyncProgressOverrides {
+                    terminal: Some(test_progress_terminal()),
+                    no_progress: true,
+                },
+            )
+            .await
+            .expect_err("a zero workflow budget cannot outlast the first managed workflow");
+
+        assert!(
+            matches!(
+                error,
+                MediaPmError::PhaseTimeout { phase: SyncStep::Workflow, budget_secs: 0 }
+            ),
+            "the run timeout keeps its own variant: {error:?}"
+        );
+        let warnings = warnings.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 1, "exactly one warning is owed: {warnings:?}");
+        assert!(
+            warnings[0].starts_with("step outputs: "),
+            "the warning keeps the summary's wording: {warnings:?}"
         );
 
         service.shutdown().await.expect("service shutdown");

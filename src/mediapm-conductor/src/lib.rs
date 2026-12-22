@@ -42,7 +42,7 @@ pub mod cli_tools;
 // Re-exports for the public API surface.
 pub use api::{
     ConductorApi, InstanceMarkerCounts, ManagedToolExecutableResolution, RunSummary,
-    RunWorkflowOptions, RuntimeDiagnostics, RuntimeStoragePaths,
+    RunWorkflowOptions, RuntimeDiagnostics, RuntimeStoragePaths, StepOutputsRequest,
     resolve_managed_tool_executable_with_filesystem_cas,
 };
 pub use conductor_impl::Conductor;

@@ -778,20 +778,21 @@ pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[St
 /// Builds the conductor runtime options every mediapm run starts with.
 ///
 /// The options carry the progress wiring the run reports through, the phase
-/// deadline when the caller set one, and the run folder a caller allocated
-/// ahead of the run: the conductor enforces the deadline, so a run that
-/// outlives its budget drains and answers instead of executing on, and it
-/// fills the supplied folder instead of allocating a second one.
+/// deadline when the caller set one, and the step-outputs request for the run
+/// folder a caller allocated ahead of it: the conductor enforces the deadline,
+/// so a run that outlives its budget drains and answers instead of executing
+/// on, and it fills a prepared folder instead of allocating a second one while
+/// never retrying a caller's failed allocation.
 pub(crate) fn conductor_run_workflow_options(
     progress_group: Option<Arc<dyn mediapm_utils::progress::ProgressScreenApi + Send + Sync>>,
     overall_bar: Option<Arc<dyn mediapm_utils::progress::ProgressBarApi>>,
     deadline: Option<std::time::Instant>,
-    step_outputs_run: Option<Box<mediapm_conductor::PreparedStepOutputsRun>>,
+    step_outputs_request: mediapm_conductor::StepOutputsRequest,
     decoded_config_document: Option<Box<mediapm_conductor::api::DecodedConfigDocument>>,
 ) -> mediapm_conductor::RunWorkflowOptions {
     mediapm_conductor::RunWorkflowOptions {
         deadline,
-        step_outputs_run,
+        step_outputs_request,
         decoded_config_document,
         progress_group,
         overall_bar,

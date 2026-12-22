@@ -21,6 +21,8 @@
 //! flag worked" rather than "nothing drew".
 
 use super::subprocess::{AUTH_SENTINEL_SECRETS, SEEDED_AUTH_BANNER, run_sync, seed_auth_file};
+use mediapm::{MediaPmDocument, MediaSourceSpec, save_mediapm_document};
+use std::collections::BTreeMap;
 
 /// A V2 document with no media, no hierarchy and no tools. A sync over it
 /// still walks all three phases, so all three are phases that would draw,
@@ -45,6 +47,22 @@ fn isolated_workspace() -> mediapm_utils::temp::ManagedTempDir {
     let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
     std::fs::write(workspace.path().join("mediapm.ncl"), MINIMAL_CONFIG)
         .expect("write minimal mediapm.ncl");
+    workspace
+}
+
+/// Creates an isolated workspace whose document manages one media workflow.
+///
+/// One media source is enough: every `media` key becomes a managed workflow, so
+/// the sync allocates and announces one step-outputs run folder even though the
+/// source declares no step and no hierarchy entry consumes its output.
+fn workspace_managing_one_workflow() -> mediapm_utils::temp::ManagedTempDir {
+    let workspace = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let document = MediaPmDocument {
+        media: BTreeMap::from([("announced-media".to_string(), MediaSourceSpec::default())]),
+        ..MediaPmDocument::default()
+    };
+    save_mediapm_document(&workspace.path().join("mediapm.ncl"), &document)
+        .expect("write the one-workflow mediapm.ncl");
     workspace
 }
 
@@ -107,9 +125,13 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
         !stdout.contains("Step outputs:"),
         "no managed workflow means no step-outputs note; stdout:\n{stdout}"
     );
+    // The located line must belong to a complete report: the materialize line
+    // follows it, so the stdout above is not a capture truncated right after
+    // the workflow line, and the absence asserted before is a real absence.
     assert!(
-        report_at > 0,
-        "the workflow report is located, so the absence above is not a truncated run; stdout:\n{stdout}"
+        stdout[report_at..].contains(SYNC_REPORT_STEP_MARKERS[2]),
+        "the workflow report is followed by the materialize report, so the run reached its end; \
+         stdout:\n{stdout}"
     );
     assert!(
         !stream_carries_drawn_frame(&stderr),
@@ -118,6 +140,66 @@ fn sync_draws_no_frame_on_stderr_with_no_progress() {
     assert!(
         !stream_carries_panic(&stderr) && !stream_carries_panic(&stdout),
         "no panic may appear in the captured streams; stderr:\n{stderr}\nstdout:\n{stdout}"
+    );
+}
+
+/// A managed workflow's run folder is announced once, at column 0, before the
+/// report, in a `--no-progress` run.
+///
+/// The sibling test above pins that a config with no workflow prints no note;
+/// this one pins the positive half on the same binary. The note is the shared
+/// `→ Step outputs: <dir>` form, names an existing numeric directory, and is
+/// never repeated at the end of the run. The directory check runs after the
+/// child exited, so it proves the announced folder exists at the end of the
+/// run, not that it existed when the note was printed; ordering is pinned only
+/// against the workflow report line.
+#[test]
+fn sync_announces_the_step_outputs_run_once_with_no_progress() {
+    let workspace = workspace_managing_one_workflow();
+    let cache_home = mediapm_utils::temp::cache_dir().expect("cache dir");
+
+    let output = run_sync(workspace.path(), cache_home.path(), true);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(output.status.success(), "sync --no-progress must succeed, stderr:\n{stderr}");
+    assert_eq!(
+        stdout.matches("Step outputs:").count(),
+        1,
+        "the run folder is announced exactly once, never repeated at the end; stdout:\n{stdout}"
+    );
+    let note = stdout
+        .lines()
+        .find(|line| line.contains("Step outputs:"))
+        .expect("the managed workflow announces its run folder");
+    let announced = note.strip_prefix("\u{2192} Step outputs: ").unwrap_or_else(|| {
+        panic!("the note is the shared column-0 form, no indent and no extra label: {note:?}")
+    });
+    let announced = std::path::Path::new(announced);
+    assert!(
+        announced.is_dir(),
+        "the announced directory exists at the end of the run: {}",
+        announced.display()
+    );
+    assert!(
+        announced
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.parse::<u64>().is_ok()),
+        "the run folder is named by a Unix millisecond: {}",
+        announced.display()
+    );
+    let note_at = stdout.find("Step outputs:").expect("located above");
+    let report_at = stdout
+        .find(SYNC_REPORT_STEP_MARKERS[1])
+        .unwrap_or_else(|| panic!("the sync must reach its report; stdout:\n{stdout}"));
+    assert!(
+        note_at < report_at,
+        "the note precedes the workflow report, so it is pre-run context; stdout:\n{stdout}"
+    );
+    assert!(
+        !stream_carries_drawn_frame(&stderr),
+        "--no-progress must leave no drawn frame on stderr, got:\n{stderr}"
     );
 }
 

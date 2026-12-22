@@ -25,6 +25,17 @@ pub(crate) fn run_tool_sync(workspace: &Path, cache_home: &Path, no_progress: bo
     run(&["tool".to_string(), "sync".to_string()], workspace, cache_home, no_progress)
 }
 
+/// Runs `mediapm --root <workspace> conductor <args>` and returns the captured
+/// process output.
+///
+/// The same isolation as [`run_sync`]; the conductor passthrough derives its
+/// runtime paths from `--root`, so `cache_home` only feeds the global flag.
+pub(crate) fn run_conductor(workspace: &Path, cache_home: &Path, args: &[&str]) -> Output {
+    let mut subcommand = vec!["conductor".to_string()];
+    subcommand.extend(args.iter().map(|arg| (*arg).to_string()));
+    run(&subcommand, workspace, cache_home, false)
+}
+
 /// Spawns the binary against `workspace` with `subcommand`, under the
 /// environment isolation both subprocess suites depend on.
 fn run(subcommand: &[String], workspace: &Path, cache_home: &Path, no_progress: bool) -> Output {

@@ -210,8 +210,12 @@ pub struct RunSummary {
     /// The conductor allocates the folder before the workflow runs, so a
     /// successful run reports it even when it wrote no files: an all-cached
     /// rerun, a failed or blocked run, and an unsaved run all leave the folder
-    /// empty. It is `None` only when the allocation itself failed, which is
-    /// reported in [`Self::warnings`] rather than failing the run.
+    /// empty. It is `None` when no folder could be allocated or kept, and each
+    /// cause is reported in [`Self::warnings`] rather than failing the run:
+    ///
+    /// - allocation failed, both for the caller before the run and for the
+    ///   run's own retry at its start;
+    /// - writing the manifest failed, so the incomplete folder was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_outputs_dir: Option<PathBuf>,
     /// Non-fatal problems from writing or pruning step outputs.
@@ -287,6 +291,44 @@ pub struct DecodedConfigDocument {
     pub document: crate::config::NickelDocument,
 }
 
+/// A caller's step-output directory request for one run.
+///
+/// Three states, because an absent request and a failed one are different
+/// facts: the run may allocate a folder the caller never announced, but it must
+/// not retry after the caller's own allocation failed, since that folder would
+/// be exported into without ever being announced. [`Default`] is
+/// [`Self::NotRequested`].
+#[derive(Debug, Default)]
+pub enum StepOutputsRequest {
+    /// The caller did not allocate a folder; the run allocates its own at start
+    /// and warns if that fails.
+    #[default]
+    NotRequested,
+    /// The caller allocated this run folder and announced it; the run exports
+    /// into it instead of allocating a second one.
+    Prepared(Box<PreparedStepOutputsRun>),
+    /// The caller's allocation failed; the run attempts no allocation and the
+    /// summary carries this message as a warning. A failed run returns no
+    /// summary, so the caller renders [`Self::failure_warning`] on its error
+    /// path instead.
+    Failed(String),
+}
+
+impl StepOutputsRequest {
+    /// The warning a failed request contributes, in the run summary's wording.
+    ///
+    /// The summary renders it after a successful run. A run that fails returns
+    /// no summary, so a caller holding this request renders the warning on its
+    /// error path instead of letting the message vanish with the error.
+    #[must_use]
+    pub fn failure_warning(&self) -> Option<String> {
+        match self {
+            Self::Failed(message) => Some(crate::outputs::step_outputs_warning(message)),
+            Self::NotRequested | Self::Prepared(_) => None,
+        }
+    }
+}
+
 /// Options for a single workflow run.
 #[derive(Default)]
 pub struct RunWorkflowOptions {
@@ -326,15 +368,19 @@ pub struct RunWorkflowOptions {
     /// does not abandon a run the actor is still stopping; the per-child
     /// executable watchdog still applies to every process.
     pub deadline: Option<std::time::Instant>,
-    /// Run output directory already allocated for this run.
+    /// Step-output directory request for this run.
     ///
     /// A caller that wants to announce the exact folder before the run calls
     /// [`Conductor::prepare_step_outputs_run`](crate::Conductor::prepare_step_outputs_run)
-    /// and passes the value here. `None` allocates one at run start, so a
+    /// and passes [`StepOutputsRequest::Prepared`].
+    /// [`StepOutputsRequest::NotRequested`] allocates one at run start, so a
     /// successful run always reports a directory in
-    /// [`RunSummary::step_outputs_dir`]. Boxed so the run options stay small
-    /// inside the actor message enum.
-    pub step_outputs_run: Option<Box<crate::PreparedStepOutputsRun>>,
+    /// [`RunSummary::step_outputs_dir`]. A caller whose own allocation failed
+    /// passes [`StepOutputsRequest::Failed`]: the run does not retry, and the
+    /// summary reports no directory plus that failure as a warning. The
+    /// prepared value is boxed so the run options stay small inside the actor
+    /// message enum.
+    pub step_outputs_request: StepOutputsRequest,
     /// Config document the caller already holds decoded, with its path.
     ///
     /// The run prelude merges the conductor documents from disk. A caller that
@@ -364,14 +410,16 @@ pub struct RunWorkflowOptions {
 impl std::fmt::Debug for RunWorkflowOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut dbg = f.debug_struct("RunWorkflowOptions");
+        let step_outputs = match &self.step_outputs_request {
+            StepOutputsRequest::NotRequested => "not requested".to_owned(),
+            StepOutputsRequest::Prepared(run) => run.dir().display().to_string(),
+            StepOutputsRequest::Failed(message) => format!("failed: {message}"),
+        };
         dbg.field("force_rerun", &self.force_rerun)
             .field("tool_selector", &self.tool_selector)
             .field("host_builtins", &self.host_builtins)
             .field("deadline", &self.deadline)
-            .field(
-                "step_outputs_run",
-                &self.step_outputs_run.as_deref().map(PreparedStepOutputsRun::dir),
-            )
+            .field("step_outputs_request", &step_outputs)
             .field("decoded_config_document", &self.decoded_config_document.as_ref().map(|_| "…"));
         #[cfg(feature = "progress")]
         {
@@ -502,6 +550,20 @@ fn find_first_file_in_dir(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a failed request carries a warning, in the summary's exact
+    /// wording; a prepared or absent one contributes nothing.
+    #[test]
+    fn only_a_failed_step_outputs_request_carries_a_warning() {
+        assert_eq!(
+            StepOutputsRequest::Failed("permission denied".to_owned()).failure_warning(),
+            Some("step outputs: permission denied".to_owned())
+        );
+        assert_eq!(StepOutputsRequest::NotRequested.failure_warning(), None);
+        let root = mediapm_utils::temp::output_dir().expect("temp root");
+        let prepared = crate::outputs::prepare_step_outputs_run(root.path()).expect("run dir");
+        assert_eq!(StepOutputsRequest::Prepared(Box::new(prepared)).failure_warning(), None);
+    }
 
     #[test]
     fn runtime_storage_paths_default() {

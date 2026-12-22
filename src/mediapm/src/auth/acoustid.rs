@@ -816,7 +816,7 @@ mod tests {
         assert!(credentials(&path).expect("credentials").is_none());
     }
 
-    /// Both keys stored is a finished login, so a second one is refused.
+    /// Both `AcoustID` keys present is a finished login, so a second one is refused.
     #[tokio::test]
     async fn login_refuses_when_both_keys_are_stored() {
         let dir = mediapm_utils::temp::output_dir().expect("temp dir");

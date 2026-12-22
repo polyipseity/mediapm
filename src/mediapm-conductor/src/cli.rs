@@ -30,7 +30,9 @@ use mediapm_utils::report::{
 };
 use tokio::sync::OnceCell;
 
-use crate::api::{PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths};
+use crate::api::{
+    PathOverrides, RunSummary, RunWorkflowOptions, RuntimeStoragePaths, StepOutputsRequest,
+};
 use crate::conductor_impl::Conductor;
 use crate::defaults;
 use crate::derived_hash::DerivedHash;
@@ -241,15 +243,18 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
     // Announce the run folder the conductor allocates before any workflow
     // starts: the line names the exact directory, and the same note formatter
     // and wording are used by the mediapm sync. An allocation failure is
-    // reported with the run's warnings instead of aborting it.
-    let prepared_run = match conductor.prepare_step_outputs_run() {
+    // carried into the run as a request it must not retry, so the folder is
+    // never exported into unannounced; the summary prints it as a warning
+    // instead of aborting the run.
+    let (step_outputs_request, step_outputs_warning) = match conductor.prepare_step_outputs_run() {
         Ok(run) => {
             println!("{}", format_note_line(crate::outputs::step_outputs_line(run.dir())));
-            Some(Box::new(run))
+            (StepOutputsRequest::Prepared(Box::new(run)), None)
         }
         Err(error) => {
-            print_warning(format!("step outputs: {error}"));
-            None
+            let request = StepOutputsRequest::Failed(error.to_string());
+            let warning = request.failure_warning();
+            (request, warning)
         }
     };
 
@@ -270,12 +275,27 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         // step, naming the registration it is missing.
         host_builtins: HostBuiltins::default(),
         deadline: None,
-        step_outputs_run: prepared_run,
+        step_outputs_request,
         decoded_config_document: None,
         progress_group: Some(group.clone()),
         overall_bar: Some(overall),
     };
-    let summary = conductor.run_workflow(workflow_name, options).await?;
+    let summary = match conductor.run_workflow(workflow_name, options).await {
+        Ok(summary) => summary,
+        Err(error) => {
+            // The summary is the only renderer of a successful run's warnings,
+            // and a failed run has none: print the caller's step-outputs
+            // failure here instead of letting it vanish with the error. Both
+            // progress owners are released first so the line lands on a
+            // settled stderr rather than under a live screen.
+            drop(group);
+            drop(terminal);
+            if let Some(warning) = step_outputs_warning {
+                print_warning(warning);
+            }
+            return Err(error);
+        }
+    };
     group.join();
     println!("{}", workflow_run_line(workflow_name, &summary));
     for warning in &summary.warnings {
