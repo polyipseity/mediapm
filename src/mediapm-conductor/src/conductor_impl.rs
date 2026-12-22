@@ -3805,6 +3805,7 @@ mod tests {
     /// the import writes cannot weaken a policy another document already
     /// stated. Discovery order is not observable here: whichever document the
     /// import lands in, the merged answer is the same.
+    #[cfg(feature = "cli")]
     #[test]
     fn add_tool_config_keeps_the_merged_save_policy() {
         use crate::state::OutputSaveMode;

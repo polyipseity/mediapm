@@ -46,7 +46,6 @@ async fn remove_tool_config_retires_its_external_data_declarations() {
         .expect("import other");
 
     tc.conductor().remove_tool_config("acme", false).expect("remove acme");
-
     let document = saved_document(&tc, "config.ncl");
     assert!(!document.tools.contains_key("acme"));
     assert_eq!(document.external_data.keys().copied().collect::<Vec<_>>(), vec![kept]);
