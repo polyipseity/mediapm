@@ -205,8 +205,12 @@ use mediapm_test_support::media_fixture::{
 use mediapm_test_support::mock_musicbrainz::MockMusicBrainz;
 use mediapm_test_support::seams::SeamGuard;
 use mediapm_test_support::stub_media::{self, OfflineToolChain};
+use mediapm_utils::report::{format_example_end, format_example_start, format_rule};
 use same_file::is_same_file;
 use serde::Serialize;
+
+/// The example's cargo target name, used as its framing identity.
+const DEMO_EXAMPLE_NAME: &str = "mediapm_demo_online";
 
 const DEMO_MEDIA_ID: &str = "youtube.dQw4w9WgXcQ";
 const DEMO_TAGGED_HIERARCHY_ID: &str = "youtube.dQw4w9WgXcQ";
@@ -543,6 +547,39 @@ fn demo_runtime_storage(roots: &ExampleRoots, auth_file: Option<&Path>) -> Media
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DemoRunPaths {
     output_root: PathBuf,
+}
+
+/// The opening block: identity, artifact root, and state before any sync.
+///
+/// `sync executed: pending` is a state a reader can compare with the closing
+/// block: a transcript that ends while still pending never claims the syncs ran.
+fn start_framing_lines(output_root: &Path) -> [String; 3] {
+    [
+        format_example_start(DEMO_EXAMPLE_NAME),
+        format!("generated outputs root: {}", output_root.display()),
+        "sync executed: pending".to_string(),
+    ]
+}
+
+/// The closing block: the same root and state facts after the run.
+///
+/// `sync_executed` is `false` when the run failed, so a failed transcript ends
+/// in an honest state instead of a bare error.
+fn end_framing_lines(output_root: &Path, sync_executed: bool) -> [String; 3] {
+    [
+        format!("generated outputs root: {}", output_root.display()),
+        format!("sync executed: {sync_executed}"),
+        format_example_end(DEMO_EXAMPLE_NAME),
+    ]
+}
+
+/// Prints whole lines, one per stdout line, never merged into a capture.
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        #[cfg(test)]
+        FRAMING_LINES.with(|buf| buf.borrow_mut().push(line.clone()));
+        println!("{line}");
+    }
 }
 
 fn unix_timestamp_seconds() -> u64 {
@@ -979,6 +1016,10 @@ fn failure_root_messages(output_root: &Path) -> Vec<String> {
 #[cfg(test)]
 thread_local! {
     static FAILURE_ROOT_LINES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Every line [`print_lines`] emitted on this thread, so a test can assert
+    /// the framing wiring itself and not only the pure helpers' output.
+    static FRAMING_LINES: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -4373,11 +4414,15 @@ async fn run_online_demo(
     let early_reset = reset_output_root(roots, user_supplied_workspace);
     let mut service: Option<MediaPmService<FileSystemCas>> = None;
     let result: ExampleResult<(DemoRunPaths, PathBuf)> = async {
+        // A reset failure exits through the shared `Err` arm below, which
+        // prints the closing block once; printing here too would frame the
+        // same exit twice.
         let (reset_root, reset_fallback) = early_reset.inspect_err(|_error| {
             report_failure_output_root(&roots.workspace_root, &mut fallback_output);
         })?;
         output_root = reset_root;
         fallback_output = reset_fallback;
+        print_lines(&start_framing_lines(&output_root));
 
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -4420,6 +4465,7 @@ async fn run_online_demo(
             );
         }
 
+        print_lines(&[format_rule("first sync")]);
         mediapm::output::print_auth_in_use(&sync_service.resolve_effective_paths()?.auth_file)?;
         let summary = sync_service
             .sync_library_with_options(demo_sync_options(sync_timeouts, false))
@@ -4473,6 +4519,7 @@ async fn run_online_demo(
         let materialized_before = snapshot_materialized_files(&hierarchy_root)?;
         let second_timeouts = timeouts_for_sync(timeouts, overall_deadline, "idempotency")?;
         let second_options = demo_sync_options(second_timeouts, true);
+        print_lines(&[format_rule("second sync (idempotency)")]);
         let second = sync_service
             .sync_library_with_options(second_options)
             .await
@@ -4548,6 +4595,7 @@ async fn run_online_demo(
         Ok(values) => values,
         Err(error) => {
             report_failure_output_root(&output_root, &mut fallback_output);
+            print_lines(&end_framing_lines(&output_root, false));
             return Err(error);
         }
     };
@@ -4563,6 +4611,7 @@ async fn run_online_demo(
     // host's online.
     if !probe_cache_file.is_file() {
         report_failure_output_root(&output_root, &mut fallback_output);
+        print_lines(&end_framing_lines(&output_root, false));
         return Err(format!(
             "the materializer's probe must persist its answer to the workspace metadata cache \
              at {}",
@@ -4571,6 +4620,7 @@ async fn run_online_demo(
         .into());
     }
 
+    print_lines(&end_framing_lines(&output_root, true));
     Ok(paths)
 }
 
@@ -4967,15 +5017,16 @@ async fn run_demo(tokens: Vec<std::ffi::OsString>) -> ExampleResult<()> {
                     )
                     .await
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    print_lines(&start_framing_lines(&roots.workspace_root));
+                    print_lines(&end_framing_lines(&roots.workspace_root, false));
+                    Err(error)
+                }
             }
         }
     };
 
-    let paths = outcome?;
-
-    println!("generated outputs root: {}", paths.output_root.display());
-    println!("sync executed: true");
+    outcome?;
 
     Ok(())
 }
@@ -5137,6 +5188,7 @@ mod tests {
                 std::fs::write(&bad_auth, b"{not json").expect("write malformed auth file");
 
                 super::FAILURE_ROOT_LINES.with(|buf| buf.borrow_mut().clear());
+                super::FRAMING_LINES.with(|buf| buf.borrow_mut().clear());
                 let error = super::run_online_demo(
                     super::ToolRoute::RealUpstream,
                     None,
@@ -5179,7 +5231,116 @@ mod tests {
                         );
                     }
                 });
+
+                // The run really prints the framing, not only the helpers'
+                // text: deleting a `print_lines` call in `run_online_demo`
+                // fails here. The auth failure lands after the start block and
+                // before the first sync rule, so the failure exit prints the
+                // closing block alone.
+                let framing: Vec<String> = super::FRAMING_LINES
+                    .with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
+                let expected_framing: Vec<String> = super::start_framing_lines(&durable_root)
+                    .iter()
+                    .chain(super::end_framing_lines(&durable_root, false).iter())
+                    .map(|line| plain(line))
+                    .collect();
+                assert_eq!(
+                    framing, expected_framing,
+                    "a failing run prints the start block and a closing block with the honest state"
+                );
             });
+    }
+
+    /// A reset failure exits through the shared `Err` arm, so the closing block
+    /// is printed exactly once: the start block never ran, and no exit may
+    /// frame itself twice.
+    #[test]
+    fn demo_online_reset_failure_prints_one_closing_block() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let temp = mediapm_utils::temp::output_dir().expect("temp root parent");
+                let blocker = temp.path().join("blocker");
+                std::fs::write(&blocker, b"not a directory").expect("seed file blocker");
+                let blocked_root = blocker.join("demo-online");
+
+                let mut args = super::DemoArgs::default();
+                args.example.workspace_root = Some(blocked_root.clone());
+                let roots = ExampleRoots::resolve_without_auth(
+                    &args.example,
+                    Path::new(env!("CARGO_MANIFEST_DIR")),
+                )
+                .expect("resolve roots");
+
+                super::FRAMING_LINES.with(|buf| buf.borrow_mut().clear());
+                super::run_online_demo(
+                    super::ToolRoute::RealUpstream,
+                    None,
+                    &roots,
+                    super::demo_timeouts(None),
+                    false,
+                    false,
+                    false,
+                    None,
+                    false,
+                )
+                .await
+                .expect_err("a root under a file cannot be created");
+
+                let framing: Vec<String> = super::FRAMING_LINES
+                    .with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
+                let expected: Vec<String> = super::end_framing_lines(&blocked_root, false)
+                    .iter()
+                    .map(|line| plain(line))
+                    .collect();
+                assert_eq!(
+                    framing, expected,
+                    "a reset failure prints the closing block once, from the shared error arm"
+                );
+            });
+    }
+
+    /// The framing blocks are exact: identity rule, root, and state at each end.
+    ///
+    /// The rule text comes from `mediapm_utils::report`, so the expectation
+    /// strips styling and pins the plain line a transcript shows. The state line
+    /// is compared whole: no trimming, so a padded or shortened state fails.
+    #[test]
+    fn framing_blocks_name_the_example_root_and_state() {
+        let root = Path::new("demo root");
+        let start: Vec<String> =
+            super::start_framing_lines(root).iter().map(|line| plain(line)).collect();
+        assert_eq!(
+            start,
+            [
+                format!("\u{2500}\u{2500} Example: mediapm_demo_online {}", "\u{2500}".repeat(40)),
+                "generated outputs root: demo root".to_string(),
+                "sync executed: pending".to_string(),
+            ]
+        );
+
+        for (executed, state) in [(true, "sync executed: true"), (false, "sync executed: false")] {
+            let end: Vec<String> =
+                super::end_framing_lines(root, executed).iter().map(|line| plain(line)).collect();
+            assert_eq!(
+                end,
+                [
+                    "generated outputs root: demo root".to_string(),
+                    state.to_string(),
+                    format!(
+                        "\u{2500}\u{2500} Example: mediapm_demo_online: done {}",
+                        "\u{2500}".repeat(34)
+                    ),
+                ]
+            );
+        }
+    }
+
+    /// Strips terminal styling so a framing assertion pins text, not colour.
+    fn plain(line: &str) -> String {
+        console::strip_ansi_codes(line).into_owned()
     }
 
     /// An explicit workspace root is caller-owned and must never be deleted by
@@ -7211,7 +7372,24 @@ mod tests {
         });
 
         super::OBSERVED_PHASES.with(|reports| reports.borrow_mut().clear());
+        super::FRAMING_LINES.with(|buf| buf.borrow_mut().clear());
         super::main().expect("example main should run to completion");
+
+        // The whole framing sequence, both phase rules included, in order:
+        // removing any `print_lines` call in `run_online_demo` fails here.
+        let framing: Vec<String> =
+            super::FRAMING_LINES.with(|buf| buf.borrow().iter().map(|line| plain(line)).collect());
+        let expected_framing: Vec<String> = super::start_framing_lines(roots.output_root())
+            .iter()
+            .cloned()
+            .chain([
+                mediapm_utils::report::format_rule("first sync"),
+                mediapm_utils::report::format_rule("second sync (idempotency)"),
+            ])
+            .chain(super::end_framing_lines(roots.output_root(), true))
+            .map(|line| plain(&line))
+            .collect();
+        assert_eq!(framing, expected_framing, "the run frames both syncs between start and end");
 
         let phases: Vec<&str> = super::OBSERVED_PHASES.with(|reports| {
             reports

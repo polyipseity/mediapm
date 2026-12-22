@@ -17,7 +17,7 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 
 ## Example invocation
 
-`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. `ExampleArgs` (`src/mediapm-example-support/src/args.rs`) declares the flags. Examples wrap phases in `report::format_rule` between `format_example_start`/`format_example_end` (`mediapm_demo_online` not yet); `mediapm_progress_*` stay fixture-pinned.
+`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. `ExampleArgs` (`src/mediapm-example-support/src/args.rs`) declares the flags. Examples wrap phases in `report::format_rule` between `format_example_start`/`format_example_end`; `mediapm_progress_*` stay fixture-pinned.
 
 | Flag | Effect |
 | --- | --- |

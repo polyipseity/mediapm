@@ -43,7 +43,7 @@ const SCANNED: &[&str] = &[
 
 /// Example roots whose sources frame themselves through the vocabulary.
 ///
-/// Every example but the documented [`UNFRAMED_EXAMPLES`] prints
+/// Every example but the documented [`EXEMPT_EXAMPLES`] prints
 /// developer-facing framing (`── Example: <name> ──` plus one rule per phase)
 /// and product-vocabulary lines inside it. The support modules and helper
 /// binaries under `examples/support/` are skipped: their output is raw
@@ -62,13 +62,6 @@ const EXEMPT_EXAMPLES: &[&str] = &[
     "src/mediapm/examples/mediapm_progress_tool_sync.rs",
     "src/mediapm/examples/mediapm_progress_workflow.rs",
 ];
-
-/// Example sources scanned for raw literals but not yet required to frame
-/// themselves.
-///
-/// `mediapm_demo_online` still prints its long-standing layout; the shared
-/// framing reaches it with the online demo's own rework.
-const UNFRAMED_EXAMPLES: &[&str] = &["src/mediapm/examples/mediapm_demo_online.rs"];
 
 /// Raw literals the shared vocabulary owns.
 ///
@@ -395,9 +388,6 @@ fn example_sources_use_the_shared_framing() {
 
     for file in &files {
         let relative = relative_path(&root, file);
-        if UNFRAMED_EXAMPLES.contains(&relative.as_str()) {
-            continue;
-        }
         let source =
             fs::read_to_string(file).unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
         let lines = code_lines(&source);
