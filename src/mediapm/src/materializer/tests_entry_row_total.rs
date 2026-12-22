@@ -125,17 +125,23 @@ async fn an_entry_row_total_is_the_number_of_advances_it_makes() {
     })
     .await;
 
-    for (case, (total, advances)) in [
-        ("a media entry that writes its variant", media_written),
-        ("a media entry with no hash to commit", media_skipped),
-        ("a media folder", folder),
-        ("a playlist", playlist),
-        ("a media folder whose variant name is refused", refused_folder),
+    for (case, (total, advances), expected_total) in [
+        ("a media entry that writes its variant", media_written, 1),
+        ("a media entry with no hash to commit", media_skipped, 1),
+        ("a media folder", folder, 1),
+        ("a playlist", playlist, 1),
+        // The variant name is refused before a file exists, and a folder is
+        // not a row, so nothing opens at all.
+        ("a media folder whose variant name is refused", refused_folder, 0),
     ] {
         assert_eq!(
             total, advances,
             "{case}: the total an entry row opens with is the advances it will see",
         );
-        assert_eq!(total, 1, "{case}: an entry row advances once, after its work returns");
+        assert_eq!(
+            total, expected_total,
+            "{case}: one row per file advances once after its work returns, and none opens when \
+             the entry fails before a file exists",
+        );
     }
 }

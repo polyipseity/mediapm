@@ -123,7 +123,7 @@ async fn a_second_run_over_an_unchanged_folder_reads_no_bytes() {
 
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "the document resolves the same archive and both members are on disk holding it, so the \
          folder has to be declined: {second:?}"
     );
@@ -162,7 +162,7 @@ async fn a_deleted_record_cache_costs_a_reread_and_nothing_else() {
 
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "the folder is still correct, so a missing cache must not turn a correct entry into a \
          write: {second:?}"
     );
@@ -270,7 +270,7 @@ async fn a_record_naming_another_hash_is_not_trusted() {
     );
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "reading the tampered member found the bytes the document resolves there after all, so \
          the folder is still correct: {second:?}"
     );
@@ -347,7 +347,7 @@ async fn an_empty_or_corrupt_record_cache_is_handled() {
 
         assert_eq!(
             (second.materialized_paths, second.skipped_paths, second.missing_paths),
-            (0, 1, 0),
+            (0, 2, 0),
             "{label} has to read as no records at all, which is the state a fresh workspace \
              starts in, and the folder is still correct: {second:?}"
         );
@@ -444,7 +444,7 @@ async fn an_unchanged_second_run_keeps_the_records_in_the_cache_file() {
     let second = entry.resync(None, None).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "both members still hold what the document resolves, so the second run writes nothing: \
          {second:?}"
     );
@@ -512,7 +512,7 @@ async fn a_mixed_run_keeps_the_records_of_the_paths_it_stood_still_for() {
     let second = run_sync(&paths, &document, &mut state, &cas, None, None).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (1, 2, 0),
+        (1, 3, 0),
         "the drifted playlist is written back and the intact entries are left alone: {second:?}"
     );
 
@@ -557,7 +557,7 @@ async fn a_dropped_entry_record_disappears_after_a_confirming_run() {
     let first = run_sync(&paths, &document, &mut state, &cas, None, None).await;
     assert_eq!(
         (first.materialized_paths, first.skipped_paths, first.missing_paths),
-        (1, 0, 0),
+        (2, 0, 0),
         "the first run has nothing recorded for the folder, so it has to write it: {first:?}"
     );
 

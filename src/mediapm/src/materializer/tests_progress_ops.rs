@@ -144,18 +144,21 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
 
     assert!(result.is_err(), "no CAS content is an error: {result:?}");
     let ops = recording.ops();
-    // Exact op sequence: overall bar (AddBar from with_overall, then SetTotal
-    // and SetTruncation from sync_hierarchy), the entry row's identity, the
-    // advance and red [F] marker with FinishError, then the overall finish.
+    // Exact op sequence: overall bar (AddBar from with_overall, then
+    // SetTruncation from sync_hierarchy), the entry row's identity, the
+    // advance and red [F] marker with FinishError, and the overall row's own
+    // advance and error finish. The overall total is declared by the entry row
+    // when it opens, so SetTotal follows the overall row's own setup.
     assert_eq!(
         ops,
         vec![
-            // Overall bar created by with_overall(), total set by sync_hierarchy.
+            // Overall bar created by with_overall().
             ProgressOp::AddBar { total: 1, label: "materializing".into() },
-            ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetTruncation { prefix: "materializing".into(), suffix: String::new() },
             // The phase declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
+            // The entry row declares its one file to the overall tally.
+            ProgressOp::SetTotal { total: 1 },
             // Per-entry bar: created on the entry's identity.
             ProgressOp::AddBar { total: 1, label: "test_file".into() },
             // The entry bar declares live work (Task 6 opt-in).
@@ -167,17 +170,16 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
                 prefix: "src1 [default]".into(),
                 suffix: "test_file".into(),
             },
-            // Failed: advance(1) on entry_bar, the red `[F]` marker, then
-            // FinishError.
+            // Failed: advance(1) on entry_bar, which also advances the overall
+            // row, then the red `[F]` marker and FinishError.
+            ProgressOp::Advance { delta: 1 },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
                 prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "test_file".into(),
             },
             ProgressOp::FinishError,
-            // Overall bar: advance(1) after the entry completes, then the
-            // matching error finish.
-            ProgressOp::Advance { delta: 1 },
+            // The overall row's matching error finish.
             ProgressOp::FinishError,
         ],
         "\nops mismatch — expected the overall bar plus the failed entry row",
@@ -367,17 +369,16 @@ async fn sync_hierarchy_marks_a_failed_folder_entry() {
 
     assert!(result.is_err(), "a rejected variant name must fail the entry: {result:?}");
     let ops = recording.ops();
-    let finish = ops
-        .iter()
-        .position(|op| matches!(op, ProgressOp::FinishError))
-        .expect("a refused variant name finishes the entry bar with an error");
-    assert_eq!(
-        ops.get(finish.saturating_sub(1)),
-        Some(&ProgressOp::SetTruncation {
-            prefix: "\x1b[31m[F]\x1b[0m src1".into(),
-            suffix: "album".into(),
-        }),
-        "the label installed before the error finish must carry [F]; got {ops:?}",
+    // A folder is not a row, and the variant name is refused before any file
+    // exists, so no entry row opens to carry a marker. The overall row is the
+    // one that reports the failure.
+    assert!(
+        !ops.iter().any(|op| matches!(op, ProgressOp::AddBar { label, .. } if label == "album")),
+        "no entry row opens for a variant refused before a file exists; got {ops:?}",
+    );
+    assert!(
+        ops.iter().any(|op| matches!(op, ProgressOp::FinishError)),
+        "the overall row must carry the error; got {ops:?}",
     );
 }
 

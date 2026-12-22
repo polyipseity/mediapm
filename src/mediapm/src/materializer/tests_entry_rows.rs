@@ -32,8 +32,15 @@ fn rendered_prefixes(tracker: &RecordingProgressTracker) -> Vec<String> {
 #[test]
 fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     let tracker = RecordingProgressTracker::new();
-    let bar =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), "Music/album", "album-id", "", 1);
+    let tally = FileTally::new(None);
+    let bar = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "Music/album",
+        "album-id",
+        "",
+        1,
+    );
     bar.finish("F");
     bar.finish_error();
 
@@ -60,13 +67,14 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
 #[test]
 fn a_dropped_row_finishes_error_and_a_finished_row_is_left_alone() {
     let tracker = RecordingProgressTracker::new();
+    let tally = FileTally::new(None);
     {
         let _abandoned =
-            EntryRowBar::create(Some(Arc::new(tracker.clone())), "gone", "gone-id", "", 1);
+            EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "gone", "gone-id", "", 1);
     }
     {
         let finished =
-            EntryRowBar::create(Some(Arc::new(tracker.clone())), "kept", "kept-id", "", 1);
+            EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "kept", "kept-id", "", 1);
         finished.finish_success();
     }
 
@@ -97,8 +105,9 @@ fn a_dropped_row_finishes_error_and_a_finished_row_is_left_alone() {
 #[test]
 fn a_media_row_carries_its_resolved_variant() {
     let tracker = RecordingProgressTracker::new();
+    let tally = FileTally::new(None);
     let mut bar =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), "song.mkv", "song-id", "", 1);
+        EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "song.mkv", "song-id", "", 1);
     bar.set_variant("remaster");
     bar.finish("W");
     bar.finish_warning();
@@ -116,22 +125,36 @@ fn a_media_row_carries_its_resolved_variant() {
     );
 }
 
-/// A folder row and the variant sub-bar under it share the media id, and
-/// the sub-bar adds the variant it writes.
+/// Two file rows of one folder share the media id and name their own variants.
 ///
-/// Both rows come from the real constructor the folder arm uses, recorded
-/// through a [`RecordingProgressTracker`], so nothing here builds a label
-/// by hand. The shared media id is the point: the parent row covers every
-/// variant of the entry and names none of its own, each sub-bar names one,
-/// and the media id ties parent and children together in one column.
+/// A folder is not a row: every file it writes opens one, so the rows are the
+/// members and the media id is what ties them to the entry they came from.
+/// Both come from the real constructor the folder arm uses, recorded through
+/// a [`RecordingProgressTracker`], so nothing here builds a label by hand.
 #[test]
-fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
+fn folder_file_rows_share_the_media_id_and_name_their_variants() {
     let tracker = RecordingProgressTracker::new();
-    let parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
-    let sub_bar =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "links", 3);
-    parent.finish_success();
-    sub_bar.finish_success();
+    let tally = FileTally::new(None);
+    let first = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "album/a.bin",
+        "album-id",
+        "links",
+        1,
+    );
+    let second = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "album/b.bin",
+        "album-id",
+        "links",
+        1,
+    );
+    first.advance(1);
+    first.finish_success();
+    second.advance(1);
+    second.finish_success();
 
     let ops = tracker.ops();
     let seeds: Vec<(u64, String)> = ops
@@ -143,15 +166,13 @@ fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
         .collect();
     assert_eq!(
         seeds,
-        vec![(1, "album".to_string()), (3, "links".to_string())],
-        "the parent totals the one file its entry writes, the sub-bar totals the \
-         variant's files, and the seeds name the entry and the variant; got {ops:?}",
+        vec![(1, "links".to_string()), (1, "links".to_string())],
+        "each row totals the one file it writes, and the seed names the variant; got {ops:?}",
     );
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec!["album-id".to_string(), "album-id [links]".to_string(),],
-        "the parent opens on the entry's identity and the sub-bar adds the variant; \
-         got {ops:?}",
+        vec!["album-id [links]".to_string(), "album-id [links]".to_string()],
+        "both rows carry the entry's media id and the variant they write; got {ops:?}",
     );
 }
 
@@ -165,16 +186,21 @@ fn a_folder_row_and_its_variant_sub_bar_share_the_media_id() {
 #[test]
 fn no_row_render_carries_a_phase_tag() {
     let tracker = RecordingProgressTracker::new();
-    let parent = EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "", 1);
-    let sub_bar =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), "album", "album-id", "links", 3);
+    let tally = FileTally::new(None);
+    let folder_member = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "album/a.bin",
+        "album-id",
+        "links",
+        1,
+    );
     let mut media =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), "song.mkv", "song-id", "", 1);
+        EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "song.mkv", "song-id", "", 1);
     media.set_variant("remaster");
     media.finish("W");
     media.finish_warning();
-    parent.finish_success();
-    sub_bar.finish_success();
+    folder_member.finish_success();
 
     for prefix in rendered_prefixes(&tracker) {
         for tag in ["stg", "vrf", "cmt", "wrt"] {

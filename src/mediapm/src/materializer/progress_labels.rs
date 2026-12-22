@@ -96,8 +96,7 @@ pub struct MaterializationBarLabel {
     pub media_id: String,
     /// Variant this row writes, rendered bracketed, e.g. `[remaster]`.
     /// Elastic like [`Self::media_id`]. Empty while the variant is not yet
-    /// resolved, on a folder row that covers every variant of the entry,
-    /// and on the overall bar.
+    /// resolved and on the overall bar.
     pub variant: String,
     /// Basename of the hierarchy entry, e.g. `"song.mkv"`. On a child row
     /// this is the whole suffix, cut from the left so the extension survives.

@@ -12,23 +12,22 @@ use super::tests_common::{
 
 use super::*;
 
-/// A folder row and a playlist row each advance once and finish on success.
+/// A folder's file row and a playlist row each advance once and finish on
+/// success.
 ///
 /// Both rows used to be checked by the phase tag they carried, which the
 /// label no longer renders. What the tag walk was standing in for is still
-/// real and is what this pins: each arm advances its row once when its
-/// work returns and terminates the row on success. This drives a real
-/// `sync_hierarchy` rather than bars in isolation, because the arms
-/// advance and finish deep inside the folder and playlist work, and a
-/// test that reached for the bar directly would pass with the arms no
-/// longer driving their rows at all.
+/// real and is what this pins: each file row advances once when its file
+/// lands and terminates on success. This drives a real `sync_hierarchy`
+/// rather than bars in isolation, because the arms advance and finish deep
+/// inside the folder and playlist work, and a test that reached for the bar
+/// directly would pass with the arms no longer driving their rows at all.
 ///
-/// The variant here is a plain file rather than a ZIP, so no sub-bar
-/// opens under the folder. The archive case, where a parent row opens a
-/// sub-bar of its own, is in
-/// `a_zip_folder_variant_opens_a_sub_bar_under_its_parent_row`.
+/// A folder is not a row: its plain variant opens one file row, seeded with
+/// the variant name. The archive case, where one row opens per member, is in
+/// `a_zip_folder_variant_opens_one_row_per_member`.
 #[tokio::test]
-async fn a_folder_row_and_a_playlist_row_advance_and_terminate() {
+async fn a_folder_file_row_and_a_playlist_row_advance_and_terminate() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -59,7 +58,7 @@ async fn a_folder_row_and_a_playlist_row_advance_and_terminate() {
     .expect("sync_hierarchy should succeed");
 
     let recorded = recording.recorded();
-    for label in ["album", "playlists/rickroll.m3u8"] {
+    for label in ["default", "playlist"] {
         let bar = bar_opened_as(&recorded, label);
         let ops = row_ops(&recorded, bar);
         assert_eq!(
@@ -74,55 +73,23 @@ async fn a_folder_row_and_a_playlist_row_advance_and_terminate() {
     }
 }
 
-/// A ZIP folder variant opens a sub-bar under its parent row, with one
-/// unit per member the archive held.
+/// A ZIP folder variant opens one row per member, and each row advances once.
 ///
-/// The sibling test `a_folder_row_and_its_variant_sub_bar_share_the_media_id`
-/// builds both labels from their constructors and so pins the agreement
-/// between the two rows without ever opening an archive. It cannot see
-/// whether the arm takes the ZIP branch at all: the branch is one
-/// `is_zip_content` call at the top of the per-variant work, and a
-/// constructor-level test supplies the extracted member count itself, so an
-/// arm that stopped reading ZIP content would still pass it.
+/// The sibling test `folder_file_rows_share_the_media_id_and_name_their_variants`
+/// builds the labels from their constructors and so pins the agreement between
+/// the rows without ever opening an archive. It cannot see whether the arm takes
+/// the ZIP branch at all: the branch is one `is_zip_content` call at the top of
+/// the per-variant work, and a constructor-level test supplies the extracted
+/// member count itself, so an arm that stopped reading ZIP content would still
+/// pass it.
 ///
-/// This one drives the whole `sync_hierarchy`, so the archive is what
-/// decides the arm. What it pins:
-///
-/// the parent row reaches its write phase — its second identity install —
-/// before the sub-bar exists, which is what makes the two rows read as one
-/// piece of work rather than a parent that moved on while its children
-/// still write;
-///
-/// the sub-bar's total is the number of members the archive held, not the
-/// one file a non-archive variant writes, so the fraction beside the member
-/// rows is the archive's shape;
-///
-fn truncation_prefixes(ops: &[ProgressOp]) -> Vec<String> {
-    ops.iter()
-        .filter_map(|op| match op {
-            ProgressOp::SetTruncation { prefix, .. } => Some(prefix.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn add_bar_seeds(ops: &[ProgressOp]) -> Vec<(u64, String)> {
-    ops.iter()
-        .filter_map(|op| match op {
-            ProgressOp::AddBar { total, label } => Some((*total, label.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// each advance is tagged to the sub-bar's own row and not to the parent's,
-/// which is what [`BarId::index`] is for, so the parent cannot appear to
-/// finish its members;
-///
-/// and the members land on disk, so the extraction ran rather than a bar
-/// having been opened over an archive that was never read.
+/// This one drives the whole `sync_hierarchy`, so the archive is what decides
+/// the arm. What it pins: every member gets its own row (a folder is not a row
+/// and a variant is not a row), each row advances exactly once and finishes on
+/// success, and the members land on disk, so the extraction ran rather than a
+/// bar having been opened over an archive that was never read.
 #[tokio::test]
-async fn a_zip_folder_variant_opens_a_sub_bar_under_its_parent_row() {
+async fn a_zip_folder_variant_opens_one_row_per_member() {
     let root = mediapm_utils::temp::output_dir().unwrap();
     let paths = MediaPmPaths::from_root(root.path());
     let cas = open_hierarchy_cas(&paths).await;
@@ -155,55 +122,45 @@ async fn a_zip_folder_variant_opens_a_sub_bar_under_its_parent_row() {
 
     let ops = recording.ops();
     assert_eq!(
-        truncation_prefixes(&ops),
-        vec!["materializing".to_string(), "src1".to_string(), "src1 [default]".to_string(),],
-        "the parent row names the media id, and the member row under it adds the variant; \
-         got {ops:?}",
-    );
-    assert_eq!(
         add_bar_seeds(&ops),
         vec![
             (1, "materializing".to_string()),
-            (1, "album".to_string()),
-            (2, "default".to_string()),
+            (1, "default".to_string()),
+            (1, "default".to_string()),
         ],
-        "the sub-bar's total is the archive's member count, not the one file a plain variant \
-         writes; got {ops:?}",
+        "one row per member, each totalling the one file it writes; got {ops:?}",
+    );
+    assert_eq!(
+        truncation_prefixes(&ops),
+        vec![
+            "materializing".to_string(),
+            "src1 [default]".to_string(),
+            "src1 [default]".to_string(),
+        ],
+        "each member row names the media id and the variant it writes; got {ops:?}",
     );
 
     let recorded = recording.recorded();
-    let parent_bar = bar_opened_as(&recorded, "album");
-    let sub_bar = bar_opened_as(&recorded, "default");
-    assert_ne!(parent_bar, sub_bar, "the member rows are their own row, not the folder's");
-
-    let sub_bar_at = recorded
+    let member_bars: Vec<BarId> = recorded
         .iter()
-        .position(
-            |entry| matches!(&entry.op, ProgressOp::AddBar { label, .. } if label == "default"),
-        )
-        .expect("the archive opens one sub-bar for its variant");
-    let parent_installs_before = recorded
-        .iter()
-        .take(sub_bar_at)
-        .filter(|entry| {
-            entry.bar == parent_bar && matches!(entry.op, ProgressOp::SetTruncation { .. })
+        .filter_map(|entry| match &entry.op {
+            ProgressOp::AddBar { label, .. } if label == "default" => Some(entry.bar),
+            _ => None,
         })
-        .count();
-    assert_eq!(
-        parent_installs_before, 1,
-        "the parent row opens with its identity once — there is no write-phase re-install now the \
-         label carries no phase — before the member rows exist; got {recorded:?}",
-    );
-
-    let member_advances = recorded
-        .iter()
-        .filter(|entry| entry.bar == sub_bar && matches!(entry.op, ProgressOp::Advance { .. }))
-        .count();
-    assert_eq!(
-        member_advances,
-        members.len(),
-        "one advance per extracted member, tagged to the sub-bar; got {recorded:?}",
-    );
+        .collect();
+    assert_eq!(member_bars.len(), members.len(), "one row per member; got {recorded:?}");
+    for bar in member_bars {
+        let ops = row_ops(&recorded, bar);
+        assert_eq!(
+            ops.iter().filter(|op| matches!(op, ProgressOp::Advance { delta: 1 })).count(),
+            1,
+            "each member row advances once for its one file; got {ops:?}",
+        );
+        assert!(
+            matches!(ops.last(), Some(ProgressOp::FinishSuccess)),
+            "each member row terminates on success; got {ops:?}",
+        );
+    }
 
     for member in members {
         let written = root.path().join("album").join(member.0);
@@ -214,6 +171,24 @@ async fn a_zip_folder_variant_opens_a_sub_bar_under_its_parent_row() {
             written.display(),
         );
     }
+}
+
+fn truncation_prefixes(ops: &[ProgressOp]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|op| match op {
+            ProgressOp::SetTruncation { prefix, .. } => Some(prefix.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn add_bar_seeds(ops: &[ProgressOp]) -> Vec<(u64, String)> {
+    ops.iter()
+        .filter_map(|op| match op {
+            ProgressOp::AddBar { total, label } => Some((*total, label.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The [`BarId`] of the bar the recorder logged under `label`.
@@ -331,7 +306,7 @@ async fn a_failed_playlist_row_carries_the_failure_marker() {
 
     assert!(result.is_err(), "an unknown reference must fail the playlist: {result:?}");
     let recorded = recording.recorded();
-    let bar = bar_opened_as(&recorded, "playlists/broken.m3u8");
+    let bar = bar_opened_as(&recorded, "playlist");
     let ops = row_ops(&recorded, bar);
     assert!(
         matches!(ops.last(), Some(ProgressOp::FinishError)),
@@ -346,7 +321,8 @@ async fn a_failed_playlist_row_carries_the_failure_marker() {
             ProgressOp::SetTruncation { prefix, .. } => Some(prefix.as_str()),
             _ => None,
         }),
-        Some("\x1b[31m[F]\x1b[0m"),
-        "the failure marker must lead the row's prefix; got {ops:?}",
+        Some("\x1b[31m[F]\x1b[0m [playlist]"),
+        "the failure marker must lead the row's prefix, before the synthetic variant; \
+         got {ops:?}",
     );
 }

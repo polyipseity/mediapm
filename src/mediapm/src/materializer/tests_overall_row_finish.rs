@@ -207,7 +207,7 @@ async fn the_overall_row_fails_when_a_folder_variant_path_is_a_directory() {
     assert_eq!(
         entry_finishes(&recording),
         vec![ProgressOp::FinishError],
-        "the folder row must carry the error; got {ops:?}",
+        "the file row that failed must carry the error; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
@@ -264,9 +264,9 @@ async fn the_run_fails_when_a_folder_variant_names_bytes_the_store_lost() {
     }
     assert_eq!(
         entry_finishes(&recording),
-        vec![ProgressOp::FinishError],
-        "the folder row raised, so it must finish as an error rather than as a warning; \
-         got {ops:?}",
+        Vec::new(),
+        "a folder is not a row and the lost object fails before any file row opens, so there is \
+         no entry row to carry an error; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
@@ -337,8 +337,9 @@ async fn the_overall_row_finishes_success_when_a_zip_folder_variant_holds_no_mem
     );
     assert_eq!(
         finish_of_bar_opened_as(&recording, FOLDER_PATH),
-        Some(ProgressOp::FinishWarning),
-        "the folder row must carry the warning that names the notice; got {ops:?}",
+        None,
+        "an archive with no member opens no file row, so the notice is the only report of it; \
+         got {ops:?}",
         ops = recording.recorded()
     );
     assert_eq!(
@@ -406,8 +407,9 @@ async fn the_overall_row_finishes_success_when_a_folder_resolves_to_no_variants(
     );
     assert_eq!(
         entry_finishes(&recording),
-        vec![ProgressOp::FinishWarning],
-        "the folder row must carry the warning that names the notice; got {ops:?}",
+        Vec::new(),
+        "a folder with no variant opens no file row, so the notice is the only report of it; \
+         got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(
@@ -458,7 +460,7 @@ async fn the_overall_row_fails_when_a_folder_mixes_a_blocked_and_a_good_variant(
     assert_eq!(
         entry_finishes(&recording),
         vec![ProgressOp::FinishError],
-        "the folder row must carry the error; got {ops:?}",
+        "the file row that failed must carry the error; got {ops:?}",
         ops = recording.ops()
     );
     assert_eq!(

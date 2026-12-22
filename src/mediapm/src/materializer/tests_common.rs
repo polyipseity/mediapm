@@ -336,11 +336,11 @@ pub(super) fn folder_only_document(variant_hash: &str) -> MediaPmDocument {
 ///
 /// The playlist node and the `playlists` folder that held it are dropped,
 /// which leaves exactly two entries: one media file at `song` and one folder at
-/// `album`. Two entries are what lets a counter be read unambiguously. A folder
-/// is one hierarchy path however many members it holds, so a folder that wrote
-/// some of its members still contributes one path, and a document holding
-/// nothing but that folder cannot say whether `materialized_paths == 1` means
-/// the folder wrote or the run failed to count it at all.
+/// `album`. Two entries are what lets a counter be read unambiguously. The
+/// counters count managed files, so a folder's contribution is a number rather
+/// than one path; the media entry's single file is the fixed part the folder's
+/// count is read against, which a document holding nothing but the folder could
+/// not provide.
 pub(super) fn folder_and_media_document(variant_hash: &str) -> MediaPmDocument {
     let mut document = folder_and_playlist_document(variant_hash);
     document.hierarchy.retain(|node| {
@@ -501,8 +501,9 @@ pub(super) async fn write_folder_over_archive(members: &[(&str, &[u8])]) -> Writ
     let first = run_sync(&paths, &document, &mut state, &cas, None, None).await;
     assert_eq!(
         (first.materialized_paths, first.skipped_paths, first.missing_paths),
-        (1, 0, 0),
-        "the first run has nothing recorded for the folder, so it must write it: {first:?}"
+        (members.len(), 0, 0),
+        "the first run has nothing recorded for the folder, so it must write every member: \
+         {first:?}"
     );
 
     let folder = paths.hierarchy_root_dir.join(FOLDER_PATH);
@@ -537,6 +538,14 @@ pub(super) async fn write_playlist() -> WrittenEntry {
         (first.materialized_paths, first.skipped_paths, first.missing_paths),
         (2, 0, 0),
         "the first run has nothing recorded for either entry, so it must write both: {first:?}"
+    );
+
+    assert_eq!(
+        state.managed_files.get(PLAYLIST_PATH).map(|record| record.variant.as_str()),
+        Some("playlist"),
+        "the rendered playlist is a managed file like any other, so the state manifest records it \
+         under the synthetic variant: {:?}",
+        state.managed_files
     );
 
     let playlist = paths.hierarchy_root_dir.join(PLAYLIST_PATH);

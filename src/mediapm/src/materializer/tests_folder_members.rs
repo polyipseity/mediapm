@@ -67,7 +67,7 @@ async fn a_folder_whose_every_member_is_correct_is_skipped() {
         written.resync(Some(Arc::new(recording.clone())), Some(Arc::new(overall.clone()))).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "the run resolved the archive the first run wrote and every member is still there, so it \
          must decline the folder and write nothing: {second:?}"
     );
@@ -127,9 +127,9 @@ async fn a_folder_with_one_drifted_member_is_written_again() {
     let second = written.resync(None, None).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (1, 0, 0),
+        (2, 0, 0),
         "one member no longer holds what the document resolves, so the folder must be written \
-         again and must not be reported as a skip: {second:?}"
+         again, every member with it, and must not be reported as a skip: {second:?}"
     );
     assert_eq!(
         std::fs::read(&drifted).unwrap(),
@@ -141,6 +141,35 @@ async fn a_folder_with_one_drifted_member_is_written_again() {
         std::fs::read(written.output.join(UNTOUCHED_MEMBER)).unwrap(),
         FIRST_PAYLOAD,
         "the member that never drifted must still hold what the document resolves"
+    );
+}
+
+/// A folder holding nested members counts every extracted file, one per member.
+///
+/// The member path is where the count could go wrong: a nested member is one
+/// file under a directory the archive creates, not a directory of its own, so
+/// the report must count it exactly like a top-level one.
+#[tokio::test]
+async fn a_folder_with_nested_members_counts_every_file() {
+    const NESTED_MEMBER: &str = "nested/deep.bin";
+    const NESTED_PAYLOAD: &[u8] = b"nested member payload";
+    let mut written = write_folder_over_archive(&[
+        (FIRST_MEMBER, FIRST_PAYLOAD),
+        (NESTED_MEMBER, NESTED_PAYLOAD),
+    ])
+    .await;
+
+    let second = written.resync(None, None).await;
+    assert_eq!(
+        (second.materialized_paths, second.skipped_paths, second.missing_paths),
+        (0, 2, 0),
+        "both extracted files, the nested one included, are already correct, so both are \
+         skipped: {second:?}"
+    );
+    assert_eq!(
+        std::fs::read(written.output.join(NESTED_MEMBER)).unwrap(),
+        NESTED_PAYLOAD,
+        "the nested member has to be one file at its member path, not a directory standing for it"
     );
 }
 
@@ -166,9 +195,9 @@ async fn a_folder_with_a_deleted_member_is_written_again() {
     let second = written.resync(None, None).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (1, 0, 0),
-        "the record still names the member but the file is gone, so the folder must be written: \
-         {second:?}"
+        (2, 0, 0),
+        "the record still names the member but the file is gone, so the folder must be written, \
+         every member with it: {second:?}"
     );
     assert_eq!(
         std::fs::read(&deleted).unwrap(),
@@ -205,7 +234,7 @@ async fn a_file_the_document_never_asked_for_does_not_stop_the_folder_being_skip
     let second = written.resync(None, None).await;
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
-        (0, 1, 0),
+        (0, 2, 0),
         "both members the document resolves are correct, so the folder is correct and the file \
          beside them is none of this run's business: {second:?}"
     );
@@ -438,7 +467,7 @@ async fn a_folder_whose_file_member_lands_first_stays_a_notice() {
 
     assert_eq!(
         (report.missing_paths, report.materialized_paths, report.skipped_paths),
-        (0, 1, 0),
+        (0, 3, 0),
         "the refused member is a notice, not a missing path; the media entry beside it wrote: \
          {report:?}"
     );

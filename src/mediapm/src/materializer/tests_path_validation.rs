@@ -153,10 +153,11 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
         recording.ops(),
         vec![
             ProgressOp::AddBar { total: 1, label: "materializing".into() },
-            ProgressOp::SetTotal { total: 1 },
             ProgressOp::SetTruncation { prefix: "materializing".into(), suffix: String::new() },
             // The phase declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
+            // The entry row declares its one file to the overall tally.
+            ProgressOp::SetTotal { total: 1 },
             ProgressOp::AddBar { total: 1, label: "AC_DC".into() },
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
@@ -165,12 +166,12 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             // on the right, and the label carries no phase.
             ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
             ProgressOp::Advance { delta: 1 },
+            ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
                 prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "AC_DC".into(),
             },
             ProgressOp::FinishError,
-            ProgressOp::Advance { delta: 1 },
             ProgressOp::FinishError,
         ],
         "the interpolated separator must be sanitized out of the committed path; the \

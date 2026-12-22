@@ -132,8 +132,11 @@ pub struct MediaPackage {
 /// A report is a persisted artifact, so its shape carries an integer version
 /// beside its counters. Bumping this is how a reader tells a report with the
 /// current namespaces and counters from an older one; the version moves only
-/// when a namespace, a counter, or a field is added, removed, or renamed.
-pub const SYNC_REPORT_VERSION: u32 = 7;
+/// when a namespace, a counter, or a field is added, removed, or renamed, or
+/// when a counter's meaning changes. Version 8 is the file-count meaning of the
+/// materialization counters: they used to count hierarchy entries, and a
+/// folder entry is one entry that writes many files.
+pub const SYNC_REPORT_VERSION: u32 = 8;
 
 /// Tool provisioning counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,17 +185,17 @@ pub struct WorkflowStep {
 /// Materialization counters in a [`SyncSummary`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaterializeStep {
-    /// Number of hierarchy paths materialized to the resolved library root.
+    /// Number of managed files materialized to the resolved library root.
     pub paths: usize,
-    /// Number of hierarchy paths the run left untouched because a record named
+    /// Number of managed files the run left untouched because a record named
     /// the resolved hash and the target still matched what that hash names.
     /// A hardlink or symlink is compared through the object it names; a copy
     /// or reflink falls back to length and then a streamed hash, so a
     /// same-length edit is not a skip.
     pub skipped: usize,
-    /// Number of stale hierarchy paths removed.
+    /// Number of stale managed files removed.
     pub removed: usize,
-    /// Reserved count of hierarchy paths the run left unwritten. Unavailable
+    /// Reserved count of managed files the run left unwritten. Unavailable
     /// content raises an error, so the materializer reports zero; any nonzero
     /// value still makes the run an error.
     pub missing: usize,
@@ -217,10 +220,12 @@ pub struct MaterializeStep {
 /// a record already named the resolved hash and the target still holds it. A
 /// hardlink or symlink is compared through the object it names; a copy or
 /// reflink is checked by length and then by hash, so a same-length edit is not
-/// a skip. `materialize.missing` is a reserved count of paths left unwritten:
-/// content the run cannot produce now raises an error, so the materializer
-/// keeps the count at zero. The field still feeds the summary and exit rules,
-/// where any nonzero value remains an error.
+/// a skip. Every materialization counter counts managed files, not hierarchy
+/// entries: a folder entry is one entry that writes as many files as its
+/// variants hold. `materialize.missing` is a reserved count of files left
+/// unwritten: content the run cannot produce now raises an error, so the
+/// materializer keeps the count at zero. The field still feeds the summary and
+/// exit rules, where any nonzero value remains an error.
 ///
 /// How the counters become an icon and an exit status is one rule, in
 /// [`crate::output::sync_outcome`], with a short version: a missing path or a
@@ -281,30 +286,32 @@ pub struct WorkflowSyncSummary {
 
 /// Aggregate result of the materialization phase.
 ///
-/// A `missing_paths` count above zero would make both the screen's overall
-/// row and the phase's summary line report an error. The materializer keeps
-/// it at zero because content the run cannot produce raises instead. A
-/// `skipped_paths` count is clean and is not asked about anywhere.
+/// Every counter counts managed files, not hierarchy entries: one folder entry
+/// writes as many files as its variants hold, and one playlist entry writes
+/// one rendered file. A `missing_paths` count above zero would make both the
+/// screen's overall row and the phase's summary line report an error. The
+/// materializer keeps it at zero because content the run cannot produce raises
+/// instead. A `skipped_paths` count is clean and is not asked about anywhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaterializationSyncSummary {
-    /// Paths materialized (new or updated).
+    /// Managed files materialized (new or updated).
     pub materialized_paths: usize,
-    /// Paths the run left untouched because a record named the resolved hash
-    /// and the target still matched what that hash names. A hardlink or
-    /// symlink is compared through the object it names; a copy or reflink
-    /// falls back to length and then a streamed hash, so a same-length edit
-    /// is not a skip.
+    /// Managed files the run left untouched because a record named the
+    /// resolved hash and the target still matched what that hash names. A
+    /// hardlink or symlink is compared through the object it names; a copy or
+    /// reflink falls back to length and then a streamed hash, so a same-length
+    /// edit is not a skip.
     pub skipped_paths: usize,
-    /// Reserved count of paths the run left unwritten; currently zero because
-    /// content the run cannot produce raises instead.
+    /// Reserved count of managed files the run left unwritten; currently zero
+    /// because content the run cannot produce raises instead.
     pub missing_paths: usize,
-    /// Stale paths removed.
+    /// Stale managed files removed.
     pub removed_paths: usize,
     /// Empty parent directories removed after stale-path cleanup.
     pub removed_empty_dirs: usize,
     /// Findings from the write path, one `Δ` line each at the phase printer.
     pub warnings: Vec<String>,
-    /// Paths the phase could not write, one `✗` line at the phase printer.
+    /// Files the phase could not write, one `✗` line at the phase printer.
     pub errors: Vec<String>,
 }
 
@@ -893,5 +900,20 @@ mod tests {
                 .collect();
             assert_eq!(after, inodes, "an unchanged export must not replace the contract files");
         }
+    }
+
+    /// The sync report version moves only on purpose.
+    ///
+    /// A report is a persisted artifact read by machines, so the number is
+    /// pinned rather than compared to itself: a counter whose meaning changes
+    /// without a bump would let an old report parse as a current one. Task 9
+    /// changed the materialization counters from hierarchy entries to managed
+    /// files, which is why this is 8.
+    #[test]
+    fn sync_report_version_is_pinned() {
+        assert_eq!(
+            SYNC_REPORT_VERSION, 8,
+            "bump this pin with the version when the report shape or a counter's meaning changes"
+        );
     }
 }

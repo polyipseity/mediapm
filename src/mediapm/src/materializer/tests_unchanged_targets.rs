@@ -544,6 +544,7 @@ async fn an_untouched_output_skips_whatever_method_produced_it() {
             .map(|(relative_path, _, _)| (relative_path.clone(), hash.to_string()))
             .collect(),
         outputs: OutputCache::open(&paths),
+        tally: FileTally::new(None),
     };
     for (relative_path, target, label) in &outputs {
         assert!(

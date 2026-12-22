@@ -122,9 +122,9 @@ async fn a_playlist_whose_body_drifted_is_written_again() {
 
 /// A playlist whose body was deleted is written again.
 ///
-/// A playlist records nothing in `state.managed_files`, so nothing survives the
-/// deletion to say the entry was ever written, and the file's absence is the
-/// only thing that settles it.
+/// The record in `state.managed_files` says a body was written, but the file is
+/// gone, so the record's hash cannot be confirmed against anything and the
+/// absence is what settles it.
 #[tokio::test]
 async fn a_playlist_whose_body_was_deleted_is_written_again() {
     let mut written = write_playlist().await;
@@ -140,8 +140,8 @@ async fn a_playlist_whose_body_was_deleted_is_written_again() {
     assert_eq!(
         (second.materialized_paths, second.skipped_paths, second.missing_paths),
         (1, 1, 0),
-        "the playlist body is gone and nothing records that it was ever written, so the entry \
-         must be written while the media entry it references is declined: {second:?}"
+        "the playlist body is gone, so its record cannot be confirmed against a file, and \
+         the entry must be written while the media entry it references is declined: {second:?}"
     );
     assert_eq!(
         std::fs::read(&written.output).unwrap(),
@@ -244,7 +244,7 @@ async fn a_playlist_whose_path_is_a_directory_fails() {
          not own"
     );
     assert_eq!(
-        finish_of_bar_opened_as(&recording, PLAYLIST_PATH),
+        finish_of_bar_opened_as(&recording, "playlist"),
         Some(ProgressOp::FinishError),
         "the playlist row must also report the failure; got {ops:?}",
         ops = recording.recorded()

@@ -118,28 +118,31 @@ use self::zip_reader::{
 
 /// Summary of one `sync_hierarchy` invocation.
 ///
-/// The path counts are disjoint and mean different things, which is why they
-/// are separate counters rather than one counter and an interpretation.
-/// [`Self::skipped_paths`] is a clean outcome: the library matched what this
-/// run resolved, so the run wrote nothing. How much that match was proved
-/// depends on the method that produced each output, which
-/// [`Self::skipped_paths`] describes. [`Self::missing_paths`] is reserved and
-/// stays zero: an entry whose content is unavailable now raises an error.
+/// Every counter here counts managed files, not hierarchy entries: a folder
+/// entry is one path that writes as many files as its variants hold, and a
+/// playlist entry is one path that writes one file. The counts are disjoint
+/// and mean different things, which is why they are separate counters rather
+/// than one counter and an interpretation. [`Self::skipped_paths`] is a clean
+/// outcome: the library matched what this run resolved, so the run wrote
+/// nothing. How much that match was proved depends on the method that
+/// produced each output, which [`Self::skipped_paths`] describes.
+/// [`Self::missing_paths`] is reserved and stays zero: an entry whose content
+/// is unavailable now raises an error.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MaterializeReport {
-    /// Number of hierarchy paths materialized (new or updated).
+    /// Number of managed files materialized (new or updated).
     pub materialized_paths: usize,
-    /// Number of hierarchy paths the run left untouched because each already
+    /// Number of managed files the run left untouched because each already
     /// matched the resolved content. A hardlinked or symlinked output is
     /// checked against the CAS object it links to, and a reflinked or copied
     /// one is checked by length and then by hash; the materializer's
     /// `target_already_holds` says what each of those establishes.
     pub skipped_paths: usize,
-    /// Reserved count of hierarchy paths the run left unwritten because it
+    /// Reserved count of managed files the run left unwritten because it
     /// could not produce their output. Such an entry now raises an error, so
     /// the materializer reports zero here.
     pub missing_paths: usize,
-    /// Number of stale hierarchy paths removed.
+    /// Number of stale managed files removed.
     pub removed_paths: usize,
     /// Number of empty parent directories removed after stale path cleanup.
     pub removed_empty_dirs: usize,
@@ -153,15 +156,22 @@ pub struct MaterializeReport {
 /// confusion these counters exist to remove: a variant that resolved no
 /// content hash and a variant already on disk both wrote nothing, and only one
 /// of them leaves the library short an entry.
+///
+/// The outcome classifies the entry, while the counters count the files its
+/// `managed_files` names: an entry that wrote some members and refused others
+/// is a [`Self::Notice`], and the members it did write still count as
+/// materialized files.
 enum EntryOutcome {
-    /// The entry's output was written.
+    /// The entry's outputs were written.
     Materialized,
-    /// The entry's output already matched the resolved content and was left
-    /// alone. How much that match proved depends on the method that produced
-    /// the output, and on the store being intact for the two link methods.
+    /// Every output of the entry already matched the resolved content and was
+    /// left alone. How much that match proved depends on the method that
+    /// produced the output, and on the store being intact for the two link
+    /// methods.
     AlreadyCorrect,
-    /// The entry resolved to no output, and its notice is in the report.
-    /// Nothing failed, so this is not a missing path.
+    /// The entry resolved to no output, or an output it resolved could not be
+    /// written, and its notice is in the report. Nothing failed, so this is
+    /// not a missing path.
     Notice,
 }
 
@@ -216,6 +226,8 @@ struct SyncSharedState {
     /// it to learn that. Consulted and recorded by [`Self::separate_output_holds`]
     /// and by the write path, and written out once by [`sync_hierarchy_until`].
     outputs: OutputCache,
+    /// File accounting for the overall row, shared by every entry worker.
+    tally: FileTally,
 }
 
 /// Returns the number of concurrent hierarchy-worker tasks.
@@ -349,38 +361,25 @@ pub(crate) async fn sync_hierarchy_until(
     let validated = sanitize_and_validate_hierarchy_paths(flattened)?;
     let materialization_order =
         crate::config::versions::resolve_materialization_preference_order(&document.runtime);
-    let shared = Arc::new(SyncSharedState {
-        hierarchy_root: hierarchy_root.clone(),
-        cas: cas.clone(),
-        flattened: validated.clone(),
-        verify_materialization,
-        materialization_order,
-        notices: std::sync::Mutex::new(Vec::new()),
-        recorded_hashes: state
-            .managed_files
-            .iter()
-            .map(|(path, record)| (path.clone(), record.hash.clone()))
-            .collect(),
-        outputs: OutputCache::open(paths),
-    });
-
-    let worker_count = hierarchy_worker_count();
-    let semaphore = Arc::new(Semaphore::new(worker_count));
 
     // The phase's bars belong to the caller's screen, which the sync derives
     // from its single terminal: this function never builds a screen or a
     // terminal of its own, because a phase with its own draw target is the
     // defect the one-terminal-per-sync contract removes.
     let pb: Arc<dyn ProgressBarApi> = if let Some(bar) = overall_bar {
-        // Caller owns the overall bar — set the real entry count.
-        bar.set_total(validated.len() as u64);
+        // Caller owns the overall bar. Its total is a placeholder: the file
+        // total is only known as entries resolve, so the tally below grows it
+        // rather than this replacing it with an entry count.
         bar.set_truncation(Arc::new(MaterializationBarLabel {
             entry_name: OVERALL_LABEL.to_string(),
             ..Default::default()
         }));
         bar
     } else if let Some(ref pg) = progress_group {
-        let bar = pg.add_bar(validated.len() as u64, OVERALL_LABEL);
+        // Zero is indeterminate until the first row declares its files: the
+        // entries have not resolved yet, so any number here would be a guess
+        // the tally then contradicts.
+        let bar = pg.add_bar(0, OVERALL_LABEL);
         bar.set_truncation(Arc::new(MaterializationBarLabel {
             entry_name: OVERALL_LABEL.to_string(),
             ..Default::default()
@@ -395,6 +394,25 @@ pub(crate) async fn sync_hierarchy_until(
     };
     // The phase runs live work from entry (Task 6); `pb`'s finish parks it.
     pb.set_animating(true);
+
+    let shared = Arc::new(SyncSharedState {
+        hierarchy_root: hierarchy_root.clone(),
+        cas: cas.clone(),
+        flattened: validated.clone(),
+        verify_materialization,
+        materialization_order,
+        notices: std::sync::Mutex::new(Vec::new()),
+        recorded_hashes: state
+            .managed_files
+            .iter()
+            .map(|(path, record)| (path.clone(), record.hash.clone()))
+            .collect(),
+        outputs: OutputCache::open(paths),
+        tally: FileTally::new(Some(pb.clone())),
+    });
+
+    let worker_count = hierarchy_worker_count();
+    let semaphore = Arc::new(Semaphore::new(worker_count));
 
     let mut join_set = tokio::task::JoinSet::new();
     let document_arc = Arc::new(document.clone());
@@ -415,7 +433,6 @@ pub(crate) async fn sync_hierarchy_until(
         let shared = shared.clone();
         let lookup_context = lookup_context.clone();
         let semaphore = semaphore.clone();
-        let pb = pb.clone();
         let progress_group = progress_group.clone();
 
         join_set.spawn(async move {
@@ -427,16 +444,14 @@ pub(crate) async fn sync_hierarchy_until(
             {
                 return Err(phase_timeout(deadline));
             }
-            let result = prepare_hierarchy_entry(
+            prepare_hierarchy_entry(
                 &entry,
                 document.as_ref(),
                 &shared,
                 &lookup_context,
                 progress_group,
             )
-            .await;
-            pb.advance(1);
-            result
+            .await
         });
     }
 
@@ -583,10 +598,15 @@ async fn drain_entry_results(
     while let Some(result) = join_set.join_next().await {
         match result {
             Ok(Ok(entry_result)) => {
+                let files = entry_result.managed_files.len();
                 match entry_result.outcome {
-                    EntryOutcome::Materialized => report.materialized_paths += 1,
-                    EntryOutcome::AlreadyCorrect => report.skipped_paths += 1,
-                    EntryOutcome::Notice => {}
+                    EntryOutcome::AlreadyCorrect => report.skipped_paths += files,
+                    // A notice names what could not be written; the files that
+                    // did land are still written files, and dropping them would
+                    // report a library holding fewer files than it does.
+                    EntryOutcome::Materialized | EntryOutcome::Notice => {
+                        report.materialized_paths += files;
+                    }
                 }
                 desired_managed_paths.extend(entry_result.managed_files.keys().cloned());
                 for (path, record) in entry_result.managed_files {
@@ -691,20 +711,77 @@ fn sanitize_and_validate_hierarchy_paths(
         .collect()
 }
 
+/// File accounting for the overall row, shared by every entry worker.
+///
+/// The overall row counts managed files, not hierarchy entries: a folder is
+/// one path that writes as many files as its variants hold. The total is
+/// best-effort and grows as rows declare what they will write, because
+/// resolving every folder up front would read every archive before the screen
+/// could draw. A row declares before it writes and completes as each file
+/// lands, so the shown position never passes the shown total.
+struct FileTally {
+    /// Overall bar, absent when the caller asked for no progress output.
+    overall: Option<Arc<dyn ProgressBarApi>>,
+    /// Files declared so far.
+    ///
+    /// Guarded so declarations publish in the order they were added. The
+    /// atomic alternative cannot order two `set_total` calls: the thread that
+    /// wins the counter race may still lose the scheduler race and write an
+    /// older, smaller total last.
+    declared: std::sync::Mutex<u64>,
+}
+
+impl FileTally {
+    /// A tally publishing to `overall`.
+    fn new(overall: Option<Arc<dyn ProgressBarApi>>) -> Self {
+        Self { overall, declared: std::sync::Mutex::new(0) }
+    }
+
+    /// Adds `files` to the overall total and publishes the new total.
+    ///
+    /// Called once per row, before the row writes anything, with the files
+    /// that row resolved to. A file row declares one, and an already-correct
+    /// folder declares every member it skipped in a single call.
+    fn declare(&self, files: u64) {
+        if files == 0 {
+            return;
+        }
+        let Some(ref overall) = self.overall else {
+            return;
+        };
+        let mut declared = self.declared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *declared += files;
+        overall.set_total(*declared);
+    }
+
+    /// Counts `files` finished files on the overall row.
+    fn complete(&self, files: u64) {
+        if files == 0 {
+            return;
+        }
+        if let Some(ref overall) = self.overall {
+            overall.advance(files);
+        }
+    }
+}
+
 /// Drives one hierarchy row: its label, its identity, and the files it has
 /// written out of the files it totals.
 ///
 /// The child label puts the status, media id and effective variant on the
 /// left and the basename on the right. No phase tag or timing rides on it;
-/// the fraction and the outcome colour say what the row is doing. A media or playlist entry gets
-/// one row, totalling the one file that entry writes. A folder entry opens
-/// one of these per variant from inside the write, and the total is the
-/// files that variant writes — the archive's member count for a ZIP
-/// variant, one for a plain one.
+/// the fraction and the outcome colour say what the row is doing. The row is
+/// one managed file: a media or playlist entry opens one, and a folder opens
+/// one per file it writes from inside the write, a plain variant's file or
+/// each extracted ZIP member.
 struct EntryRowBar<'a> {
     /// The bar, absent when the caller asked for no progress output. Every
     /// method is a no-op without it, so an arm never re-checks for progress.
     handle: Option<Arc<dyn ProgressBarApi>>,
+    /// Overall-row accounting this row declares its files to and completes
+    /// them on. Present even when the row has no bar of its own, because the
+    /// overall row is the caller's and outlives this one.
+    tally: &'a FileTally,
     /// Identity the row is materializing for: the entry's media id, or its
     /// hierarchy id when it is a playlist entry that has no media id.
     media_id: &'a str,
@@ -731,17 +808,22 @@ impl<'a> EntryRowBar<'a> {
     /// the identity label is installed immediately after.
     fn create(
         progress_group: Option<Arc<dyn ProgressScreenApi + Send + Sync>>,
+        tally: &'a FileTally,
         relative_path: &'a str,
         media_id: &'a str,
         variant: &str,
         total: u64,
     ) -> EntryRowBar<'a> {
         let (_, entry_name) = split_entry_path(relative_path);
+        // The overall row learns about these files whether or not this row can
+        // draw: a caller may pass an overall handle without a screen.
+        tally.declare(total);
         let handle = progress_group.map(|pg| {
-            // The total is the files this row writes: one for a media or
-            // playlist entry, the archive's member count or one for a folder
-            // variant. The writer advances once per file written, so a
-            // finished row reads full exactly when every file landed.
+            // The total is the files this row writes, one for every row now:
+            // a media or playlist entry's file, a folder variant's file, or
+            // one extracted ZIP member. The writer advances once per file
+            // written, so a finished row reads full exactly when the file
+            // landed.
             let seed = if variant.is_empty() { relative_path } else { variant };
             let bar = pg.add_bar(total, seed);
             // Live write work (Task 6); the arm's finish parks the row.
@@ -756,6 +838,7 @@ impl<'a> EntryRowBar<'a> {
         });
         EntryRowBar {
             handle,
+            tally,
             media_id,
             variant: variant.to_string(),
             entry_name,
@@ -775,7 +858,11 @@ impl<'a> EntryRowBar<'a> {
     }
 
     /// Advance the row by `files` written files, or do nothing without a screen.
+    ///
+    /// The overall row is advanced whether or not this row draws, so the two
+    /// rows agree about how many files the run has finished.
     fn advance(&self, files: u64) {
+        self.tally.complete(files);
         if let Some(ref bar) = self.handle {
             bar.advance(files);
         }
@@ -861,6 +948,14 @@ fn record_for(media_id: &str, variant: &str, hash: &Hash) -> ManagedFileRecord {
     }
 }
 
+/// Variant marker a playlist's managed-file record carries.
+///
+/// A playlist has no output variant; the marker says the file is the rendered
+/// playlist and keeps its record from reading like an ordinary media variant.
+/// It is bare, like every other record variant, and the row's label adds the
+/// brackets.
+const PLAYLIST_VARIANT: &str = "playlist";
+
 /// Materialises one flattened hierarchy entry from CAS content to the
 /// filesystem hierarchy root.
 ///
@@ -891,9 +986,8 @@ async fn prepare_hierarchy_entry(
     //
     // A playlist entry carries no media id, so its row names itself by the
     // hierarchy id instead; an entry with neither renders its basename alone.
-    // A folder entry opens no row here: each of its variants opens a row of
-    // its own from inside the write, totalled by the files that variant
-    // writes.
+    // A folder entry opens no row here: each file it writes opens a row of
+    // its own from inside the write.
     let media_slot = if entry.entry.media_id.is_empty() {
         entry.hierarchy_id.as_deref().unwrap_or("")
     } else {
@@ -902,8 +996,14 @@ async fn prepare_hierarchy_entry(
 
     match entry.entry.kind {
         HierarchyEntryKind::Media => {
-            let mut entry_bar =
-                EntryRowBar::create(progress_group.clone(), &relative_path, media_slot, "", 1);
+            let mut entry_bar = EntryRowBar::create(
+                progress_group.clone(),
+                &shared.tally,
+                &relative_path,
+                media_slot,
+                "",
+                1,
+            );
 
             // Resolve the source spec (playlist entries carry no media id).
             let source = resolve_hierarchy_source(document, &entry.entry)?;
@@ -1118,14 +1218,13 @@ async fn prepare_hierarchy_entry(
             let source = resolve_hierarchy_source(document, &entry.entry)?;
             let media_id = &entry.entry.media_id;
 
-            // Multi-variant materialization (directory output). The folder
-            // opens its own entry row (total one, advanced once when its work
-            // returns) and each variant opens its file-count sub-row inside the
-            // write; the entry advance lands after the last sub-bar so a
-            // sub-bar's advances stay out of the entry total.
-            let entry_bar =
-                EntryRowBar::create(progress_group.clone(), &relative_path, media_slot, "", 1);
-            let result = materialize_media_folder_entry(
+            // Multi-variant materialization (directory output). A folder is
+            // not a row of its own: every file it writes gets a row from
+            // inside the write, so the screen counts files rather than one
+            // folder that stands for many of them. A folder that turns out to
+            // be already correct opens no row and accounts for its files
+            // through the tally instead.
+            materialize_media_folder_entry(
                 entry,
                 source,
                 media_id,
@@ -1135,15 +1234,22 @@ async fn prepare_hierarchy_entry(
                 lookup,
                 progress_group,
             )
-            .await;
-            finish_entry_row(&result, &entry_bar);
-            result
+            .await
         }
         HierarchyEntryKind::Playlist => {
             // Playlist generation. A playlist renders to one file, so its row
-            // totals one and finishes when the arm's work returns.
-            let entry_bar =
-                EntryRowBar::create(progress_group.clone(), &relative_path, media_slot, "", 1);
+            // totals one and finishes when the arm's work returns. The variant
+            // is the synthetic `playlist` marker: a playlist has no output
+            // variant, and an empty segment would leave the row naming only
+            // its path.
+            let entry_bar = EntryRowBar::create(
+                progress_group.clone(),
+                &shared.tally,
+                &relative_path,
+                media_slot,
+                PLAYLIST_VARIANT,
+                1,
+            );
             let result =
                 materialize_playlist_entry(entry, document, &target_path, &relative_path, shared)
                     .await;
@@ -1160,9 +1266,8 @@ async fn prepare_hierarchy_entry(
 /// one that raised errors. This is the one place that says which finish an
 /// [`EntryOutcome::Notice`] gets.
 ///
-/// The folder and playlist arms reach here. A media entry finishes its row on
-/// each path its arm returns through; a folder's variant rows finish inside
-/// the write, and its own row finishes here.
+/// The folder arm no longer reaches here: it opens one row per file from
+/// inside its write, and a folder that was already correct opens none.
 fn finish_entry_row(
     result: &Result<PreparedHierarchyEntryResult, MediaPmError>,
     row: &EntryRowBar<'_>,
@@ -1297,10 +1402,11 @@ fn verify_materialized_hash(
 /// the document has to leave the expected set, and a listing would have kept
 /// it.
 ///
-/// The two arms differ in one field. A folder records each member in
-/// `state.managed_files` and a playlist records nothing, so a playlist has no
-/// recorded statement to compare and rests on the bytes it rendered. An absent
-/// `record` says that, and nothing else says it.
+/// Both arms record their files: a folder records each member in
+/// `state.managed_files` and a playlist records its rendered body, so an
+/// absent `record` is no longer a way for an arm to say it stores none. The
+/// field stays optional because a caller may check a file it has no record for,
+/// and then the bytes are the only statement there is.
 #[derive(Debug, Clone)]
 struct ExpectedOutput {
     /// Key this entry's records carry for the file, which is the hierarchy
@@ -1482,11 +1588,11 @@ fn rewrite_extracted_member_content(target: &Path, content: Vec<u8>) -> Vec<u8> 
 /// Writes one variant whose payload is a ZIP archive, extracting every member
 /// under `target_path`. Answers whether the variant produced a file.
 ///
-/// The sub-bar is opened over the number of members the archive holds and
-/// advanced once per written file, so the materialization screen shows the
-/// variant as a fan-out rather than as one write. An archive holding no
-/// extractable file leaves the variant unwritten, because the folder is then
-/// short of what the document resolved it to.
+/// One row is opened per extracted member, totalling one, and advanced when
+/// that member lands: a member is a managed file, so the screen counts files
+/// rather than showing one variant row that stands for all of them. An
+/// archive holding no extractable file leaves the variant unwritten, because
+/// the folder is then short of what the document resolved it to.
 ///
 /// A member whose path is a directory raises, because clearing it would
 /// delete a tree this run does not own. A member whose directory cannot be
@@ -1516,19 +1622,20 @@ async fn write_zip_folder_variant(
         ));
         return Ok(false);
     }
-    let file_bar = EntryRowBar::create(
-        progress_group.cloned(),
-        relative_path,
-        media_id,
-        &variant.name,
-        extracted.len() as u64,
-    );
-    let file_bar = Some(file_bar);
     let mut wrote_member = true;
     for (file_rel_path, content) in extracted {
         let file_rel_path = resolve_extracted_member_path(&file_rel_path, media_id, &variant.name)?;
         let file_target = target_path.join(&file_rel_path);
         let content = rewrite_extracted_member_content(&file_target, content);
+        let member_relative = extracted_member_relative(relative_path, &file_rel_path);
+        let member_bar = EntryRowBar::create(
+            progress_group.cloned(),
+            &shared.tally,
+            &member_relative,
+            media_id,
+            &variant.name,
+            1,
+        );
         // The same refusal `write_plain_folder_variant` makes, one level down.
         // The member name is archive data rather than a path the document
         // declared, so the arm has no claim on what is already there, and the
@@ -1562,35 +1669,25 @@ async fn write_zip_folder_variant(
                 file_target.display(),
                 blocking.display()
             ));
+            member_bar.finish("W");
+            member_bar.finish_warning();
             wrote_member = false;
             continue;
         }
         write_generated_file(&file_target, &content).await?;
         commit::ensure_managed_path_readonly(&file_target)?;
-        let member_relative = extracted_member_relative(relative_path, &file_rel_path);
         let member_hash = Hash::from_content(&content);
         shared.confirm(&member_relative, &file_target, &member_hash).await;
         managed_files.insert(
-            member_relative,
+            member_relative.clone(),
             ManagedFileRecord {
                 media_id: media_id.to_string(),
                 variant: variant.name.clone(),
                 hash: member_hash.to_string(),
             },
         );
-        if let Some(ref sub) = file_bar {
-            sub.advance(1);
-        }
-    }
-    if let Some(ref sub) = file_bar {
-        // A variant that refused a member still ends short of its total. Saying
-        // success here would show a green bar that did not reach the end, under
-        // a parent the materializer has already reported as a notice.
-        if wrote_member {
-            sub.finish_success();
-        } else {
-            sub.finish_warning();
-        }
+        member_bar.advance(1);
+        member_bar.finish_success();
     }
     Ok(wrote_member)
 }
@@ -1618,17 +1715,28 @@ async fn existing_non_directory_ancestor(path: &Path) -> Option<PathBuf> {
 /// Writes one variant whose payload is not an archive, as one file at the
 /// variant's own path. Answers whether the variant produced a file.
 ///
-/// A directory already sitting on that path is an error: a managed output is
-/// materialized from the store, and clearing the directory would remove a tree
-/// this run does not own. Counting the variant as written would also hide the
-/// conflict from the caller.
+/// The variant is one managed file, so it opens one row totalling one and
+/// advances it when the file lands. A directory already sitting on that path
+/// is an error: a managed output is materialized from the store, and clearing
+/// the directory would remove a tree this run does not own. Counting the
+/// variant as written would also hide the conflict from the caller.
 async fn write_plain_folder_variant(
     variant: &ResolvedFolderVariant,
     relative_path: &str,
     media_id: &str,
     shared: &SyncSharedState,
+    progress_group: Option<&Arc<dyn ProgressScreenApi + Send + Sync>>,
     managed_files: &mut BTreeMap<String, ManagedFileRecord>,
 ) -> Result<bool, MediaPmError> {
+    let member_relative = format!("{relative_path}/{variant_name}", variant_name = variant.name);
+    let member_bar = EntryRowBar::create(
+        progress_group.cloned(),
+        &shared.tally,
+        &member_relative,
+        media_id,
+        &variant.name,
+        1,
+    );
     refuse_occupied_directory(
         &variant.variant_path,
         format!("media '{media_id}' variant '{}'", variant.name),
@@ -1637,16 +1745,17 @@ async fn write_plain_folder_variant(
     write_generated_file(&variant.variant_path, &variant.data).await?;
     commit::ensure_managed_path_readonly(&variant.variant_path)?;
     let hash = variant.source_hash.unwrap_or_else(|| Hash::from_content(&variant.data));
-    let member_relative = format!("{relative_path}/{variant_name}", variant_name = variant.name);
     shared.confirm(&member_relative, &variant.variant_path, &hash).await;
     managed_files.insert(
-        member_relative,
+        member_relative.clone(),
         ManagedFileRecord {
             media_id: media_id.to_string(),
             variant: variant.name.clone(),
             hash: hash.to_string(),
         },
     );
+    member_bar.advance(1);
+    member_bar.finish_success();
     Ok(true)
 }
 
@@ -1709,12 +1818,12 @@ async fn materialize_media_folder_entry(
     .await?;
     let rename_rules = compile_hierarchy_folder_rename_rules(&interpolated_rename_rules)?;
 
-    // Whether any variant ended the run without a file. The counters are per
-    // hierarchy path, and a folder is one path however many variants it holds,
-    // so one blocked variant makes the whole entry unwritten: counting it as
-    // materialized would report a library the document did not ask for, and
-    // the files the other variants did write are recorded in `managed_files`
-    // either way.
+    // Whether any variant ended the run without a file. The counters count
+    // managed files, and a folder is one entry writing many, so one blocked
+    // variant leaves the library short a file: the entry's outcome stays a
+    // notice rather than materialized, because reporting it as written would
+    // claim a library the document did not ask for. The files the other
+    // variants did write are recorded in `managed_files` either way.
     //
     // An entry with no variants starts out unwritten, because the loop below
     // runs zero times and reaches none of the arms that set this. That is the
@@ -1783,9 +1892,14 @@ async fn materialize_media_folder_entry(
         && !expected_members.is_empty()
         && shared.every_output_holds(&expected_members).await
     {
-        // Nothing was written, so no per-variant row was opened; the folder
-        // matched what the document resolves and has nothing to commit, the way
-        // the media arm declines an entry without advancing a row.
+        // Nothing was written, so no file row was opened; the folder matched
+        // what the document resolves and has nothing to commit, the way the
+        // media arm declines an entry without advancing a row. The overall row
+        // still has to count these files: a skip is a file the run resolved
+        // and did not have to write, and leaving it out would make the total
+        // disagree with the library.
+        shared.tally.declare(expected_members.len() as u64);
+        shared.tally.complete(expected_members.len() as u64);
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
             managed_files: expected_members
@@ -1816,8 +1930,15 @@ async fn materialize_media_folder_entry(
             )
             .await?
         } else {
-            write_plain_folder_variant(variant, relative_path, media_id, shared, &mut managed_files)
-                .await?
+            write_plain_folder_variant(
+                variant,
+                relative_path,
+                media_id,
+                shared,
+                progress_group.as_ref(),
+                &mut managed_files,
+            )
+            .await?
         };
         unwritten_variant |= !wrote_variant;
     }
@@ -1881,14 +2002,29 @@ async fn materialize_playlist_entry(
     //
     // The set has one member because a playlist renders to one file. That is
     // not a weaker check than a folder's. It is the same check with one fewer
-    // question, and the member carries no record, because a playlist records
-    // nothing, which leaves the rendered bytes as the only statement the entry
-    // makes about the file.
+    // question: the member is the rendered body, and its record states the same
+    // bytes so a later run can rule out an unchanged playlist before reading
+    // them.
     let bytes = generate_playlist_bytes(&rendered_entries, entry.entry.format);
     let hash = Hash::from_content(&bytes);
+    // A playlist has no media source, so its record names the hierarchy id it
+    // declares; a node without one falls back to its own path, which is the
+    // only identity the file has. The variant is the synthetic marker rather
+    // than an empty string, because an empty variant is what an unrecorded
+    // file looks like and this one is recorded.
+    let playlist_identity = entry
+        .hierarchy_id
+        .as_deref()
+        .filter(|hierarchy_id| !hierarchy_id.is_empty())
+        .unwrap_or(relative_path);
+    let record = ManagedFileRecord {
+        media_id: playlist_identity.to_string(),
+        variant: PLAYLIST_VARIANT.to_string(),
+        hash: hash.to_string(),
+    };
     let body = ExpectedOutput {
         relative: relative_path.to_string(),
-        record: None,
+        record: Some(record.clone()),
         target: target_path.to_path_buf(),
         hash,
         len: bytes.len() as u64,
@@ -1899,7 +2035,7 @@ async fn materialize_playlist_entry(
         // hands.
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
-            managed_files: BTreeMap::new(),
+            managed_files: BTreeMap::from([(relative_path.to_string(), record)]),
         });
     }
 
@@ -1926,7 +2062,7 @@ async fn materialize_playlist_entry(
 
     Ok(PreparedHierarchyEntryResult {
         outcome: EntryOutcome::Materialized,
-        managed_files: BTreeMap::new(),
+        managed_files: BTreeMap::from([(relative_path.to_string(), record)]),
     })
 }
 

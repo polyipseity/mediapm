@@ -314,11 +314,11 @@ fn document_with_one_playlist(variant_hash: &str) -> MediaPmDocument {
 ///
 /// The playlist arm is a separate one from the media and folder arms, and a
 /// counter cannot say which of the document's two entries a run acted on, so
-/// this reads the body's timestamps as well. A playlist records nothing in
-/// `state.managed_files`, so nothing survives into a second run to say the body
-/// was ever written: the bytes it renders are the only statement the arm has,
-/// and a rewrite leaves either a different modification time or a different
-/// status-change time.
+/// this reads the body's timestamps as well. The record the playlist leaves in
+/// `state.managed_files` says a body was written, but not that the one on disk
+/// still holds it: the bytes it renders are checked as well, and a rewrite
+/// leaves either a different modification time or a different status-change
+/// time.
 ///
 /// What the body resolves is a question about the document, and an edit to it
 /// is the case the materializer's own tests cover, where the body can be

@@ -237,13 +237,11 @@ async fn folder_variant_that_resolved_to_no_bytes_is_an_error() {
         error.to_string().contains("no local variant hashes"),
         "the error must name the missing resolution: {error}"
     );
-    assert!(
-        recording.ops().iter().any(|op| matches!(
-            op,
-            ProgressOp::SetTruncation { prefix, .. }
-                if prefix == "\x1b[31m[F]\x1b[0m src1"
-        )),
-        "the failed folder row must carry [F]; got {:?}",
+    assert_eq!(
+        finish_of_bar_opened_as(&recording, FOLDER_PATH),
+        None,
+        "the variant fails before a file exists, and a folder is not a row, so nothing opens to \
+         carry a marker; the error is the report of it: {:?}",
         recording.ops()
     );
     assert_eq!(
