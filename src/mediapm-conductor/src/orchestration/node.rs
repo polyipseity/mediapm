@@ -29,59 +29,76 @@ use super::step_worker::StepCancellation;
 // ---------------------------------------------------------------------------
 
 /// Messages accepted by the conductor actor.
+///
+/// The two request variants box their payload. A mailbox moves messages by
+/// value, and one request carries the unified configuration, the orchestration
+/// state, and the run options together: several hundred bytes, whose exact
+/// size is target-dependent (a `PathBuf` is wider on Windows), which is why
+/// `clippy::large_enum_variant` fired on the Windows build only. The reply
+/// channel inside a payload is one pointer whatever the reply type is, so it is
+/// not what makes a variant large.
 #[derive(Debug)]
 pub(crate) enum ConductorMessage {
     /// Run a workflow by name.
-    RunWorkflow {
-        /// Workflow name to execute.
-        workflow_name: String,
-        /// Run options.
-        options: RunWorkflowOptions,
-        /// Unified configuration documents.
-        unified: UnifiedNickelDocument,
-        /// Current orchestration state (cloned, actor owns its copy).
-        state: ConductorState,
-        /// Directory that directly contains the outermost document this run
-        /// loads. Absolute whenever `std::path::absolute` resolves it; an empty
-        /// root is handed on empty. Carried with the run because it is derived
-        /// from the documents the caller loaded, so the actor cannot re-derive
-        /// it from what it holds.
-        outermost_config_dir: PathBuf,
-        /// Digest mode resolved by the facade that started this run.
-        instance_key_mode: ResolvedSecretMode,
-        /// Reply channel (returns summary + updated state).
-        reply: RpcReplyPort<Result<(RunSummary, ConductorState), ConductorError>>,
-    },
+    RunWorkflow(Box<RunWorkflowRequest>),
     /// Returns the current runtime diagnostics snapshot.
     GetRuntimeDiagnostics {
         /// Reply channel.
         reply: RpcReplyPort<RuntimeDiagnostics>,
     },
     /// Runs garbage collection on the orchestration state.
-    ///
-    /// The reachable set is computed inside the pass from the recorded seeds,
-    /// so the requester supplies state and config only.
-    RunGc {
-        /// Current orchestration state (cloned, actor owns its copy).
-        state: ConductorState,
-        /// Unified configuration whose hashes protect blobs from reclamation.
-        unified: UnifiedNickelDocument,
-        /// Grace period in seconds an unreferenced instance ages under before
-        /// the pass may evict it (the facade's configured GC TTL).
-        ttl_seconds: u64,
-        /// Reply channel: the updated state, plus what the pass decided.
-        ///
-        /// The report travels with the state because a caller cannot derive it:
-        /// the counts it carries are zero both for a pass that abstained and
-        /// for a pass over an empty library, and only the pass knows which.
-        reply: RpcReplyPort<Result<(ConductorState, crate::gc::ConductorGcReport), ConductorError>>,
-    },
+    RunGc(Box<RunGcRequest>),
     /// Deterministically stops the actor's own resources (the step-worker
     /// pool) before the actor is stopped.
     Shutdown {
         /// Reply channel.
         reply: RpcReplyPort<Result<(), ConductorError>>,
     },
+}
+
+/// One `RunWorkflow` request and the channel its answer goes to.
+#[derive(Debug)]
+pub(crate) struct RunWorkflowRequest {
+    /// Workflow name to execute.
+    pub(crate) workflow_name: String,
+    /// Run options.
+    pub(crate) options: RunWorkflowOptions,
+    /// Unified configuration documents.
+    pub(crate) unified: UnifiedNickelDocument,
+    /// Current orchestration state (cloned, actor owns its copy).
+    pub(crate) state: ConductorState,
+    /// Directory that directly contains the outermost document this run
+    /// loads. Absolute whenever `std::path::absolute` resolves it; an empty
+    /// root is handed on empty. Carried with the run because it is derived
+    /// from the documents the caller loaded, so the actor cannot re-derive
+    /// it from what it holds.
+    pub(crate) outermost_config_dir: PathBuf,
+    /// Digest mode resolved by the facade that started this run.
+    pub(crate) instance_key_mode: ResolvedSecretMode,
+    /// Reply channel (returns summary + updated state).
+    pub(crate) reply: RpcReplyPort<Result<(RunSummary, ConductorState), ConductorError>>,
+}
+
+/// One `RunGc` request and the channel its answer goes to.
+///
+/// The reachable set is computed inside the pass from the recorded seeds, so
+/// the requester supplies state and config only.
+#[derive(Debug)]
+pub(crate) struct RunGcRequest {
+    /// Current orchestration state (cloned, actor owns its copy).
+    pub(crate) state: ConductorState,
+    /// Unified configuration whose hashes protect blobs from reclamation.
+    pub(crate) unified: UnifiedNickelDocument,
+    /// Grace period in seconds an unreferenced instance ages under before
+    /// the pass may evict it (the facade's configured GC TTL).
+    pub(crate) ttl_seconds: u64,
+    /// Reply channel: the updated state, plus what the pass decided.
+    ///
+    /// The report travels with the state because a caller cannot derive it:
+    /// the counts it carries are zero both for a pass that abstained and
+    /// for a pass over an empty library, and only the pass knows which.
+    pub(crate) reply:
+        RpcReplyPort<Result<(ConductorState, crate::gc::ConductorGcReport), ConductorError>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -125,15 +142,16 @@ where
         state: &mut Self::State,
     ) -> Result<(), ActorProcessingErr> {
         match message {
-            ConductorMessage::RunWorkflow {
-                workflow_name,
-                options,
-                unified,
-                state: mut ws_state,
-                outermost_config_dir,
-                instance_key_mode,
-                reply,
-            } => {
+            ConductorMessage::RunWorkflow(request) => {
+                let RunWorkflowRequest {
+                    workflow_name,
+                    options,
+                    unified,
+                    state: mut ws_state,
+                    outermost_config_dir,
+                    instance_key_mode,
+                    reply,
+                } = *request;
                 let summary = state
                     .run_workflow(
                         &workflow_name,
@@ -150,7 +168,8 @@ where
                 let diagnostics = state.runtime_diagnostics();
                 let _ = reply.send(diagnostics);
             }
-            ConductorMessage::RunGc { state: mut gc_state, unified, ttl_seconds, reply } => {
+            ConductorMessage::RunGc(request) => {
+                let RunGcRequest { state: mut gc_state, unified, ttl_seconds, reply } = *request;
                 let result = state.run_gc(&mut gc_state, &unified, ttl_seconds).await;
                 let _ = reply.send(result.map(|report| (gc_state, report)));
             }
@@ -242,14 +261,16 @@ impl ConductorActorClient {
         match self
             .actor_ref
             .call(
-                |reply| ConductorMessage::RunWorkflow {
-                    workflow_name: workflow_name.to_string(),
-                    options,
-                    unified,
-                    state,
-                    outermost_config_dir,
-                    instance_key_mode,
-                    reply,
+                |reply| {
+                    ConductorMessage::RunWorkflow(Box::new(RunWorkflowRequest {
+                        workflow_name: workflow_name.to_string(),
+                        options,
+                        unified,
+                        state,
+                        outermost_config_dir,
+                        instance_key_mode,
+                        reply,
+                    }))
                 },
                 Some(call_timeout),
             )
@@ -322,7 +343,14 @@ impl ConductorActorClient {
         match self
             .actor_ref
             .call(
-                |reply| ConductorMessage::RunGc { state, unified, ttl_seconds, reply },
+                |reply| {
+                    ConductorMessage::RunGc(Box::new(RunGcRequest {
+                        state,
+                        unified,
+                        ttl_seconds,
+                        reply,
+                    }))
+                },
                 Some(self.rpc_timeout),
             )
             .await
