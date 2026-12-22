@@ -193,14 +193,23 @@ fn add_bar_seeds(ops: &[ProgressOp]) -> Vec<(u64, String)> {
 
 /// The [`BarId`] of the bar the recorder logged under `label`.
 ///
-/// Read off the `AddBar` op rather than counted, so a row keeps its
-/// identity when another row is added ahead of it.
+/// Read off the bar's own ops rather than counted, so a row keeps its
+/// identity when another row is added ahead of it. A row is named by the
+/// entry name it installs as its suffix; a row that never installed one falls
+/// back to its `AddBar` seed, which is the variant and so cannot name one of
+/// two files sharing it.
 fn bar_opened_as(recorded: &[RecordedProgressOp], label: &str) -> BarId {
     recorded
         .iter()
         .find_map(|entry| match &entry.op {
-            ProgressOp::AddBar { label: opened, .. } if opened == label => Some(entry.bar),
+            ProgressOp::SetTruncation { suffix, .. } if suffix == label => Some(entry.bar),
             _ => None,
+        })
+        .or_else(|| {
+            recorded.iter().find_map(|entry| match &entry.op {
+                ProgressOp::AddBar { label: opened, .. } if opened == label => Some(entry.bar),
+                _ => None,
+            })
         })
         .unwrap_or_else(|| panic!("a bar opened as '{label}'; got {recorded:?}"))
 }

@@ -22,8 +22,8 @@ use super::tests_common::{
 use super::*;
 
 /// Injected [`RecordingProgressTracker`] with overall bar produces only the
-/// overall `AddBar` and its green finish when hierarchy is empty (early return
-/// before any per-entry progress bar work).
+/// overall `AddBar`, the cleared placeholder total, and its green finish when
+/// hierarchy is empty (early return before any per-entry progress bar work).
 #[tokio::test]
 async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
     let root = mediapm_utils::temp::output_dir().unwrap();
@@ -59,13 +59,16 @@ async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
 
     assert!(result.is_ok());
     let ops = recording.ops();
-    // Only the overall bar AddBar from with_overall() and its finish: the
-    // early return prevents set_total/set_prefix_components from running, but
+    // Only the overall bar AddBar from with_overall(), the cleared placeholder
+    // total, and its finish: the early return skips set_prefix_components, but
     // the caller's overall row must not stay Active on a successful run.
     assert_eq!(
         ops,
         vec![
             ProgressOp::AddBar { total: 1, label: "materializing".into() },
+            // An empty hierarchy declares no file, so the caller's placeholder
+            // total is cleared before the green finish.
+            ProgressOp::SetTotal { total: 0 },
             ProgressOp::FinishSuccess,
         ],
         "empty hierarchy should produce only the overall AddBar and its finish, got {ops:?}",
@@ -159,13 +162,11 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
             ProgressOp::SetAnimating { animating: true },
             // The entry row declares its one file to the overall tally.
             ProgressOp::SetTotal { total: 1 },
-            // Per-entry bar: created on the entry's identity.
-            ProgressOp::AddBar { total: 1, label: "test_file".into() },
+            // Per-entry bar: created on the variant the selector resolved,
+            // since the selector resolves before the row opens.
+            ProgressOp::AddBar { total: 1, label: "default".into() },
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
-            ProgressOp::SetTruncation { prefix: "src1".into(), suffix: "test_file".into() },
-            // The resolved variant joins the left side. The entry name stays
-            // on the right, and the label carries no phase.
             ProgressOp::SetTruncation {
                 prefix: "src1 [default]".into(),
                 suffix: "test_file".into(),

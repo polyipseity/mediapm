@@ -95,8 +95,8 @@ pub struct MaterializationBarLabel {
     /// row passes the hierarchy id here (empty omits the segment).
     pub media_id: String,
     /// Variant this row writes, rendered bracketed, e.g. `[remaster]`.
-    /// Elastic like [`Self::media_id`]. Empty while the variant is not yet
-    /// resolved and on the overall bar.
+    /// Elastic like [`Self::media_id`]. A child row always names one; only
+    /// the overall bar is empty.
     pub variant: String,
     /// Basename of the hierarchy entry, e.g. `"song.mkv"`. On a child row
     /// this is the whole suffix, cut from the left so the extension survives.
@@ -420,6 +420,48 @@ mod tests {
         let out = label.truncate_suffix(80, &no_auto_timing());
         assert_eq!(out, format!("{ELISION_MARKER}{}", "x".repeat(ENTRY_NAME_MAX_WIDTH - 1)));
         assert_eq!(out.chars().count(), ENTRY_NAME_MAX_WIDTH);
+    }
+
+    /// A child row with no entry name draws no suffix and reserves none, so
+    /// the whole line belongs to its identity.
+    ///
+    /// The zero-width case is the layout's floor: a reservation computed from
+    /// an absent suffix must stay zero rather than becoming the width of the
+    /// spaces the renderer would have joined it with.
+    #[test]
+    fn a_child_row_with_no_entry_name_reserves_no_suffix_width() {
+        let label = MaterializationBarLabel {
+            media_id: "media-001".into(),
+            variant: "1080p".into(),
+            ..Default::default()
+        };
+        assert_eq!(label.truncate_suffix(0, &no_auto_timing()), "");
+        assert_eq!(label.suffix_reserved_width(0, &no_auto_timing()), 0);
+        assert_eq!(label.truncate_prefix(80), "media-001 [1080p]");
+    }
+
+    /// A total that moves keeps the overall row's rate and ETA beside the new
+    /// tally, and the reservation follows the rendered width.
+    ///
+    /// The total grows while the position does not, so the two frames differ
+    /// only in the denominator; a label that dropped the derived fields when
+    /// the total changed would lose them for most of a run.
+    #[test]
+    fn a_moving_total_keeps_rate_and_eta_on_the_overall_row() {
+        let label =
+            MaterializationBarLabel { entry_name: OVERALL_LABEL.into(), ..Default::default() };
+        let suffix = |total: &str| SuffixComponents {
+            count: "39".into(),
+            total: total.into(),
+            rate: Some("2.1 files/s".into()),
+            eta: Some("[0m01s]".into()),
+            ..Default::default()
+        };
+        let before = label.truncate_suffix(80, &suffix("40"));
+        let after = label.truncate_suffix(80, &suffix("41"));
+        assert_eq!(before, "39/40 2.1 files/s [0m01s]");
+        assert_eq!(after, "39/41 2.1 files/s [0m01s]");
+        assert_eq!(label.suffix_reserved_width(80, &suffix("41")), after.len());
     }
 
     /// A child row reserves none of the suffix: its only suffix field is the

@@ -377,9 +377,9 @@ pub(super) fn folder_without_variants_document() -> MediaPmDocument {
 /// test hold the resolution path constant and vary the conflict.
 ///
 /// Two variants are what makes this fixture answer a question a
-/// single-variant folder cannot. A folder is one hierarchy path however many
-/// variants it holds, so an entry that wrote one file and refused another
-/// belongs in exactly one counter, and the run says which.
+/// single-variant folder cannot. Every member is a file row of its own, so
+/// an entry that wrote one file and refused another records one completed
+/// row and one that ended without its file, and the run says which.
 pub(super) fn folder_with_blocked_and_good_variants_document(good_hash: &str) -> MediaPmDocument {
     let mut document = folder_only_document(good_hash);
     for source in document.media.values_mut() {
@@ -639,18 +639,27 @@ pub(super) fn clear_readonly(path: &Path) {
 /// when that bar never finished.
 ///
 /// A ZIP folder variant opens a member row under the folder's own row, so a
-/// count of finished rows cannot say which one the folder made. Reading the
-/// bar off its `AddBar` op names the row instead of counting rows, which is
-/// what lets a test read one entry's outcome in a document holding two.
+/// count of finished rows cannot say which one the folder made. A row is
+/// named by the entry name it installs as its suffix, and a row that never
+/// installed one by its `AddBar` seed: the seed is the variant, which two
+/// files of one variant share, so the suffix is what tells them apart.
 pub(super) fn finish_of_bar_opened_as(
     tracker: &RecordingProgressTracker,
     label: &str,
 ) -> Option<ProgressOp> {
     let recorded = tracker.recorded();
-    let bar = recorded.iter().find_map(|entry| match &entry.op {
-        ProgressOp::AddBar { label: opened, .. } if opened == label => Some(entry.bar),
-        _ => None,
-    })?;
+    let bar = recorded
+        .iter()
+        .find_map(|entry| match &entry.op {
+            ProgressOp::SetTruncation { suffix, .. } if suffix == label => Some(entry.bar),
+            _ => None,
+        })
+        .or_else(|| {
+            recorded.iter().find_map(|entry| match &entry.op {
+                ProgressOp::AddBar { label: opened, .. } if opened == label => Some(entry.bar),
+                _ => None,
+            })
+        })?;
     recorded.iter().rev().find_map(|entry| {
         if entry.bar != bar {
             return None;

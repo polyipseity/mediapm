@@ -27,8 +27,8 @@ fn rendered_prefixes(tracker: &RecordingProgressTracker) -> Vec<String> {
 ///
 /// The finish marker is the only prefix change a row makes after creation;
 /// the fraction and the outcome colour carry everything else. A failed row
-/// reads `[F] album-id` on the left and `album` on the right, with no phase
-/// tag anywhere on the install path.
+/// reads `[F] album-id [video]` on the left and `album` on the right, with no
+/// phase tag anywhere on the install path.
 #[test]
 fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
     let tracker = RecordingProgressTracker::new();
@@ -38,7 +38,7 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
         &tally,
         "Music/album",
         "album-id",
-        "",
+        "video",
         1,
     );
     bar.finish("F");
@@ -46,14 +46,13 @@ fn entry_row_opens_on_identity_and_finishes_with_its_marker() {
 
     let ops = tracker.ops();
     assert!(
-        ops.iter().any(
-            |op| matches!(op, ProgressOp::AddBar { total: 1, label } if label == "Music/album")
-        ),
-        "the seed names the entry's path, never a phase; got {ops:?}",
+        ops.iter()
+            .any(|op| matches!(op, ProgressOp::AddBar { total: 1, label } if label == "video")),
+        "the seed names the variant the row writes, never a phase; got {ops:?}",
     );
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec!["album-id".to_string(), "\x1b[31m[F]\x1b[0m album-id".to_string(),],
+        vec!["album-id [video]".to_string(), "\x1b[31m[F]\x1b[0m album-id [video]".to_string(),],
         "a row opens on its identity and the finish puts the marker on it; got {ops:?}",
     );
 }
@@ -69,12 +68,24 @@ fn a_dropped_row_finishes_error_and_a_finished_row_is_left_alone() {
     let tracker = RecordingProgressTracker::new();
     let tally = FileTally::new(None);
     {
-        let _abandoned =
-            EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "gone", "gone-id", "", 1);
+        let _abandoned = EntryRowBar::create(
+            Some(Arc::new(tracker.clone())),
+            &tally,
+            "gone",
+            "gone-id",
+            "default",
+            1,
+        );
     }
     {
-        let finished =
-            EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "kept", "kept-id", "", 1);
+        let finished = EntryRowBar::create(
+            Some(Arc::new(tracker.clone())),
+            &tally,
+            "kept",
+            "kept-id",
+            "default",
+            1,
+        );
         finished.finish_success();
     }
 
@@ -95,32 +106,33 @@ fn a_dropped_row_finishes_error_and_a_finished_row_is_left_alone() {
     );
 }
 
-/// A media row carries the variant its selector resolved, on every install
-/// from the resolution onward.
+/// A media row carries the variant its selector resolved from its first
+/// frame.
 ///
-/// The selector resolves inside the arm, after the row exists, so the row
-/// opens variant-less and `set_variant` re-installs the label with the
-/// variant the write actually takes. The no-hash skip then puts `[W]` on
-/// that same identity — the row names what it was writing and how it ended.
+/// The selector resolves inside the arm before the row opens, so there is no
+/// window in which the row names only its path: a variant is what every file
+/// row has, and a media row is a file row. The no-hash skip then puts `[W]`
+/// on that same identity — the row names what it was writing and how it
+/// ended.
 #[test]
 fn a_media_row_carries_its_resolved_variant() {
     let tracker = RecordingProgressTracker::new();
     let tally = FileTally::new(None);
-    let mut bar =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "song.mkv", "song-id", "", 1);
-    bar.set_variant("remaster");
+    let bar = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "song.mkv",
+        "song-id",
+        "remaster",
+        1,
+    );
     bar.finish("W");
     bar.finish_warning();
 
     assert_eq!(
         rendered_prefixes(&tracker),
-        vec![
-            "song-id".to_string(),
-            "song-id [remaster]".to_string(),
-            "\x1b[33m[W]\x1b[0m song-id [remaster]".to_string(),
-        ],
-        "the variant reaches the label when the selector resolves, and the marker sits \
-         on it; got {ops:?}",
+        vec!["song-id [remaster]".to_string(), "\x1b[33m[W]\x1b[0m song-id [remaster]".to_string(),],
+        "the variant is on the row from creation, and the marker sits on it; got {ops:?}",
         ops = tracker.ops(),
     );
 }
@@ -179,10 +191,9 @@ fn folder_file_rows_share_the_media_id_and_name_their_variants() {
 /// No label the constructor installs names a phase.
 ///
 /// Phase tags were the screen's legibility defect and the type that backed
-/// them is gone; this sweep over the constructor's installs — a variant-less
-/// row, a variant sub-bar, and a finished media row — is what notices if a
-/// tag comes back through the production path rather than through the label
-/// alone.
+/// them is gone; this sweep over the constructor's installs — a folder member
+/// row, and a finished media row — is what notices if a tag comes back through
+/// the production path rather than through the label alone.
 #[test]
 fn no_row_render_carries_a_phase_tag() {
     let tracker = RecordingProgressTracker::new();
@@ -195,9 +206,14 @@ fn no_row_render_carries_a_phase_tag() {
         "links",
         1,
     );
-    let mut media =
-        EntryRowBar::create(Some(Arc::new(tracker.clone())), &tally, "song.mkv", "song-id", "", 1);
-    media.set_variant("remaster");
+    let media = EntryRowBar::create(
+        Some(Arc::new(tracker.clone())),
+        &tally,
+        "song.mkv",
+        "song-id",
+        "remaster",
+        1,
+    );
     media.finish("W");
     media.finish_warning();
     folder_member.finish_success();

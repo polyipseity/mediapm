@@ -13,17 +13,18 @@ applyTo: "src/**/*.rs"
 
 ## Identity and storage
 
-- Identity = URI (`canonical_uri`); CAS hash and blob layout in `mediapm-cas/AGENTS.md`.
+- Identity = URI (`canonical_uri`); CAS hash/blob layout in `mediapm-cas/AGENTS.md`.
 - CAS objects immutable/read-only: `FileSystemBlobStore` sets mode on commit (`atomic_write`/`write_from_reader`/`write_stream`), restores missing mode on skip, clears read-only before Windows delete; hardlinks inherit mode.
-- No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor instance outputs; library sidecars only tool-written (yt-dlp).
-- `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize; platform-independent `is_rejected_char`). Load + Nickel schema judge no `media` key.
+- No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor outputs; library sidecars tool-written (yt-dlp).
+- `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize; `is_rejected_char`). Load + Nickel schema judge no `media` key.
 - Explicit integer versions, sequential migrations; `MEDIAPM_DOCUMENT_VERSION`/`MEDIAPM_STATE_VERSION` in `config/defaults.rs`.
 
 ## Link materialization
 
 - `materialization_preference_order` (default hardlink,symlink,reflink,copy) from `SyncSharedState`.
-- Fallback = notice (`MaterializeReport.notices`, path+method, sync warnings/CLI `Δ`, exit `3`), never error/silence; no method succeeding is error. Direct CAS->target (validate, clear read-only, write; no staging/rename). Skip by content: store hash/length, `zip_member` hash/length.
+- Fallback = notice (`MaterializeReport.notices`, path+method, sync warnings/CLI `Δ`, exit `3`), never error/silence; no method succeeding is error. Direct CAS->target (validate, clear read-only, write; no staging/rename). Skip by content: hash/length for store and `zip_member`.
 - NFD: reject non-NFD user components (`check_nfd_source`/`validate_hierarchy_path_component`); normalize resolved components after interpolation before workers; reject `.`/`..`/unrewritten separators; sanitize `rename_files` replacements. Playlist paths use `/` (XSPF/WPL/ASX URI refs).
+- Materialization draws before resolving a folder; its file total is best-effort as members are discovered.
 
 ## Output save policy
 

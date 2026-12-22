@@ -158,12 +158,11 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             ProgressOp::SetAnimating { animating: true },
             // The entry row declares its one file to the overall tally.
             ProgressOp::SetTotal { total: 1 },
-            ProgressOp::AddBar { total: 1, label: "AC_DC".into() },
+            // The row opens on the variant its selector resolved; the selector
+            // resolves before the row exists.
+            ProgressOp::AddBar { total: 1, label: "default".into() },
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
-            ProgressOp::SetTruncation { prefix: "src1".into(), suffix: "AC_DC".into() },
-            // The resolved variant joins the left side. The entry name stays
-            // on the right, and the label carries no phase.
             ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
             ProgressOp::Advance { delta: 1 },
             ProgressOp::Advance { delta: 1 },

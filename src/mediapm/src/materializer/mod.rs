@@ -340,8 +340,11 @@ pub(crate) async fn sync_hierarchy_until(
         // No phase bar is ever created on this path, but the caller's overall
         // row is already on screen: a successful empty run finishes it green
         // instead of leaving it Active forever. This matches the tool and
-        // workflow overalls, which finish in the same situation.
+        // workflow overalls, which finish in the same situation. Its total is
+        // cleared first: an empty hierarchy writes no file, so the caller's
+        // placeholder would otherwise sit above a zero position on a green row.
         if let Some(bar) = overall_bar.as_ref() {
+            bar.set_total(0);
             bar.finish_success();
         }
         return Ok(MaterializeReport::default());
@@ -503,6 +506,11 @@ pub(crate) async fn sync_hierarchy_until(
     // Nothing measured is left: the cache flush and the stale-path sweep are
     // cleanup, so the bar only enters finalizing here and is finished after
     // the sweep, never green while that work still runs.
+    //
+    // Every row has finished by now, so the tally holds the final counts: a
+    // caller's placeholder total is replaced when nothing ever declared a
+    // file, and a successful run never ends below its total.
+    shared.tally.settle();
     pb.begin_finalizing();
 
     // The records are written once, here, rather than from the workers. A run
@@ -718,23 +726,44 @@ fn sanitize_and_validate_hierarchy_paths(
 /// best-effort and grows as rows declare what they will write, because
 /// resolving every folder up front would read every archive before the screen
 /// could draw. A row declares before it writes and completes as each file
-/// lands, so the shown position never passes the shown total.
+/// lands; a declaration whose file never lands is given back, so the shown
+/// position never passes the shown total and a successful run ends full.
+///
+/// The total starts indeterminate rather than at the caller's placeholder:
+/// nothing is known before the first row declares, and a run with no files to
+/// write must not finish below a number nobody measured.
 struct FileTally {
     /// Overall bar, absent when the caller asked for no progress output.
     overall: Option<Arc<dyn ProgressBarApi>>,
-    /// Files declared so far.
+    /// Declared and completed files.
     ///
     /// Guarded so declarations publish in the order they were added. The
     /// atomic alternative cannot order two `set_total` calls: the thread that
     /// wins the counter race may still lose the scheduler race and write an
     /// older, smaller total last.
-    declared: std::sync::Mutex<u64>,
+    state: std::sync::Mutex<TallyState>,
+}
+
+/// Running counts behind [`FileTally`].
+#[derive(Default)]
+struct TallyState {
+    /// Files rows declared and have not given back.
+    declared: u64,
+    /// Files rows completed.
+    completed: u64,
+    /// Total last published, or `None` before the tally published any.
+    published: Option<u64>,
 }
 
 impl FileTally {
     /// A tally publishing to `overall`.
     fn new(overall: Option<Arc<dyn ProgressBarApi>>) -> Self {
-        Self { overall, declared: std::sync::Mutex::new(0) }
+        Self { overall, state: std::sync::Mutex::new(TallyState::default()) }
+    }
+
+    /// Locks the counts, recovering from a poisoned lock.
+    fn lock(&self) -> std::sync::MutexGuard<'_, TallyState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Adds `files` to the overall total and publishes the new total.
@@ -749,9 +778,28 @@ impl FileTally {
         let Some(ref overall) = self.overall else {
             return;
         };
-        let mut declared = self.declared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        *declared += files;
-        overall.set_total(*declared);
+        let mut state = self.lock();
+        state.declared += files;
+        Self::publish(overall, &mut state);
+    }
+
+    /// Gives back `files` this tally declared for work that ended without
+    /// them.
+    ///
+    /// A row that fails, is blocked, or stops early completes nothing more,
+    /// so its declaration would leave the total above the position forever.
+    /// The counts never go below what already completed: a file that landed
+    /// stays counted whatever its row reports afterwards.
+    fn retract(&self, files: u64) {
+        if files == 0 {
+            return;
+        }
+        let Some(ref overall) = self.overall else {
+            return;
+        };
+        let mut state = self.lock();
+        state.declared = state.declared.saturating_sub(files).max(state.completed);
+        Self::publish(overall, &mut state);
     }
 
     /// Counts `files` finished files on the overall row.
@@ -759,9 +807,48 @@ impl FileTally {
         if files == 0 {
             return;
         }
-        if let Some(ref overall) = self.overall {
-            overall.advance(files);
+        let Some(ref overall) = self.overall else {
+            return;
+        };
+        let mut state = self.lock();
+        state.completed += files;
+        // The total is published before the position moves, so a renderer
+        // reading the two atomics separately never sees a position past its
+        // total. The guard is dropped first: it orders declarations, and the
+        // position move needs no lock.
+        Self::publish(overall, &mut state);
+        drop(state);
+        overall.advance(files);
+    }
+
+    /// Publishes the final total, replacing a caller's placeholder when no row
+    /// ever declared a file.
+    ///
+    /// The caller opens the overall row with a guess; a run that writes nothing
+    /// (an empty hierarchy, a folder resolving to no variants) would otherwise
+    /// finish green with the guess above its position. Only an unpublished
+    /// tally writes here, so a run that did declare keeps its exact op
+    /// sequence.
+    fn settle(&self) {
+        let Some(ref overall) = self.overall else {
+            return;
+        };
+        let mut state = self.lock();
+        if state.published.is_none() {
+            state.published = Some(0);
+            overall.set_total(0);
         }
+    }
+
+    /// Writes the current total when it changed, keeping the bar's total at
+    /// least its position.
+    fn publish(overall: &Arc<dyn ProgressBarApi>, state: &mut TallyState) {
+        let total = state.declared.max(state.completed);
+        if state.published == Some(total) {
+            return;
+        }
+        state.published = Some(total);
+        overall.set_total(total);
     }
 }
 
@@ -785,12 +872,15 @@ struct EntryRowBar<'a> {
     /// Identity the row is materializing for: the entry's media id, or its
     /// hierarchy id when it is a playlist entry that has no media id.
     media_id: &'a str,
-    /// Effective variant this row writes. Empty for a media row before its
-    /// selector resolves, for a playlist row, which writes no variant, and
-    /// for any row whose identity is the entry alone.
+    /// Effective variant this row writes, never empty: a media row's resolved
+    /// selector, a folder member's variant, or the playlist marker.
     variant: String,
     /// Basename half of the hierarchy-relative path.
     entry_name: &'a str,
+    /// Files this row declared on the tally and has not completed or given
+    /// back. A row that ends without them hands them back, so the overall
+    /// total never stays above its position.
+    outstanding: Cell<u64>,
     /// Whether a terminal method already ran. The drop guard finishes an
     /// abandoned row as an error, and this keeps a finished row from being
     /// finished twice.
@@ -802,10 +892,8 @@ impl<'a> EntryRowBar<'a> {
     /// open a bar totalling `total` files. Holds nothing when `progress_group`
     /// is `None`.
     ///
-    /// The seed names the variant when the row is one variant's row — that is
-    /// what the folder writers walk one of at a time — and the entry's path
-    /// otherwise. The seed is what a row shows before its first render, and
-    /// the identity label is installed immediately after.
+    /// `variant` seeds the bar, so a row names the variant it writes from its
+    /// first frame; the identity label is installed immediately after.
     fn create(
         progress_group: Option<Arc<dyn ProgressScreenApi + Send + Sync>>,
         tally: &'a FileTally,
@@ -814,6 +902,7 @@ impl<'a> EntryRowBar<'a> {
         variant: &str,
         total: u64,
     ) -> EntryRowBar<'a> {
+        debug_assert!(!variant.is_empty(), "a file row always names the variant it writes");
         let (_, entry_name) = split_entry_path(relative_path);
         // The overall row learns about these files whether or not this row can
         // draw: a caller may pass an overall handle without a screen.
@@ -824,8 +913,7 @@ impl<'a> EntryRowBar<'a> {
             // one extracted ZIP member. The writer advances once per file
             // written, so a finished row reads full exactly when the file
             // landed.
-            let seed = if variant.is_empty() { relative_path } else { variant };
-            let bar = pg.add_bar(total, seed);
+            let bar = pg.add_bar(total, variant);
             // Live write work (Task 6); the arm's finish parks the row.
             bar.set_animating(true);
             bar.set_truncation(Arc::new(MaterializationBarLabel {
@@ -842,19 +930,9 @@ impl<'a> EntryRowBar<'a> {
             media_id,
             variant: variant.to_string(),
             entry_name,
+            outstanding: Cell::new(total),
             finished: Cell::new(false),
         }
-    }
-
-    /// Install the effective variant this row writes.
-    ///
-    /// The selector resolves inside the arm rather than at bar creation, so
-    /// the variant reaches the label after the row exists. Takes `&mut self`
-    /// because the variant is this row's own identity, and every later label
-    /// install carries it.
-    fn set_variant(&mut self, variant: &str) {
-        self.variant = variant.to_string();
-        self.label("");
     }
 
     /// Advance the row by `files` written files, or do nothing without a screen.
@@ -862,14 +940,25 @@ impl<'a> EntryRowBar<'a> {
     /// The overall row is advanced whether or not this row draws, so the two
     /// rows agree about how many files the run has finished.
     fn advance(&self, files: u64) {
+        self.outstanding.set(self.outstanding.get().saturating_sub(files));
         self.tally.complete(files);
         if let Some(ref bar) = self.handle {
             bar.advance(files);
         }
     }
 
+    /// Hand back the files this row declared but never completed.
+    ///
+    /// Every terminal call runs it, so a row that ends blocked, refused, or
+    /// abandoned cannot leave the overall total above the files it finished.
+    fn release_unfinished(&self) {
+        let outstanding = self.outstanding.replace(0);
+        self.tally.retract(outstanding);
+    }
+
     /// Finish the row as a success, or do nothing without a screen.
     fn finish_success(&self) {
+        self.release_unfinished();
         self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_success();
@@ -878,6 +967,7 @@ impl<'a> EntryRowBar<'a> {
 
     /// Finish the row as a warning, or do nothing without a screen.
     fn finish_warning(&self) {
+        self.release_unfinished();
         self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_warning();
@@ -886,6 +976,7 @@ impl<'a> EntryRowBar<'a> {
 
     /// Finish the row as an error, or do nothing without a screen.
     fn finish_error(&self) {
+        self.release_unfinished();
         self.finished.set(true);
         if let Some(ref bar) = self.handle {
             bar.finish_error();
@@ -985,9 +1076,9 @@ async fn prepare_hierarchy_entry(
     // the row has written out of the files the entry produces.
     //
     // A playlist entry carries no media id, so its row names itself by the
-    // hierarchy id instead; an entry with neither renders its basename alone.
-    // A folder entry opens no row here: each file it writes opens a row of
-    // its own from inside the write.
+    // hierarchy id instead; an entry with neither still renders its mandatory
+    // variant beside the basename. A folder entry opens no row here: each file
+    // it writes opens a row of its own from inside the write.
     let media_slot = if entry.entry.media_id.is_empty() {
         entry.hierarchy_id.as_deref().unwrap_or("")
     } else {
@@ -996,15 +1087,6 @@ async fn prepare_hierarchy_entry(
 
     match entry.entry.kind {
         HierarchyEntryKind::Media => {
-            let mut entry_bar = EntryRowBar::create(
-                progress_group.clone(),
-                &shared.tally,
-                &relative_path,
-                media_slot,
-                "",
-                1,
-            );
-
             // Resolve the source spec (playlist entries carry no media id).
             let source = resolve_hierarchy_source(document, &entry.entry)?;
             let media_id = &entry.entry.media_id;
@@ -1023,9 +1105,17 @@ async fn prepare_hierarchy_entry(
 
             let effective_variant = variant_selector.first().cloned().unwrap_or(variant_name);
 
-            // The selector resolves here rather than at bar creation, so this
-            // is the first point the row can name the variant it writes.
-            entry_bar.set_variant(&effective_variant);
+            // The selector resolves before the row opens, so the row names the
+            // variant it writes from its first frame rather than re-installing
+            // its label once the arm learns it.
+            let entry_bar = EntryRowBar::create(
+                progress_group.clone(),
+                &shared.tally,
+                &relative_path,
+                media_slot,
+                &effective_variant,
+                1,
+            );
             let hash = resolve_variant_hash(media_id, &effective_variant, source, lookup)
                 .await
                 .map_err(|error| with_library_target(error, &relative_path))?;
@@ -2032,7 +2122,6 @@ async fn materialize_playlist_entry(
     if shared.every_output_holds(&[body]).await {
         // Nothing to commit: the row rendered the body and matched what was
         // already on disk, so the entry is already correct and no file changed
-        // hands.
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
             managed_files: BTreeMap::from([(relative_path.to_string(), record)]),
