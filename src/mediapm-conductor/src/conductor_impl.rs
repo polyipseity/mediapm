@@ -16,9 +16,9 @@ use crate::api::{
     ConductorApi, InstanceMarkerCounts, RunSummary, RunWorkflowOptions, RuntimeDiagnostics,
     RuntimeStoragePaths, StepOutputsRequest,
 };
-use crate::config::InstanceKeySecretConfig;
 use crate::config::documents::NickelDocument;
 use crate::config::versions;
+use crate::config::{ExternalDataEntry, InstanceKeySecretConfig};
 use crate::error::{ConductorError, ShutdownError};
 use crate::instance_key_secret::{
     InstanceKeySecretPolicy, ResolvedSecretMode, resolve_secret_mode,
@@ -29,7 +29,7 @@ use crate::orchestration::protocol::UnifiedNickelDocument;
 use crate::orchestration::step_worker::StepCancellation;
 use crate::orchestration::step_worker::process::set_child_environment;
 use crate::outputs::PreparedStepOutputsRun;
-use crate::state::{ConductorState, StepRef};
+use crate::state::{ConductorState, OutputSaveMode, StepRef};
 
 /// Concrete facade over the conductor orchestration runtime.
 ///
@@ -769,6 +769,11 @@ where
     /// a managed tool spec, and persists the document.  If no config document
     /// exists yet, creates `config.ncl` as the initial document.
     ///
+    /// Every content-map hash the imported tool names is declared in that
+    /// document's `external_data`, because encoding refuses a document that
+    /// names an undeclared hash. An entry that is already declared keeps its
+    /// description and save policy.
+    ///
     /// Before adding, validates that the tool name does not conflict with any
     /// existing tool across ALL config documents (merged view), not just the
     /// target file.
@@ -835,6 +840,25 @@ where
             },
         };
         doc.tools.insert(name.to_string(), tool);
+        // Declare every content-map hash this import writes. Encoding refuses a
+        // document whose content map names an undeclared hash, so an import into
+        // a document that declared none could never be saved. An entry that is
+        // already declared keeps its description and save policy: documents
+        // union their declarations and keep the most permissive save mode, so a
+        // default declaration here cannot weaken what another document stated.
+        let imported_hashes: Vec<Hash> = doc
+            .tools
+            .get(name)
+            .into_iter()
+            .flat_map(|spec| spec.runtime.content_map.values())
+            .filter_map(|value| value.parse::<Hash>().ok())
+            .collect();
+        for hash in imported_hashes {
+            doc.external_data.entry(hash).or_insert(ExternalDataEntry {
+                description: None,
+                save_mode: OutputSaveMode::Saved,
+            });
+        }
         crate::cli_document_io::save_document(&config_path, &doc)
     }
 
@@ -3594,6 +3618,63 @@ mod tests {
         assert!(
             err.to_string().contains("no executable process"),
             "exact key should resolve past lookup: {err}"
+        );
+    }
+
+    /// An import into one of several documents keeps the merged save policy.
+    ///
+    /// Documents union their `external_data` and keep the most permissive save
+    /// mode, so declaring an imported hash with the default policy in the file
+    /// the import writes cannot weaken a policy another document already
+    /// stated. Discovery order is not observable here: whichever document the
+    /// import lands in, the merged answer is the same.
+    #[test]
+    fn add_tool_config_keeps_the_merged_save_policy() {
+        use crate::state::OutputSaveMode;
+
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let hash = Hash::from_content(b"shared payload");
+        let declaring = NickelDocument {
+            external_data: BTreeMap::from([(
+                hash,
+                crate::config::ExternalDataEntry {
+                    description: None,
+                    save_mode: OutputSaveMode::Full,
+                },
+            )]),
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            dir.path().join("a.ncl"),
+            versions::encode_document(declaring).expect("encode declaring document"),
+        )
+        .expect("write declaring document");
+        std::fs::write(
+            dir.path().join("b.ncl"),
+            versions::encode_document(NickelDocument::default()).expect("encode empty document"),
+        )
+        .expect("write empty document");
+
+        let conductor = Conductor::new(
+            RuntimeStoragePaths::new(dir.path()),
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+        conductor
+            .add_tool_config(
+                "acme",
+                Some("acme"),
+                BTreeMap::from([("payload.bin".to_string(), hash.to_string())]),
+            )
+            .expect("import into merged documents");
+
+        let merged = conductor.get_unified_config().expect("merged config loads");
+        assert!(merged.tools.contains_key("acme"), "the import reaches the merged view");
+        assert_eq!(
+            merged.external_data_policies.get(&hash),
+            Some(&OutputSaveMode::Full),
+            "the most permissive policy survives the import"
         );
     }
 }

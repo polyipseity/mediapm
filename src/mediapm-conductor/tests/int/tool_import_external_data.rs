@@ -1,0 +1,117 @@
+//! `Conductor::add_tool_config` declares the content-map hashes it imports.
+//!
+//! The import path writes a tool content map into a config document. Every
+//! content-map hash must be declared in that document's `external_data`, or
+//! save-time validation refuses the document the import just built. These
+//! tests cover the library API path; the CLI path is in `cli_entry_point`.
+
+use std::collections::BTreeMap;
+
+use mediapm_cas::Hash;
+use mediapm_conductor::{ExternalDataEntry, OutputSaveMode, decode_document};
+
+use crate::TestConductor;
+
+/// The document `add_tool_config` saved at `file`, decoded through the same
+/// path a later run reads it, so a decode proves the invariant holds.
+fn saved_document(tc: &TestConductor, file: &str) -> mediapm_conductor::NickelDocument {
+    let bytes = std::fs::read(tc.path().join(file)).expect("read the saved document");
+    decode_document(&bytes).expect("the saved document satisfies the external-data invariant")
+}
+
+/// One content map from `(relative path, hash)` pairs.
+fn content_map(entries: &[(&str, Hash)]) -> BTreeMap<String, String> {
+    entries.iter().map(|(path, hash)| ((*path).to_string(), hash.to_string())).collect()
+}
+
+/// An import into a document that declared nothing succeeds and declares each
+/// imported hash with the default save policy.
+#[tokio::test]
+async fn add_tool_config_declares_imported_content_map_hashes() {
+    let tc = TestConductor::new();
+    let a = Hash::from_content(b"a");
+    let b = Hash::from_content(b"b");
+
+    tc.conductor()
+        .add_tool_config("acme", Some("acme"), content_map(&[("a.txt", a), ("b.txt", b)]))
+        .expect("the import declares what it writes");
+
+    let document = saved_document(&tc, "config.ncl");
+    assert_eq!(
+        document.tools["acme"].runtime.content_map,
+        content_map(&[("a.txt", a), ("b.txt", b)])
+    );
+    assert_eq!(
+        document.external_data,
+        BTreeMap::from([
+            (a, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
+            (b, ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved }),
+        ])
+    );
+    tc.shutdown().await;
+}
+
+/// An already-declared hash keeps its entry: the import does not overwrite the
+/// description or the save policy a document already stated.
+#[tokio::test]
+async fn add_tool_config_preserves_existing_external_data_entries() {
+    let tc = TestConductor::new();
+    let declared = Hash::from_content(b"declared");
+    let imported = Hash::from_content(b"imported");
+    tc.write_config(mediapm_conductor::NickelDocument {
+        external_data: BTreeMap::from([(
+            declared,
+            ExternalDataEntry {
+                description: Some("kept description".to_string()),
+                save_mode: OutputSaveMode::Full,
+            },
+        )]),
+        ..mediapm_conductor::NickelDocument::default()
+    });
+
+    tc.conductor()
+        .add_tool_config(
+            "acme",
+            Some("acme"),
+            content_map(&[("declared.bin", declared), ("imported.bin", imported)]),
+        )
+        .expect("the import merges with the existing declaration");
+
+    let document = saved_document(&tc, "conductor.ncl");
+    assert_eq!(
+        document.external_data.get(&declared),
+        Some(&ExternalDataEntry {
+            description: Some("kept description".to_string()),
+            save_mode: OutputSaveMode::Full,
+        })
+    );
+    assert_eq!(
+        document.external_data.get(&imported),
+        Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
+    );
+    tc.shutdown().await;
+}
+
+/// A second import of the same hash leaves one declaration, not a duplicate or
+/// an error: the hash is already declared, so the entry is kept as it was.
+#[tokio::test]
+async fn add_tool_config_is_idempotent_for_repeat_imports() {
+    let tc = TestConductor::new();
+    let hash = Hash::from_content(b"shared");
+
+    tc.conductor()
+        .add_tool_config("first", Some("first"), content_map(&[("payload.bin", hash)]))
+        .expect("first import");
+    tc.conductor()
+        .add_tool_config("second", Some("second"), content_map(&[("payload.bin", hash)]))
+        .expect("second import of the same hash");
+
+    let document = saved_document(&tc, "config.ncl");
+    assert_eq!(document.tools.len(), 2);
+    assert_eq!(document.external_data.len(), 1);
+    assert_eq!(
+        document.external_data.get(&hash),
+        Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
+    );
+    tc.shutdown().await;
+}

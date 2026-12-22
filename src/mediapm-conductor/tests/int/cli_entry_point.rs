@@ -20,7 +20,7 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::derived_hash::DerivedHash;
 use mediapm_conductor::{
     ConductorState, ExternalDataEntry, NickelDocument, OutputSaveMode, RuntimeStoragePaths,
-    ToolKindSpec, ToolRuntime, ToolSpec, encode_state_json,
+    ToolKindSpec, ToolRuntime, ToolSpec, decode_document, encode_state_json,
 };
 use mediapm_utils::Timestamp;
 
@@ -490,6 +490,49 @@ async fn import_tool_prints_an_exact_result_line() {
 
     assert!(run.success, "import tool failed; stderr: {}", run.stderr);
     assert_eq!(run.stdout, "\u{2713} import tool    name=acme  files=2\n");
+}
+
+/// `import tool` declares the content-map hashes it writes, so an import into
+/// a document that declared none succeeds and the saved document still decodes.
+///
+/// The document is the import's own output, re-read through the same decoder a
+/// later run uses: decoding enforces the content-map subset `external_data`
+/// invariant, so a passing decode is the save-time validation round trip.
+#[test]
+fn import_tool_declares_imported_content_map_hashes() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let source = dir.path().join("acme");
+    std::fs::create_dir_all(&source).expect("create the tool directory");
+    std::fs::write(source.join("a.txt"), "a").expect("write a");
+    std::fs::write(source.join("b.txt"), "b").expect("write b");
+
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let source_arg = source.to_str().expect("source path is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "import",
+        "tool",
+        source_arg,
+    ]);
+
+    assert!(run.success, "import tool failed; stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "\u{2713} import tool    name=acme  files=2\n");
+
+    // No document existed, so the import created the first one it found a slot
+    // for: `config.ncl` under the conductor directory.
+    let saved = std::fs::read(dir.path().join("config.ncl")).expect("read saved document");
+    let document = decode_document(&saved).expect("the saved document satisfies the invariant");
+    let tool = document.tools.get("acme").expect("the imported tool is in the document");
+    assert_eq!(tool.runtime.content_map.len(), 2);
+    for value in tool.runtime.content_map.values() {
+        let hash: Hash = value.parse().expect("content-map value is a hash");
+        let entry = document.external_data.get(&hash).expect("the import declared the hash");
+        assert_eq!(entry.save_mode, OutputSaveMode::Saved);
+        assert_eq!(entry.description, None);
+    }
 }
 
 /// `status` prints the CAS convergence snapshot followed by conductor GC state.

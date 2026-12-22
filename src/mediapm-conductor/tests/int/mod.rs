@@ -3,6 +3,9 @@
 /// External-data invariant and decode validation.
 mod external_data_and_validation;
 
+/// `add_tool_config` declares the content-map hashes an import writes.
+mod tool_import_external_data;
+
 /// Bootstrap, validation, and state-shape focused checks.
 mod bootstrap;
 
