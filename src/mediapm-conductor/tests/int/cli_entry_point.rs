@@ -492,6 +492,30 @@ async fn import_tool_prints_an_exact_result_line() {
     assert_eq!(run.stdout, "\u{2713} import tool    name=acme  files=2\n");
 }
 
+/// `import tool` with no path is refused, naming the path it needs.
+///
+/// `path` is optional in the clap definition, so the parse succeeds and the
+/// command itself has to answer rather than importing nothing. There is no
+/// `--preset` argument, so the message names only the path: one promising a
+/// flag that does not exist sends the reader to `--help` for something they
+/// cannot find.
+#[test]
+fn import_tool_without_a_path_names_the_path_it_needs() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run =
+        run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "import", "tool"]);
+
+    assert!(!run.success, "an import with no path must exit non-zero");
+    assert_eq!(run.code, Some(1), "the command error path exits 1; stderr: {}", run.stderr);
+    assert!(
+        run.stderr.contains("tool import requires a path"),
+        "the refusal must name what is missing; stderr: {}",
+        run.stderr
+    );
+}
+
 /// `import tool` declares the content-map hashes it writes, so an import into
 /// a document that declared none succeeds and the saved document still decodes.
 ///
@@ -533,6 +557,44 @@ fn import_tool_declares_imported_content_map_hashes() {
         assert_eq!(entry.save_mode, OutputSaveMode::Saved);
         assert_eq!(entry.description, None);
     }
+}
+
+/// `remove tool` retires the declarations `import tool` made, so an
+/// import/remove cycle leaves the document's `external_data` empty.
+#[test]
+fn remove_tool_retires_imported_external_data_declarations() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let source = dir.path().join("acme");
+    std::fs::create_dir_all(&source).expect("create the tool directory");
+    std::fs::write(source.join("a.txt"), "a").expect("write a");
+    std::fs::write(source.join("b.txt"), "b").expect("write b");
+
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+    let source_arg = source.to_str().expect("source path is utf-8");
+    let imported = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "import",
+        "tool",
+        source_arg,
+    ]);
+    assert!(imported.success, "import tool failed; stderr: {}", imported.stderr);
+
+    let removed = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "remove",
+        "tool",
+        "acme",
+    ]);
+    assert!(removed.success, "remove tool failed; stderr: {}", removed.stderr);
+
+    let saved = std::fs::read(dir.path().join("config.ncl")).expect("read saved document");
+    let document = decode_document(&saved).expect("the saved document is still valid");
+    assert!(!document.tools.contains_key("acme"));
+    assert!(document.external_data.is_empty(), "the removed tool's declarations were retired");
 }
 
 /// `status` prints the CAS convergence snapshot followed by conductor GC state.

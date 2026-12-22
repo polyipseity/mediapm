@@ -638,9 +638,9 @@ pub(super) fn clear_readonly(path: &Path) {
 /// The terminal op of the bar the tracker opened under `label`, or `None`
 /// when that bar never finished.
 ///
-/// A ZIP folder variant opens a member row under the folder's own row, so a
-/// count of finished rows cannot say which one the folder made. A row is
-/// named by the entry name it installs as its suffix, and a row that never
+/// A ZIP folder variant opens one row per member and no folder row of its
+/// own, so a count of finished rows cannot say which member a row made. A row
+/// is named by the entry name it installs as its suffix, and a row that never
 /// installed one by its `AddBar` seed: the seed is the variant, which two
 /// files of one variant share, so the suffix is what tells them apart.
 pub(super) fn finish_of_bar_opened_as(

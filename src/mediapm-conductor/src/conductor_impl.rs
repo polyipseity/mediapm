@@ -915,7 +915,10 @@ where
     /// Removes a tool configuration from the first config document.
     ///
     /// Loads the first user config document found in `conductor_dir`, removes
-    /// all matching tool specs by name, and persists the document.
+    /// all matching tool specs by name, and persists the document. The
+    /// declarations the removed tool's content map owned are retired with it,
+    /// unless another tool, command part, step input, or default input in the
+    /// document still names the hash: a shared hash keeps its entry.
     ///
     /// # Errors
     ///
@@ -928,8 +931,22 @@ where
         })?;
 
         let mut doc = crate::cli_document_io::load_document(&config_path)?;
-        if doc.tools.remove(name).is_none() {
+        let Some(removed) = doc.tools.remove(name) else {
             return Err(ConductorError::Workflow(format!("tool '{name}' not found in config")));
+        };
+        // An import declares what its content map writes (`add_tool_config`),
+        // so a removal retires those declarations. The document is the judge of
+        // sharing: a hash another tool, command, or step still names stays.
+        let owned: BTreeSet<Hash> = removed
+            .runtime
+            .content_map
+            .values()
+            .filter_map(|value| value.parse::<Hash>().ok())
+            .collect();
+        let retired: Vec<Hash> =
+            owned.into_iter().filter(|hash| !doc.names_external_data_hash(*hash)).collect();
+        for hash in retired {
+            doc.external_data.remove(&hash);
         }
         crate::cli_document_io::save_document(&config_path, &doc)
     }

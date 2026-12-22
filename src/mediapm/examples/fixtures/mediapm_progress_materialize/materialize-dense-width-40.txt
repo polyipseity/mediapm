@@ -4,9 +4,12 @@
 ⠸                   █ - The Thin Ice.m4a
 ⠸                   █ 02 - Xtal.m4a
 ⠸                   █ utube.dQw4w9WgXcQ]
-·      [thumbnails] █ utube.dQw4w9WgXcQ]
-⠸           [links] █ utube.dQw4w9WgXcQ]
+·      [thumbnails] █ cover.jpg
+·      [thumbnails] █ cover.webp
+·           [links] █ video.url
+⠸           [links] █ video.webloc
 ·                   █ rickroll.m3u8
 ⠸                   █ Gonna Give You Up
-⠸      [thumbnails] █ Gonna Give You Up
-⠸     materializing █ 4/8 4/m 58s
+·      [thumbnails] █ cover.jpg
+⠸      [thumbnails] █ cover.webp
+⠸     materializing █ 4/14 4/m 2m26s

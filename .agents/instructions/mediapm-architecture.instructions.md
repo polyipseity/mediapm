@@ -13,7 +13,7 @@ applyTo: "src/**/*.rs"
 
 ## Identity and storage
 
-- Identity = URI (`canonical_uri`); CAS hash/blob layout in `mediapm-cas/AGENTS.md`.
+- Identity = URI (`canonical_uri`); CAS layout in `mediapm-cas/AGENTS.md`.
 - CAS objects immutable/read-only: `FileSystemBlobStore` sets mode on commit (`atomic_write`/`write_from_reader`/`write_stream`), restores missing mode on skip, clears read-only before Windows delete; hardlinks inherit mode.
 - No per-media sidecar: `ManagedFileRecord`s in `.mediapm/state.json` + conductor outputs; library sidecars tool-written (yt-dlp).
 - `media` keys: `validate_media_id(s)` reject empty/control/whitespace/separator/reserved/`.`/`..` (no sanitize; `is_rejected_char`). Load + Nickel schema judge no `media` key.
@@ -24,7 +24,7 @@ applyTo: "src/**/*.rs"
 - `materialization_preference_order` (default hardlink,symlink,reflink,copy) from `SyncSharedState`.
 - Fallback = notice (`MaterializeReport.notices`, path+method, sync warnings/CLI `Δ`, exit `3`), never error/silence; no method succeeding is error. Direct CAS->target (validate, clear read-only, write; no staging/rename). Skip by content: hash/length for store and `zip_member`.
 - NFD: reject non-NFD user components (`check_nfd_source`/`validate_hierarchy_path_component`); normalize resolved components after interpolation before workers; reject `.`/`..`/unrewritten separators; sanitize `rename_files` replacements. Playlist paths use `/` (XSPF/WPL/ASX URI refs).
-- Materialization draws before resolving a folder; its file total is best-effort as members are discovered.
+- One row and counter per managed file; draws first, total best-effort, never pre-enumerated.
 
 ## Output save policy
 

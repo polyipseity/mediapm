@@ -15,7 +15,7 @@
 - Paths from `RunWorkflowOptions.runtime_storage_paths` (not doc fields except runtime behavior/platform inherited env config). Contract export writes evaluated Nickel sources (`mod.ncl` + imports) before execution; `export-schemas` exports Nickel, not JSON schema.
 - `max_concurrent_calls`: `null` (default) or >=1; `max_retries` 3 default, `0` = one attempt; step override only `step.runtime.max_retries`; no impurity gate (state pointer moves only on success, D4a).
 - Integer versions/sequential migrations (`state-and-versioning.instructions.md`, `config/versions/`, `state/versions/`).
-- External-data invariant: every CAS hash named by a doc declared in `external_data` (tool `runtime.content_map` values, `${external_data.<hash>}` in step inputs/tool defaults/tool command parts, hash-valued inputs); `validate_external_data_invariant` at decode/encode/merge fails fast. See `config/versions/mod.rs`, `config/versions/merge.rs`, `orchestration::step_worker::template::external_data_hashes`.
+- External-data invariant: every CAS hash named by a doc declared in `external_data` (tool `runtime.content_map` values, `${external_data.<hash>}` in step inputs/tool defaults/tool command parts, hash-valued inputs); `validate_external_data_invariant` at decode/encode/merge fails fast. An import declares its content map; a removal retires entries nothing else names. See `config/versions/mod.rs`, `config/versions/merge.rs`, `orchestration::step_worker::template::external_data_hashes`.
 
 ## Core invariants
 
@@ -36,7 +36,7 @@ Scrub ambient env; pass only declared names from platform defaults (`runtime.env
 
 ## Locking and workspace safety
 
-Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. CAS store locking advisory/cooperative. `Conductor` owns `runtime_gate: Arc<DirGate>` for runtime-root creation, state temp-file write and rename, and the sandbox and payload-materialization creation sites (`create_sandbox`, `materialize_content_map`). `shutdown().await` closes it after the background pass settles; `Drop` closes it best effort. A refused mutation surfaces as `ConductorError::Io` naming the operation. Pointers `conductor_impl.rs`, `orchestration/coordinator.rs`, `orchestration/step_worker/sandbox.rs`, `gc.rs`; CAS gate in `mediapm-cas`.
+Single-writer discipline, no stale lock takeover; facade state gate for read-modify-write; coordinator/GC/run must not race. `Conductor` owns `runtime_gate: Arc<DirGate>` for runtime-root creation, state temp-file write and rename, and the sandbox and payload-materialization creation sites (`create_sandbox`, `materialize_content_map`). `shutdown().await` closes it after the background pass settles; `Drop` closes it best effort. A refused mutation surfaces as `ConductorError::Io` naming the operation. Pointers `conductor_impl.rs`, `orchestration/`, `gc.rs`; CAS gate in `mediapm-cas`.
 
 ## Work materialization and CAS IO
 

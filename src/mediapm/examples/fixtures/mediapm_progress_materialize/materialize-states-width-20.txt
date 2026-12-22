@@ -2,7 +2,9 @@
 ·              █ lac
 ⠧              █ m4a
 ⠧              █ cQ]
-·     umbnails █ cQ]
-⠧      [links] █ cQ]
+·     umbnails █ jpg
+·     umbnails █ ebp
+·      [links] █ url
+⠧      [links] █ loc
 ·          [F] █ 3u8
-·     ializing █ 3/7
+·     ializing █ 3/9

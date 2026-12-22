@@ -532,9 +532,7 @@ async fn cmd_import(args: ImportArgs) -> Result<(), ConductorError> {
             println!("{}", imported_tool_line(&name, count));
         }
         ImportCommand::Tool { .. } => {
-            return Err(ConductorError::Workflow(
-                "tool import requires a path or --preset".to_string(),
-            ));
+            return Err(ConductorError::Workflow("tool import requires a path".to_string()));
         }
     }
     Ok(())

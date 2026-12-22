@@ -2,7 +2,9 @@
 ·                   █ 01 - Telepathy.flac
 ⠧                   █ 02 - Xtal.m4a
 ⠧                   █ You Up [youtube.dQw4w9WgXcQ]
-·      [thumbnails] █ You Up [youtube.dQw4w9WgXcQ]
-⠧           [links] █ You Up [youtube.dQw4w9WgXcQ]
+·      [thumbnails] █ cover.jpg
+·      [thumbnails] █ cover.webp
+·           [links] █ video.url
+⠧           [links] █ video.webloc
 ·               [F] █ rickroll.m3u8
-·     materializing █ 3/7
+·     materializing █ 3/9

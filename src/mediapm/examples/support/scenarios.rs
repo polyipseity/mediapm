@@ -46,8 +46,8 @@ pub enum ScenarioName {
     /// Enough bars to fill the terminal, so a transcript covers many rows at once
     /// rather than the handful the baseline fits.
     Dense,
-    /// The rows the other two never draw: a warning, a failure, a sub-bar under a
-    /// row still running, and labels long enough to clip.
+    /// The rows the other two never draw: a warning, a failure, a nested row under
+    /// one still running, and labels long enough to clip.
     States,
 }
 

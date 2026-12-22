@@ -20,18 +20,19 @@ applyTo: "src/**/*.rs, **/*.ncl"
 
 - `state.json`: machine-managed pretty JSON, always written (audit, no byte-change detection), not Nickel.
 - `mediapm.ncl` user intent; `conductor.generated.ncl` machine runtime; legacy `state.ncl` auto-migrated on load then deleted; never write new `.ncl` state.
-- Missing version, unknown version, or unparseable body aborts load; never rebuild empty. Only a missing file rebuilds.
+- Missing, unknown, or unparseable version aborts load; never rebuild empty. Only a missing file rebuilds.
 - `state.conductor.json` has independent integer ladder loaded separately.
 
 ## Credentials outside state
 
-Versioned `auth.json` (default path in `temp-and-paths.instructions.md`; override `auth.file`/`--auth-file`/`MEDIAPM_AUTH_FILE`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
+Versioned `auth.json` (path and overrides in `temp-and-paths.instructions.md`), integer v5 closed records plus typed-key `cache` (`expires_at_unix`); `musicbrainz` has credentials plus optional `session: { token }` (token mandatory). v1-v4 migrate on read; unknown key/shape/field/service, malformed JSON, or bad version = decode error. Missing file = all logged out; missing record = one service. Outside runtime root, gitignored, `*.json.tmp` rename, `0600` Unix, redacted `Debug`.
 
 ## mediapm state shape
 
 - `MEDIAPM_STATE_VERSION = 5` independent of `MEDIAPM_DOCUMENT_VERSION = 13`; V1-V4 state read-only migration, V5 written; `recheck_seconds` `"always"`/`"never"`/positive seconds. V5: `version`, `managed_files: BTreeMap<String, ManagedFileRecord>`, `managed_tools: Vec<ToolRegistryEntry>`; no per-media progress map.
+- Counters count managed files, one row each; `SYNC_REPORT_VERSION` is 8 (persisted report). State stays V5.
 - `ToolRegistryEntry`: `tool_id, version, canonical_version, content_map_hash, deployed_at, resolved_tag, resolved_version, resolved_vcs_hash`; `resolved_*` `Option<String>` (`None` null, missing -> `None`, empty rejected), in-place change. Active = same id, highest `deployed_at` (Unix ns, `0` undeployed); multiple entries expected. `canonical_version` exact equality, composite tool + SameStep (`tool-provisioning.instructions.md`).
-- No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `mediapm_utils::fs::write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
+- No `MigrateState`: functions `state/versions/vN.rs`, dispatch `state/versions/mod.rs`, API `state/ser.rs`. Writes via `write_bytes_atomically`; content changes fine, metadata-only churn with same hash expected.
 
 ## Versioned struct protocol
 

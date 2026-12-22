@@ -2,8 +2,8 @@
 //!
 //! The bars are the ones `sync_hierarchy` registers: the pinned
 //! `materializing` overall bar, one bar per hierarchy entry seeded with
-//! `{relative_path}`, and, inside a media folder entry, one sub-bar per
-//! extracted variant seeded with `{variant_name}`. Each row's label carries
+//! `{relative_path}`, and, inside a media folder entry, one row per
+//! extracted member seeded with `{variant_name}`. Each row's label carries
 //! the entry's basename; the materializer's own rows add the media id and
 //! variant the document resolves. See the module doc in
 //! `support/materialization.rs`.
@@ -19,7 +19,7 @@
 //! `--scenario` picks which of three shapes to draw, and each one is captured
 //! at every width a transcript names. `baseline` is the screen as it shipped;
 //! `dense` lays out an entry of every kind the materializer dispatches, so the
-//! band of bars is long; `states` draws a warned row, a failed row, sub-bars
+//! band of bars is long; `states` draws a warned row, a failed row, member rows
 //! under a folder still unpacking, and paths wide enough to clip. The terminal
 //! height comes from the scenario's own bar count, so a capture needs no
 //! `--height` and a scenario that gains a row cannot leave its transcripts
@@ -271,7 +271,8 @@ mod tests {
     /// part that identifies the video. The child prefix is empty here because
     /// this example's synthetic labels carry no media id or status marker.
     ///
-    /// Row three is the `links` sub-bar. Its `[links]` variant segment leads
+    /// Rows three and four are the `links` member rows, the first finished and
+    /// the second live. Their `[links]` variant segment leads
     /// the prefix, while the full folder name still sits on the right. The
     /// `[youtube.dQw4w9WgXcQ]` on those rows is part of the folder's own name,
     /// not a separate identity segment.
@@ -297,9 +298,10 @@ mod tests {
             concat!(
                 "·                   ███████████████████ 01 - Telepathy.flac\n",
                 "⠧                   ███████████████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
-                "⠧           [links] ███████████████████ …Gonna Give You Up [youtube.dQw4w9WgXcQ]\n",
+                "·           [links] ███████████████████ video.url\n",
+                "⠧           [links] ███████████████████ video.webloc\n",
                 "⠧                   ███████████████████ 01 - In the Flesh?.m4a\n",
-                "⠧     materializing ███████████████████ 1/3 1/m 2m"
+                "⠧     materializing ███████████████████ 1/5 1/m 4m"
             )
         );
     }
@@ -394,7 +396,7 @@ mod tests {
             )
         );
         assert_eq!(
-            rows[6],
+            rows[8],
             concat!(
                 "·               \x1b[31m[F]\x1b[m \x1b[31m███████████████████████████████████████\x1b[m ",
                 "rickroll.m3u8                           \x1b[m"

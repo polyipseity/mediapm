@@ -265,6 +265,73 @@ impl NickelDocument {
         }
     }
 
+    /// Returns true when the document still names `hash` on any surface
+    /// [`Self::validate_external_data_invariant`] checks.
+    ///
+    /// Used when retiring a declaration: a hash a remaining tool, command
+    /// part, step input, or default input still names must keep its entry, or
+    /// the next load fails the invariant. Both readers walk
+    /// [`Self::named_external_data_hashes`], so no surface can name a hash for
+    /// one and not the other.
+    #[must_use]
+    pub(crate) fn names_external_data_hash(&self, hash: Hash) -> bool {
+        self.named_external_data_hashes().any(|named| named.hash == hash)
+    }
+
+    /// Every CAS hash the document names on a surface
+    /// [`Self::validate_external_data_invariant`] checks, in document order.
+    ///
+    /// This is the one surface list both the invariant and
+    /// [`Self::names_external_data_hash`] read: a surface added here is checked
+    /// at load and honored by a removal in the same change, so a removal can
+    /// never retire a declaration something else still names.
+    fn named_external_data_hashes(&self) -> impl Iterator<Item = NamedExternalDataHash> + '_ {
+        let mut named: Vec<NamedExternalDataHash> = Vec::new();
+        for (tool_name, spec) in &self.tools {
+            for (path, value) in &spec.runtime.content_map {
+                if let Ok(hash) = value.parse::<Hash>() {
+                    named.push(NamedExternalDataHash {
+                        location: format!("tool '{tool_name}' content_map entry '{path}'"),
+                        kind: NamedHashKind::ContentMap,
+                        hash,
+                    });
+                }
+            }
+        }
+        for workflow in &self.workflows {
+            for step in &workflow.steps {
+                for (key, binding) in &step.inputs {
+                    push_named_input(
+                        format!("workflow '{}' step '{}' input '{key}'", workflow.name, step.id),
+                        binding,
+                        &mut named,
+                    );
+                }
+            }
+        }
+        for (tool_name, spec) in &self.tools {
+            if let ToolKindSpec::Executable { command, .. } = &spec.kind {
+                for (index, part) in command.iter().enumerate() {
+                    push_named_references(
+                        &format!("tool '{tool_name}' command part {index}"),
+                        part,
+                        &mut named,
+                    );
+                }
+            }
+        }
+        for (tool_name, spec) in &self.tools {
+            for (key, binding) in &spec.default_inputs {
+                push_named_input(
+                    format!("tool '{tool_name}' default input '{key}'"),
+                    binding,
+                    &mut named,
+                );
+            }
+        }
+        named.into_iter()
+    }
+
     /// Validates that every CAS hash the document names has a matching entry in
     /// `external_data`.
     ///
@@ -311,79 +378,23 @@ impl NickelDocument {
     pub(crate) fn validate_external_data_invariant(&self) -> Result<(), ConductorError> {
         let mut missing: Vec<String> = Vec::new();
 
-        for (tool_name, spec) in &self.tools {
-            for (path, value) in &spec.runtime.content_map {
-                if let Ok(hash) = value.parse::<Hash>()
-                    && !self.external_data.contains_key(&hash)
-                {
-                    missing.push(format!(
-                        "tool '{tool_name}' content_map entry '{path}' references hash \
-                         {hash}, which is not in external_data"
-                    ));
-                }
+        for named in self.named_external_data_hashes() {
+            if self.external_data.contains_key(&named.hash) {
+                continue;
             }
-        }
-
-        for workflow in &self.workflows {
-            for step in &workflow.steps {
-                for (key, value) in &step.inputs {
-                    match value {
-                        InputBinding::String(sv) => self.collect_input_hash_gaps(
-                            &format!(
-                                "workflow '{}' step '{}' input '{key}'",
-                                workflow.name, step.id
-                            ),
-                            sv,
-                            &mut missing,
-                        ),
-                        InputBinding::Vec(vs) => {
-                            for (index, sv) in vs.iter().enumerate() {
-                                self.collect_input_hash_gaps(
-                                    &format!(
-                                        "workflow '{}' step '{}' input '{key}[{index}]'",
-                                        workflow.name, step.id
-                                    ),
-                                    sv,
-                                    &mut missing,
-                                );
-                            }
-                        }
-                    }
+            let NamedExternalDataHash { location, kind, hash } = named;
+            missing.push(match kind {
+                NamedHashKind::ContentMap => {
+                    format!("{location} references hash {hash}, which is not in external_data")
                 }
-            }
-        }
-
-        for (tool_name, spec) in &self.tools {
-            if let ToolKindSpec::Executable { command, .. } = &spec.kind {
-                for (index, part) in command.iter().enumerate() {
-                    self.collect_reference_gaps(
-                        &format!("tool '{tool_name}' command part {index}"),
-                        part,
-                        &mut missing,
-                    );
+                NamedHashKind::InputHash => {
+                    format!("{location} is the CAS hash {hash}, which is not in external_data")
                 }
-            }
-        }
-
-        for (tool_name, spec) in &self.tools {
-            for (key, binding) in &spec.default_inputs {
-                match binding {
-                    InputBinding::String(value) => self.collect_input_hash_gaps(
-                        &format!("tool '{tool_name}' default input '{key}'"),
-                        value,
-                        &mut missing,
-                    ),
-                    InputBinding::Vec(values) => {
-                        for (index, value) in values.iter().enumerate() {
-                            self.collect_input_hash_gaps(
-                                &format!("tool '{tool_name}' default input '{key}[{index}]'"),
-                                value,
-                                &mut missing,
-                            );
-                        }
-                    }
-                }
-            }
+                NamedHashKind::Reference => format!(
+                    "{location} references hash {hash} through ${{external_data.…}}, which is not \
+                     in external_data"
+                ),
+            });
         }
 
         if missing.is_empty() {
@@ -658,39 +669,74 @@ impl NickelDocument {
             )))
         }
     }
+}
 
-    /// Records every hash one input value names that `external_data` omits.
-    ///
-    /// `location` names the place in the document that carries the value, so a
-    /// rejection points at the input to fix rather than at the document as a
-    /// whole.
-    fn collect_input_hash_gaps(&self, location: &str, value: &str, missing: &mut Vec<String>) {
-        self.collect_reference_gaps(location, value, missing);
+/// One place in the document that names a CAS hash.
+///
+/// [`NickelDocument::named_external_data_hashes`] yields these in document
+/// order, so the invariant's rejection and a removal's keep-check read the same
+/// surfaces.
+struct NamedExternalDataHash {
+    /// Where the hash is named, worded so an error points at the value to fix.
+    location: String,
+    /// How the hash was named, which decides how a rejection words it.
+    kind: NamedHashKind,
+    /// The CAS hash the surface names.
+    hash: Hash,
+}
 
-        let trimmed = value.trim();
-        if let Ok(hash) = trimmed.parse::<Hash>()
-            && !self.external_data.contains_key(&hash)
-        {
-            missing
-                .push(format!("{location} is the CAS hash {hash}, which is not in external_data"));
-        }
-    }
+/// The shape that named a hash.
+#[derive(Clone, Copy)]
+enum NamedHashKind {
+    /// A tool `runtime.content_map` value, the payload the tool runs on.
+    ContentMap,
+    /// An input value that *is* a hash, which a builtin such as `import`
+    /// consumes as one.
+    InputHash,
+    /// A `${external_data.<hash>}` reference.
+    Reference,
+}
 
-    /// Records every `${external_data.<hash>}` reference one value makes that
-    /// `external_data` omits.
-    ///
-    /// Separate from [`Self::collect_input_hash_gaps`] because only an input
-    /// value is read as a hash by a builtin: a command part that happens to
-    /// spell out a hash is a literal argument, not a CAS read.
-    fn collect_reference_gaps(&self, location: &str, value: &str, missing: &mut Vec<String>) {
-        for hash in external_data_reference_hashes(value) {
-            if !self.external_data.contains_key(&hash) {
-                missing.push(format!(
-                    "{location} references hash {hash} through ${{external_data.…}}, which is \
-                     not in external_data"
-                ));
+/// Records every hash an input binding names at `location`.
+///
+/// A scalar binding names at `location`; an array's elements name at
+/// `location[index]`, which is how a rejection points at one element.
+fn push_named_input(
+    location: String,
+    binding: &InputBinding,
+    named: &mut Vec<NamedExternalDataHash>,
+) {
+    match binding {
+        InputBinding::String(value) => push_named_input_value(location, value, named),
+        InputBinding::Vec(values) => {
+            for (index, value) in values.iter().enumerate() {
+                push_named_input_value(format!("{location}[{index}]"), value, named);
             }
         }
+    }
+}
+
+/// Records what one input value names: its references, then the hash it spells
+/// itself.
+///
+/// A value that is both reads as a reference first, the order the invariant has
+/// always listed them in.
+fn push_named_input_value(location: String, value: &str, named: &mut Vec<NamedExternalDataHash>) {
+    push_named_references(&location, value, named);
+    let trimmed = value.trim();
+    if let Ok(hash) = trimmed.parse::<Hash>() {
+        named.push(NamedExternalDataHash { location, kind: NamedHashKind::InputHash, hash });
+    }
+}
+
+/// Records every `${external_data.<hash>}` reference one value makes.
+fn push_named_references(location: &str, value: &str, named: &mut Vec<NamedExternalDataHash>) {
+    for hash in external_data_reference_hashes(value) {
+        named.push(NamedExternalDataHash {
+            location: location.to_string(),
+            kind: NamedHashKind::Reference,
+            hash,
+        });
     }
 }
 
@@ -1030,6 +1076,64 @@ mod tests {
         );
 
         assert!(doc.validate_external_data_invariant().is_ok());
+    }
+
+    /// Verifies `names_external_data_hash` reads every surface the invariant
+    /// rejects: a hash named anywhere the invariant reports is one a removal
+    /// keeps.
+    ///
+    /// The two readers share [`NickelDocument::named_external_data_hashes`],
+    /// and this pins each surface so a future split of that list fails here
+    /// rather than retiring a still-named declaration at removal time.
+    #[test]
+    fn names_external_data_hash_agrees_with_the_invariant_on_every_surface() {
+        let hash_a = Hash::from_content(b"payload-a");
+        let reference = format!("${{external_data.{hash_a}}}");
+        let doc = NickelDocument {
+            tools: BTreeMap::from([(
+                "tool-a".to_string(),
+                ToolSpec {
+                    version: None,
+                    kind: ToolKindSpec::Executable {
+                        command: vec![reference.clone()],
+                        env_vars: BTreeMap::new(),
+                        success_codes: vec![0],
+                    },
+                    name: "tool-a".to_string(),
+                    inputs: BTreeMap::new(),
+                    default_inputs: BTreeMap::from([
+                        ("bare".to_string(), InputBinding::String(hash_a.to_string())),
+                        ("ref".to_string(), InputBinding::String(reference.clone())),
+                    ]),
+                    outputs: BTreeMap::new(),
+                    runtime: ToolRuntime {
+                        content_map: BTreeMap::from([("file.bin".to_string(), hash_a.to_string())]),
+                        ..ToolRuntime::default()
+                    },
+                },
+            )]),
+            workflows: vec![workflow_with_inputs(&[
+                ("bare", hash_a.to_string().as_str()),
+                ("ref", reference.as_str()),
+            ])],
+            runtime: ConductorRuntimeConfig::default(),
+            external_data: BTreeMap::new(),
+        };
+
+        assert!(doc.names_external_data_hash(hash_a));
+        assert!(!doc.names_external_data_hash(Hash::from_content(b"absent")));
+        let err = doc.validate_external_data_invariant().unwrap_err();
+        let msg = format!("{err}");
+        for location in [
+            "tool 'tool-a' content_map entry 'file.bin'",
+            "workflow 'default' step 's1' input 'bare'",
+            "workflow 'default' step 's1' input 'ref'",
+            "tool 'tool-a' command part 0",
+            "tool 'tool-a' default input 'bare'",
+            "tool 'tool-a' default input 'ref'",
+        ] {
+            assert!(msg.contains(location), "{location} should be rejected: {msg}");
+        }
     }
 
     /// Verifies a tool's default input is held to the same rule as a step's own.
