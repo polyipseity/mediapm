@@ -133,8 +133,11 @@ mod tests {
 
     use super::{AuthInvocation, command_targets, run};
     use crate::auth::prompt::FixedPrompt;
-    use crate::auth::service::{AuthAction, AuthOutcome, AuthServiceId};
-    use crate::auth::store::load_auth_file;
+    use crate::auth::service::{AuthAction, AuthOutcome, AuthServiceId, AuthSessionState};
+    use crate::auth::store::{
+        AcoustIdCredential, AuthFile, AuthServices, GitHubCredential, MusicBrainzCredential,
+        MusicBrainzSession, MusicBrainzToken, load_auth_file, save_auth_file,
+    };
 
     #[test]
     fn command_targets_maps_every_command() {
@@ -285,6 +288,84 @@ mod tests {
                 panic!("bare status should return a merged report, got message: {message}")
             }
         }
+    }
+
+    /// The start banner and `auth status` agree on service order for a mixed
+    /// fixture: `AcoustID` and `GitHub` logged in, `MusicBrainz` expired. Both
+    /// list services alphabetically by display label, and the banner announces
+    /// exactly the entries status calls logged in, in that order.
+    #[tokio::test]
+    async fn auth_banner_and_status_agree_on_service_order() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let auth_file = dir.path().join("auth.json");
+        let auth = AuthFile {
+            services: AuthServices {
+                acoustid: Some(AcoustIdCredential {
+                    api_key: "key".to_owned(),
+                    user_api_key: "user-key".to_owned(),
+                }),
+                github: Some(GitHubCredential {
+                    token: "token".to_owned(),
+                    login: "octocat".to_owned(),
+                }),
+                musicbrainz: Some(MusicBrainzCredential {
+                    client_id: "client".to_owned(),
+                    client_secret: "secret".to_owned(),
+                    session: Some(MusicBrainzSession {
+                        token: MusicBrainzToken {
+                            access_token: "access".to_owned(),
+                            refresh_token: None,
+                            expires_at_unix: u64::MAX,
+                            scopes: Vec::new(),
+                            token_type: "Bearer".to_owned(),
+                        },
+                    }),
+                }),
+            },
+            ..AuthFile::default()
+        };
+        save_auth_file(&auth_file, &auth).expect("seed auth file");
+
+        let outcome = run(
+            AuthInvocation::new(true, AuthCommand::Status { service: None }),
+            &auth_file,
+            &FixedPrompt::new(Vec::new()),
+            true,
+            crate::config::defaults::DEFAULT_AUTH_IDENTITY_CACHE_TTL_SECONDS,
+        )
+        .await
+        .expect("status");
+        let AuthOutcome::Report(report) = outcome else {
+            panic!("bare status should return a merged report")
+        };
+
+        let status_order =
+            report.entries.iter().map(|entry| entry.service.label()).collect::<Vec<_>>();
+        assert_eq!(status_order, vec!["AcoustID", "GitHub", "MusicBrainz"]);
+        assert_eq!(
+            report.entries.iter().map(|entry| entry.state).collect::<Vec<_>>(),
+            vec![AuthSessionState::LoggedIn, AuthSessionState::LoggedIn, AuthSessionState::Expired]
+        );
+
+        let banner_order = crate::output::render_auth_in_use(Some(&auth))
+            .lines()
+            .map(|line| {
+                let message =
+                    line.strip_prefix("\u{2192} ").expect("banner lines carry the note marker");
+                message
+                    .split_once(": ")
+                    .expect("banner lines use '<Service>: <state>'")
+                    .0
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let announced = report
+            .entries
+            .iter()
+            .filter(|entry| entry.state == AuthSessionState::LoggedIn)
+            .map(|entry| entry.service.label().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(banner_order, announced);
     }
 
     #[tokio::test]

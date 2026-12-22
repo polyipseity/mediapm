@@ -116,8 +116,10 @@ pub(crate) fn seed_auth_file(workspace: &Path) {
 }
 
 /// The banner a [`seed_auth_file`] workspace must print, in order.
+///
+/// Alphabetical by service label, the order `auth status` reports.
 pub(crate) const SEEDED_AUTH_BANNER: [&str; 3] = [
+    "\u{2192} AcoustID: logged in",
     "\u{2192} GitHub: logged in as octocat",
     "\u{2192} MusicBrainz: logged in as alice",
-    "\u{2192} AcoustID: logged in",
 ];

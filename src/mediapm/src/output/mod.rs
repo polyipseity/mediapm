@@ -455,8 +455,8 @@ pub fn render_step_outputs_line(run_dir: &Path) -> String {
     format_note_line(mediapm_conductor::step_outputs_line(run_dir))
 }
 
-/// Renders the auth-in-use banner: one note line per logged-in service, in a
-/// fixed `GitHub`, `MusicBrainz`, `AcoustID` order.
+/// Renders the auth-in-use banner: one note line per logged-in service,
+/// alphabetically by service label, the order `auth status` reports.
 ///
 /// Every line comes from the stored `auth.json` alone, so rendering never
 /// touches the network: a service is named because a stored credential is
@@ -495,6 +495,7 @@ pub fn render_auth_in_use(auth: Option<&AuthFile>) -> String {
             account: None,
         });
     }
+    entries.sort_by_key(|entry| entry.service.label());
     entries.iter().filter(|entry| entry.state == AuthSessionState::LoggedIn).fold(
         String::new(),
         |mut rendered, entry| {
@@ -989,10 +990,11 @@ mod tests {
         );
     }
 
-    /// The order is fixed at `GitHub`, `MusicBrainz`, `AcoustID`, whatever the
-    /// order services sit in the file.
+    /// The order is alphabetical by service label, `AcoustID`, `GitHub`,
+    /// `MusicBrainz`, whatever the order services sit in the file or the
+    /// `AuthServiceId` enum declares them in.
     #[test]
-    fn auth_banner_orders_services_github_musicbrainz_acoustid() {
+    fn auth_banner_orders_services_alphabetically() {
         let auth = AuthFile {
             services: AuthServices {
                 acoustid: Some(AcoustIdCredential {
@@ -1027,9 +1029,9 @@ mod tests {
         assert_eq!(
             crate::output::render_auth_in_use(Some(&auth)),
             concat!(
+                "\u{2192} AcoustID: logged in\n",
                 "\u{2192} GitHub: logged in as octocat\n",
                 "\u{2192} MusicBrainz: logged in as alice\n",
-                "\u{2192} AcoustID: logged in\n",
             )
         );
     }

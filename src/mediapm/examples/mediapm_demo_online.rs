@@ -4848,8 +4848,8 @@ const LOGIN_GUIDANCE: &str = "from the repo root; examples read '<repo>/.mediapm
 ///
 /// The opt-out is explicit and only the online route has logins to check. A
 /// missing login is reported with the command that supplies it; every missing
-/// service goes into the one error so a run never reaches tool sync to
-/// discover them one at a time.
+/// service goes into the one error, alphabetically by display label, so a run
+/// never reaches tool sync to discover them one at a time.
 ///
 /// # Errors
 ///
@@ -4881,6 +4881,8 @@ fn demo_auth_preflight(route: ToolRoute, skip: bool, auth_file: &Path) -> Exampl
             "AcoustID login missing (run 'mediapm auth login acoustid' {LOGIN_GUIDANCE})"
         ));
     }
+    // Alphabetical by display label: every entry starts with its service label.
+    missing.sort();
     if missing.is_empty() {
         Ok(())
     } else {
@@ -6668,7 +6670,7 @@ mod tests {
             .expect_err("a login-less online run must fail before tool sync");
         assert_eq!(
             error.to_string(),
-            "online demo preflight failed: MusicBrainz login missing (run 'mediapm auth login musicbrainz' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed); AcoustID login missing (run 'mediapm auth login acoustid' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
+            "online demo preflight failed: AcoustID login missing (run 'mediapm auth login acoustid' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed); MusicBrainz login missing (run 'mediapm auth login musicbrainz' from the repo root; examples read '<repo>/.mediapm/auth.json' by default, so no --auth-file is needed)"
         );
         assert!(!auth_file.exists(), "preflight must read the auth file, never create one");
     }

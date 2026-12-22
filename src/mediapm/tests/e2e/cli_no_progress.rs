@@ -203,7 +203,7 @@ fn sync_announces_the_step_outputs_run_once_with_no_progress() {
     );
 }
 
-/// A seeded auth file is announced at the very start, in a fixed order, with
+/// A seeded auth file is announced at the very start, in alphabetical order, with
 /// progress on and off, and never by secret.
 ///
 /// The banner is printed before any progress screen exists, so it must reach
@@ -247,7 +247,7 @@ fn sync_announces_auth_in_use_before_the_report_in_both_progress_modes() {
             );
             assert!(
                 at >= previous,
-                "banner order is GitHub, MusicBrainz, AcoustID; {line:?} came out of order; \
+                "banner order is alphabetical by service label; {line:?} came out of order; \
                  stdout:\n{stdout}"
             );
             previous = at;

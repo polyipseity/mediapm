@@ -542,17 +542,20 @@ pub enum AuthCommand {
 }
 
 /// Upstream service an auth command targets.
+///
+/// Declared alphabetically by display label, which is the order `auth --help`
+/// and shell completions list; `auth` reports sort by the same label.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum AuthService {
-    /// `MusicBrainz` OAuth.
-    #[value(name = "musicbrainz")]
-    MusicBrainz,
     /// `AcoustID` API keys.
     #[value(name = "acoustid")]
     AcoustId,
     /// `GitHub` personal access token.
     #[value(name = "github")]
     GitHub,
+    /// `MusicBrainz` OAuth.
+    #[value(name = "musicbrainz")]
+    MusicBrainz,
 }
 
 /// Arguments for `tool media-tagger`.
