@@ -1297,7 +1297,9 @@ async fn prepare_hierarchy_entry(
                     )),
                     &relative_path,
                 );
-                entry_bar.advance(1);
+                // No advance: the file never landed, and the row's finish
+                // hands its declaration back so the overall tally does not
+                // end at its total on a failure.
                 entry_bar.finish("F");
                 entry_bar.finish_error();
                 Err(error)
@@ -1641,6 +1643,18 @@ async fn write_generated_file(target: &Path, content: &[u8]) -> Result<(), Media
 /// prefixed onto the member's path below it.
 fn extracted_member_relative(folder_relative: &str, member_path: &Path) -> String {
     format!("{folder_relative}/{}", member_path.to_string_lossy().replace('\\', "/"))
+}
+
+/// The records of the resolved members that carry one, keyed by their path.
+///
+/// The progress tally and the returned `managed_files` both derive from this
+/// one set, so a member that holds its output but has no record cannot make
+/// progress claim a file the report and the state do not hold.
+fn recorded_outputs(members: &[ExpectedOutput]) -> BTreeMap<String, ManagedFileRecord> {
+    members
+        .iter()
+        .filter_map(|member| Some((member.relative.clone(), member.record.clone()?)))
+        .collect()
 }
 
 /// Normalises and parses one extracted ZIP member's path.
@@ -1987,15 +2001,15 @@ async fn materialize_media_folder_entry(
         // media arm declines an entry without advancing a row. The overall row
         // still has to count these files: a skip is a file the run resolved
         // and did not have to write, and leaving it out would make the total
-        // disagree with the library.
-        shared.tally.declare(expected_members.len() as u64);
-        shared.tally.complete(expected_members.len() as u64);
+        // disagree with the library. One set feeds both the tally and the
+        // records: a member without a record is not a managed file, and
+        // counting it would put the total above the report and the state.
+        let recorded_members = recorded_outputs(&expected_members);
+        shared.tally.declare(recorded_members.len() as u64);
+        shared.tally.complete(recorded_members.len() as u64);
         return Ok(PreparedHierarchyEntryResult {
             outcome: EntryOutcome::AlreadyCorrect,
-            managed_files: expected_members
-                .iter()
-                .filter_map(|member| Some((member.relative.clone(), member.record.clone()?)))
-                .collect(),
+            managed_files: recorded_members,
         });
     }
 

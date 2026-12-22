@@ -534,7 +534,6 @@ mod tests {
         assert!(error.to_string().contains("injected removal failure"));
         let log = fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
             .expect("survivor log in the process temp dir");
-        remove_survivor_log_entry(&survivor);
         assert!(log.contains(&format!("path={} ", survivor.display())), "log: {log}");
         assert!(log.contains(&format!("created_at={}:", created_at.file())), "log: {log}");
         assert!(log.contains(&format!("pid={}", std::process::id())), "log: {log}");
@@ -895,14 +894,17 @@ mod tests {
             assert!(status.success(), "cleanup must clear uchg");
         }
         fs::remove_dir_all(path).expect("remove surviving test root");
-        remove_survivor_log_entry(path);
     }
 
     /// Whether the survivor log in the process temp dir holds a record for it.
     ///
     /// Path-specific rather than "the log exists", so an entry another test
     /// or process left in the shared temp log cannot make a clean drop look
-    /// like a survivor.
+    /// like a survivor. Tests never rewrite the log: it is shared by every
+    /// test process on the host, so a read-modify-write would race another
+    /// process's append and could drop its record. The janitor gate reads and
+    /// truncates it once per run and reprints only entries whose root still
+    /// exists, so a record for a removed root is already stale by then.
     fn survivor_log_records(root: &Path) -> bool {
         let Ok(contents) =
             fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
@@ -910,27 +912,6 @@ mod tests {
             return false;
         };
         contents.contains(&format!("path={} ", root.display()))
-    }
-
-    /// Drops this test's record from the survivor log in the process temp dir.
-    ///
-    /// The deliberate survivor's root is removed by the caller, so its record
-    /// would otherwise be a stale entry the janitor gate reprints on a later
-    /// failure and misreads as a fresh leak.
-    fn remove_survivor_log_entry(root: &Path) {
-        let log_path = std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME);
-        let Ok(contents) = fs::read_to_string(&log_path) else { return };
-        let marker = format!("path={} ", root.display());
-        let mut kept = String::new();
-        for line in contents.lines().filter(|line| !line.starts_with(&marker)) {
-            kept.push_str(line);
-            kept.push('\n');
-        }
-        if kept.is_empty() {
-            let _ = fs::remove_file(&log_path);
-        } else if let Err(error) = fs::write(&log_path, kept) {
-            eprintln!("failed to rewrite the survivor log {}: {error}", log_path.display());
-        }
     }
 
     /// Child branch: drop a root whose removal fails while a file is held.
@@ -1041,7 +1022,6 @@ mod tests {
 
         let log = fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
             .expect("survivor log in the process temp dir");
-        remove_survivor_log_entry(&not_a_directory);
         assert!(
             log.contains(&format!("path={} ", not_a_directory.display())),
             "the survivor log must name the root: {log}"

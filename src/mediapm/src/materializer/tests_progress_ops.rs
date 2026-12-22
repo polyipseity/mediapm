@@ -76,8 +76,9 @@ async fn sync_hierarchy_with_empty_hierarchy_no_progress_ops() {
 }
 
 /// A single media entry with no CAS content emits the full error sequence:
-/// overall bar, the entry row's identity installs, `Advance(1)` plus the red
-/// `[F]` marker and `FinishError`, then the overall `FinishError`.
+/// overall bar, the entry row's identity installs, the red `[F]` marker and
+/// `FinishError` with the retraction of the file it declared, then the overall
+/// `FinishError`.
 ///
 /// The order is deterministic because the single spawned task completes
 /// (advance and `entry_bar` ops) before the overall bar is finished.
@@ -171,14 +172,14 @@ async fn sync_hierarchy_with_single_media_produces_progress_ops() {
                 prefix: "src1 [default]".into(),
                 suffix: "test_file".into(),
             },
-            // Failed: advance(1) on entry_bar, which also advances the overall
-            // row, then the red `[F]` marker and FinishError.
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::Advance { delta: 1 },
+            // Failed: no advance, because the file never landed. The red
+            // `[F]` marker, then the finish whose release retracts the file's
+            // declaration.
             ProgressOp::SetTruncation {
                 prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "test_file".into(),
             },
+            ProgressOp::SetTotal { total: 0 },
             ProgressOp::FinishError,
             // The overall row's matching error finish.
             ProgressOp::FinishError,
@@ -263,17 +264,29 @@ async fn sync_hierarchy_marks_a_failed_entry_error() {
     .expect_err("a media entry with no content hash fails the run");
 
     let ops = recording.ops();
+    let marker = ops
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                ProgressOp::SetTruncation { prefix, .. }
+                    if prefix == "\x1b[31m[F]\x1b[0m src1 [default]"
+            )
+        })
+        .expect("a media entry with no content hash installs a red [F] marker");
     let finish = ops
         .iter()
         .position(|op| matches!(op, ProgressOp::FinishError))
         .expect("a media entry with no content hash finishes as an error");
+    assert!(marker < finish, "the [F] marker is installed before the error finish: {ops:?}");
     assert_eq!(
-        ops.get(finish.saturating_sub(1)),
-        Some(&ProgressOp::SetTruncation {
-            prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
-            suffix: "test_file".into(),
-        }),
-        "the label installed before the error finish must carry [F]; got {ops:?}",
+        ops.get(finish - 1),
+        Some(&ProgressOp::SetTotal { total: 0 }),
+        "the failed row hands its declared file back before finishing: {ops:?}",
+    );
+    assert!(
+        !ops[marker + 1..finish].iter().any(|op| matches!(op, ProgressOp::SetTruncation { .. })),
+        "no later label replaces the [F] marker before the finish: {ops:?}",
     );
 }
 

@@ -88,6 +88,39 @@ async fn a_folder_whose_every_member_is_correct_is_skipped() {
     }
 }
 
+/// A member with no record is not a managed file, so the tally must not count
+/// it.
+///
+/// The progress tally and the returned `managed_files` derive from the same
+/// filtered set: a member whose output holds but whose record is absent cannot
+/// leave the overall total above the report and the state count.
+#[test]
+fn recorded_outputs_counts_only_members_with_a_record() {
+    let hash = Hash::from_content(b"member payload");
+    let record = ManagedFileRecord {
+        media_id: "src1".to_string(),
+        variant: "default".to_string(),
+        hash: hash.to_string(),
+    };
+    let member = |relative: &str, record: Option<ManagedFileRecord>| ExpectedOutput {
+        relative: relative.to_string(),
+        record,
+        target: PathBuf::from(relative),
+        hash,
+        len: 14,
+    };
+    let members = vec![
+        member("folder/recorded.bin", Some(record.clone())),
+        member("folder/unrecorded.bin", None),
+    ];
+
+    assert_eq!(
+        recorded_outputs(&members),
+        BTreeMap::from([("folder/recorded.bin".to_string(), record)]),
+        "an unrecorded member must not be counted as a managed file"
+    );
+}
+
 /// A folder with one drifted member is written again, and the counters say
 /// materialized.
 ///

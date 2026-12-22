@@ -164,12 +164,12 @@ async fn regression_sync_hierarchy_sanitizes_interpolated_path_component() {
             // The entry bar declares live work (Task 6 opt-in).
             ProgressOp::SetAnimating { animating: true },
             ProgressOp::SetTruncation { prefix: "src1 [default]".into(), suffix: "AC_DC".into() },
-            ProgressOp::Advance { delta: 1 },
-            ProgressOp::Advance { delta: 1 },
             ProgressOp::SetTruncation {
                 prefix: "\x1b[31m[F]\x1b[0m src1 [default]".into(),
                 suffix: "AC_DC".into(),
             },
+            // The failed row hands back the file it declared.
+            ProgressOp::SetTotal { total: 0 },
             ProgressOp::FinishError,
             ProgressOp::FinishError,
         ],

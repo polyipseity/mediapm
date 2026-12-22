@@ -67,7 +67,7 @@ async fn entry_row_total_and_advances(build: impl FnOnce(String) -> MediaPmDocum
     (total, advances)
 }
 
-/// An entry row's total is the number of advances that row makes.
+/// An entry row's total bounds the advances that row makes.
 ///
 /// The total was three while every arm advanced once, so a finished entry
 /// read `1/3` and the fraction claimed the row had two thirds of its work
@@ -75,13 +75,12 @@ async fn entry_row_total_and_advances(build: impl FnOnce(String) -> MediaPmDocum
 /// zero times or twice would still have rendered a plausible fraction and
 /// nothing would have said so.
 ///
-/// The two numbers come from the recorder rather than from the constants
-/// in the source, and each case drives a real `sync_hierarchy` over a
-/// document holding one entry. The media entry appears twice because it
-/// has two arms: one that writes its variant and one that skips it for
-/// want of a hash. The last case is a folder whose variant name is
-/// refused, which is the failure path where the row advances before it
-/// learns the work failed.
+/// A failed arm is the one case where the two differ: it declares its file
+/// when the row opens and hands the declaration back when it finishes red, so
+/// the total never stays above a position the run did not reach. The media
+/// entry appears twice because it has two arms: one that writes its variant
+/// and one that fails for want of a hash. The last case is a folder whose
+/// variant name is refused, which fails before any row opens.
 #[tokio::test]
 async fn an_entry_row_total_is_the_number_of_advances_it_makes() {
     let media_written = entry_row_total_and_advances(|hash| {
@@ -126,24 +125,26 @@ async fn an_entry_row_total_is_the_number_of_advances_it_makes() {
     })
     .await;
 
-    for (case, (total, advances), expected_total) in [
-        ("a media entry that writes its variant", media_written, 1),
-        ("a media entry with no hash to commit", media_skipped, 1),
-        ("a media folder", folder, 1),
-        ("a playlist", playlist, 1),
+    for (case, (total, advances), expected_total, expected_advances) in [
+        ("a media entry that writes its variant", media_written, 1, 1),
+        ("a media entry with no hash to commit", media_skipped, 1, 0),
+        ("a media folder", folder, 1, 1),
+        ("a playlist", playlist, 1, 1),
         // The variant name is refused before a file exists, and a folder is
         // not a row, so nothing opens at all.
-        ("a media folder whose variant name is refused", refused_folder, 0),
+        ("a media folder whose variant name is refused", refused_folder, 0, 0),
     ] {
         assert_eq!(
-            total, advances,
-            "{case}: the total an entry row opens with is the advances it will see",
+            total, expected_total,
+            "{case}: one row per file declares one file, and none opens when the entry fails \
+             before a file exists",
         );
         assert_eq!(
-            total, expected_total,
-            "{case}: one row per file advances once after its work returns, and none opens when \
-             the entry fails before a file exists",
+            advances, expected_advances,
+            "{case}: a row advances only for a file that landed; a failed row hands its \
+             declaration back instead",
         );
+        assert!(advances <= total, "{case}: a row never advances past its total");
     }
 }
 
