@@ -22,7 +22,7 @@ use mediapm::ToolRecheck;
 use mediapm::config::{RuntimeMaterializationConfig, RuntimePathsConfig};
 use mediapm::output::{
     StatusIcon, format_report_block, print_error, print_hint, print_result,
-    print_summary_diagnostics,
+    print_summary_diagnostics, print_warning,
 };
 #[cfg(feature = "cli")]
 use mediapm::{
@@ -269,13 +269,66 @@ fn secret_policy_from_cli(cli: &Cli) -> InstanceKeySecretPolicy {
 }
 
 #[cfg(feature = "cli")]
+/// Exit status a service-backed CLI body already decided.
+///
+/// The macro keeps that status when shutdown fails: the command's outcome is
+/// what the caller reads, and turning a decided `3`/`4` into the error path's
+/// `1` would misreport it. `()` means the body decided no status, so a failed
+/// shutdown stays an error there and keeps the old exit code.
+trait DecidedExitStatus {
+    fn decided_exit_status(&self) -> Option<i32>;
+}
+
+#[cfg(feature = "cli")]
+impl DecidedExitStatus for () {
+    fn decided_exit_status(&self) -> Option<i32> {
+        None
+    }
+}
+
+#[cfg(feature = "cli")]
+impl DecidedExitStatus for Option<i32> {
+    fn decided_exit_status(&self) -> Option<i32> {
+        *self
+    }
+}
+
+#[cfg(feature = "cli")]
+/// Decides a service-backed CLI body's outcome after its shutdown.
+///
+/// A failed shutdown is reported as a warning and never replaces a status the
+/// body already decided; a body that decided none still fails, so the exit code
+/// of an ordinary failure is unchanged. An error from the body always wins over
+/// the shutdown error, which is only reported.
+fn finish_cli_service<T: DecidedExitStatus>(
+    result: anyhow::Result<T>,
+    shutdown: Result<(), mediapm::MediaPmError>,
+) -> anyhow::Result<T> {
+    match (result, shutdown) {
+        (Ok(outcome), Ok(())) => Ok(outcome),
+        (Ok(outcome), Err(error)) => {
+            print_warning(format!("shutdown: {error}"));
+            if outcome.decided_exit_status().is_some() { Ok(outcome) } else { Err(error.into()) }
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(shutdown_error)) => {
+            print_warning(format!("shutdown: {shutdown_error}"));
+            Err(error)
+        }
+    }
+}
+
+#[cfg(feature = "cli")]
 /// Runs one service-backed CLI body, then awaits shutdown before the drop.
 ///
 /// The body's `?` exits are captured as a result value, so even a failed
 /// command quiesces its service first. A failed shutdown forgets the
 /// still-uncompleted service, because its Drop would panic and mask the
-/// original error. `std::process::exit` ends the process without running drops
-/// and is outside this contract.
+/// original error, and it is reported as a warning: a status the body already
+/// decided is kept, while a body that decided none still fails as before. A
+/// body must not call `std::process::exit`: it ends the process without
+/// running drops, so it would skip this shutdown. Return the status to exit
+/// with instead, and exit after the macro.
 macro_rules! with_cli_service {
     ($root:expr, $rt:expr, $policy:expr, mut $service:ident, $body:block) => {{
         let mut $service =
@@ -292,8 +345,7 @@ macro_rules! with_cli_service {
         } else {
             drop($service);
         }
-        shutdown?;
-        result
+        finish_cli_service(result, shutdown)
     }};
     ($root:expr, $rt:expr, $policy:expr, $service:ident, $body:block) => {{
         let $service =
@@ -310,8 +362,7 @@ macro_rules! with_cli_service {
         } else {
             drop($service);
         }
-        shutdown?;
-        result
+        finish_cli_service(result, shutdown)
     }};
 }
 
@@ -394,26 +445,32 @@ async fn main_cli() -> anyhow::Result<()> {
             let root = &cli.root;
             let paths = resolve_effective_paths_for_root(root, &rt);
             load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-            with_cli_service!(root, rt, &secret_policy, mut service, {
+            let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                 mediapm::output::print_auth_in_use(&service.resolve_effective_paths()?.auth_file)?;
                 let summary = service.sync_library_with_options(options).await?;
                 mediapm::output::print_sync_summary(&summary);
-                match sync_exit_status(&summary) {
-                    None => {}
+                let status = match sync_exit_status(&summary) {
+                    None => None,
                     // The `Δ` lines above are the warning, so only the status is
                     // left to add.
-                    Some(EXIT_WARNING) => std::process::exit(EXIT_WARNING),
+                    Some(EXIT_WARNING) => Some(EXIT_WARNING),
                     Some(status) => {
                         print_error(format!(
                             "sync did not produce everything the config asked for: \
                              missing={} failed_steps={}",
                             summary.materialize.missing, summary.workflow.failed
                         ));
-                        std::process::exit(status);
+                        Some(status)
                     }
-                }
-                Ok(())
-            })
+                };
+                Ok::<_, anyhow::Error>(status)
+            })?;
+            if let Some(status) = status {
+                // After the macro: its shutdown already ran, so no service or
+                // background pass is alive when the exit skips destructors.
+                std::process::exit(status);
+            }
+            Ok(())
         }
         Command::Tool { command } => match command {
             ToolCommand::Run { tool, args } => {
@@ -444,7 +501,7 @@ async fn main_cli() -> anyhow::Result<()> {
                 let root = &cli.root;
                 let paths = resolve_effective_paths_for_root(root, &rt);
                 load_runtime_dotenv(&paths.env_file, &paths.env_generated_file);
-                with_cli_service!(root, rt, &secret_policy, mut service, {
+                let status = with_cli_service!(root, rt, &secret_policy, mut service, {
                     mediapm::output::print_auth_in_use(
                         &service.resolve_effective_paths()?.auth_file,
                     )?;
@@ -460,11 +517,14 @@ async fn main_cli() -> anyhow::Result<()> {
                     print_tool_sync_summary(&summary);
                     // The `Δ` lines above carry which tool failed and why, so the
                     // status only has to add that the run was not clean.
-                    if let Some(status) = tool_sync_exit_status(&summary) {
-                        std::process::exit(status);
-                    }
-                    Ok(())
-                })
+                    Ok::<_, anyhow::Error>(tool_sync_exit_status(&summary))
+                })?;
+                if let Some(status) = status {
+                    // After the macro: its shutdown already ran, so no service or
+                    // background pass is alive when the exit skips destructors.
+                    std::process::exit(status);
+                }
+                Ok(())
             }
             ToolCommand::List => {
                 let effective_paths = MediaPmPaths::from_root(&cli.root);
@@ -1430,7 +1490,7 @@ mod tests {
 
     use super::{
         Cli, Command, EXIT_INCOMPLETE_LIBRARY, EXIT_WARNING, MediaCommand,
-        early_dotenv_paths_for_load, inject_cas_passthrough_defaults,
+        early_dotenv_paths_for_load, finish_cli_service, inject_cas_passthrough_defaults,
         inject_conductor_passthrough_defaults, load_runtime_dotenv, render_tool_sync_result_line,
         secret_policy_from_cli, sync_exit_status, tool_sync_exit_status,
     };
@@ -1484,6 +1544,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A decided exit status survives a failed shutdown.
+    ///
+    /// `sync` and `tool sync` decide `3`/`4` before shutdown; replacing that
+    /// with the shutdown error's exit `1` would misreport the command. A body
+    /// that decided no status still fails, so an ordinary error's exit code is
+    /// unchanged, and a body error always wins over the shutdown error.
+    #[test]
+    fn a_decided_exit_status_survives_a_failed_shutdown() {
+        let failure = || mediapm::MediaPmError::Workflow("injected shutdown failure".to_string());
+
+        let decided = finish_cli_service(Ok(Some(EXIT_WARNING)), Err(failure()))
+            .expect("a decided status survives the shutdown error");
+        assert_eq!(decided, Some(EXIT_WARNING));
+
+        let undecided = finish_cli_service(Ok::<Option<i32>, _>(None), Err(failure()));
+        assert!(undecided.is_err(), "no decided status means the shutdown error still fails");
+
+        let unit = finish_cli_service(Ok::<(), _>(()), Err(failure()));
+        assert!(unit.is_err(), "a body returning () has no decided status to keep");
+
+        let body_error =
+            finish_cli_service::<Option<i32>>(Err(anyhow::anyhow!("body failed")), Err(failure()))
+                .expect_err("the body error wins over the shutdown error");
+        assert!(body_error.to_string().contains("body failed"));
     }
 
     /// Every supported service/action pair parses, carries its own offline

@@ -64,7 +64,9 @@ pub(crate) async fn remove_runtime_tmp_dir(conductor_tmp_dir: &Path) -> Result<(
     }
     let path = conductor_tmp_dir.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        mediapm_utils::temp::remove_dir_all_with_retry(&path)
+        // The recording removal: a survivor here would otherwise reach the
+        // janitor gate with an empty attribution log.
+        mediapm_utils::temp::remove_managed_temp_root(&path)
             .map_err(|source| ConductorError::io("remove conductor runtime tmp dir", &path, source))
     })
     .await

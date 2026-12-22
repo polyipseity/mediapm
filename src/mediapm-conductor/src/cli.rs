@@ -289,9 +289,23 @@ async fn cmd_run(workflow_name: &str, force_rerun: bool) -> Result<(), Conductor
         // keeps the exit from depending on that ordering.
         drop(group);
         drop(terminal);
+        shutdown_conductor_before_exit(conductor).await;
         std::process::exit(code);
     }
     Ok(())
+}
+
+/// Quiesces the conductor before a `process::exit`.
+///
+/// `process::exit` runs no destructors, so a background maintenance pass
+/// still holding a Nickel scratch workspace would die with its guard live and
+/// leave the workspace under `$TMPDIR`. Shutdown awaits that pass; a failure
+/// is reported as a warning because the exit code the command already decided
+/// is what the caller reads.
+async fn shutdown_conductor_before_exit(conductor: &Conductor<ConfiguredCas>) {
+    if let Err(error) = conductor.shutdown().await {
+        print_warning(format!("shutdown: {error}"));
+    }
 }
 
 /// Exit status for a finished `conductor run`, or `None` when it went clean.
@@ -556,6 +570,7 @@ async fn cmd_tool(args: ToolArgs) -> Result<(), ConductorError> {
         ToolCommand::Run { tool, args } => {
             let conductor = ensure_conductor().await?;
             let exit_code = conductor.run_tool_passthrough(&tool, &args).await?;
+            shutdown_conductor_before_exit(conductor).await;
             std::process::exit(exit_code);
         }
         ToolCommand::List => {
@@ -579,6 +594,7 @@ async fn cmd_tool(args: ToolArgs) -> Result<(), ConductorError> {
 async fn cmd_cas(args: Vec<String>) -> Result<(), ConductorError> {
     let conductor = ensure_conductor().await?;
     let exit_code = conductor.run_cas_passthrough(&args).await?;
+    shutdown_conductor_before_exit(conductor).await;
     std::process::exit(exit_code);
 }
 

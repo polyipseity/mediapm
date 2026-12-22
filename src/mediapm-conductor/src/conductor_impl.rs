@@ -1101,12 +1101,20 @@ where
     ///
     /// Returns an error when the shutdown RPC, the bounded actor stop wait,
     /// or the runtime tmp tree removal fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the guard slot is poisoned.
     pub async fn shutdown(&self) -> Result<(), ShutdownError> {
-        let guard = self.background_maintenance.lock().expect("background maintenance lock").take();
+        // A poisoned slot is recovered, not panicked on: a panic while a
+        // previous holder had it locked must not turn a command's already
+        // decided exit code into 101. The slot is one `Option`, so the value
+        // behind the poison is still well formed.
+        let guard = match self.background_maintenance.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => {
+                tracing::warn!(
+                    "background maintenance lock was poisoned; recovering the guard slot"
+                );
+                poisoned.into_inner().take()
+            }
+        };
         if let Some(guard) = guard {
             guard.shutdown().await;
         }
@@ -1674,8 +1682,18 @@ impl<C: CasApi + CasMaintenanceApi + ConstraintApi + Send + Sync + 'static> Drop
         }
         self.runtime_gate.close();
         let path = &self.storage_paths.conductor_tmp_dir;
-        if let Err(error) = mediapm_utils::temp::remove_dir_all_with_retry(path) {
-            eprintln!("conductor runtime tmp root survived removal: {}: {error}", path.display());
+        // The recording removal, not the bare retrying one: this root is removed
+        // outside `ManagedTempDir`, so without the survivor record a leaked
+        // `mediapm-runtime-*` would leave only a stderr line that a test harness
+        // captures and discards, and the janitor gate would print an empty log.
+        if let Err(error) = mediapm_utils::temp::remove_managed_temp_root(path) {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "conductor runtime tmp root survived removal: {}: {error}\n",
+                    path.display()
+                ),
+            );
             tracing::debug!(
                 path = %path.display(),
                 %error,
@@ -3028,6 +3046,38 @@ mod tests {
             conductor.maintenance_probe.passes.load(Ordering::SeqCst),
             0,
             "a task the shutdown joined cannot consume the leftover wakeup",
+        );
+    }
+
+    /// A poisoned guard slot is recovered, not panicked on.
+    ///
+    /// `shutdown` is awaited immediately before a command's `process::exit`, so
+    /// a panic here would replace the exit code the command already decided
+    /// with 101. The slot is one `Option`, so the value behind the poison is
+    /// still well formed.
+    #[tokio::test]
+    async fn shutdown_recovers_a_poisoned_background_maintenance_slot() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let paths = RuntimeStoragePaths::new(dir.path());
+        let conductor = Conductor::new(
+            paths,
+            mediapm_cas::new_in_memory_cas(),
+            ResolvedSecretMode::Unkeyed,
+            None,
+        );
+
+        let slot = &conductor.background_maintenance;
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = slot.lock().expect("a fresh lock");
+            panic!("poison the guard slot on purpose");
+        }));
+        assert!(poisoned.is_err(), "the panic must unwind through the lock");
+        assert!(slot.is_poisoned(), "the slot is poisoned");
+
+        conductor.shutdown().await.expect("a poisoned slot must not fail the shutdown");
+        assert!(
+            !conductor.storage_paths().conductor_tmp_dir.exists(),
+            "the shutdown still removes the runtime tmp root",
         );
     }
 

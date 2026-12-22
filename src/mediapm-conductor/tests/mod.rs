@@ -51,10 +51,22 @@ struct BinaryRun {
 /// build-configuration failure, and `.expect` reports it as one.
 #[cfg(feature = "cli")]
 fn run_binary(args: &[&str]) -> BinaryRun {
-    let output = Command::new(env!("CARGO_BIN_EXE_mediapm-conductor"))
-        .args(args)
-        .output()
-        .expect("spawn the conductor binary");
+    run_binary_with_env(args, &[])
+}
+
+/// Runs the built conductor binary with extra environment entries.
+///
+/// A test that has to control what a passthrough child resolves (the `cas`
+/// passthrough searches `PATH`) sets it here rather than mutating this
+/// process's environment, which sibling tests share.
+#[cfg(feature = "cli")]
+fn run_binary_with_env(args: &[&str], envs: &[(&str, &std::ffi::OsStr)]) -> BinaryRun {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mediapm-conductor"));
+    command.args(args);
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let output = command.output().expect("spawn the conductor binary");
     BinaryRun {
         success: output.status.success(),
         code: output.status.code(),

@@ -11,10 +11,99 @@
 //! failure as a clean sweep.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+
+/// Name of the log `mediapm_utils::temp::ManagedTempDir` appends a surviving
+/// temp root to, inside the process temp dir.
+///
+/// Spelled here rather than imported because `test-runner` depends on no
+/// mediapm crate; `src/mediapm-utils/src/temp.rs` owns the constant.
+const TEMP_SURVIVORS_LOG_FILE_NAME: &str = "mediapm-temp-survivors.log";
+
+/// Entries read back from the survivor log, plus anything that went wrong
+/// reading or clearing it.
+struct SurvivorLog {
+    path: PathBuf,
+    entries: Vec<String>,
+    diagnostic: Option<String>,
+}
+
+impl SurvivorLog {
+    /// Renders the entries for stderr, or `None` when there is nothing to say.
+    fn render(&self) -> Option<String> {
+        let entries = self.entries.join("\n");
+        match (&self.diagnostic, entries.is_empty()) {
+            (None, true) => None,
+            (None, false) => Some(format!("survivor log {}:\n{entries}", self.path.display())),
+            (Some(diagnostic), true) => Some(diagnostic.clone()),
+            (Some(diagnostic), false) => {
+                Some(format!("survivor log {}:\n{entries}\n{diagnostic}", self.path.display()))
+            }
+        }
+    }
+
+    /// The entries whose recorded temp root still exists.
+    ///
+    /// A stale entry (its root is already gone) must not be reprinted as a
+    /// fresh survivor, while one whose root survives is worth naming even on a
+    /// passing gate, because the log is the only attribution left for it.
+    fn live_entries(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .map(String::as_str)
+            .filter(|line| recorded_path(line).is_some_and(Path::exists))
+            .collect()
+    }
+}
+
+/// The temp root one survivor log line records.
+///
+/// A line is `path=<path> created_at=<file>:<line> pid=<pid> ...`, and the path
+/// may contain spaces, so it ends at the field separator rather than at the
+/// first space.
+fn recorded_path(line: &str) -> Option<&Path> {
+    let rest = line.strip_prefix("path=")?;
+    let (path, _) = rest.split_once(" created_at=")?;
+    Some(Path::new(path))
+}
+
+/// Reads the survivor log the temp-root guard wrote, clearing it afterwards.
+///
+/// A guard's own stderr report is captured and discarded for passing tests, so
+/// this log is the durable attribution for a leftover root. It goes to stderr
+/// rather than into the returned error so the gate's verdict message stays
+/// independent of ambient `$TMPDIR` contents.
+///
+/// The log is truncated once read, whether the gate goes on to pass or fail:
+/// its entries describe the survivors of one run, and a log kept across runs
+/// makes every later failure reprint old ones as if they were fresh.
+fn take_survivor_log(temp_dir: &Path) -> SurvivorLog {
+    let log_path = temp_dir.join(TEMP_SURVIVORS_LOG_FILE_NAME);
+    let contents = match fs::read_to_string(&log_path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return SurvivorLog { path: log_path, entries: Vec::new(), diagnostic: None };
+        }
+        Err(error) => {
+            return SurvivorLog {
+                path: log_path,
+                entries: Vec::new(),
+                diagnostic: Some(format!("failed to read the survivor log: {error}")),
+            };
+        }
+    };
+    let entries = contents.lines().map(str::to_owned).collect();
+    let diagnostic = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .err()
+        .map(|error| format!("failed to clear the survivor log: {error}"));
+    SurvivorLog { path: log_path, entries, diagnostic }
+}
 
 /// The janitor's own output contract.
 ///
@@ -159,10 +248,19 @@ fn describe_leftover_depth(path: &Path, depth: u8) -> String {
 /// non-zero (a sweep it could not perform is never reported as a clean
 /// one), or when its dry-run output lists anything it would remove.
 ///
-/// The status is read first on purpose: a temp root that cannot be
-/// scanned prints nothing that reads as a leftover, so a text-only gate
-/// would read that failure as a clean sweep.
+/// The status is checked before the output is trusted, on purpose: a temp
+/// root that cannot be scanned prints nothing that reads as a leftover, so
+/// a text-only gate would read that failure as a clean sweep.
 pub fn enforce(root: &Path) -> Result<()> {
+    enforce_with_temp_dir(root, &std::env::temp_dir())
+}
+
+/// [`enforce`] reading the survivor log from `temp_dir`.
+///
+/// The log lives in the process temp dir where the janitor sweeps and the
+/// temp-root guard writes it; the parameter lets tests point it at their own
+/// scratch tree instead of the shared `$TMPDIR`, which a failing gate clears.
+fn enforce_with_temp_dir(root: &Path, temp_dir: &Path) -> Result<()> {
     let (program, args) = janitor_command(root);
     let output = Command::new(&program)
         .args(&args)
@@ -176,8 +274,10 @@ pub fn enforce(root: &Path) -> Result<()> {
     );
     let trimmed = combined.trim_end();
 
+    let survivor_log = take_survivor_log(temp_dir);
     if !output.status.success() {
-        bail!("mediapm temp-dir sweep failed: {trimmed}");
+        let detail = survivor_log.render().map(|block| format!("\n{block}")).unwrap_or_default();
+        bail!("mediapm temp-dir sweep failed: {trimmed}{detail}");
     }
 
     // The trigger stays the broad `would remove` form because the janitor's
@@ -200,10 +300,28 @@ pub fn enforce(root: &Path) -> Result<()> {
         }
     }
     if !leftover {
+        // The gate passed, but the log is cleared all the same: an entry whose
+        // root is already gone would otherwise be reprinted by a later
+        // unrelated failure as if it were fresh. A recorded root that still
+        // exists is named here, since the sweep did not report it.
+        let live = survivor_log.live_entries();
+        if !live.is_empty() {
+            eprintln!(
+                "survivor log {} names temp roots the sweep did not report:\n{}",
+                survivor_log.path.display(),
+                live.join("\n")
+            );
+        }
+        if let Some(diagnostic) = &survivor_log.diagnostic {
+            eprintln!("{diagnostic}");
+        }
         return Ok(());
     }
     let detail =
         if leftovers.is_empty() { String::new() } else { format!(": {}", leftovers.join("; ")) };
+    if let Some(block) = survivor_log.render() {
+        eprintln!("{block}");
+    }
     bail!("test suite left mediapm temp dirs behind{detail}");
 }
 
@@ -302,8 +420,17 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{enforce, is_contract_line};
+    use super::{
+        TEMP_SURVIVORS_LOG_FILE_NAME, enforce_with_temp_dir, is_contract_line, recorded_path,
+        take_survivor_log,
+    };
     use crate::gates::test_scratch::scratch;
+
+    /// A scratch temp dir for the survivor log, so a failing gate under test
+    /// clears that instead of the shared `$TMPDIR` log.
+    fn survivor_temp() -> crate::gates::test_scratch::Scratch {
+        scratch("survivor-log")
+    }
 
     /// Pins the janitor's output contract from the side of the gate: every
     /// line a dry run may print must be recognised, or the gate forwards it
@@ -340,6 +467,117 @@ mod tests {
         assert!(!is_contract_line("no such directory: /nope"));
     }
 
+    /// The survivor log is rendered with its entries, then cleared.
+    ///
+    /// The gate reprints this on failure, so two properties matter: the entries
+    /// are shown, and they are gone afterwards. A log left in place makes the
+    /// next failure reprint this run's survivors and misattribute a fresh leak.
+    #[test]
+    fn the_survivor_log_is_rendered_once_and_then_cleared() {
+        let temp = survivor_temp();
+        let log_path = temp.join(TEMP_SURVIVORS_LOG_FILE_NAME);
+        let entry =
+            "path=/tmp/mediapm-output-old created_at=temp.rs:1 pid=1 thread=main error=held\n";
+        fs::write(&log_path, entry).expect("seed the survivor log");
+
+        let rendered = take_survivor_log(&temp).render().expect("a non-empty log renders a block");
+        assert!(rendered.contains("survivor log"), "the block names the log: {rendered}");
+        assert!(rendered.contains(entry.trim_end()), "the block carries the entry: {rendered}");
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("the log still exists"),
+            "",
+            "the log is cleared after it is read"
+        );
+        assert!(take_survivor_log(&temp).render().is_none(), "a cleared log says nothing more");
+    }
+
+    /// An absent survivor log is not a diagnostic.
+    #[test]
+    fn an_absent_survivor_log_says_nothing() {
+        let temp = survivor_temp();
+        assert!(take_survivor_log(&temp).render().is_none());
+    }
+
+    /// A recorded path ends at the field separator, not at the first space.
+    ///
+    /// `$TMPDIR` on Windows routinely contains spaces, so a path read only up
+    /// to the first one would never match a real directory and every survivor
+    /// would look stale.
+    #[test]
+    fn recorded_path_keeps_spaces_in_the_path() {
+        let line =
+            "path=/tmp/a b/mediapm-output-x created_at=temp.rs:1 pid=1 thread=main error=held";
+        assert_eq!(recorded_path(line), Some(Path::new("/tmp/a b/mediapm-output-x")));
+        assert_eq!(recorded_path("unrelated line"), None);
+    }
+
+    /// Only the entries whose root still exists are live.
+    #[test]
+    fn live_entries_keep_only_roots_that_still_exist() {
+        let temp = survivor_temp();
+        let live_root = temp.join("mediapm-output-live");
+        fs::create_dir(&live_root).expect("live root");
+        let gone_root = temp.join("mediapm-output-gone");
+        let entry = |path: &Path| {
+            format!("path={} created_at=temp.rs:1 pid=1 thread=main error=held\n", path.display())
+        };
+        fs::write(
+            temp.join(TEMP_SURVIVORS_LOG_FILE_NAME),
+            format!("{}{}", entry(&live_root), entry(&gone_root)),
+        )
+        .expect("seed the survivor log");
+
+        let survivor_log = take_survivor_log(&temp);
+        let live = survivor_log.live_entries();
+
+        assert_eq!(live.len(), 1, "only the existing root is live: {live:?}");
+        assert!(live[0].contains(&live_root.display().to_string()), "live: {live:?}");
+    }
+
+    /// A passing gate clears the log too.
+    ///
+    /// A stale entry whose directory is already gone must not stay for a later
+    /// unrelated failure to reprint as fresh.
+    #[test]
+    fn a_passing_gate_clears_the_survivor_log() {
+        let root = scratch("passing-clears-log");
+        write_stub(&root, &["no mediapm temp directories found"], 0);
+        let temp = survivor_temp();
+        let log_path = temp.join(TEMP_SURVIVORS_LOG_FILE_NAME);
+        fs::write(
+            &log_path,
+            "path=/tmp/mediapm-output-gone created_at=temp.rs:1 pid=1 thread=main error=held\n",
+        )
+        .expect("seed the survivor log");
+
+        enforce_with_temp_dir(&root, &temp).expect("a clean sweep must pass the gate");
+
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("the log still exists"),
+            "",
+            "a passing gate clears the log it read"
+        );
+    }
+
+    /// A failing gate clears the survivor log it printed.
+    #[test]
+    fn a_leftover_gate_clears_the_survivor_log() {
+        let root = scratch("leftover-clears-log");
+        write_stub(&root, &["would remove 1 mediapm temp director(ies)"], 0);
+        let temp = survivor_temp();
+        let log_path = temp.join(TEMP_SURVIVORS_LOG_FILE_NAME);
+        fs::write(&log_path, "path=/tmp/mediapm-output-old created_at=temp.rs:1\n")
+            .expect("seed the survivor log");
+
+        enforce_with_temp_dir(&root, &temp).expect_err("a leftover must fail the gate");
+
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("the log still exists"),
+            "",
+            "the gate clears the log it read"
+        );
+    }
+
     /// A janitor that exits non-zero reports a sweep it did not perform.
     /// The status is read before the output, so the gate has to name that
     /// diagnostic in its own error: this is the case a broken spawn shares
@@ -349,10 +587,40 @@ mod tests {
     fn a_failed_sweep_names_its_own_diagnostic() {
         let root = scratch("failed-sweep");
         write_stub(&root, &["no such directory: /nonexistent-root"], 1);
-        let err = enforce(&root).expect_err("a failed sweep must fail the gate");
+        let err = enforce_with_temp_dir(&root, &survivor_temp())
+            .expect_err("a failed sweep must fail the gate");
         assert_eq!(
             err.to_string(),
             "mediapm temp-dir sweep failed: no such directory: /nonexistent-root"
+        );
+    }
+
+    /// A failed sweep still reports and clears the survivor log.
+    ///
+    /// The log is taken before the status check: a bail that skipped it would
+    /// leave the entries for a later unrelated failure to reprint as fresh.
+    #[test]
+    fn a_failed_sweep_reports_the_survivor_log_and_clears_it() {
+        let root = scratch("failed-sweep-log");
+        write_stub(&root, &["no such directory: /nonexistent-root"], 1);
+        let temp = survivor_temp();
+        let log_path = temp.join(TEMP_SURVIVORS_LOG_FILE_NAME);
+        fs::write(&log_path, "path=/tmp/mediapm-output-old created_at=temp.rs:1\n")
+            .expect("seed the survivor log");
+
+        let err =
+            enforce_with_temp_dir(&root, &temp).expect_err("a failed sweep must fail the gate");
+
+        let text = err.to_string();
+        assert!(text.contains("mediapm temp-dir sweep failed"), "unexpected message: {text}");
+        assert!(
+            text.contains("path=/tmp/mediapm-output-old"),
+            "the verdict must carry the survivor log; got: {text}"
+        );
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("the log still exists"),
+            "",
+            "a failed sweep clears the log it read"
         );
     }
 
@@ -373,7 +641,8 @@ mod tests {
             &["would remove: /tmp/mediapm-output-abc", "would remove 1 mediapm temp director(ies)"],
             0,
         );
-        let err = enforce(&root).expect_err("a leftover must fail the gate");
+        let temp = survivor_temp();
+        let err = enforce_with_temp_dir(&root, &temp).expect_err("a leftover must fail the gate");
         let text = err.to_string();
         assert!(
             text.contains("test suite left mediapm temp dirs behind"),
@@ -405,7 +674,9 @@ mod tests {
     fn a_count_only_sweep_fails_with_the_bare_verdict() {
         let root = scratch("count-only-leftover");
         write_stub(&root, &["would remove 1 mediapm temp director(ies)"], 0);
-        let err = enforce(&root).expect_err("a count-only leftover must fail the gate");
+        let temp = survivor_temp();
+        let err = enforce_with_temp_dir(&root, &temp)
+            .expect_err("a count-only leftover must fail the gate");
         assert_eq!(err.to_string(), "test suite left mediapm temp dirs behind");
     }
 
@@ -428,7 +699,8 @@ mod tests {
             ],
             0,
         );
-        let err = enforce(&root).expect_err("a leftover must fail the gate");
+        let temp = survivor_temp();
+        let err = enforce_with_temp_dir(&root, &temp).expect_err("a leftover must fail the gate");
         let text = err.to_string();
         assert!(
             text.contains("index.json"),
@@ -464,7 +736,7 @@ mod tests {
     fn a_clean_sweep_passes() {
         let root = scratch("clean-sweep");
         write_stub(&root, &["no mediapm temp directories found"], 0);
-        enforce(&root).expect("a clean sweep must pass the gate");
+        enforce_with_temp_dir(&root, &survivor_temp()).expect("a clean sweep must pass the gate");
     }
 
     /// Writes an executable stub janitor into `root`'s `scripts/`.

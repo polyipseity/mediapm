@@ -7,6 +7,7 @@
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::io::Write as _;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -16,6 +17,14 @@ use std::time::{Duration, Instant};
 ///
 /// The janitor globs and `is_managed_path` derive from this constant.
 pub const MEDIAPM_TEMP_PREFIX: &str = "mediapm-";
+
+/// File a surviving temp root is recorded in, inside the process temp dir.
+///
+/// A root that survives removal is normally reported on stderr, which a test
+/// harness captures and discards for passing tests. This log is the durable
+/// copy the janitor gate reads back, so a leak is attributable from CI output
+/// instead of only from the directory that was left behind.
+pub const TEMP_SURVIVORS_LOG_FILE_NAME: &str = "mediapm-temp-survivors.log";
 
 /// A role-prefixed temp directory whose removal retries instead of giving up.
 ///
@@ -89,15 +98,80 @@ impl Drop for ManagedTempDir {
         // tree is already gone when the retry succeeds, and a second removal
         // would report nothing the first one did not.
         std::mem::forget(dir);
-        if let Err(error) = remove_dir_all_with_retry(&path) {
-            eprintln!(
-                "mediapm temp root survived removal: {} (created at {}:{}): {}",
-                path.display(),
-                self.created_at.file(),
-                self.created_at.line(),
-                error
-            );
+        let _ = remove_managed_dir(&path, self.created_at, |path| fs::remove_dir_all(path));
+    }
+}
+
+/// Removes one managed root, recording a survivor instead of only printing it.
+///
+/// Takes the removal as a parameter so the survivor record can be exercised
+/// with an injected failure: the retry policy's own seam is the same one, and a
+/// real removal failure cannot be staged on every host.
+fn remove_managed_dir(
+    path: &Path,
+    created_at: &'static Location<'static>,
+    remove: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match remove_dir_all_with_retry_using(path, remove) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            report_survivor(path, created_at, &error);
+            Err(error)
         }
+    }
+}
+
+/// Reports a root that survived removal on stderr and in the survivor log.
+///
+/// The stderr write is ignored rather than panicking: this runs inside `Drop`,
+/// where an unwritable stderr would turn a leak into an abort.
+fn report_survivor(path: &Path, created_at: &'static Location<'static>, error: &io::Error) {
+    let thread = thread::current();
+    let thread_name = thread.name().unwrap_or("<unnamed>");
+    let _ = writeln!(
+        io::stderr(),
+        "mediapm temp root survived removal: {} (created at {}:{}): {}",
+        path.display(),
+        created_at.file(),
+        created_at.line(),
+        error
+    );
+    append_survivor_log(path, created_at, thread_name, error);
+}
+
+/// Appends one survivor record to the log in the process temp dir, best effort.
+///
+/// The record goes to [`std::env::temp_dir()`], the directory the janitor
+/// sweeps and the gate reads the log from, not beside the surviving root: a
+/// root is not always a direct child of that directory (the conductor's runtime
+/// tmp root is `<conductor_dir>/tmp`), so a record written beside it would
+/// never be read back. A failure to write is reported on stderr and never
+/// propagated: this runs inside `Drop`, where a panic would abort the process.
+fn append_survivor_log(
+    path: &Path,
+    created_at: &'static Location<'static>,
+    thread_name: &str,
+    error: &io::Error,
+) {
+    let log_path = std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME);
+    let record = format!(
+        "path={} created_at={}:{} pid={} thread={thread_name} error={error}\n",
+        path.display(),
+        created_at.file(),
+        created_at.line(),
+        std::process::id()
+    );
+    let appended = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .and_then(|mut file| file.write_all(record.as_bytes()));
+    if let Err(log_error) = appended {
+        let _ = writeln!(
+            io::stderr(),
+            "failed to record the surviving temp root in {}: {log_error}",
+            log_path.display()
+        );
     }
 }
 
@@ -187,6 +261,28 @@ const REMOVE_DIR_ALL_BACKOFF_MS: u64 = 100;
 )]
 const REMOVE_DIR_ALL_BUDGET_MS: u64 =
     (REMOVE_DIR_ALL_ATTEMPTS as u64 - 1) * REMOVE_DIR_ALL_BACKOFF_MS;
+
+/// Removes one managed temp root, recording a survivor beside it on failure.
+///
+/// [`remove_dir_all_with_retry`] keeps the retry policy but only returns the
+/// error, so an owner that removes its root outside [`ManagedTempDir`] (the
+/// conductor's runtime tmp tree) would leave the survivor log empty and the
+/// attribution on stderr alone. This is that owner's entry point: same
+/// removal, plus the durable record.
+///
+/// The recorded site is this call's caller, not the root's creation site: the
+/// root is not owned by a [`ManagedTempDir`], so there is no creation record
+/// to read back. The survivor log's `created_at` field therefore means "the
+/// location recorded for this survivor" -- creation for a [`ManagedTempDir`],
+/// the removal request here -- and either way it names the owner to inspect.
+///
+/// # Errors
+///
+/// Returns the last [`io::Error`] when removal fails after all attempts.
+#[track_caller]
+pub fn remove_managed_temp_root(path: &Path) -> io::Result<()> {
+    remove_managed_dir(path, Location::caller(), |path| fs::remove_dir_all(path))
+}
 
 /// Removes a directory tree with readonly-bit clearing and bounded retries.
 ///
@@ -403,6 +499,46 @@ mod tests {
     fn is_managed_path_rejects_unrelated_temp_children() {
         let unrelated = PathBuf::from("/tmp/.tmpUnrelated");
         assert!(!is_managed_path(&unrelated));
+    }
+
+    /// Serializes the tests that write the shared survivor log.
+    ///
+    /// The log lives in the process temp dir, so a test that stages a survivor
+    /// and then removes its record must not interleave with another one in
+    /// this binary.
+    fn survivor_log_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A root that survives removal is recorded in the process temp log.
+    ///
+    /// The failure is injected through the same removal seam the retry tests
+    /// use: a real `remove_dir_all` failure (a held handle) cannot be staged
+    /// on every host. The record goes to the shared log the janitor gate
+    /// reads, so the test removes it again before asserting.
+    #[test]
+    fn a_surviving_temp_root_is_recorded_in_the_temp_log() {
+        let _guard = survivor_log_guard();
+        let root = output_dir().expect("output dir");
+        let survivor = root.path().join(format!("{MEDIAPM_TEMP_PREFIX}output-nested"));
+        fs::create_dir(&survivor).expect("nested root");
+        let created_at = Location::caller();
+
+        let error = remove_managed_dir(&survivor, created_at, |_| {
+            Err(io::Error::other("injected removal failure"))
+        })
+        .expect_err("the injected removal failure must be returned");
+
+        assert!(survivor.exists(), "the injected removal must leave the root in place");
+        assert!(error.to_string().contains("injected removal failure"));
+        let log = fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
+            .expect("survivor log in the process temp dir");
+        remove_survivor_log_entry(&survivor);
+        assert!(log.contains(&format!("path={} ", survivor.display())), "log: {log}");
+        assert!(log.contains(&format!("created_at={}:", created_at.file())), "log: {log}");
+        assert!(log.contains(&format!("pid={}", std::process::id())), "log: {log}");
+        assert!(log.contains("thread="), "log: {log}");
     }
 
     #[test]
@@ -759,6 +895,42 @@ mod tests {
             assert!(status.success(), "cleanup must clear uchg");
         }
         fs::remove_dir_all(path).expect("remove surviving test root");
+        remove_survivor_log_entry(path);
+    }
+
+    /// Whether the survivor log in the process temp dir holds a record for it.
+    ///
+    /// Path-specific rather than "the log exists", so an entry another test
+    /// or process left in the shared temp log cannot make a clean drop look
+    /// like a survivor.
+    fn survivor_log_records(root: &Path) -> bool {
+        let Ok(contents) =
+            fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
+        else {
+            return false;
+        };
+        contents.contains(&format!("path={} ", root.display()))
+    }
+
+    /// Drops this test's record from the survivor log in the process temp dir.
+    ///
+    /// The deliberate survivor's root is removed by the caller, so its record
+    /// would otherwise be a stale entry the janitor gate reprints on a later
+    /// failure and misreads as a fresh leak.
+    fn remove_survivor_log_entry(root: &Path) {
+        let log_path = std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME);
+        let Ok(contents) = fs::read_to_string(&log_path) else { return };
+        let marker = format!("path={} ", root.display());
+        let mut kept = String::new();
+        for line in contents.lines().filter(|line| !line.starts_with(&marker)) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        if kept.is_empty() {
+            let _ = fs::remove_file(&log_path);
+        } else if let Err(error) = fs::write(&log_path, kept) {
+            eprintln!("failed to rewrite the survivor log {}: {error}", log_path.display());
+        }
     }
 
     /// Child branch: drop a root whose removal fails while a file is held.
@@ -789,6 +961,7 @@ mod tests {
         }
 
         let output = spawn_drop_child("drop_reports_surviving_root_in_one_line", SURVIVING_CHILD);
+        let _guard = survivor_log_guard();
         assert!(
             output.status.success(),
             "child failed: {}",
@@ -815,14 +988,19 @@ mod tests {
     /// Child branch for the quiet-root case: drop a normally removable root.
     fn run_clean_root_child() {
         let dir = output_dir().expect("output dir");
-        println!("PATH={}", dir.path().display());
+        let path = dir.path().to_path_buf();
         drop(dir);
+        println!("PATH={}", path.display());
+        println!("RECORDED={}", survivor_log_records(&path));
     }
 
-    /// A root that removes cleanly writes nothing to stderr and leaves nothing.
+    /// A root that removes cleanly writes nothing to stderr, leaves nothing,
+    /// and records nothing in the survivor log.
     ///
     /// The break this catches: an attribution line emitted on the success path,
-    /// which would make the janitor's stderr gate unusable.
+    /// which would make the janitor's stderr gate unusable, or a survivor
+    /// record written for a root that was removed, which would make the log
+    /// name a leak that does not exist.
     #[test]
     fn drop_clean_root_is_silent() {
         if std::env::var(CHILD_MODE_ENV).as_deref() == Ok(CLEAN_CHILD) {
@@ -841,5 +1019,33 @@ mod tests {
         let stderr = String::from_utf8(output.stderr).expect("utf8 child stderr");
         assert!(stderr.is_empty(), "clean drop must not write stderr: {stderr:?}");
         assert!(!Path::new(path).exists(), "clean drop must leave no root");
+        assert_eq!(child_value(&stdout, "RECORDED"), "false", "a removed root is no survivor");
+    }
+
+    /// The public removal entry point records a survivor like `Drop` does.
+    ///
+    /// The conductor removes its runtime tmp root outside [`ManagedTempDir`],
+    /// so this helper is the only thing standing between that failure and an
+    /// empty survivor log. A regular file where a directory belongs is the
+    /// portable removal failure (every platform refuses it), so the record is
+    /// asserted on Windows CI too.
+    #[test]
+    fn a_failed_root_removal_is_recorded_by_the_public_helper() {
+        let _guard = survivor_log_guard();
+        let root = output_dir().expect("output dir");
+        let not_a_directory = root.path().join("regular-file");
+        fs::write(&not_a_directory, b"payload").expect("write the stand-in for a root");
+
+        remove_managed_temp_root(&not_a_directory)
+            .expect_err("a regular file cannot be removed as a directory");
+
+        let log = fs::read_to_string(std::env::temp_dir().join(TEMP_SURVIVORS_LOG_FILE_NAME))
+            .expect("survivor log in the process temp dir");
+        remove_survivor_log_entry(&not_a_directory);
+        assert!(
+            log.contains(&format!("path={} ", not_a_directory.display())),
+            "the survivor log must name the root: {log}"
+        );
+        assert!(log.contains("created_at="), "the record must name the removal site: {log}");
     }
 }

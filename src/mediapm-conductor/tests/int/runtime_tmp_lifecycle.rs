@@ -288,6 +288,64 @@ async fn drop_removes_the_runtime_tmp_dir_after_closing_the_gate() {
     );
 }
 
+/// A runtime tmp root that survives removal is recorded in the survivor log.
+///
+/// `Conductor::drop` removes the tree itself rather than through
+/// `ManagedTempDir`, so before this its only report was a stderr line that a
+/// test harness captures and discards, and the janitor gate printed an empty
+/// log for exactly the root shape the earlier Windows failure left behind. A
+/// regular file where the directory belongs is the portable removal failure
+/// (every platform refuses it), so the record is asserted on Windows CI too.
+/// The log lives in the process temp dir, the directory the gate reads, so the
+/// test removes its record again.
+#[tokio::test]
+async fn a_surviving_runtime_tmp_root_is_recorded_in_the_survivor_log() {
+    use mediapm_cas::InMemoryCas;
+    use mediapm_conductor::{Conductor, RuntimeStoragePaths};
+
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let conductor_dir = dir.path().to_path_buf();
+    let tmp_dir = conductor_dir.join("tmp");
+    std::fs::write(&tmp_dir, b"not a directory").expect("stand-in for the runtime tmp root");
+
+    let conductor = Conductor::new(
+        RuntimeStoragePaths::new(dir.path()),
+        InMemoryCas::new(),
+        ResolvedSecretMode::Unkeyed,
+        None,
+    );
+    drop(conductor);
+
+    assert!(tmp_dir.exists(), "the stand-in survived removal, so it must be recorded");
+    // Not beside the root: the root's parent is the conductor dir, which the
+    // gate never looks at.
+    let log_path = std::env::temp_dir().join(mediapm_utils::temp::TEMP_SURVIVORS_LOG_FILE_NAME);
+    let log = std::fs::read_to_string(&log_path).expect("survivor log in the process temp dir");
+    remove_survivor_log_entry(&log_path, &tmp_dir);
+    assert!(log.contains(&format!("path={} ", tmp_dir.display())), "log: {log}");
+    assert!(log.contains("created_at="), "the record names the removal site: {log}");
+    assert!(log.contains(&format!("pid={}", std::process::id())), "log: {log}");
+}
+
+/// Removes one test root's record from the shared survivor log.
+///
+/// A deliberate survivor must not leave a stale entry for the janitor gate to
+/// reprint as a fresh leak.
+fn remove_survivor_log_entry(log_path: &std::path::Path, root: &std::path::Path) {
+    let Ok(contents) = std::fs::read_to_string(log_path) else { return };
+    let marker = format!("path={} ", root.display());
+    let mut kept = String::new();
+    for line in contents.lines().filter(|line| !line.starts_with(&marker)) {
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    if kept.is_empty() {
+        let _ = std::fs::remove_file(log_path);
+    } else if let Err(error) = std::fs::write(log_path, kept) {
+        eprintln!("failed to rewrite the survivor log {}: {error}", log_path.display());
+    }
+}
+
 /// A timed-out executable step must not leak the runtime tmp root.
 ///
 /// The child runs with its CWD inside the sandbox. On Windows a killed process

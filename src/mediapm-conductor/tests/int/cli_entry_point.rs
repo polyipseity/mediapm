@@ -20,12 +20,42 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::derived_hash::DerivedHash;
 use mediapm_conductor::{
     ConductorState, ExternalDataEntry, NickelDocument, OutputSaveMode, RuntimeStoragePaths,
-    encode_state_json,
+    ToolKindSpec, ToolRuntime, ToolSpec, encode_state_json,
 };
 use mediapm_utils::Timestamp;
 
 use super::gc::sample_instance;
-use crate::{doc_with_workflows, echo_tool, run_binary, write_conductor_config};
+use crate::{
+    bare_step, doc_with_workflows, echo_tool, run_binary, run_binary_with_env, workflow_with_steps,
+    write_conductor_config,
+};
+
+/// An executable tool that runs the shared stub tool with `args`.
+///
+/// The stub is a real compiled binary, so a step or passthrough driven through
+/// it has a real child process and a real exit code, on every platform.
+fn stub_tool(name: &str, args: &[&str]) -> ToolSpec {
+    let mut command = vec![mediapm_test_support::stub_tool_path().to_string_lossy().into_owned()];
+    command.extend(args.iter().map(|arg| (*arg).to_string()));
+    ToolSpec {
+        version: None,
+        kind: ToolKindSpec::Executable {
+            command,
+            env_vars: BTreeMap::new(),
+            success_codes: vec![0],
+        },
+        name: name.into(),
+        inputs: BTreeMap::new(),
+        default_inputs: BTreeMap::new(),
+        outputs: BTreeMap::new(),
+        runtime: ToolRuntime::default(),
+    }
+}
+
+/// A path that does not exist, for the stub's `cat` mode to fail on.
+fn missing_file(dir: &std::path::Path) -> String {
+    dir.join("does-not-exist").to_string_lossy().into_owned()
+}
 
 /// Seeds a conductor directory whose GC clock is a known value.
 ///
@@ -220,6 +250,122 @@ fn marker_commands_print_exact_result_lines_for_both_polarities() {
     assert_eq!(
         nothing_to_clear.stdout,
         format!("\u{2013} revalidate tool call instance    key={key}  state=not marked invalid\n"),
+    );
+}
+
+/// A run with a failed step exits 1 through the shortfall status.
+///
+/// `cmd_run` used to call `std::process::exit` inside the service scope; it now
+/// returns the status and exits after the service shutdown. The status is the
+/// only observable proof that the restructured path still reports a failed run
+/// as shortfall, so the exit code is asserted from the real binary.
+#[test]
+fn run_exits_one_when_a_step_fails() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let missing = missing_file(dir.path());
+    let failing = stub_tool("failing@v1", &["--mode", "cat", "--file", &missing]);
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("failing@v1".into(), failing)]),
+            vec![workflow_with_steps("default", vec![bare_step("s1", "failing@v1", &[])])],
+        ),
+    );
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run =
+        run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "run", "default"]);
+
+    assert_eq!(
+        run.code,
+        Some(1),
+        "a run with a failed step is shortfall, not success; stdout: {} stderr: {}",
+        run.stdout,
+        run.stderr,
+    );
+}
+
+/// `tool run` exits with the passthrough child's code, not the conductor's.
+///
+/// The stub's `cat` of a missing file is an I/O failure with code 3, distinct
+/// from the conductor's own error path (1), so the process status proves the
+/// child's code survived the shutdown that now precedes the exit.
+#[test]
+fn tool_run_exits_with_the_passthrough_childs_code() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let missing = missing_file(dir.path());
+    write_conductor_config(
+        dir.path(),
+        doc_with_workflows(
+            BTreeMap::from([("stub@v1".into(), stub_tool("stub@v1", &[]))]),
+            Vec::new(),
+        ),
+    );
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&[
+        "--no-use-instance-key-secret",
+        "--conductor-dir",
+        root,
+        "tool",
+        "run",
+        "--tool",
+        "stub@v1",
+        "--mode",
+        "cat",
+        "--file",
+        &missing,
+    ]);
+
+    assert_eq!(
+        run.code,
+        Some(3),
+        "the passthrough child's I/O failure code must be the process status; stderr: {}",
+        run.stderr,
+    );
+}
+
+/// `cas` exits with the passthrough child's code, not the conductor's.
+///
+/// The stub is named `mediapm-cas` and answers an unknown argument with a usage
+/// failure (2), the same code the real CAS CLI exits with for an unknown
+/// subcommand, so the assertion holds whichever binary the locator finds. A
+/// conductor-side failure would exit 1 instead.
+#[test]
+fn cas_passthrough_exits_with_the_childs_code() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let stub_dir = dir.path().join("bin");
+    std::fs::create_dir(&stub_dir).expect("create the stub bin dir");
+    let stub = mediapm_test_support::stub_tool_path();
+    std::fs::copy(&stub, stub_dir.join("mediapm-cas")).expect("copy the stub as mediapm-cas");
+    // The locator probes the extensionless name, while Windows appends `.exe`
+    // when it executes it, so the executable copy has to exist under both.
+    std::fs::copy(&stub, stub_dir.join(format!("mediapm-cas{}", std::env::consts::EXE_SUFFIX)))
+        .expect("copy the stub under the platform executable name");
+    let path = std::env::join_paths(
+        std::iter::once(stub_dir)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("join PATH");
+    write_conductor_config(dir.path(), doc_with_workflows(BTreeMap::new(), Vec::new()));
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary_with_env(
+        &[
+            "--no-use-instance-key-secret",
+            "--conductor-dir",
+            root,
+            "cas",
+            "--definitely-not-a-subcommand",
+        ],
+        &[("PATH", path.as_os_str())],
+    );
+
+    assert_eq!(
+        run.code,
+        Some(2),
+        "the passthrough child's usage code must be the process status; stderr: {}",
+        run.stderr,
     );
 }
 
