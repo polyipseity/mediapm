@@ -2,14 +2,16 @@
 //!
 //! Every human-facing glyph, prefix, spacing, and block shape belongs to
 //! `mediapm-utils::report`. A CLI or output module that hand-writes `→`, `Δ`,
-//! `✓`, `✗`, `–`, or a `warning:`/`error:` prefix forks that vocabulary, and the
-//! three binaries then drift apart one line at a time.
+//! `✓`, `✗`, `–`, a `─` rule, an `Example:` identity, or a `warning:`/`error:`
+//! prefix forks that vocabulary, and the three binaries then drift apart one
+//! line at a time.
 //!
-//! This gate reads the non-test source of the CLI and output modules and
-//! reports each raw literal. Doc comments and `#[cfg(test)]` items are exempt:
-//! prose names the glyphs on purpose, and test expectations are the oracle, not
-//! the vocabulary. A machine-output context that legitimately prints a glyph as
-//! data can be allowlisted below, with a reason.
+//! This gate reads the non-test source of the CLI and output modules, and of
+//! the examples that frame themselves, and reports each raw literal. Doc
+//! comments and `#[cfg(test)]` items are exempt: prose names the glyphs on
+//! purpose, and test expectations are the oracle, not the vocabulary. A
+//! machine-output context or a fixture-pinned grid that legitimately prints a
+//! glyph as data can be allowlisted below, with a reason.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,13 +41,44 @@ const SCANNED: &[&str] = &[
     "src/mediapm-cas/src/main.rs",
 ];
 
+/// Example roots whose sources frame themselves through the vocabulary.
+///
+/// Every example but the documented [`UNFRAMED_EXAMPLES`] prints
+/// developer-facing framing (`── Example: <name> ──` plus one rule per phase)
+/// and product-vocabulary lines inside it. The support modules and helper
+/// binaries under `examples/support/` are skipped: their output is raw
+/// payload, not a human line.
+const SCANNED_EXAMPLES: &[&str] =
+    &["src/mediapm-cas/examples", "src/mediapm-conductor/examples", "src/mediapm/examples"];
+
+/// Example sources exempt from the scan, each documented by the shared reason.
+///
+/// `mediapm_progress_*` print a rendered progress grid whose stdout is compared
+/// byte for byte against committed transcripts under `examples/fixtures/`.
+/// Those bytes belong to the progress renderer, not to a hand-written line, so
+/// framing them would change the very output the transcripts pin.
+const EXEMPT_EXAMPLES: &[&str] = &[
+    "src/mediapm/examples/mediapm_progress_materialize.rs",
+    "src/mediapm/examples/mediapm_progress_tool_sync.rs",
+    "src/mediapm/examples/mediapm_progress_workflow.rs",
+];
+
+/// Example sources scanned for raw literals but not yet required to frame
+/// themselves.
+///
+/// `mediapm_demo_online` still prints its long-standing layout; the shared
+/// framing reaches it with the online demo's own rework.
+const UNFRAMED_EXAMPLES: &[&str] = &["src/mediapm/examples/mediapm_demo_online.rs"];
+
 /// Raw literals the shared vocabulary owns.
 ///
 /// Both the character and its Rust escape are listed: `"\u{2713}"` in source is
 /// the same fork as a literal `✓`, and a guard that only saw one would pass a
 /// file that spelled the glyph the other way. `"warning:` and `"error:` match
 /// the word prefix only at the start of a string literal, which is how a
-/// hand-written diagnostic line begins.
+/// hand-written diagnostic line begins. The rule glyph and the `Example:`
+/// identity are the framing vocabulary: an example builds them with
+/// `format_rule`/`format_example_start`/`format_example_end`.
 const FORBIDDEN: &[&str] = &[
     "\u{2192}",
     "\\u{2192}",
@@ -57,6 +90,9 @@ const FORBIDDEN: &[&str] = &[
     "\\u{2717}",
     "\u{2013}",
     "\\u{2013}",
+    "\u{2500}",
+    "\\u{2500}",
+    "\"Example:",
     "\"warning:",
     "\"error:",
 ];
@@ -283,6 +319,44 @@ fn rust_files(path: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// `file` relative to `root`, with forward slashes so an allowlist entry is
+/// written the same way on every host.
+fn relative_path(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .expect("scanned file lives under the repository root")
+        .display()
+        .to_string()
+        .replace('\\', "/")
+}
+
+/// The example sources the vocabulary scan reads.
+///
+/// Support code and the documented [`EXEMPT_EXAMPLES`] are filtered out.
+fn example_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for relative in SCANNED_EXAMPLES {
+        rust_files(&root.join(relative), &mut files);
+    }
+    files.retain(|file| {
+        let relative = relative_path(root, file);
+        !relative.split('/').any(|part| part == "support")
+            && !EXEMPT_EXAMPLES.contains(&relative.as_str())
+    });
+    files
+}
+
+/// Reads `files` and returns every vocabulary violation, prefixed by path.
+fn scan(root: &Path, files: &[PathBuf]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for file in files {
+        let relative = relative_path(root, file);
+        let source =
+            fs::read_to_string(file).unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+        violations.extend(violations_in(&relative, &source));
+    }
+    violations
+}
+
 /// The real gate: no scanned non-test CLI/output code hand-writes a glyph or a
 /// diagnostic prefix.
 #[test]
@@ -294,23 +368,53 @@ fn cli_output_code_uses_only_the_shared_vocabulary() {
     }
     assert!(!files.is_empty(), "the guard found no files to scan");
 
-    let mut violations = Vec::new();
-    for file in &files {
-        let relative = file
-            .strip_prefix(&root)
-            .expect("scanned file lives under the repository root")
-            .display()
-            .to_string()
-            .replace('\\', "/");
-        let source =
-            fs::read_to_string(file).unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
-        violations.extend(violations_in(&relative, &source));
-    }
+    let violations = scan(&root, &files);
     assert!(
         violations.is_empty(),
         "raw CLI vocabulary literals found; route them through mediapm_utils::report:\n{}",
         violations.join("\n"),
     );
+}
+
+/// Examples are framed by the same vocabulary: a raw glyph, a hand-written
+/// rule, or a literal `Example:` identity is the same fork the CLI guard
+/// rejects, and every non-exempt example still opens and closes its output
+/// with the shared identity.
+#[test]
+fn example_sources_use_the_shared_framing() {
+    let root = repo_root();
+    let files = example_files(&root);
+    assert!(files.len() > 5, "the guard found too few examples to scan: {}", files.len());
+
+    let violations = scan(&root, &files);
+    assert!(
+        violations.is_empty(),
+        "raw vocabulary or hand-written framing in examples; use mediapm_utils::report:\n{}",
+        violations.join("\n"),
+    );
+
+    for file in &files {
+        let relative = relative_path(&root, file);
+        if UNFRAMED_EXAMPLES.contains(&relative.as_str()) {
+            continue;
+        }
+        let source =
+            fs::read_to_string(file).unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+        let lines = code_lines(&source);
+        let position =
+            |needle: &str| lines.iter().position(|(_line_number, code)| code.contains(needle));
+        let start = position("format_example_start(").unwrap_or_else(|| {
+            panic!("{relative} must open with mediapm_utils::report::format_example_start")
+        });
+        let end = position("format_example_end(").unwrap_or_else(|| {
+            panic!("{relative} must close with mediapm_utils::report::format_example_end")
+        });
+        assert!(
+            start < end,
+            "{relative} must open with mediapm_utils::report::format_example_start before it \
+             closes with mediapm_utils::report::format_example_end",
+        );
+    }
 }
 
 /// The scan catches a seeded literal in code while leaving doc comments and
@@ -319,7 +423,7 @@ fn cli_output_code_uses_only_the_shared_vocabulary() {
 /// The source also carries a char literal holding a quote and a brace: a scan
 /// that read `'"'` as a string opener or `'{'` as a brace would report the
 /// comment's arrow or end the test skip early, so this one fixture covers those
-/// two shapes as well.
+/// two shapes as well as a seeded framing literal and rule glyph.
 #[test]
 fn the_scan_catches_code_and_exempts_docs_and_tests() {
     let source = concat!(
@@ -328,6 +432,8 @@ fn the_scan_catches_code_and_exempts_docs_and_tests() {
         "    format!(\"\u{2192} written\")\n",
         "}\n",
         "pub fn quote() -> char { '\"' } // \u{2192} is prose here\n",
+        "pub fn frame() -> String { format!(\"Example: seeded\") }\n",
+        "pub fn rule() -> String { \"\\u{2500}\".repeat(3) }\n",
         "#[cfg(test)]\n",
         "mod tests {\n",
         "    fn open() -> char { '{' }\n",
@@ -338,14 +444,18 @@ fn the_scan_catches_code_and_exempts_docs_and_tests() {
         "}\n",
     );
     let violations = violations_in("synthetic.rs", source);
-    assert_eq!(violations.len(), 1, "exactly the code literal is reported: {violations:?}");
+    assert_eq!(violations.len(), 3, "the code literals are reported: {violations:?}");
     assert!(
         violations[0].starts_with("synthetic.rs:3:"),
         "the line number is real: {violations:?}"
     );
 
-    let clean =
-        "pub fn line() -> String { mediapm_utils::report::format_note_line(\"written\") }\n";
+    let clean = concat!(
+        "pub fn line() -> String { mediapm_utils::report::format_note_line(\"written\") }\n",
+        "pub fn frame() -> String {\n",
+        "    mediapm_utils::report::format_example_start(\"demo\")\n",
+        "}\n",
+    );
     assert!(violations_in("clean.rs", clean).is_empty(), "the shared formatter is not a violation");
 }
 

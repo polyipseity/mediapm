@@ -24,6 +24,9 @@ use mediapm_conductor::{
 };
 use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_note_line, format_rule,
+};
 
 const TOOL_NAMES: [&str; 6] = ["yt-dlp", "ffmpeg", "deno", "rsgain", "sd", "media-tagger"];
 
@@ -199,6 +202,8 @@ async fn main() -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
+    println!("{}", format_example_start("mediapm_cli_add_tools"));
+
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
     // cargo built beside this example, the others marked shims under the cache
@@ -214,7 +219,15 @@ async fn main() -> ExampleResult<()> {
     }
     run_add_tools_example(&roots).await?;
 
-    println!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display());
+    println!("{}", format_rule("result"));
+    println!(
+        "{}",
+        format_note_line(format!(
+            "mediapm config: {}",
+            roots.workspace_root.join("mediapm.ncl").display()
+        ))
+    );
+    println!("{}", format_example_end("mediapm_cli_add_tools"));
 
     Ok(())
 }

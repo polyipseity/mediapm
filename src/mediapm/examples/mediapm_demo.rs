@@ -87,6 +87,7 @@ use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::{NickelDocument, decode_document, encode_document};
 use mediapm_example_support::platform_binaries::{self, PreflightOptions};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{format_example_end, format_example_start, format_note_line};
 use same_file::is_same_file;
 use serde::Serialize;
 
@@ -210,9 +211,12 @@ fn reset_output_root(
         if is_share_violation_remove_error(&error) {
             let (fallback_dir, fallback_path) = example_isolation::isolated_output_dir()?;
             eprintln!(
-                "[demo] canonical artifact root '{}' is locked; using fallback root '{}'",
-                root.display(),
-                fallback_path.display()
+                "{}",
+                format_note_line(format!(
+                    "[demo] canonical artifact root '{}' is locked; using fallback root '{}'",
+                    root.display(),
+                    fallback_path.display()
+                ))
             );
             return Ok((fallback_path, Some(fallback_dir)));
         }
@@ -962,7 +966,13 @@ async fn generate_demo_outputs(
             let started = std::time::Instant::now();
             let summary = ingest_service.sync_library_with_options(options).await?;
             if cfg!(test) {
-                eprintln!("demo sync timing: first sync took {:?}", started.elapsed());
+                eprintln!(
+                    "{}",
+                    format_note_line(format!(
+                        "demo sync timing: first sync took {:?}",
+                        started.elapsed()
+                    ))
+                );
             }
             mediapm::output::print_sync_summary(&summary);
             summary
@@ -987,7 +997,13 @@ async fn generate_demo_outputs(
         let started = std::time::Instant::now();
         let second = ingest_service.sync_library_with_options(second_options).await?;
         if cfg!(test) {
-            eprintln!("demo sync timing: second sync took {:?}", started.elapsed());
+            eprintln!(
+                "{}",
+                format_note_line(format!(
+                    "demo sync timing: second sync took {:?}",
+                    started.elapsed()
+                ))
+            );
         }
         mediapm::output::print_sync_summary(&second);
         if second.workflow.executed != 0 {
@@ -1051,6 +1067,8 @@ async fn main() -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
+    println!("{}", format_example_start("mediapm_demo"));
+
     // A tool sync provisions the `mediapm` executable itself for every
     // platform, which an example never cross-builds: the host gets the binary
     // cargo built beside this example, the others marked shims under the cache
@@ -1065,8 +1083,12 @@ async fn main() -> ExampleResult<()> {
         )?;
     }
     let paths = generate_demo_outputs(true, &roots).await?;
-    println!("generated outputs root: {}", paths.output_root.display());
-    println!("sync executed: true");
+    println!(
+        "{}",
+        format_note_line(format!("generated outputs root: {}", paths.output_root.display()))
+    );
+    println!("{}", format_note_line("sync executed: true"));
+    println!("{}", format_example_end("mediapm_demo"));
     Ok(())
 }
 

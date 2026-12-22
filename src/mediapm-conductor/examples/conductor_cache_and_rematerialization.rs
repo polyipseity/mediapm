@@ -20,8 +20,12 @@ use std::path::Path;
 
 use mediapm_cas::FileSystemCas;
 use mediapm_conductor::{
-    Conductor, InputBinding, NickelDocument, RunWorkflowOptions, RuntimeStoragePaths, WorkflowSpec,
-    WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
+    Conductor, InputBinding, NickelDocument, RunSummary, RunWorkflowOptions, RuntimeStoragePaths,
+    WorkflowSpec, WorkflowStepSpec, config::versions::encode_document,
+    instance_key_secret::ResolvedSecretMode,
+};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_report_block, format_rule,
 };
 
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
@@ -120,6 +124,25 @@ fn build_document() -> NickelDocument {
     }
 }
 
+/// Prints one run's counters as a report block, through the shared vocabulary.
+///
+/// Failed folds in blocked, as the product's workflow line does: a blocked
+/// step never ran because an ancestor failed, so it is the same lost work.
+fn print_run_summary(summary: &RunSummary) {
+    let failed = summary.failed_steps + summary.blocked_steps;
+    println!(
+        "{}",
+        format_report_block(
+            "summary",
+            &[
+                ("executed", &summary.executed_steps),
+                ("cached", &summary.cached_steps),
+                ("failed", &failed),
+            ],
+        )
+    );
+}
+
 /// Runs two workflows to show instance reuse and re-materialization.
 ///
 /// Uses the caller's resolved workspace root. Shuts the conductor down before
@@ -142,11 +165,14 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
         None,
     );
 
+    println!("{}", format_example_start("conductor_cache_and_rematerialization"));
+    println!("{}", format_rule("workflow_a: first run"));
     let first_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
-    println!("First run (workflow_a): {first_run:?}");
+    print_run_summary(&first_run);
 
+    println!("{}", format_rule("workflow_a: second run"));
     let second_run = conductor.run_workflow("workflow_a", RunWorkflowOptions::default()).await?;
-    println!("Second run (workflow_a): {second_run:?}");
+    print_run_summary(&second_run);
 
     // Idempotency contract: an immediate second run against an unchanged
     // workspace is fully cached. Instance keys are content-derived, so the
@@ -170,8 +196,9 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
         "second run must fail no steps; summary: {second_run:?}"
     );
 
+    println!("{}", format_rule("workflow_b: first run"));
     let third_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
-    println!("First run (workflow_b): {third_run:?}");
+    print_run_summary(&third_run);
 
     // `shared_b` derives the same instance key as `shared_a`, yet it cannot
     // reuse that instance: the caller binds `result`, and the cached instance
@@ -188,8 +215,9 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     // Re-materialization converged: the instance now records `result`, so the
     // same workflow is fully cached on its next run. Without this half, an
     // example that re-executed forever would look identical.
+    println!("{}", format_rule("workflow_b: second run"));
     let fourth_run = conductor.run_workflow("workflow_b", RunWorkflowOptions::default()).await?;
-    println!("Second run (workflow_b): {fourth_run:?}");
+    print_run_summary(&fourth_run);
     assert!(
         fourth_run.failed_steps == 0
             && fourth_run.executed_steps == 0
@@ -199,6 +227,8 @@ async fn run_cache_and_rematerialization_demo(roots: &ExampleRoots) -> ExampleRe
     );
 
     conductor.shutdown().await?;
+
+    println!("{}", format_example_end("conductor_cache_and_rematerialization"));
 
     Ok(())
 }

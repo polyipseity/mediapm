@@ -11,6 +11,9 @@ use mediapm_cas::api::{CasApi, ConstraintApi};
 use mediapm_cas::storage::in_memory::new_in_memory_cas;
 use mediapm_cas::{CasError, Hash};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_note_line, format_rule,
+};
 
 /// Common flags are the entire CLI surface of this demo.
 #[derive(Debug, Parser)]
@@ -32,30 +35,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cas = new_in_memory_cas();
 
+    println!("{}", format_example_start("cas_demo"));
+
     // --- put/get/stat/delete cycle ---
+    println!("{}", format_rule("put/get/stat/delete cycle"));
     let data = Bytes::from_static(b"hello content-addressable world");
     let hash = cas.put(data.clone()).await?;
-    println!("Stored: {hash}");
+    println!("{}", format_note_line(format!("stored: {hash}")));
 
     let retrieved = cas.get(hash).await?;
     assert_eq!(retrieved, data);
-    println!("Retrieved: {} bytes", retrieved.len());
+    println!("{}", format_note_line(format!("retrieved: {} bytes", retrieved.len())));
 
     let info = cas.stat(hash).await?;
-    println!("  encoding: {:?}, len: {}", info.encoding, info.len);
+    println!("{}", format_note_line(format!("encoding: {:?}, len: {}", info.encoding, info.len)));
     assert_eq!(info.len, data.len() as u64);
 
     cas.delete(hash).await?;
     let result = cas.get(hash).await;
     assert!(matches!(result, Err(CasError::NotFound(_))));
-    println!("Deleted and confirmed gone.");
+    println!("{}", format_note_line("deleted and confirmed gone"));
 
     // --- empty-content sentinel ---
     let empty = Hash::empty();
     assert!(cas.get(empty).await?.is_empty());
-    println!("Empty-content sentinel: ok.");
+    println!("{}", format_note_line("empty-content sentinel: ok"));
 
     // --- constraints ---
+    println!("{}", format_rule("constraints"));
     let a = Hash::from_content(b"base data");
     let b = Hash::from_content(b"derived data");
 
@@ -68,13 +75,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cas.set_constraint(b, bases).await?;
 
     let stored = cas.get_constraint(b).await?;
-    println!("Constraint for {b}: {stored:?}");
+    println!("{}", format_note_line(format!("constraint for {b}: {stored:?}")));
 
     // Effective bases intersect with live hashes.
     let live = HashSet::from([a, b]);
     let effective: BTreeSet<_> =
         cas.get_constraint(b).await?.into_iter().filter(|base| live.contains(base)).collect();
-    println!("Effective bases: {effective:?}");
+    println!("{}", format_note_line(format!("effective bases: {effective:?}")));
+
+    println!("{}", format_example_end("cas_demo"));
 
     Ok(())
 }

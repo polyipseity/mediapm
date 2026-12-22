@@ -10,6 +10,9 @@ use clap::Parser;
 use mediapm_cas::api::{CasApi, CasMaintenanceApi, ConstraintApi};
 use mediapm_cas::storage::in_memory::new_in_memory_cas;
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_note_line, format_rule,
+};
 
 /// Common flags are the entire CLI surface of this demo.
 #[derive(Debug, Parser)]
@@ -31,37 +34,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cas = new_in_memory_cas();
 
+    println!("{}", format_example_start("cas_maintenance"));
+
     // --- populate with objects ---
+    println!("{}", format_rule("populate"));
     let data = ["foo", "bar", "baz", "qux"];
     let mut hashes = Vec::with_capacity(data.len());
     for s in &data {
         hashes.push(cas.put(Bytes::from_static(s.as_bytes())).await?);
     }
-    println!("Stored {} objects.", hashes.len());
+    println!("{}", format_note_line(format!("stored {} objects", hashes.len())));
 
     // --- set a constraint ---
+    println!("{}", format_rule("constraint"));
     let mut bases = BTreeSet::new();
     bases.insert(hashes[0]);
     cas.set_constraint(hashes[1], bases).await?;
-    println!("Constraint: {:?} → {:?}", hashes[1], hashes[0]);
+    println!(
+        "{}",
+        format_note_line(format!("constraint: target={:?} base={:?}", hashes[1], hashes[0]))
+    );
 
     // --- run_maintenance_cycle ---
+    println!("{}", format_rule("maintenance cycle"));
     let opt = cas.run_maintenance_cycle().await?;
     println!(
-        "Optimize: {} WAL entries consumed, maintenance: {}",
-        opt.wal_entries_consumed, opt.maintenance_done
+        "{}",
+        format_note_line(format!(
+            "optimize: {} WAL entries consumed, maintenance: {}",
+            opt.wal_entries_consumed, opt.maintenance_done
+        ))
     );
 
     // --- prune_constraints ---
+    println!("{}", format_rule("prune"));
     let pruned = cas.prune_constraints().await?;
     println!(
-        "Pruned {} constraint entries, {} dead bases.",
-        pruned.targets_removed, pruned.bases_removed
+        "{}",
+        format_note_line(format!(
+            "pruned {} constraint entries, {} dead bases",
+            pruned.targets_removed, pruned.bases_removed
+        ))
     );
 
     // --- list_hashes ---
+    println!("{}", format_rule("list"));
     let all = cas.list_hashes().await?;
-    println!("Current objects: {}", all.len());
+    println!("{}", format_note_line(format!("current objects: {}", all.len())));
+
+    println!("{}", format_example_end("cas_maintenance"));
 
     Ok(())
 }

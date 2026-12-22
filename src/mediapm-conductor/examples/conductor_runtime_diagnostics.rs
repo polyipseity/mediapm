@@ -15,6 +15,9 @@ use mediapm_conductor::{
     Conductor, NickelDocument, RunWorkflowOptions, RuntimeStoragePaths, WorkflowSpec,
     WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_report_block, format_rule,
+};
 
 use support::{ExampleResult, ExampleRoots, echo_tool, example_args, write_text_file};
 
@@ -99,13 +102,40 @@ async fn run_diagnostics_demo(roots: &ExampleRoots) -> ExampleResult<()> {
         None,
     );
 
+    println!("{}", format_example_start("conductor_runtime_diagnostics"));
+    println!("{}", format_rule("run"));
     let summary = conductor.run_workflow("diagnostics_demo", RunWorkflowOptions::default()).await?;
-    println!("Run summary: {summary:?}");
+    let failed = summary.failed_steps + summary.blocked_steps;
+    println!(
+        "{}",
+        format_report_block(
+            "summary",
+            &[
+                ("executed", &summary.executed_steps),
+                ("cached", &summary.cached_steps),
+                ("failed", &failed),
+            ],
+        )
+    );
 
+    println!("{}", format_rule("diagnostics"));
     let diagnostics = conductor.get_runtime_diagnostics().await?;
-    println!("Runtime diagnostics: {diagnostics:?}");
+    println!(
+        "{}",
+        format_report_block(
+            "runtime diagnostics",
+            &[
+                ("pending", &diagnostics.pending_steps),
+                ("executing", &diagnostics.executing_steps),
+                ("completed", &diagnostics.completed_steps),
+                ("failed", &diagnostics.failed_steps),
+            ],
+        )
+    );
 
     conductor.shutdown().await?;
+
+    println!("{}", format_example_end("conductor_runtime_diagnostics"));
 
     Ok(())
 }

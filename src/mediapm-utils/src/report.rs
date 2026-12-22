@@ -30,6 +30,11 @@
 //! - **Report block** ([`format_report_block`], stdout): a `<subject>:`
 //!   heading followed by two-space-indented `  <key>: <value>` lines in stable
 //!   order; [`format_report_item`] nests an item's facts one level deeper.
+//! - **Rule** ([`format_rule`], stdout): a labelled, fixed-width `─` rule. The
+//!   example entry points frame themselves with [`format_example_start`] and
+//!   [`format_example_end`], and put one rule between phases. Examples are
+//!   developer-facing, so the `Example:` identity is theirs alone; the
+//!   binaries' own output never prints one.
 //!
 //! Progress rendering is separate and unchanged.
 
@@ -39,6 +44,15 @@ use console::style;
 
 /// The note-line marker (`→`), defined once for every note in all three CLIs.
 const NOTE_GLYPH: &str = "\u{2192}";
+
+/// The horizontal rule glyph (`─`), defined once for every labelled rule.
+const RULE_GLYPH: &str = "\u{2500}";
+
+/// Width, in characters, of every labelled rule line.
+///
+/// Fixed so stacked rules line up regardless of their labels. A label longer
+/// than the width is never truncated: identity matters more than alignment.
+const RULE_WIDTH: usize = 72;
 
 /// Semantic status indicator used as the first visual element of a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +243,42 @@ pub fn format_report_item(item: &str, entries: &[(&str, &dyn std::fmt::Display)]
     rendered
 }
 
+/// Renders a labelled fixed-width rule without printing it.
+///
+/// `── {label} ─────…`, padded with `─` to a fixed width. The label is bold
+/// and the rule glyphs dim. Examples use it as their `Example: <name>`
+/// identity and as a phase separator; no product line does.
+#[must_use]
+pub fn format_rule(label: &str) -> String {
+    // "── " before the label and one space after it.
+    let used = RULE_GLYPH.chars().count() * 2 + 2 + label.chars().count();
+    let padding = RULE_WIDTH.saturating_sub(used);
+    format!(
+        "{}{}{}",
+        style(format!("{RULE_GLYPH}{RULE_GLYPH} ")).dim(),
+        style(label).bold(),
+        style(format!(" {}", RULE_GLYPH.repeat(padding))).dim(),
+    )
+}
+
+/// Renders an example's opening identity rule: `Example: <name>`.
+///
+/// Paired with [`format_example_end`] so a transcript's start and end name the
+/// same example.
+#[must_use]
+pub fn format_example_start(name: &str) -> String {
+    format_rule(&format!("Example: {name}"))
+}
+
+/// Renders an example's closing identity rule: `Example: <name>: done`.
+///
+/// The `: done` suffix is what tells the end of one example from its start; the
+/// `Example: <name>` identity itself is shared with [`format_example_start`].
+#[must_use]
+pub fn format_example_end(name: &str) -> String {
+    format_rule(&format!("Example: {name}: done"))
+}
+
 /// Renders diagnostic streams: warnings first, then errors, one line each.
 ///
 /// The returned string ends with a newline per line so it can be printed to
@@ -404,6 +454,33 @@ mod tests {
     }
 
     #[test]
+    fn rule_is_labelled_and_padded_to_the_fixed_width() {
+        let rule = plain(&format_rule("phase one"));
+        assert_eq!(rule, format!("\u{2500}\u{2500} phase one {}", "\u{2500}".repeat(59)));
+        assert_eq!(rule.chars().count(), RULE_WIDTH);
+    }
+
+    #[test]
+    fn a_label_longer_than_the_width_is_kept_whole() {
+        let label = "x".repeat(RULE_WIDTH);
+        let rule = plain(&format_rule(&label));
+        assert!(rule.contains(&label), "the label is never truncated: {rule}");
+        assert!(rule.chars().count() > RULE_WIDTH, "an overlong rule simply grows: {rule}");
+    }
+
+    #[test]
+    fn example_start_and_end_share_the_identity() {
+        assert_eq!(
+            plain(&format_example_start("cas_demo")),
+            format!("\u{2500}\u{2500} Example: cas_demo {}", "\u{2500}".repeat(51)),
+        );
+        assert_eq!(
+            plain(&format_example_end("cas_demo")),
+            format!("\u{2500}\u{2500} Example: cas_demo: done {}", "\u{2500}".repeat(45)),
+        );
+    }
+
+    #[test]
     fn diagnostics_render_warnings_before_errors_one_per_line() {
         assert_eq!(
             plain(&render_diagnostics(
@@ -442,6 +519,7 @@ mod tests {
             StatusIcon::Error.styled_glyph(),
         ];
         let note = format_note_line("note");
+        let rule = format_rule("phase one");
         console::set_colors_enabled(false);
 
         for glyph in &styled {
@@ -454,7 +532,17 @@ mod tests {
             note.contains('\u{1b}'),
             "the note marker must emit ANSI when colours are on: {note:?}",
         );
+        assert!(rule.contains('\u{1b}'), "the rule must emit ANSI when colours are on: {rule:?}");
+        assert_eq!(
+            rule,
+            format!(
+                "\u{1b}[2m\u{2500}\u{2500} \u{1b}[0m\u{1b}[1mphase one\u{1b}[0m\u{1b}[2m {}\u{1b}[0m",
+                "\u{2500}".repeat(59)
+            ),
+            "the rule styles its glyphs dim and its label bold"
+        );
         assert_eq!(plain(&styled[2]), "\u{0394}");
         assert_eq!(plain(&note), "\u{2192} note");
+        assert_eq!(plain(&rule), format!("\u{2500}\u{2500} phase one {}", "\u{2500}".repeat(59)));
     }
 }

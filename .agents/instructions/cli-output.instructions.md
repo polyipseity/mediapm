@@ -6,7 +6,7 @@ applyTo: "src/**/*.rs, src/**/AGENTS.md"
 
 # CLI output
 
-`mediapm_utils::report` owns every human glyph, prefix, spacing, style, stream, and block shape in `mediapm`, `mediapm-conductor`, and `mediapm-cas`. Never hand-write `→`, `Δ`, `✓`, `✗`, `–`, `warning:`, `error:`, indent, or ANSI escapes.
+`mediapm_utils::report` owns every human glyph, prefix, spacing, style, stream, and block shape in `mediapm`, `mediapm-conductor`, and `mediapm-cas`, and the framing of their examples. Never hand-write `→`, `Δ`, `✓`, `✗`, `–`, `─`, `Example:`, `warning:`, `error:`, indent, or ANSI escapes.
 
 - Result (stdout): `{icon} {op}    {k}={v}`; `✓` did work, `–` nothing to do, `Δ` warnings, `✗` shortfall wins.
 - State (stdout): icon plus `<Subject>: <state>`.

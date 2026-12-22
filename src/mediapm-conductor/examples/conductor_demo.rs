@@ -18,6 +18,9 @@ use mediapm_conductor::{
     Conductor, NickelDocument, RunWorkflowOptions, RuntimeStoragePaths, WorkflowSpec,
     WorkflowStepSpec, config::versions::encode_document, instance_key_secret::ResolvedSecretMode,
 };
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_report_block, format_rule,
+};
 
 #[cfg(feature = "progress")]
 use mediapm_utils::progress::ProgressTerminal;
@@ -79,12 +82,37 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     // target its screen draws into, so dropping it early would finalize the
     // workflow screen while the conductor still writes to it.
     let (first_options, _first_terminal) = run_options_with_progress();
+    println!("{}", format_example_start("conductor_demo"));
+    println!("{}", format_rule("first run"));
     let first_summary = conductor.run_workflow("demo_workflow", first_options).await?;
-    println!("First run summary: {first_summary:?}");
+    let first_failed = first_summary.failed_steps + first_summary.blocked_steps;
+    println!(
+        "{}",
+        format_report_block(
+            "summary",
+            &[
+                ("executed", &first_summary.executed_steps),
+                ("cached", &first_summary.cached_steps),
+                ("failed", &first_failed),
+            ],
+        )
+    );
 
     let (second_options, _second_terminal) = run_options_with_progress();
+    println!("{}", format_rule("second run"));
     let second_summary = conductor.run_workflow("demo_workflow", second_options).await?;
-    println!("Second run summary: {second_summary:?}");
+    let second_failed = second_summary.failed_steps + second_summary.blocked_steps;
+    println!(
+        "{}",
+        format_report_block(
+            "summary",
+            &[
+                ("executed", &second_summary.executed_steps),
+                ("cached", &second_summary.cached_steps),
+                ("failed", &second_failed),
+            ],
+        )
+    );
 
     // The demo's contract is that a second run against an unchanged workspace
     // is fully cached. Instance keys are content-derived (the wall-clock term
@@ -109,6 +137,8 @@ async fn run_demo(roots: &ExampleRoots) -> ExampleResult<()> {
     );
 
     conductor.shutdown().await?;
+
+    println!("{}", format_example_end("conductor_demo"));
 
     Ok(())
 }

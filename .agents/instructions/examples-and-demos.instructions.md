@@ -17,7 +17,7 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 
 ## Example invocation
 
-`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. Names and extra flags are in each `Cargo.toml` and example docs; `ExampleArgs` in `src/mediapm-example-support/src/args.rs`.
+`cargo run -p <crate> --example <name> -- [flags]`; an example needing the `mediapm` binary builds it when missing, tests never do. `ExampleArgs` (`src/mediapm-example-support/src/args.rs`) declares the flags. Examples wrap phases in `report::format_rule` between `format_example_start`/`format_example_end` (`mediapm_demo_online` not yet); `mediapm_progress_*` stay fixture-pinned.
 
 | Flag | Effect |
 | --- | --- |
@@ -26,11 +26,11 @@ Each example's `#[cfg(test)]` calls `super::main()`; `#[tokio::main]` uses plain
 | `--auth-file` | Credentials; else `MEDIAPM_AUTH_FILE` or repo default |
 | `--keep` | Retains and prints only created roots |
 
-Unset temp roots are removed on exit unless `--keep`; caller-supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. From the repo root, `mediapm auth login musicbrainz` or `acoustid` writes `<repo>/.mediapm/auth.json`, which examples read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
+Unset temp roots are removed on exit unless `--keep`; supplied roots stay. `mediapm_demo_online` wipes its root at start and retains it on failure. `mediapm auth login musicbrainz|acoustid` writes `<repo>/.mediapm/auth.json`, read without `--auth-file`. `--skip-auth-preflight` skips only preflight, never supplies credentials; tagger gates still read the file. Credential-free examples use `ExampleRoots::resolve_without_auth`, ignoring both auth inputs.
 
 ## Network-bound tests
 
-One shared assertion + hermetic mock for CI/`test-all`/pre-push. Real upstream only via manual `-- --online`/`online` workflow; no ignored twin. `mediapm-test-support` owns mocks (dev-dep of `mediapm`, `mediapm-conductor`).
+Shared assertion + hermetic mock for CI. Real upstream only via manual `-- --online`; no ignored twin.
 
 ## Debug-only upstream seams
 
@@ -57,7 +57,7 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
 
 ## Picard parity and online assertions
 
-- Reference: Picard 3.0.4. Matches Picard for same tags/sources; defaults diverge only to store more, never drop. D20 allow-list test: `builtins::media_tagger::divergences`.
+- Reference: Picard 3.0.4; matches for same tags/sources, diverges only to store more, never drop. D20 allow-list: `builtins::media_tagger::divergences`.
 - Ambiguity: arbitrary selection reports `warn` on a possible wrong tag, `info` when safe but non-obvious; silent discard is a bug.
 - D17 kept divergences (mediapm / Picard; rationale: store more, never drop):
 
@@ -73,4 +73,4 @@ Manifest records only non-derivable run facts (counters/sizes/warnings/versions/
   | `min_genre_usage` | 0 | 90 |
   | `~`/user tags | emitted | private |
 
-- D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts. `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.
+- D18 classifier: `Structural` (mediapm contract: ffmetadata round-trip, key presence, exit status) aborts; `UpstreamDerived` (MusicBrainz/YouTube/yt-dlp/rsgain/CAA) warns with verification URL, exits 0. Applies to demo and gated golden.

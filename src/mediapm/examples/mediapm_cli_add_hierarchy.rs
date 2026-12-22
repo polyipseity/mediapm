@@ -14,6 +14,9 @@ use mediapm::{
     example_isolation, load_mediapm_document,
 };
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_note_line, format_rule,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -119,9 +122,16 @@ async fn main() -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
+    println!("{}", format_example_start("mediapm_cli_add_hierarchy"));
+
     let manifest = run_add_hierarchy_example(&roots).await?;
 
-    println!("hierarchy node count: {}", manifest.hierarchy_node_count);
+    println!("{}", format_rule("result"));
+    println!(
+        "{}",
+        format_note_line(format!("hierarchy node count: {}", manifest.hierarchy_node_count))
+    );
+    println!("{}", format_example_end("mediapm_cli_add_hierarchy"));
 
     Ok(())
 }

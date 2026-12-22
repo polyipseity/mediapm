@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use mediapm::{AddInsertPosition, MediaPmService, MediaSourceSpec, example_isolation};
 use mediapm_example_support::{ExampleArgs, ExampleRoots};
+use mediapm_utils::report::{
+    format_example_end, format_example_start, format_note_line, format_rule,
+};
 use url::Url;
 
 const DUMMY_LOCAL_SOURCE_FILE: &str = "dummy-local-video.mp4";
@@ -89,9 +92,19 @@ async fn main() -> ExampleResult<()> {
     let roots =
         ExampleRoots::resolve_without_auth(&cli.example, Path::new(env!("CARGO_MANIFEST_DIR")))?;
 
+    println!("{}", format_example_start("mediapm_cli_add_sources"));
+
     run_add_sources_example(&roots).await?;
 
-    println!("mediapm config: {}", roots.workspace_root.join("mediapm.ncl").display());
+    println!("{}", format_rule("result"));
+    println!(
+        "{}",
+        format_note_line(format!(
+            "mediapm config: {}",
+            roots.workspace_root.join("mediapm.ncl").display()
+        ))
+    );
+    println!("{}", format_example_end("mediapm_cli_add_sources"));
 
     Ok(())
 }
