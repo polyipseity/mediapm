@@ -86,6 +86,15 @@ where
     /// keep the interval and never read it, so a permit left behind after the
     /// first pass is harmless.
     maintenance_wakeup: Arc<Notify>,
+    /// The merged configuration the last gated run loaded, with the source
+    /// fingerprints it was merged from.
+    ///
+    /// The background maintenance pass needs the same document to build its
+    /// root set, and a cold Nickel evaluation of it can take seconds. Reusing
+    /// the run's value while every source file still holds the bytes it was
+    /// merged from skips that duplicate work without letting the pass act on a
+    /// document a reconcile has already replaced.
+    last_run_config: Arc<std::sync::Mutex<Option<CachedUnifiedConfig>>>,
     /// Test-only probe the background maintenance tests synchronize on instead
     /// of sleeping on the wall clock.
     #[cfg(test)]
@@ -145,6 +154,7 @@ where
             step_cancellation: StepCancellation::new(),
             background_maintenance: std::sync::Mutex::new(None),
             maintenance_wakeup: Arc::new(Notify::new()),
+            last_run_config: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             maintenance_probe: Arc::new(MaintenanceProbe::default()),
             background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
@@ -274,6 +284,7 @@ where
         let interval = self.background_gc_interval_secs;
         let ttl = self.gc_ttl_seconds;
         let wakeup = Arc::clone(&self.maintenance_wakeup);
+        let last_run_config = Arc::clone(&self.last_run_config);
         #[cfg(test)]
         let probe = Arc::clone(&self.maintenance_probe);
         let handle = tokio::spawn(async move {
@@ -310,9 +321,21 @@ where
                 }
                 #[cfg(test)]
                 probe.record_pass();
-                if let Err(error) =
-                    maintenance_pass(&*cas, &paths, &state, &gate, &runtime_gate, ttl).await
-                {
+                let pass = maintenance_pass(
+                    &*cas,
+                    &paths,
+                    &state,
+                    &gate,
+                    &runtime_gate,
+                    ttl,
+                    &last_run_config,
+                )
+                .await;
+                #[cfg(test)]
+                if matches!(&pass, Ok(true)) {
+                    probe.record_config_reuse();
+                }
+                if let Err(error) = pass {
                     tracing::warn!("conductor background maintenance failed: {error}");
                 }
                 if cancelled_flag.load(Ordering::Relaxed) {
@@ -467,6 +490,16 @@ where
         // run's outermost directory are derived from that one list, so the
         // directory cannot disagree with what was loaded.
         let config_paths = discover_config_paths(self.storage_paths());
+        // Fingerprinted before the merge reads them: a file that changes after
+        // this read leaves the cached value stale, and the maintenance pass's
+        // comparison then forces a reload instead of reusing it.
+        let config_fingerprints = match config_source_fingerprints(&config_paths) {
+            Ok(fingerprints) => fingerprints,
+            Err(error) => {
+                finish_overall(true);
+                return Err(error);
+            }
+        };
         let (unified, fresh_state) = match load_unified_config_and_state_async(
             &*self.cas,
             self.storage_paths(),
@@ -482,6 +515,14 @@ where
                 return Err(error);
             }
         };
+        // Hand the merged configuration to the background maintenance pass,
+        // which needs the same document and would otherwise evaluate it again
+        // from the files. The fingerprints make the handoff a content decision:
+        // the pass re-reads them under the gate and reloads on any difference.
+        *self.last_run_config.lock().expect("last run config lock") = Some(CachedUnifiedConfig {
+            unified: unified.clone(),
+            fingerprints: config_fingerprints,
+        });
         let mut options = options;
         // The run directory is allocated before the workflow starts: a caller
         // can announce it, and one that supplies none gets it here so a
@@ -1228,6 +1269,8 @@ struct MaintenanceProbe {
     waiting: Notify,
     /// Notified at the start of every pass.
     started: Notify,
+    /// Passes that reused the last run's merged configuration.
+    config_reuses: std::sync::atomic::AtomicUsize,
     /// Set when the loop task is dropped.
     stopped: AtomicBool,
 }
@@ -1238,6 +1281,11 @@ impl MaintenanceProbe {
     fn record_pass(&self) {
         self.passes.fetch_add(1, Ordering::SeqCst);
         self.started.notify_one();
+    }
+
+    /// Records a pass that reused the last run's merged configuration.
+    fn record_config_reuse(&self) {
+        self.config_reuses.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -1266,14 +1314,17 @@ impl Drop for MaintenanceProbeDrop {
 /// deletions it made are what the next process must read, and the file is where
 /// it reads them.
 ///
-/// The config is loaded after the gate is taken, immediately before the cycle
-/// that acts on it. The root set comes from that document, so a document read
-/// before the gate could be one a concurrent reconcile has already replaced:
-/// the pass would then delete bytes a newer declaration names. Holding the gate
-/// across the read is what keeps the pass acting on the document it decided
-/// from. A reconcile is not itself gated, so the two can still interleave
-/// between the read and the reclamation; an application that declares a hash and
-/// stages its bytes under that declaration is not affected by the gap.
+/// The config is resolved after the gate is taken, immediately before the
+/// cycle that acts on it. The root set comes from that document, so a document
+/// read before the gate could be one a concurrent reconcile has already
+/// replaced: the pass would then delete bytes a newer declaration names.
+/// Holding the gate across the read is what keeps the pass acting on the
+/// document it decided from. The last run's merge is reused only when every
+/// source file still holds the bytes it was merged from
+/// ([`unified_config_for_pass`]); a changed document is evaluated again. A
+/// reconcile is not itself gated, so the two can still interleave between the
+/// read and the reclamation; an application that declares a hash and stages
+/// its bytes under that declaration is not affected by the gap.
 ///
 /// The gate covers the state work too, so a run that is recording instances and
 /// a pass that is evicting them never start from the same snapshot.
@@ -1294,12 +1345,14 @@ async fn maintenance_pass<C>(
     gate: &tokio::sync::Mutex<()>,
     runtime_gate: &Arc<DirGate>,
     ttl_seconds: u64,
-) -> Result<(), ConductorError>
+    cached_config: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
+) -> Result<bool, ConductorError>
 where
     C: CasApi + CasMaintenanceApi,
 {
     let _gate = gate.lock().await;
-    let unified = load_unified_config(paths)?;
+    let config_paths = discover_config_paths(paths);
+    let (unified, config_reused) = unified_config_for_pass(&config_paths, cached_config)?;
     let mut snapshot = state.lock().expect("state lock").clone();
     if snapshot.tool_call_instances.is_empty()
         && let Some(persisted) = load_state_file_async(cas, paths, Some(runtime_gate)).await?
@@ -1309,7 +1362,7 @@ where
     crate::gc::run_conductor_gc(cas, &mut snapshot, &unified, ttl_seconds).await?;
     save_state_file_gated(paths, &snapshot, runtime_gate).await?;
     *state.lock().expect("state lock") = snapshot;
-    Ok(())
+    Ok(config_reused)
 }
 
 /// Loads the merged unified configuration (no state file read).
@@ -1317,6 +1370,81 @@ fn load_unified_config(
     storage_paths: &RuntimeStoragePaths,
 ) -> Result<UnifiedNickelDocument, ConductorError> {
     load_unified_config_from_paths(&discover_config_paths(storage_paths))
+}
+
+/// A merged configuration with the source fingerprints it was merged from.
+///
+/// A writer that changes a source after the fingerprints were taken but before
+/// the merge reads it leaves the cached pair describing neither state; the next
+/// pass sees the new bytes and reloads, so the window is one pass long. It is
+/// the same residual class as the ungated reconcile window documented on
+/// [`maintenance_pass`].
+struct CachedUnifiedConfig {
+    /// The merged document a run loaded.
+    unified: UnifiedNickelDocument,
+    /// Hash of each source file's bytes at merge time, in discovery order.
+    /// `None` means the path did not exist.
+    fingerprints: Vec<(PathBuf, Option<blake3::Hash>)>,
+}
+
+/// Hashes every configuration source, so a merged document can be reused only
+/// while the files still hold the bytes it was merged from.
+///
+/// A path that no longer exists is `None` rather than an error: it differs from
+/// any cached hash and forces a reload, which is where a missing file is judged.
+///
+/// # Errors
+///
+/// Returns [`ConductorError::Io`] when an existing path cannot be read.
+fn config_source_fingerprints(
+    config_paths: &[PathBuf],
+) -> Result<Vec<(PathBuf, Option<blake3::Hash>)>, ConductorError> {
+    config_paths
+        .iter()
+        .map(|path| match std::fs::read(path) {
+            Ok(bytes) => Ok((path.clone(), Some(blake3::hash(&bytes)))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path.clone(), None)),
+            Err(source) => Err(ConductorError::Io {
+                operation: "reading config document for freshness check".to_string(),
+                path: path.clone(),
+                source,
+            }),
+        })
+        .collect()
+}
+
+/// Returns the merged configuration a maintenance pass may act on, and whether
+/// it came from the cache.
+///
+/// The last run's merge is reused only while every source file is unchanged
+/// since it was loaded. A changed or vanished file forces a fresh load, which
+/// then replaces the cached value for the next pass. The pass holds
+/// `state_gate` across this call, so a run's read-modify-write and a pass's
+/// decision never start from the same snapshot; the fingerprints are what make
+/// skipping the load a decision about the bytes, not an assumption that nothing
+/// writes the files.
+///
+/// # Errors
+///
+/// Returns the fingerprint read error, or the config load error when a changed
+/// document cannot be evaluated.
+fn unified_config_for_pass(
+    config_paths: &[PathBuf],
+    cached: &std::sync::Mutex<Option<CachedUnifiedConfig>>,
+) -> Result<(UnifiedNickelDocument, bool), ConductorError> {
+    let fingerprints = config_source_fingerprints(config_paths)?;
+    {
+        let cache = cached.lock().expect("unified config cache lock");
+        if let Some(entry) = cache.as_ref()
+            && entry.fingerprints == fingerprints
+        {
+            return Ok((entry.unified.clone(), true));
+        }
+    }
+    let unified = load_unified_config_from_paths(config_paths)?;
+    *cached.lock().expect("unified config cache lock") =
+        Some(CachedUnifiedConfig { unified: unified.clone(), fingerprints });
+    Ok((unified, false))
 }
 
 /// Loads the merged unified configuration from an already-discovered document
@@ -3145,6 +3273,38 @@ mod tests {
             "exactly the first pass runs, woken by the run rather than the interval",
         );
         conductor.shutdown().await.expect("conductor shutdown");
+    }
+
+    /// A pass reuses the last run's merge only while the sources are unchanged.
+    ///
+    /// The cache is the pass's own, so the three calls below are the three
+    /// states it can see: empty, unchanged, and rewritten. A reuse that ignored
+    /// the bytes would return the stale document on the third call.
+    #[test]
+    fn a_maintenance_pass_reuses_a_config_until_a_source_changes() {
+        let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+        write_single_workflow_config(dir.path(), "default");
+        let config_paths = vec![dir.path().join("conductor.ncl")];
+        let cached = std::sync::Mutex::new(None);
+
+        let (first, reused) = unified_config_for_pass(&config_paths, &cached).expect("first load");
+        assert!(!reused, "an empty cache cannot be reused");
+        assert!(first.workflows.contains_key("default"), "the first load reads the file");
+
+        let (second, reused) =
+            unified_config_for_pass(&config_paths, &cached).expect("second load");
+        assert!(reused, "unchanged sources reuse the cached merge");
+        assert_eq!(
+            second.workflows.keys().collect::<Vec<_>>(),
+            first.workflows.keys().collect::<Vec<_>>(),
+            "the reused document is the cached one",
+        );
+
+        write_single_workflow_config(dir.path(), "rewritten");
+        let (third, reused) = unified_config_for_pass(&config_paths, &cached).expect("third load");
+        assert!(!reused, "a rewritten source forces a reload");
+        assert!(third.workflows.contains_key("rewritten"), "the reload carries the new content");
+        assert!(!third.workflows.contains_key("default"), "the stale workflow is gone");
     }
 
     /// Shutting down joins the maintenance task instead of only cancelling it.

@@ -1823,6 +1823,63 @@ mod tests {
         );
     }
 
+    /// Re-running the reconcile on unchanged inputs leaves the generated file
+    /// byte-identical and does not rewrite it.
+    ///
+    /// The second pass encodes the same document, so `write_bytes_if_changed`
+    /// must skip the write: a new mtime would mean a redundant disk write on
+    /// every sync that had nothing to reconcile. The document's directory is
+    /// sealed for the second pass, so a rewrite cannot succeed there, and the
+    /// mtime assertion backs that up on a host that can write into a sealed
+    /// directory (root) or where the seal is not enforced (Windows).
+    #[test]
+    fn an_unchanged_reconcile_does_not_rewrite_the_generated_document() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = MediaPmPaths::from_root(tmp.path());
+        let policy = RuntimeStepOutputConfig { save: true, retention_seconds: None };
+        let reconcile = |generated_doc: &mut NickelDocument| {
+            reconcile_media_workflows(
+                &paths,
+                &MediaPmDocument::default(),
+                generated_doc,
+                None,
+                &ToolDeployments::default(),
+                false,
+                &BTreeSet::new(),
+                &ReuseEvidence::default(),
+                policy,
+            )
+        };
+        let path = &paths.conductor_generated_ncl;
+        let mut generated_doc = NickelDocument::default();
+
+        reconcile(&mut generated_doc).expect("first reconcile");
+        let first_bytes = std::fs::read(path).expect("read saved document");
+        let first_modified =
+            std::fs::metadata(path).and_then(|metadata| metadata.modified()).expect("first mtime");
+
+        // A rewrite publishes through a sibling temporary and a rename, so it
+        // needs a writable directory. Sealing it makes any write attempt fail
+        // instead of silently replacing the file with identical bytes.
+        let directory = path.parent().expect("the document's directory");
+        let original_permissions =
+            std::fs::metadata(directory).expect("directory metadata").permissions();
+        let mut sealed = original_permissions.clone();
+        sealed.set_readonly(true);
+        std::fs::set_permissions(directory, sealed).expect("seal the document's directory");
+        let second = reconcile(&mut generated_doc);
+        std::fs::set_permissions(directory, original_permissions)
+            .expect("restore the document's directory");
+        second.expect("an unchanged reconcile must not try to write the document");
+
+        assert_eq!(std::fs::read(path).expect("read again"), first_bytes);
+        assert_eq!(
+            std::fs::metadata(path).and_then(|metadata| metadata.modified()).expect("second mtime"),
+            first_modified,
+            "an unchanged reconcile must not rewrite the generated document"
+        );
+    }
+
     /// The reconcile hands back the document it saved.
     ///
     /// The workflow phase runs from this value instead of re-reading the file,

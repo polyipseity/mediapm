@@ -85,6 +85,85 @@ fn sync_progress_terminal(overrides: SyncProgressOverrides, no_progress: bool) -
     }
 }
 
+/// Fingerprints a configuration file's bytes so a later phase can tell whether
+/// it still holds what an earlier evaluation read.
+///
+/// `None` means the file is absent. A Nickel document load treats an absent file
+/// as a default document, so absence is a real state to compare, not an error;
+/// a read failure is propagated because regenerating over an unreadable file
+/// would hide it.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Io`] when the path exists but cannot be read.
+fn configuration_file_fingerprint(path: &Path) -> Result<Option<blake3::Hash>, MediaPmError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(blake3::hash(&bytes))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(MediaPmError::Io {
+            operation: "reading configuration document for freshness check".to_string(),
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Returns the already-evaluated document when the file still holds the
+/// fingerprinted bytes, and a fresh load otherwise.
+///
+/// A phase that runs after code which may rewrite a document (the workflow
+/// phase can write `mediapm.ncl`) uses this to keep one evaluation for the
+/// common unchanged case without ever serving stale content: the decision is
+/// the bytes on disk, not the phase order.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Io`] when the path cannot be read, or the load error
+/// when the changed file cannot be evaluated.
+fn document_if_unchanged(
+    path: &Path,
+    evaluated: &MediaPmDocument,
+    fingerprint: Option<blake3::Hash>,
+) -> Result<MediaPmDocument, MediaPmError> {
+    if configuration_file_fingerprint(path)? == fingerprint {
+        Ok(evaluated.clone())
+    } else {
+        let loaded = load_mediapm_document(path)?;
+        #[cfg(test)]
+        materialize_document_reloads::record_mediapm_ncl(&loaded);
+        Ok(loaded)
+    }
+}
+
+/// Returns the carried generated conductor document when the file still holds
+/// the fingerprinted bytes, and a fresh load otherwise.
+///
+/// Symmetric with [`document_if_unchanged`]: a workflow step process can
+/// rewrite `mediapm.conductor.generated.ncl` too, so materialization decides
+/// on the file's bytes rather than on the assumption that no phase writes it.
+/// `evaluated` is `None` when no earlier phase decoded the document; the file
+/// is then the only source and is loaded.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Io`] when the path exists but cannot be read, or the
+/// load error when the changed file cannot be decoded.
+fn generated_document_if_unchanged(
+    paths: &MediaPmPaths,
+    evaluated: Option<NickelDocument>,
+    fingerprint: Option<blake3::Hash>,
+) -> Result<NickelDocument, MediaPmError> {
+    if let Some(evaluated) = evaluated
+        && configuration_file_fingerprint(&paths.conductor_generated_ncl)? == fingerprint
+    {
+        return Ok(evaluated);
+    }
+    let loaded = load_conductor_generated_document(paths)?;
+    #[cfg(test)]
+    materialize_document_reloads::record_generated(&loaded);
+    Ok(loaded)
+}
+
 /// Mediapm-specific entries appended to the conductor-managed `.gitignore`
 /// at service construction time. Keeps generated, machine-managed, and
 /// local credential files out of version control.
@@ -2058,6 +2137,16 @@ impl MediaPmService<FileSystemCas> {
             ensure_and_load_mediapm_document(&MediaPmPaths::from_root(&self.paths.root_dir))?;
         let merged = self.resolve_effective_runtime_storage_from(&document);
         let effective_paths = self.resolve_effective_paths_from(&merged);
+        // A workflow step may write `mediapm.ncl`, so the materialization phase
+        // can only reuse this evaluation if the file still holds these bytes.
+        // The fingerprint makes that reuse a content decision instead of a
+        // phase-order assumption. Only materialization consumes it, so a run
+        // that does not select that step does not read the file for it.
+        let mediapm_ncl_fingerprint = if run_materialize {
+            configuration_file_fingerprint(&effective_paths.mediapm_ncl)?
+        } else {
+            None
+        };
         // R48/R51: export payload-tool env (cache dir + host auth path) before
         // any conductor load or run so ${env.*} step-input references resolve.
         export_payload_env(&effective_paths)?;
@@ -2096,7 +2185,7 @@ impl MediaPmService<FileSystemCas> {
         // the workflow phase's input: the file it was saved to holds exactly
         // this content, so re-reading it would only re-evaluate the same
         // document.
-        let (tools_report, tools_generated_doc) = tools_outcome
+        let (tools_report, mut carried_generated_doc) = tools_outcome
             .map_or((None, None), |outcome| (Some(outcome.summary), Some(outcome.generated_doc)));
         if let Some(tools_report) = &tools_report {
             // Tool-phase notices lead the list: that phase runs first, so the
@@ -2112,6 +2201,17 @@ impl MediaPmService<FileSystemCas> {
         // Tool sync rewrites `.env.generated`; reload dotenv so workflow
         // unified-config env inheritance captures fresh tool paths.
         load_runtime_dotenv(&effective_paths.env_file, &effective_paths.env_generated_file);
+
+        // The generated document's bytes as the workflow phase receives them:
+        // a step is a separate process and can rewrite the file, so
+        // materialization may only reuse the decoded value while the file
+        // still holds this content. Captured here, after the tool phase's last
+        // write, and only when materialization runs, its only consumer.
+        let generated_doc_fingerprint = if run_materialize {
+            configuration_file_fingerprint(&effective_paths.conductor_generated_ncl)?
+        } else {
+            None
+        };
 
         // 3. Execute synthesized managed workflows through the conductor,
         // when selected. The generated doc is fully machine-managed; iterate
@@ -2147,8 +2247,9 @@ impl MediaPmService<FileSystemCas> {
             // The tool pass already produced this document, media workflows
             // included; reuse it instead of re-reading and re-evaluating the
             // file. When the tools step did not run, the file is the only
-            // source.
-            let generated_doc = match tools_generated_doc {
+            // source. The value is put back afterwards so materialization can
+            // reuse it too: no phase after this one writes the generated file.
+            let generated_doc = match carried_generated_doc.take() {
                 Some(generated_doc) => generated_doc,
                 None => load_conductor_generated_document(&effective_paths)?,
             };
@@ -2286,6 +2387,10 @@ impl MediaPmService<FileSystemCas> {
                     errors: workflow_errors.clone(),
                 }));
             }
+            // Materialization reuses this carried value only after a byte check
+            // against the file, because a workflow step can rewrite the generated
+            // document; on a mismatch it reloads instead.
+            carried_generated_doc = Some(generated_doc);
         }
 
         // 4. Run the tool-sync hint and, when the workflow failed, abort before
@@ -2298,8 +2403,8 @@ impl MediaPmService<FileSystemCas> {
         // sync tools does not ask it. It is judged against the resolution that
         // phase ran with, not a fresh read: a workflow step that changed
         // `mediapm.ncl` could not change what the tools this run reconciled
-        // require. The materialization phase below re-reads the document for
-        // its own, post-workflow view.
+        // require. The materialization phase below takes its own post-workflow
+        // view, reloading the document only when a step changed it.
         //
         // A phase that deployed nothing new already answered the question: it
         // reconciled every declared tool against this same storage and cache
@@ -2364,8 +2469,25 @@ impl MediaPmService<FileSystemCas> {
 
         let mut materialize_step = MaterializeStep::default();
         if run_materialize {
-            let mut document = load_mediapm_document(&effective_paths.mediapm_ncl)?;
-            let generated_doc = load_conductor_generated_document(&effective_paths)?;
+            // `mediapm.ncl` is reloaded only when a workflow step changed it:
+            // the fingerprint compares the bytes on disk with the ones this
+            // sync evaluated, so an untouched file reuses the parsed document
+            // and a rewritten one is read fresh.
+            let mut document = document_if_unchanged(
+                &effective_paths.mediapm_ncl,
+                &document,
+                mediapm_ncl_fingerprint,
+            )?;
+            // The generated document is the value the tool phase saved and the
+            // workflows ran against; a reload here would evaluate the same
+            // bytes again. A workflow step process can still rewrite the file,
+            // so the reuse is decided on the bytes: the carried value is kept
+            // only while the file holds the content it was decoded from.
+            let generated_doc = generated_document_if_unchanged(
+                &effective_paths,
+                carried_generated_doc,
+                generated_doc_fingerprint,
+            )?;
             let conductor_state = self.conductor.get_state()?;
 
             let deployments = ToolDeployments::from_records(&state.managed_tools);
@@ -2602,6 +2724,64 @@ mod hint_resolutions {
     }
 }
 
+/// Counts materialization-phase document reloads on the current thread, and
+/// remembers what the last reload of each document carried.
+///
+/// A regression guard for the sync handoff: the tools/reconcile phases already
+/// decoded both documents, so materialization must reuse them and re-read the
+/// file only when its bytes changed. The remembered content lets a wiring test
+/// assert materialization saw the rewritten document, not merely that it read
+/// something. Thread-local because lib tests run in parallel, and the sync path
+/// it guards is synchronous on the caller's thread.
+#[cfg(test)]
+mod materialize_document_reloads {
+    use std::cell::{Cell, RefCell};
+
+    use super::{MediaPmDocument, NickelDocument};
+
+    thread_local! {
+        static MEDIAPM_NCL: Cell<usize> = const { Cell::new(0) };
+        static GENERATED: Cell<usize> = const { Cell::new(0) };
+        static LAST_MEDIAPM_TOOLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static LAST_GENERATED_WORKFLOWS: RefCell<Vec<String>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    /// Records one reload of `mediapm.ncl` in the materialization phase and the
+    /// tool names the reloaded document carried.
+    pub(super) fn record_mediapm_ncl(document: &MediaPmDocument) {
+        MEDIAPM_NCL.with(|count| count.set(count.get() + 1));
+        LAST_MEDIAPM_TOOLS
+            .with(|tools| *tools.borrow_mut() = document.tools.keys().cloned().collect());
+    }
+
+    /// Records one reload of the generated conductor document in the
+    /// materialization phase and the workflow names it carried.
+    pub(super) fn record_generated(document: &NickelDocument) {
+        GENERATED.with(|count| count.set(count.get() + 1));
+        LAST_GENERATED_WORKFLOWS.with(|workflows| {
+            *workflows.borrow_mut() =
+                document.workflows.iter().map(|workflow| workflow.name.clone()).collect();
+        });
+    }
+
+    /// Returns `(mediapm.ncl, generated)` reloads since the last call and
+    /// resets both to zero.
+    pub(super) fn take() -> (usize, usize) {
+        (MEDIAPM_NCL.with(|count| count.replace(0)), GENERATED.with(|count| count.replace(0)))
+    }
+
+    /// Tool names of the last reloaded `mediapm.ncl`.
+    pub(super) fn last_mediapm_tools() -> Vec<String> {
+        LAST_MEDIAPM_TOOLS.with(|tools| tools.borrow().clone())
+    }
+
+    /// Workflow names of the last reloaded generated document.
+    pub(super) fn last_generated_workflows() -> Vec<String> {
+        LAST_GENERATED_WORKFLOWS.with(|workflows| workflows.borrow().clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use indicatif::InMemoryTerm;
@@ -2660,15 +2840,17 @@ mod tests {
         );
     }
 
-    /// A no-op sync evaluates `mediapm.ncl` at most once per phase boundary.
+    /// A no-op sync evaluates `mediapm.ncl` exactly once and re-reads neither
+    /// document at the materialization boundary.
     ///
-    /// The count is the guard, not a stopwatch: paths, merged storage, the
-    /// runtime refresh, tool reconciliation, and the tool-sync hint all read
-    /// the same document, and each used to load it again (the hint twice per
-    /// recorded tool). Two is the intended floor: one load before the workflow
-    /// phase and one after it, when a workflow step could have changed the
-    /// document. A per-phase or per-tool reload raises this immediately and
-    /// deterministically, where a wall-clock bound would only flake.
+    /// The counts are the guard, not a stopwatch: paths, merged storage, the
+    /// runtime refresh, tool reconciliation, and the tool-sync hint all read the
+    /// same document, and the materialization phase reuses that evaluation when
+    /// the file's bytes are unchanged. One is the floor: a per-phase or
+    /// per-tool reload raises this immediately and deterministically, where a
+    /// wall-clock bound would only flake. The generated conductor document is
+    /// carried from the tool phase through the workflow phase into
+    /// materialization, so its reload counter must stay zero too.
     ///
     /// The second sync also has to stay a no-op: no executed step and no
     /// written library path. A tool is declared so the recorded import entry
@@ -2678,13 +2860,13 @@ mod tests {
     /// if the call site starts running the hint after a phase that left no
     /// work.
     ///
-    /// The counter is thread-local, so this assumes the sync runs on the test's
-    /// own thread: `#[tokio::test]` uses a current-thread runtime, and every
-    /// document load in the sync path is synchronous on the polling thread. A
-    /// load moved to a blocking-pool thread would escape the count, which is why
-    /// the lower bound is asserted too.
+    /// The counters are thread-local, so this assumes the sync runs on the
+    /// test's own thread: `#[tokio::test]` uses a current-thread runtime, and
+    /// every document load in the sync path is synchronous on the polling
+    /// thread. A load moved to a blocking-pool thread would escape the count,
+    /// which is why the lower bound is asserted too.
     #[tokio::test]
-    async fn a_no_op_sync_evaluates_the_document_once_or_twice() {
+    async fn a_no_op_sync_evaluates_the_document_once() {
         let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
         let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
         let runtime = MediaRuntimeStorage {
@@ -2706,6 +2888,7 @@ mod tests {
 
         service.sync_library_with_options(options()).await.expect("first sync");
         let _ = crate::config::nickel_io::document_evaluations::take();
+        let _ = materialize_document_reloads::take();
         let first_hint_resolutions = hint_resolutions::take();
         assert!(
             first_hint_resolutions > 0,
@@ -2715,6 +2898,7 @@ mod tests {
 
         let second = service.sync_library_with_options(options()).await.expect("second sync");
         let evaluations = crate::config::nickel_io::document_evaluations::take();
+        let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
         let second_hint_resolutions = hint_resolutions::take();
 
         assert_eq!(
@@ -2723,11 +2907,16 @@ mod tests {
              a non-zero count means the hint ran anyway"
         );
 
-        assert!(
-            (1..=2).contains(&evaluations),
-            "a no-op sync must evaluate mediapm.ncl once or twice, evaluated {evaluations}: \
-             zero means the guard is not observing the sync, more than two means a phase \
-             re-read the document"
+        assert_eq!(
+            evaluations, 1,
+            "a no-op sync must evaluate mediapm.ncl exactly once, evaluated {evaluations}: \
+             zero means the guard is not observing the sync, more than one means a phase \
+             re-read an unchanged document"
+        );
+        assert_eq!(
+            (mediapm_ncl_reloads, generated_reloads),
+            (0, 0),
+            "materialization must reuse the documents the earlier phases decoded"
         );
         assert_eq!(second.workflow.executed, 0, "second sync must execute no step");
         assert_eq!(second.materialize.paths, 0, "second sync must write no library path");
@@ -3273,5 +3462,131 @@ mod tests {
             TrackStatus::Success,
             "a finished row keeps its status instead of being finished red again"
         );
+    }
+
+    /// The materialization freshness decision is the file's bytes, not the
+    /// phase order: an unchanged file reuses the evaluated document, and a
+    /// rewritten one is loaded again and reflects the rewrite.
+    #[tokio::test]
+    async fn document_if_unchanged_reuses_until_the_file_is_rewritten() {
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let paths = MediaPmPaths::from_root(root.path());
+        let document = crate::service_standalone::ensure_and_load_mediapm_document(&paths)
+            .expect("default document");
+        let fingerprint = configuration_file_fingerprint(&paths.mediapm_ncl)
+            .expect("fingerprint the default document");
+        let _ = materialize_document_reloads::take();
+
+        let reused = document_if_unchanged(&paths.mediapm_ncl, &document, fingerprint)
+            .expect("unchanged file reuses the evaluation");
+        assert_eq!(reused.tools, document.tools);
+        assert_eq!(materialize_document_reloads::take(), (0, 0));
+
+        let mut rewritten = document.clone();
+        rewritten.tools.insert("import".to_string(), ToolRequirement::default());
+        save_mediapm_document(&paths.mediapm_ncl, &rewritten).expect("rewrite mediapm.ncl");
+        let reloaded = document_if_unchanged(&paths.mediapm_ncl, &document, fingerprint)
+            .expect("rewritten file is loaded again");
+        assert!(
+            reloaded.tools.contains_key("import"),
+            "the reload must see the rewritten document, not the evaluation the sync started with"
+        );
+        assert!(!document.tools.contains_key("import"));
+        assert_eq!(materialize_document_reloads::take().0, 1);
+    }
+
+    /// A workflow step process that rewrites the configuration documents is
+    /// seen by materialization.
+    ///
+    /// Each step is a separate process, so it can write `mediapm.ncl` or
+    /// `mediapm.conductor.generated.ncl` while the workflow phase runs. The
+    /// handoff therefore re-checks both files' bytes instead of assuming no
+    /// later phase writes them: this rewrites both from the workflow phase's
+    /// observer callback and asserts materialization reloaded exactly those
+    /// documents, carrying the rewritten content.
+    #[tokio::test]
+    async fn a_workflow_phase_rewrite_is_reloaded_before_materialization() {
+        use crate::SyncPhaseObserver;
+        use crate::SyncPhaseReport;
+        use crate::conductor_bridge::documents::save_conductor_generated_document;
+
+        /// Rewrites both documents when the workflow phase completes.
+        struct RewritingObserver {
+            paths: MediaPmPaths,
+        }
+
+        impl SyncPhaseObserver for RewritingObserver {
+            fn on_phase(&self, report: SyncPhaseReport) {
+                if !matches!(report, SyncPhaseReport::Workflow(_)) {
+                    return;
+                }
+                let mut document =
+                    load_mediapm_document(&self.paths.mediapm_ncl).expect("read mediapm.ncl");
+                document.tools.insert("sd".to_string(), ToolRequirement::default());
+                save_mediapm_document(&self.paths.mediapm_ncl, &document)
+                    .expect("rewrite mediapm.ncl");
+                let mut generated = load_conductor_generated_document(&self.paths)
+                    .expect("read the generated document");
+                generated.workflows.push(mediapm_conductor::WorkflowSpec {
+                    name: "mediapm.media.rewrite_probe".to_string(),
+                    ..mediapm_conductor::WorkflowSpec::default()
+                });
+                save_conductor_generated_document(&self.paths, &generated)
+                    .expect("rewrite the generated document");
+            }
+        }
+
+        let root = mediapm_utils::temp::output_dir().expect("workspace tempdir");
+        let cache_root = mediapm_utils::temp::cache_dir().expect("cache tempdir");
+        let runtime = MediaRuntimeStorage {
+            cache_root_override: Some(cache_root.path().to_path_buf()),
+            tools: BTreeMap::from([(
+                "import".to_string(),
+                ToolRequirement {
+                    recheck_seconds: crate::config::ToolRecheck::Never,
+                    ..ToolRequirement::default()
+                },
+            )]),
+            ..MediaRuntimeStorage::default()
+        };
+        let mut service =
+            MediaPmService::new_fs_at_with_runtime_storage_overrides(root.path(), runtime)
+                .await
+                .expect("service opens on a temp root");
+        service
+            .sync_library_with_options(crate::SyncLibraryOptions {
+                no_progress: true,
+                ..Default::default()
+            })
+            .await
+            .expect("first sync");
+        let _ = materialize_document_reloads::take();
+        let paths = service.paths().clone();
+
+        service
+            .sync_library_with_options(crate::SyncLibraryOptions {
+                no_progress: true,
+                observer: Some(Arc::new(RewritingObserver { paths })),
+                ..Default::default()
+            })
+            .await
+            .expect("second sync");
+
+        let (mediapm_ncl_reloads, generated_reloads) = materialize_document_reloads::take();
+        assert_eq!(
+            (mediapm_ncl_reloads, generated_reloads),
+            (1, 1),
+            "materialization must reload each document a workflow step rewrote"
+        );
+        assert!(
+            materialize_document_reloads::last_mediapm_tools().contains(&"sd".to_string()),
+            "materialization must carry the rewritten mediapm.ncl, not the sync-start evaluation"
+        );
+        assert!(
+            materialize_document_reloads::last_generated_workflows()
+                .contains(&"mediapm.media.rewrite_probe".to_string()),
+            "materialization must carry the rewritten generated document"
+        );
+        service.shutdown().await.expect("service shutdown");
     }
 }
