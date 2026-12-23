@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediapm_cas::{CasApi, CasMaintenanceApi, ConstraintApi, FileSystemCas, InMemoryCas};
-use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
+use mediapm_conductor::cache_user_level::{
+    TOOL_METADATA_DOMAIN, default_mediapm_user_download_cache_root,
+};
 use mediapm_conductor::conductor_impl::boot_secret_mode;
 use mediapm_conductor::instance_key_secret::InstanceKeySecretPolicy;
 use mediapm_conductor::keyed_hash::KeyedHash;
@@ -771,7 +773,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             match crate::tools::provider::resolve_tool_fetch(
                 tool_id,
                 &VersionSpec::from(&desired.unwrap().version_spec),
-                Some((&cache, "tool_metadata")),
+                Some((&cache, TOOL_METADATA_DOMAIN)),
                 github_auth.as_ref(),
             )
             .await

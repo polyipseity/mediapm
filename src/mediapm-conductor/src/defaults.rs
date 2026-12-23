@@ -95,6 +95,30 @@ pub const DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3_600;
 /// Default maximum concurrent extraction tasks for tool content cache.
 pub const DEFAULT_TOOL_CACHE_MAX_CONCURRENT: usize = 8;
 
+/// Default generic cache entry TTL in seconds (7 days).
+///
+/// This is the fallback for a cache domain with no dedicated TTL, and the
+/// engine-wide default of [`crate::cache::ENTRY_TTL_SECONDS`].
+pub const DEFAULT_CACHE_ENTRY_TTL_SECONDS: u64 = 604_800;
+
+/// Default tool content (downloaded payload) cache TTL in seconds (7 days).
+///
+/// Payloads are content-addressed, so a domain holding them can keep an entry
+/// much longer than one holding a resolved answer.
+pub const DEFAULT_TOOL_CONTENT_CACHE_TTL_SECONDS: u64 = 604_800;
+
+/// Default tool metadata (resolved version/tag) cache TTL in seconds (1 day).
+///
+/// A day keeps a resolved answer useful without letting a release go
+/// unnoticed for long.
+pub const DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
+
+/// Default interval between background cache prune passes in seconds (1 day).
+///
+/// This schedules the background loop only: it shortens no domain TTL and
+/// gates no manual prune.
+pub const DEFAULT_CACHE_PRUNE_INTERVAL_SECONDS: u64 = 86_400;
+
 /// Default denominator for the sampled verify-on-read strategy.
 ///
 /// A one-in-1024 sample keeps verification cheap while still checking a

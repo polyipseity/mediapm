@@ -981,7 +981,7 @@ fn sync_steps(only: &[SyncStepArg]) -> Vec<mediapm::SyncStep> {
 /// decoded, or generated.
 fn resolve_cache_ttls(overrides: UserCacheOverrides) -> anyhow::Result<mediapm::CacheTtls> {
     let document = user_config::load_user_config()?;
-    Ok(mediapm::CacheTtls::from_user_timings(document.resolve(overrides)))
+    Ok(mediapm::CacheTtls::from(document.resolve(overrides)))
 }
 
 /// Builds the library-sync options `mediapm sync` runs with.

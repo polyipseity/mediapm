@@ -37,11 +37,11 @@ const INDEX_VERSION: u32 = 1;
 /// Default metadata index file name.
 const DEFAULT_INDEX_FILE_NAME: &str = "tools.json";
 
-/// Fixed interval between cache prune cycles (24 hours).
-const CACHE_PRUNE_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
+/// Default interval between cache prune cycles (24 hours).
+const CACHE_PRUNE_INTERVAL_SECONDS: u64 = crate::defaults::DEFAULT_CACHE_PRUNE_INTERVAL_SECONDS;
 
 /// Fixed entry TTL for automatic cache eviction (7 days).
-pub const ENTRY_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
+pub const ENTRY_TTL_SECONDS: u64 = crate::defaults::DEFAULT_CACHE_ENTRY_TTL_SECONDS;
 /// Minimum interval between full prune scans (24 hours).
 const PRUNE_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 /// Minimum interval between persisted access-timestamp updates (5 minutes).
@@ -221,6 +221,11 @@ pub struct Cache {
     /// Identity token whose strong count tracks live [`Cache`] handles for
     /// this instance; the final drop observes a count of one.
     lifecycle_token: Arc<()>,
+    /// Interval between background prune passes.
+    ///
+    /// Resolved policy, kept so a test can observe that the caller's value was
+    /// threaded into the loop rather than the engine default.
+    prune_interval: Duration,
 }
 
 /// Creates the CAS store and loads all domain index files.
@@ -479,7 +484,10 @@ impl Cache {
     /// reconstructed-bytes cache TTL.
     ///
     /// The TTL is the resolved
-    /// `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds` policy.
+    /// `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds` policy. The
+    /// background prune loop keeps the engine's default interval; a caller
+    /// with a resolved prune interval uses
+    /// [`Self::open_with_strategies_cache_ttl_and_prune_interval`].
     ///
     /// # Errors
     ///
@@ -491,6 +499,34 @@ impl Cache {
         verify_strategies: Vec<VerifyTriggerStrategy>,
         cache_ttl: Duration,
     ) -> Result<Self, ConductorError> {
+        Self::open_with_strategies_cache_ttl_and_prune_interval(
+            root,
+            domains,
+            verify_strategies,
+            cache_ttl,
+            Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
+        )
+        .await
+    }
+
+    /// Opens a loop-starting cache with explicit CAS verify strategies,
+    /// reconstructed-bytes cache TTL, and background prune interval.
+    ///
+    /// `prune_interval` is the resolved
+    /// `user_cache_prune_interval_seconds` policy. It schedules the background
+    /// prune loop only: it shortens no domain TTL and gates no manual prune.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConductorError`] when filesystem preparation or CAS opening
+    /// fails.
+    pub async fn open_with_strategies_cache_ttl_and_prune_interval(
+        root: &Path,
+        domains: &[CacheDomainConfig],
+        verify_strategies: Vec<VerifyTriggerStrategy>,
+        cache_ttl: Duration,
+        prune_interval: Duration,
+    ) -> Result<Self, ConductorError> {
         let (cas, domains_map) =
             open_domain_setup_with_cache_ttl(root, domains, verify_strategies, cache_ttl).await?;
         let mut cache = Self {
@@ -501,6 +537,7 @@ impl Cache {
             clock: Clock::system(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval,
         };
 
         // Start background prune loop that iterates all domains.
@@ -516,6 +553,7 @@ impl Cache {
         let bg_domains = cache.domains.clone();
         let bg_clock = cache.clock.clone();
         let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
+        let loop_interval = cache.prune_interval;
         let handle = tokio::spawn(async move {
             loop {
                 if cancelled_clone.load(Ordering::Relaxed) {
@@ -528,7 +566,7 @@ impl Cache {
                 if cancelled_clone.load(Ordering::Relaxed) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS)).await;
+                tokio::time::sleep(loop_interval).await;
             }
         });
         cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
@@ -606,6 +644,7 @@ impl Cache {
             clock: Clock::system(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval: Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
         })
     }
 
@@ -730,6 +769,12 @@ impl Cache {
     #[must_use]
     pub fn cas(&self) -> &FileSystemCas {
         &self.cas
+    }
+
+    /// Test-only: returns the interval the background prune loop sleeps.
+    #[cfg(test)]
+    fn prune_interval(&self) -> Duration {
+        self.prune_interval
     }
 
     /// Looks up cached payload bytes for one logical key in a domain.
@@ -1303,12 +1348,13 @@ impl Cache {
             clock: clock.handle(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval: Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
         }
     }
 
     /// Test-only: opens a cache at `root` over `clock` and starts the real
     /// background prune loop on that same clock, so the loop's
-    /// [`CACHE_PRUNE_INTERVAL_SECONDS`] sleep runs on tokio's timer.
+    /// `prune_interval` sleep runs on tokio's timer.
     ///
     /// That is what lets a paused-time test step to the next maintenance tick:
     /// the loop reads the test clock for expiry and tokio's (frozen) clock for
@@ -1319,6 +1365,7 @@ impl Cache {
         domains: &[CacheDomainConfig],
         clock: &TestClock,
         prune_passes: Arc<AtomicU64>,
+        prune_interval: Duration,
     ) -> Self {
         let (cas, domains_map) =
             open_domain_setup(root, domains, Vec::new()).await.expect("open cache");
@@ -1330,6 +1377,7 @@ impl Cache {
             clock: clock.handle(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval,
         };
         // Same capture pattern as `Cache::open`: owned clones of the CAS,
         // domain map and clock, so the task never keeps a `Cache` alive past
@@ -1340,6 +1388,7 @@ impl Cache {
         let bg_domains = cache.domains.clone();
         let bg_clock = cache.clock.clone();
         let domain_names: Vec<String> = bg_domains.keys().cloned().collect();
+        let loop_interval = cache.prune_interval;
         let handle = tokio::spawn(async move {
             loop {
                 if cancelled_clone.load(Ordering::Relaxed) {
@@ -1353,7 +1402,7 @@ impl Cache {
                 if cancelled_clone.load(Ordering::Relaxed) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS)).await;
+                tokio::time::sleep(loop_interval).await;
             }
         });
         cache.bg_guard = Some(Arc::new(BackgroundMaintenanceGuard::new(cancelled, handle)));
@@ -1384,6 +1433,7 @@ impl Cache {
             clock: Clock::system(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval: Duration::from_secs(maintenance_interval_seconds),
         };
         // Capture owned clones of the CAS, domain map and clock instead of a
         // full `Cache` clone: a captured clone would keep the last `Cache`
@@ -1437,6 +1487,7 @@ impl Cache {
             clock: Clock::system(),
             shutdown_completed: Arc::new(AtomicBool::new(false)),
             lifecycle_token: Arc::new(()),
+            prune_interval: Duration::from_secs(maintenance_interval_seconds),
         };
         // Capture owned clones of the CAS, domain map and clock instead of a
         // full `Cache` clone: a captured clone would keep the last `Cache`
@@ -1495,6 +1546,44 @@ mod tests {
     // index-only orphan that the janitor gate reports. A mid-test `drop(cache)`
     // that reopens the same store needs the same await, because the loop's
     // task holds a CAS clone of that store.
+
+    /// The opener records the caller's resolved interval, not the engine
+    /// default, and the default opener still records the engine default.
+    #[tokio::test]
+    async fn open_records_the_configured_prune_interval() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let domains = [CacheDomainConfig {
+            domain: "test".to_string(),
+            index_file_name: "tools.json".to_string(),
+            entry_ttl_seconds: ENTRY_TTL_SECONDS,
+        }];
+        let cache = Cache::open_with_strategies_cache_ttl_and_prune_interval(
+            root.path(),
+            &domains,
+            Vec::new(),
+            mediapm_cas::defaults::CACHE_TTL,
+            Duration::from_secs(7),
+        )
+        .await
+        .expect("open cache");
+        assert_eq!(cache.prune_interval(), Duration::from_secs(7));
+        cache.shutdown().await;
+        drop(cache);
+
+        let default_cache = Cache::open_with_strategies_and_cache_ttl(
+            root.path(),
+            &domains,
+            Vec::new(),
+            mediapm_cas::defaults::CACHE_TTL,
+        )
+        .await
+        .expect("open default cache");
+        assert_eq!(
+            default_cache.prune_interval(),
+            Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS)
+        );
+        default_cache.shutdown().await;
+    }
 
     /// Protects shared-cache behavior: key-based round trips return
     /// the original payload bytes.
@@ -2899,6 +2988,7 @@ mod tests {
             }],
             &clock,
             Arc::clone(&prune_passes),
+            Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
         )
         .await;
         cache.store_bytes("test", "expiring-key", b"ephemeral").await;
@@ -2950,6 +3040,7 @@ mod tests {
             }],
             &clock,
             Arc::clone(&prune_passes),
+            Duration::from_secs(CACHE_PRUNE_INTERVAL_SECONDS),
         )
         .await;
         cache.store_bytes("test", "fresh-key", b"fresh").await;
@@ -2974,6 +3065,60 @@ mod tests {
         assert!(
             cache.lookup_bytes("test", "fresh-key").await.is_some(),
             "fresh entry must survive background prune"
+        );
+        cache.shutdown().await;
+    }
+
+    /// The loop sleeps the interval the cache was opened with, not the engine
+    /// default: with paused time no extra pass runs before that interval and
+    /// one runs after it.
+    #[tokio::test(start_paused = true)]
+    async fn background_prune_sleeps_the_configured_interval() {
+        let root = mediapm_utils::temp::cache_dir().expect("cache dir");
+        let clock = TestClock::new(1_000);
+        let prune_passes = Arc::new(AtomicU64::new(0));
+        let cache = Cache::with_test_clock_and_loop(
+            root.path(),
+            &[CacheDomainConfig {
+                domain: "test".to_string(),
+                index_file_name: "tools.json".to_string(),
+                entry_ttl_seconds: ENTRY_TTL_SECONDS,
+            }],
+            &clock,
+            Arc::clone(&prune_passes),
+            Duration::from_secs(7),
+        )
+        .await;
+        // The first pass runs immediately on open.
+        for _ in 0..128 {
+            if prune_passes.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let after_first = prune_passes.load(Ordering::SeqCst);
+        assert!(after_first > 0, "the first pass must run on open");
+        // Less than the configured interval: the loop is still asleep.
+        tokio::time::advance(Duration::from_secs(6)).await;
+        for _ in 0..16 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(
+            prune_passes.load(Ordering::SeqCst),
+            after_first,
+            "no pass may run before the configured interval"
+        );
+        // The remaining second reaches the deadline.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..128 {
+            if prune_passes.load(Ordering::SeqCst) > after_first {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(
+            prune_passes.load(Ordering::SeqCst) > after_first,
+            "a pass must run after the configured interval"
         );
         cache.shutdown().await;
     }

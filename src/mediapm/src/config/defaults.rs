@@ -104,7 +104,8 @@ pub const DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
 /// Metadata answers what the latest release of a tool is; a day keeps it
 /// useful without letting a release go unnoticed for long. The content TTL is
 /// separate and longer, because downloaded payloads are content-addressed.
-pub const DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
+pub const DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS;
 
 /// Default instance GC time-to-live in seconds, from the conductor.
 pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 =

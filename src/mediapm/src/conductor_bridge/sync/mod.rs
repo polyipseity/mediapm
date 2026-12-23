@@ -25,8 +25,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::cache::Cache;
+#[cfg(test)]
 use mediapm_conductor::cache::CacheDomainConfig;
-use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
+use mediapm_conductor::cache_user_level::{
+    TOOL_METADATA_DOMAIN, default_mediapm_user_download_cache_root,
+};
 use mediapm_conductor::config::ExternalDataEntry;
 #[cfg(test)]
 use mediapm_conductor::config::PlatformInheritedEnvVars;
@@ -804,7 +807,7 @@ async fn provision_entry(
     let pre_resolved = match provider::resolve_tool_fetch(
         tool_id,
         &version_target,
-        Some((cache, "tool_metadata")),
+        Some((cache, TOOL_METADATA_DOMAIN)),
         github_token,
     )
     .await
@@ -2854,16 +2857,8 @@ pub(crate) async fn reconcile_desired_tools_until(
             MediaPmError::Workflow("could not determine default tool cache root".to_string())
         })?,
     };
-    let content_domain = CacheDomainConfig {
-        domain: "tools".to_string(),
-        index_file_name: "tools.json".to_string(),
-        entry_ttl_seconds: cache_ttls.content_seconds,
-    };
-    let metadata_domain = CacheDomainConfig {
-        domain: "tool_metadata".to_string(),
-        index_file_name: "tool_metadata.json".to_string(),
-        entry_ttl_seconds: cache_ttls.metadata_seconds,
-    };
+    let content_domain = cache_ttls.content_domain();
+    let metadata_domain = cache_ttls.metadata_domain();
 
     // Build provisioning entries and in-memory live state index for
     // O(1) skip checking across entries. Must happen before the progress
@@ -2878,11 +2873,12 @@ pub(crate) async fn reconcile_desired_tools_until(
     // pool's captured failure — is infallible, so every exit that holds a
     // handle still passes through that shutdown.
     let (verify_strategies, reconstructed_cache_ttl) = runtime.cas_open_policy();
-    let cache = Cache::open_with_strategies_and_cache_ttl(
+    let cache = Cache::open_with_strategies_cache_ttl_and_prune_interval(
         &cache_root,
         &[content_domain, metadata_domain],
         verify_strategies,
         reconstructed_cache_ttl,
+        std::time::Duration::from_secs(cache_ttls.prune_interval_seconds),
     )
     .await
     .map(ToolDownloadCache::from_cache)

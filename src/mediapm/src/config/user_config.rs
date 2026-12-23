@@ -46,13 +46,17 @@ use thiserror::Error;
 pub const USER_CONFIG_FILE_ENV: &str = "MEDIAPM_USER_CONFIG_FILE";
 
 /// Default generic cache entry TTL (7 days).
-pub const DEFAULT_USER_CACHE_ENTRY_TTL_SECONDS: u64 = 604_800;
+pub const DEFAULT_USER_CACHE_ENTRY_TTL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_CACHE_ENTRY_TTL_SECONDS;
 /// Default tool content cache TTL (7 days).
-pub const DEFAULT_USER_TOOL_CONTENT_CACHE_TTL_SECONDS: u64 = 604_800;
+pub const DEFAULT_USER_TOOL_CONTENT_CACHE_TTL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_TOOL_CONTENT_CACHE_TTL_SECONDS;
 /// Default tool metadata cache TTL (1 day).
-pub const DEFAULT_USER_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
+pub const DEFAULT_USER_TOOL_METADATA_CACHE_TTL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS;
 /// Default background cache prune interval (1 day).
-pub const DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS: u64 = 86_400;
+pub const DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_CACHE_PRUNE_INTERVAL_SECONDS;
 
 /// Unversioned user-scope settings.
 ///

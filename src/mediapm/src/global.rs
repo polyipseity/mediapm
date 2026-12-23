@@ -14,63 +14,28 @@
 
 use std::path::{Path, PathBuf};
 
-use mediapm_conductor::cache::{Cache, CacheDomainConfig, ENTRY_TTL_SECONDS};
+use mediapm_conductor::cache::Cache;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
 use mediapm_conductor::error::ConductorError;
 
 use crate::config::MediaRuntimeStorage;
-use crate::config::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS;
-use crate::config::user_config::{DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS, UserCacheTimings};
-
-/// Cache domain holding downloaded tool payloads.
-const TOOL_CONTENT_DOMAIN: &str = "tools";
-/// Cache domain holding resolved tool version/tag answers.
-const TOOL_METADATA_DOMAIN: &str = "tool_metadata";
+use crate::config::user_config::UserCacheTimings;
 
 /// TTL policy for the domains of the user-wide tool download cache.
 ///
-/// The `tools` domain holds downloaded payloads and `tool_metadata` holds
-/// resolved version/tag answers. A domain without a dedicated field falls back
-/// to `entry_seconds`, which is the rule a future cache type follows: add a
-/// dedicated field only when a domain's lifetime genuinely differs, otherwise
-/// the generic entry TTL applies. This policy is independent of `recheck`: the
-/// recheck gate decides whether a recorded deployment is reused, while a
-/// cached answer is fresh purely by its age against these TTLs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CacheTtls {
-    /// Fallback maximum age for a domain with no dedicated TTL, in seconds.
-    pub entry_seconds: u64,
-    /// Maximum age of a `tool_metadata` entry, in seconds.
-    pub metadata_seconds: u64,
-    /// Maximum age of a `tools` entry, in seconds.
-    pub content_seconds: u64,
-    /// Interval between background prune passes, in seconds.
-    ///
-    /// This never shortens a domain TTL and never gates a manual prune: it
-    /// schedules the background loop only.
-    pub prune_interval_seconds: u64,
-}
+/// The policy itself is conductor-owned
+/// ([`mediapm_conductor::cache_user_level::CacheTtls`]); re-exporting it keeps
+/// every mediapm path that names `crate::global::CacheTtls` working unchanged.
+pub use mediapm_conductor::cache_user_level::CacheTtls;
 
-impl Default for CacheTtls {
-    fn default() -> Self {
-        Self {
-            entry_seconds: ENTRY_TTL_SECONDS,
-            metadata_seconds: DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS,
-            content_seconds: ENTRY_TTL_SECONDS,
-            prune_interval_seconds: DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS,
-        }
-    }
-}
-
-impl CacheTtls {
-    /// Resolves the policy from the user-scope timings.
+impl From<UserCacheTimings> for CacheTtls {
+    /// Maps the resolved user-scope timings onto the conductor cache policy.
     ///
     /// The generic entry TTL is the fallback for a domain without a dedicated
     /// TTL, while the tool content and tool metadata domains use their
     /// dedicated fields. The prune interval is carried for the background loop
     /// and does not affect any domain TTL.
-    #[must_use]
-    pub fn from_user_timings(timings: UserCacheTimings) -> Self {
+    fn from(timings: UserCacheTimings) -> Self {
         Self {
             entry_seconds: timings.cache_entry_ttl_seconds,
             metadata_seconds: timings.tool_metadata_cache_ttl_seconds,
@@ -78,49 +43,23 @@ impl CacheTtls {
             prune_interval_seconds: timings.cache_prune_interval_seconds,
         }
     }
+}
 
-    /// Maximum age for one cache domain, in seconds.
-    ///
-    /// Dedicated domains keep their own field; anything else gets the generic
-    /// entry TTL.
+/// Compatibility forwarder for the former inherent
+/// `CacheTtls::from_user_timings`.
+///
+/// `CacheTtls` is now conductor-owned while `UserCacheTimings` stays
+/// mediapm-owned, so the constructor cannot be inherent on the foreign type.
+/// This extension trait keeps the old callable name for code that imports it.
+pub trait CacheTtlsFromUserTimings {
+    /// Maps the resolved user-scope timings onto the conductor cache policy.
     #[must_use]
-    pub fn entry_ttl_for_domain(self, domain: &str) -> u64 {
-        match domain {
-            TOOL_CONTENT_DOMAIN => self.content_seconds,
-            TOOL_METADATA_DOMAIN => self.metadata_seconds,
-            _ => self.entry_seconds,
-        }
-    }
+    fn from_user_timings(timings: UserCacheTimings) -> Self;
+}
 
-    /// Domain config for one named cache domain.
-    #[must_use]
-    pub fn domain_config(self, domain: &str, index_file_name: &str) -> CacheDomainConfig {
-        CacheDomainConfig {
-            domain: domain.to_string(),
-            index_file_name: index_file_name.to_string(),
-            entry_ttl_seconds: self.entry_ttl_for_domain(domain),
-        }
-    }
-
-    /// Domain config for the downloaded payloads (`tools.json`).
-    #[must_use]
-    pub fn content_domain(self) -> CacheDomainConfig {
-        self.domain_config(TOOL_CONTENT_DOMAIN, "tools.json")
-    }
-
-    /// Domain config for the resolved version/tag answers (`tool_metadata.json`).
-    #[must_use]
-    pub fn metadata_domain(self) -> CacheDomainConfig {
-        self.domain_config(TOOL_METADATA_DOMAIN, "tool_metadata.json")
-    }
-
-    /// Domain configs for one cache root holding both domains.
-    ///
-    /// This is the single place the domain names, index files and TTL wiring
-    /// are written down, so every open site describes the same cache.
-    #[must_use]
-    pub fn domains(self) -> Vec<CacheDomainConfig> {
-        vec![self.content_domain(), self.metadata_domain()]
+impl CacheTtlsFromUserTimings for CacheTtls {
+    fn from_user_timings(timings: UserCacheTimings) -> Self {
+        Self::from(timings)
     }
 }
 
@@ -305,8 +244,8 @@ pub async fn global_tool_cache_status(
         .ok_or_else(|| ConductorError::Workflow("cannot resolve global cache root".to_string()))?;
     let cache = open_user_tool_cache(&paths.tool_cache_dir, cache_ttls, runtime).await?;
     let mut entry_count = 0u64;
-    for domain in ["tools", "tool_metadata"] {
-        entry_count = entry_count.saturating_add(cache.entry_count(domain) as u64);
+    for domain in cache_ttls.domains() {
+        entry_count = entry_count.saturating_add(cache.entry_count(&domain.domain) as u64);
     }
     Ok(GlobalToolCacheStatus {
         tool_cache_dir: paths.tool_cache_dir,
@@ -359,8 +298,8 @@ pub async fn global_tool_cache_prune_expired(
     let cache = open_user_tool_cache(&paths.tool_cache_dir, cache_ttls, runtime).await?;
     let mut removed_entries = 0usize;
     let mut removed_payloads = 0usize;
-    for domain in ["tools", "tool_metadata"] {
-        let report = cache.prune_expired_immediate(domain).await?;
+    for domain in cache_ttls.domains() {
+        let report = cache.prune_expired_immediate(&domain.domain).await?;
         removed_entries = removed_entries.saturating_add(report.removed_entries);
         removed_payloads = removed_payloads.saturating_add(report.removed_payloads);
     }
@@ -401,8 +340,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        CacheTtls, MEDIAPM_GIT_HASH, MediaPmGlobalPaths, global_tool_cache_prune_expired,
-        global_tool_cache_status, opened_cache_policy,
+        CacheTtls, CacheTtlsFromUserTimings, MEDIAPM_GIT_HASH, MediaPmGlobalPaths,
+        global_tool_cache_prune_expired, global_tool_cache_status, opened_cache_policy,
     };
 
     use mediapm_conductor::cache::Cache;
@@ -581,11 +520,13 @@ mod tests {
         assert_eq!(
             defaults,
             CacheTtls {
-                entry_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
-                metadata_seconds: crate::config::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS,
-                content_seconds: mediapm_conductor::cache::ENTRY_TTL_SECONDS,
+                entry_seconds: mediapm_conductor::defaults::DEFAULT_CACHE_ENTRY_TTL_SECONDS,
+                metadata_seconds:
+                    mediapm_conductor::defaults::DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS,
+                content_seconds:
+                    mediapm_conductor::defaults::DEFAULT_TOOL_CONTENT_CACHE_TTL_SECONDS,
                 prune_interval_seconds:
-                    crate::config::user_config::DEFAULT_USER_CACHE_PRUNE_INTERVAL_SECONDS,
+                    mediapm_conductor::defaults::DEFAULT_CACHE_PRUNE_INTERVAL_SECONDS,
             }
         );
 
@@ -595,7 +536,8 @@ mod tests {
             tool_metadata_cache_ttl_seconds: 3,
             cache_prune_interval_seconds: 4,
         };
-        let resolved = CacheTtls::from_user_timings(timings);
+        let resolved = CacheTtls::from(timings);
+        assert_eq!(resolved, CacheTtls::from_user_timings(timings));
         assert_eq!(
             resolved,
             CacheTtls {
@@ -636,6 +578,45 @@ mod tests {
         assert_eq!(metadata.entry_ttl_seconds, 11);
         assert_eq!(content.index_file_name, "tools.json");
         assert_eq!(content.entry_ttl_seconds, 22);
+    }
+
+    /// The resolved user timings reach the conductor-owned domain configs, and
+    /// both cache layouts keep their existing paths: workspace
+    /// `.mediapm/cache/{store,yt-dlp,media-tagger,mediapm}` and user-level
+    /// `<os cache>/mediapm/cache` with `store/`, `tools.json`, and
+    /// `tool_metadata.json` under it.
+    #[test]
+    fn resolved_user_values_reach_conductor_domains_and_cache_paths_stay_unchanged() {
+        let timings = crate::config::user_config::UserCacheTimings {
+            cache_entry_ttl_seconds: 10,
+            tool_content_cache_ttl_seconds: 20,
+            tool_metadata_cache_ttl_seconds: 30,
+            cache_prune_interval_seconds: 40,
+        };
+        let ttls = CacheTtls::from(timings);
+        assert_eq!(ttls.content_domain().entry_ttl_seconds, 20);
+        assert_eq!(ttls.metadata_domain().entry_ttl_seconds, 30);
+        assert_eq!(ttls.prune_interval_seconds, 40);
+
+        let workspace = crate::MediaPmPaths::from_root(std::path::PathBuf::from("/tmp/ws"));
+        let cache = workspace.workspace_cache_dir();
+        assert_eq!(cache, std::path::PathBuf::from("/tmp/ws/.mediapm/cache"));
+        assert_eq!(workspace.workspace_cache_store_dir(), cache.join("store"));
+        assert_eq!(workspace.workspace_yt_dlp_cache_dir(), cache.join("yt-dlp"));
+        assert_eq!(workspace.workspace_media_tagger_cache_dir(), cache.join("media-tagger"));
+        assert_eq!(workspace.workspace_mediapm_cache_dir(), cache.join("mediapm"));
+
+        let user = MediaPmGlobalPaths::from_tool_cache_dir(std::path::PathBuf::from(
+            "/tmp/os-cache/mediapm/cache",
+        ));
+        assert_eq!(user.tool_cache_dir, std::path::PathBuf::from("/tmp/os-cache/mediapm/cache"));
+        assert_eq!(user.tool_cache_store_dir, user.tool_cache_dir.join("store"));
+        assert_eq!(user.tool_cache_index, user.tool_cache_dir.join("tools.json"));
+        assert_eq!(
+            ttls.metadata_domain().index_file_name,
+            "tool_metadata.json",
+            "the metadata index keeps its name beside tools.json"
+        );
     }
 
     /// A zero TTL expires everything at the boundary: a just-written entry has
