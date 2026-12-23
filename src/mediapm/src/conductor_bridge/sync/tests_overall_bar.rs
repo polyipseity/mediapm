@@ -963,13 +963,17 @@ async fn an_expired_deadline_finishes_the_overall_bar_red() {
         panic!("a zero budget always fits an instant");
     };
 
+    let runtime = runtime_with(
+        TEST_SECRET_POLICY,
+        PlatformInheritedEnvVars::default(),
+        PayloadStaging::InPlace,
+        crate::config::RuntimeStepOutputConfig::default(),
+    );
     let error = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
-        TEST_SECRET_POLICY,
+        &runtime,
         &BTreeMap::new(),
-        &PlatformInheritedEnvVars::default(),
-        PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
         None,
@@ -977,7 +981,6 @@ async fn an_expired_deadline_finishes_the_overall_bar_red() {
         &tracker,
         Some(Arc::new(overall.clone())),
         Some(deadline),
-        crate::config::RuntimeStepOutputConfig::default(),
         crate::global::CacheTtls::default(),
     )
     .await;

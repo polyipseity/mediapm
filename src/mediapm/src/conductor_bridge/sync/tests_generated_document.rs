@@ -367,13 +367,17 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
     let policy = crate::config::RuntimeStepOutputConfig { save: false, retention_seconds: None };
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let runtime = runtime_with(
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        PlatformInheritedEnvVars::default(),
+        PayloadStaging::InPlace,
+        policy,
+    );
     let result = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
-        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &runtime,
         &BTreeMap::new(),
-        &PlatformInheritedEnvVars::default(),
-        PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
@@ -381,7 +385,6 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         &ProgressScreen::disabled(),
         None,
         None,
-        policy,
         crate::global::CacheTtls::default(),
     )
     .await;
@@ -407,13 +410,17 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
     let paths = MediaPmPaths::from_root(tmp.path());
 
     let workspace_cas = open_workspace_cas_store(&paths).await.expect("open workspace cas");
+    let runtime = runtime_with(
+        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        PlatformInheritedEnvVars::default(),
+        PayloadStaging::InPlace,
+        crate::config::RuntimeStepOutputConfig::default(),
+    );
     let outcome = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
-        MediapmSecretPolicy { use_secret: false, require_generated_format: false },
+        &runtime,
         &BTreeMap::new(),
-        &PlatformInheritedEnvVars::default(),
-        PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
         Some(cache_root.path()),
@@ -421,7 +428,6 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
         &ProgressScreen::disabled(),
         None,
         None,
-        crate::config::RuntimeStepOutputConfig::default(),
         crate::global::CacheTtls::default(),
     )
     .await
@@ -429,46 +435,437 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
 
     let (_report, generated_doc) = outcome.into_parts();
     let saved = std::fs::read(&paths.conductor_generated_ncl).expect("read saved document");
-    let handed = mediapm_conductor::encode_document(generated_doc).expect("encode handed document");
+    // The saved file is the explicit encoding, so the handed document is
+    // compared under that same encoding rather than the minimal one.
+    let handed =
+        mediapm_conductor::encode_document_explicit(generated_doc).expect("encode handed document");
     assert_eq!(handed, saved, "the handed document must be the saved file content");
 }
 
-/// The generated conductor document carries mediapm's effective step-output
-/// policy, so a boot merges the same values the sync resolved.
+/// Every conductor-owned runtime setting reaches the generated document
+/// explicitly, with the exact value supplied, and no mediapm-only setting
+/// does.
 ///
-/// A non-default policy must round-trip exactly, and `None` retention must come
-/// back as `None` (never expire) rather than as the default. Mirroring the
-/// default afterwards must elide the group again, since absent is what the
-/// conductor's contract reads as the default.
+/// The exact runtime block is asserted on the encoded text, not only on the
+/// decoded document: a decoder fills absent fields from its defaults, so a
+/// decode-only assertion would pass even if the encoder had skipped every
+/// default.
 #[test]
-fn mirror_step_output_policy_carries_the_effective_values() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture, one exact expected runtime block, and the exclusion sweep assert the same contract"
+)]
+fn generated_runtime_states_every_conductor_owned_setting_explicitly() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    let runtime = MediaRuntimeStorage {
+        environment: crate::config::RuntimeEnvironmentConfig {
+            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars: mediapm_conductor::config::PlatformInheritedEnvVars {
+                    windows: vec!["WINDOWS_VAR".to_string()],
+                    linux: vec!["LINUX_VAR".to_string()],
+                    macos: vec!["MACOS_VAR".to_string()],
+                },
+            },
+            profiler_enabled: true,
+        },
+        materialization: crate::config::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
+                payload_staging: PayloadStaging::HardLink,
+            },
+            materialization_preference_order: vec![crate::config::MaterializationMethod::Copy],
+            verify_materialization: !crate::config::defaults::default_verify_materialization(),
+            path_sanitization: crate::config::SanitizeNamesConfig::Enabled,
+        },
+        lifecycle: crate::config::RuntimeLifecycleConfig {
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: 111,
+                ..Default::default()
+            },
+            mediapm_metadata_cache_ttl_seconds: 42,
+        },
+        cas: mediapm_conductor::config::RuntimeCasConfig {
+            verify_on_read: mediapm_conductor::config::VerifyOnReadConfig {
+                always: true,
+                modified: false,
+                sample: Some(mediapm_conductor::config::SampleVerifyConfig { denominator: 7 }),
+                stale: None,
+            },
+        },
+        step_outputs: crate::config::RuntimeStepOutputConfig {
+            save: false,
+            retention_seconds: None,
+        },
+        paths: crate::config::RuntimePathsConfig {
+            mediapm_dir: std::path::PathBuf::from("/custom/mediapm"),
+            hierarchy_root_dir: std::path::PathBuf::from("/custom/library"),
+            ..Default::default()
+        },
+        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: false,
+            require_generated_format: false,
+        },
+        ..Default::default()
+    };
+
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &runtime, &paths).expect("stamp runtime");
+    let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
+    let text = String::from_utf8(encoded).expect("the document is UTF-8");
+
+    let expected_runtime = concat!(
+        "  runtime = {\n",
+        "    cas = {\n",
+        "      verify_on_read = {\n",
+        "        always = true,\n",
+        "        modified = false,\n",
+        "        sample = {\n",
+        "          denominator = 7,\n",
+        "        },\n",
+        "        stale = false,\n",
+        "      },\n",
+        "    },\n",
+        "    environment = {\n",
+        "      platform_inherited_env_vars = {\n",
+        "        linux = [\n",
+        "          \"LINUX_VAR\",\n",
+        "        ],\n",
+        "        macos = [\n",
+        "          \"MACOS_VAR\",\n",
+        "        ],\n",
+        "        windows = [\n",
+        "          \"WINDOWS_VAR\",\n",
+        "        ],\n",
+        "      },\n",
+        "    },\n",
+        "    instance_key_secret = {\n",
+        "      require_generated_format = false,\n",
+        "      use_secret = false,\n",
+        "    },\n",
+        "    lifecycle = {\n",
+        "      cas_maintenance_interval_seconds = 86400,\n",
+        "      cas_reconstructed_cache_ttl_seconds = 3600,\n",
+        "      conductor_maintenance_interval_seconds = 86400,\n",
+        "      instance_ttl_seconds = 111,\n",
+        "      provisioned_tool_ttl_seconds = 86400,\n",
+        "    },\n",
+        "    materialization = {\n",
+        "      payload_staging = \"hard_link\",\n",
+        "    },\n",
+        "    paths = {\n",
+        "      step_outputs = \".mediapm/outputs\",\n",
+        "    },\n",
+        "    step_outputs = {\n",
+        "      retention_seconds = null,\n",
+        "      save = false,\n",
+        "    },\n",
+        "  },\n",
+    );
+    assert!(text.contains(expected_runtime), "runtime block mismatch:\n{text}");
+
+    // Mediapm-only settings never enter the conductor document, whatever the
+    // mediapm document states for them.
+    for absent in [
+        "mediapm_metadata_cache_ttl_seconds",
+        "path_sanitization",
+        "materialization_preference_order",
+        "preference_order",
+        "verify_materialization",
+        "profiler_enabled",
+        "mediapm_dir",
+        "hierarchy_root_dir",
+        "mediapm_state_config",
+        "conductor_config",
+        "conductor_generated_config",
+        "conductor_state_config",
+        "conductor_schema_dir",
+        "mediapm_schema_dir",
+        "env_file",
+        "env_generated_file",
+        "auth",
+        "42",
+        "/custom/",
+    ] {
+        assert!(
+            !text.contains(absent),
+            "mediapm-only setting {absent:?} leaked into the conductor document:\n{text}"
+        );
+    }
+
+    let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
+    assert_eq!(decoded.runtime.environment, runtime.environment.conductor);
+    assert_eq!(decoded.runtime.materialization, runtime.materialization.conductor);
+    assert_eq!(decoded.runtime.paths.step_outputs, std::path::PathBuf::from(".mediapm/outputs"));
+    assert_eq!(decoded.runtime.lifecycle, runtime.lifecycle.conductor);
+    assert_eq!(decoded.runtime.cas, runtime.cas);
+    assert_eq!(decoded.runtime.step_outputs, runtime.step_outputs);
+    assert_eq!(decoded.runtime.instance_key_secret, runtime.instance_key_secret);
+}
+
+/// A fully-default runtime is still written out field by field.
+///
+/// The skip-if-default encoding would reduce this document to an empty
+/// `runtime = {}`, which reads as "nothing stated" instead of "these are the
+/// values in force".
+#[test]
+fn generated_runtime_states_defaults_explicitly() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &MediaRuntimeStorage::default(), &paths)
+        .expect("stamp runtime");
+    let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
+    let text = String::from_utf8(encoded).expect("the document is UTF-8");
+
+    for line in [
+        "      cas_maintenance_interval_seconds = 86400,",
+        "      cas_reconstructed_cache_ttl_seconds = 3600,",
+        "      conductor_maintenance_interval_seconds = 86400,",
+        "      instance_ttl_seconds = 259200,",
+        "      provisioned_tool_ttl_seconds = 86400,",
+        "        always = false,",
+        "        modified = {},",
+        "          denominator = 1024,",
+        "          timeout_seconds = 2592000,",
+        "      payload_staging = \"in_place\",",
+        "      step_outputs = \".mediapm/outputs\",",
+        "      retention_seconds = 604800,",
+        "      save = true,",
+        "      require_generated_format = true,",
+        "      use_secret = true,",
+    ] {
+        assert!(
+            text.contains(line),
+            "default {line:?} is missing from the generated runtime:\n{text}"
+        );
+    }
+
+    let decoded = mediapm_conductor::decode_document(text.as_bytes()).expect("decode");
+    assert_eq!(
+        decoded.runtime.lifecycle,
+        mediapm_conductor::config::RuntimeLifecycleConfig::default(),
+        "a default lifecycle decodes back to itself"
+    );
+    assert_eq!(
+        decoded.runtime.cas.verify_on_read,
+        mediapm_conductor::config::VerifyOnReadConfig::default()
+    );
+    assert_eq!(
+        decoded.runtime.step_outputs,
+        mediapm_conductor::config::StepOutputPolicy::default()
+    );
+}
+
+/// The explicit generated runtime merges cleanly with a user document under
+/// the ranked-source model: the user footing wins where it states a value, and
+/// every generated setting survives where it does not.
+#[test]
+fn explicit_generated_runtime_merges_with_user_document_by_rank() {
+    use crate::conductor_bridge::documents::conductor_config_sources;
+
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    let mut generated = NickelDocument::default();
+    stamp_conductor_runtime(&mut generated, &MediaRuntimeStorage::default(), &paths)
+        .expect("stamp runtime");
+    save_conductor_generated_document(&paths, &generated).expect("save generated document");
+
+    let user = NickelDocument {
+        runtime: mediapm_conductor::config::ConductorRuntimeConfig {
+            lifecycle: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: 111,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    std::fs::write(
+        &paths.conductor_user_ncl,
+        mediapm_conductor::encode_document(user).expect("encode user document"),
+    )
+    .expect("write user document");
+
+    let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
+        .expect("the generated and user documents merge cleanly");
+    assert_eq!(
+        merged.runtime.lifecycle.instance_ttl_seconds, 111,
+        "the user footing outranks the generated one"
+    );
+    assert_eq!(
+        merged.runtime.lifecycle.cas_maintenance_interval_seconds,
+        mediapm_conductor::config::RuntimeLifecycleConfig::default()
+            .cas_maintenance_interval_seconds,
+        "a setting the user document does not state keeps the generated value"
+    );
+    assert_eq!(
+        merged.runtime.cas.verify_on_read,
+        mediapm_conductor::config::VerifyOnReadConfig::default(),
+        "the generated explicit verify object survives the merge"
+    );
+
+    // The merged document is what a boot consumes, so it must itself survive the
+    // encode/decode round trip the ranked-source merge named.
+    let reencoded = mediapm_conductor::encode_document_explicit(merged.clone())
+        .expect("re-encode the merged document");
+    let round_tripped =
+        mediapm_conductor::decode_document(&reencoded).expect("decode the merged document");
+    assert_eq!(
+        round_tripped.runtime, merged.runtime,
+        "the merged runtime survives a re-encode round trip"
+    );
+}
+
+/// Resolves `.` and `..` lexically, without touching the filesystem.
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+#[test]
+fn stamped_step_outputs_resolve_against_the_outermost_conductor_document() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let conductor_config_dir = tmp.path().join("conductor-config");
+    std::fs::create_dir_all(&conductor_config_dir).expect("create conductor config dir");
+    let mut paths = MediaPmPaths::from_root(tmp.path());
+    paths.conductor_user_ncl = conductor_config_dir.join("mediapm.conductor.ncl");
+    paths.conductor_generated_ncl = conductor_config_dir.join("mediapm.conductor.generated.ncl");
+    std::fs::write(
+        &paths.conductor_user_ncl,
+        mediapm_conductor::encode_document(NickelDocument::default()).expect("encode user doc"),
+    )
+    .expect("write user conductor document");
+
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &MediaRuntimeStorage::default(), &paths)
+        .expect("stamp runtime");
+    let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
+    let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
+
+    // The conductor resolves a relative runtime path against the directory of
+    // the first document it loads, not against `mediapm.ncl`'s parent.
+    let resolved = paths
+        .conductor_user_ncl
+        .parent()
+        .expect("user document has a parent")
+        .join(&decoded.runtime.paths.step_outputs);
+    assert_eq!(
+        normalize_path(&resolved),
+        paths.runtime_root.join("outputs"),
+        "the stamped path must resolve to the run's step-output root from the conductor config dir"
+    );
+}
+
+#[test]
+fn stamped_step_outputs_follow_the_generated_document_without_a_user_document() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let generated_dir = tmp.path().join("generated-config");
+    std::fs::create_dir_all(&generated_dir).expect("create generated config dir");
+    let mut paths = MediaPmPaths::from_root(tmp.path());
+    paths.conductor_generated_ncl = generated_dir.join("mediapm.conductor.generated.ncl");
+    assert!(!paths.conductor_user_ncl.exists(), "no user document in this scenario");
+
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &MediaRuntimeStorage::default(), &paths)
+        .expect("stamp runtime");
+    let encoded = mediapm_conductor::encode_document_explicit(document).expect("encode");
+    let decoded = mediapm_conductor::decode_document(&encoded).expect("decode");
+
+    let resolved = generated_dir.join(&decoded.runtime.paths.step_outputs);
+    assert_eq!(
+        normalize_path(&resolved),
+        paths.runtime_root.join("outputs"),
+        "with no user document the generated document's directory is the resolution base"
+    );
+}
+
+#[test]
+fn effective_step_outputs_path_keeps_a_stated_path() {
+    let base = Path::new("/workspace/config");
+    let conductor_dir = Path::new("/workspace/.mediapm");
+
+    assert_eq!(
+        effective_step_outputs_path(Path::new("custom/outputs"), base, conductor_dir),
+        PathBuf::from("custom/outputs"),
+        "a stated relative path already resolves against the config dir"
+    );
+    assert_eq!(
+        effective_step_outputs_path(Path::new("/absolute/outputs"), base, conductor_dir),
+        PathBuf::from("/absolute/outputs"),
+        "an absolute path needs no rebasing"
+    );
+    assert_eq!(
+        effective_step_outputs_path(Path::new(""), base, conductor_dir),
+        PathBuf::from("../.mediapm/outputs"),
+        "an omitted setting is written relative to the config dir"
+    );
+}
+
+#[test]
+fn relative_path_from_handles_equal_nested_and_sibling_paths() {
+    assert_eq!(
+        relative_path_from(Path::new("/a/b"), Path::new("/a/b")),
+        PathBuf::from("."),
+        "an equal base and target is the non-empty `.`, never the omitted sentinel"
+    );
+    assert_eq!(
+        relative_path_from(Path::new("/a/b"), Path::new("/a/b/c/d")),
+        PathBuf::from("c/d"),
+        "a target below the base needs no parent segments"
+    );
+    assert_eq!(
+        relative_path_from(Path::new("/a/b/c"), Path::new("/a/x")),
+        PathBuf::from("../../x"),
+        "a sibling target climbs out of the base first"
+    );
+}
+
+/// The boot mirror writes the full runtime into an existing generated
+/// document, so a stale value from an earlier build cannot survive a boot.
+#[test]
+fn mirror_runtime_states_the_full_runtime() {
     let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
     let paths = MediaPmPaths::from_root(tmp.path());
     save_conductor_generated_document(&paths, &NickelDocument::default())
         .expect("save generated document");
 
-    mirror_step_output_policy_into_generated_document(
-        &paths,
-        crate::config::RuntimeStepOutputConfig { save: false, retention_seconds: None },
-    )
-    .expect("mirror step-output policy");
+    let runtime = MediaRuntimeStorage {
+        step_outputs: crate::config::RuntimeStepOutputConfig {
+            save: false,
+            retention_seconds: None,
+        },
+        ..Default::default()
+    };
+    mirror_runtime_into_generated_document(&paths, &runtime).expect("mirror runtime");
+
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
         document.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
         "the generated document must carry the effective policy, including never-expire"
     );
-
-    mirror_step_output_policy_into_generated_document(
-        &paths,
-        crate::config::RuntimeStepOutputConfig::default(),
-    )
-    .expect("mirror the default policy");
-    let document = load_conductor_generated_document(&paths).expect("reload generated document");
     assert_eq!(
-        document.runtime.step_outputs,
-        mediapm_conductor::config::StepOutputPolicy::default(),
-        "a default policy must resolve back to the default, not to a stale value"
+        document.runtime.lifecycle,
+        mediapm_conductor::config::RuntimeLifecycleConfig::default(),
+        "every conductor-owned setting is mirrored, not only the stated ones"
+    );
+    assert_eq!(
+        document.runtime.paths.step_outputs,
+        std::path::PathBuf::from(".mediapm/outputs"),
+        "an omitted step-outputs path is mirrored as the explicit path it stands for"
     );
 }
 

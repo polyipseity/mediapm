@@ -20,14 +20,16 @@ use live_tools::live_tool_specs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mediapm_cas::{CasApi, FileSystemCas, Hash};
 use mediapm_conductor::cache::Cache;
 use mediapm_conductor::cache::CacheDomainConfig;
 use mediapm_conductor::cache_user_level::default_mediapm_user_download_cache_root;
-use mediapm_conductor::config::{ExternalDataEntry, PlatformInheritedEnvVars};
+use mediapm_conductor::config::ExternalDataEntry;
+#[cfg(test)]
+use mediapm_conductor::config::PlatformInheritedEnvVars;
 use mediapm_conductor::provision::{RetainEvent, retain_only_tool_dirs_with_progress};
 use mediapm_conductor::runtime_env::write_generated_dotenv;
 use mediapm_conductor::state::OutputSaveMode;
@@ -59,7 +61,7 @@ use crate::conductor_bridge::sync::provision::{
 
 use crate::conductor_bridge::tool_runtime::{build_tool_spec, resolve_ffmpeg_slot_limits};
 use crate::config::ToolRequirement;
-use crate::config::{MediaPmState, ToolRegistryEntry};
+use crate::config::{MediaPmState, MediaRuntimeStorage, ToolRegistryEntry};
 use crate::error::MediaPmError;
 use crate::output::{ProgressBarApi, ProgressScreenApi};
 use crate::paths::MediaPmPaths;
@@ -2417,57 +2419,178 @@ pub(crate) struct MediapmSecretPolicy {
 pub(crate) const TEST_SECRET_POLICY: MediapmSecretPolicy =
     MediapmSecretPolicy { use_secret: true, require_generated_format: true };
 
-/// Mirrors one mediapm secret policy into a generated conductor document.
+/// Builds a resolved runtime for tests that call
+/// [`reconcile_desired_tools_until`] with specific settings.
 ///
-/// The generated file is machine-owned, so copying `mediapm.ncl`'s two policy
-/// booleans here is what stops an older generated value from surviving into
-/// the next boot. Force switches are never written: they belong to the
-/// invocation, not to either document.
-pub(crate) fn stamp_secret_policy(document: &mut NickelDocument, policy: MediapmSecretPolicy) {
-    document.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
-        use_secret: policy.use_secret,
-        require_generated_format: policy.require_generated_format,
-    };
+/// Mediapm-only settings keep their defaults: a test that asserts they never
+/// reach the conductor document sets them on the returned value itself.
+#[cfg(test)]
+pub(crate) fn runtime_with(
+    secret_policy: MediapmSecretPolicy,
+    platform_inherited_env_vars: PlatformInheritedEnvVars,
+    payload_staging: PayloadStaging,
+    step_outputs: crate::config::RuntimeStepOutputConfig,
+) -> MediaRuntimeStorage {
+    MediaRuntimeStorage {
+        environment: crate::config::RuntimeEnvironmentConfig {
+            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars,
+            },
+            ..Default::default()
+        },
+        materialization: crate::config::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig { payload_staging },
+            ..Default::default()
+        },
+        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
+            use_secret: secret_policy.use_secret,
+            require_generated_format: secret_policy.require_generated_format,
+        },
+        step_outputs,
+        ..Default::default()
+    }
 }
 
-/// Writes the mirrored policy into the generated document before a boot.
+/// Records every conductor-owned runtime setting on the generated document.
 ///
-/// The conductor boot merges user and generated documents; refreshing the
-/// generated half first makes the user-owned `mediapm.ncl` authoritative.
+/// The generated document is machine-owned, so it states the effective policy
+/// in full, defaults included: a reader must not have to know this build's
+/// defaults to know what the workspace asked for, and an older generated value
+/// must not survive into the next boot. Mediapm-only settings are left out on
+/// purpose -- they belong to `mediapm.ncl`, and this document is the
+/// conductor's own input.
+///
+/// `paths.step_outputs` is the one value not copied verbatim: an omitted
+/// setting means `<conductor dir>/outputs`, so it is resolved to the explicit
+/// path it stands for (see [`effective_step_outputs_path`]).
 ///
 /// # Errors
 ///
-/// Returns a document I/O or encode error when the generated file cannot be
-/// read or written.
-pub(crate) fn mirror_secret_policy_into_generated_document(
+/// Returns [`MediaPmError::Workflow`] when the resolved step-outputs path
+/// cannot be spelled in the text document.
+pub(crate) fn stamp_conductor_runtime(
+    document: &mut NickelDocument,
+    runtime: &MediaRuntimeStorage,
     paths: &MediaPmPaths,
-    policy: MediapmSecretPolicy,
 ) -> Result<(), MediaPmError> {
-    let mut document = load_conductor_generated_document(paths)?;
-    stamp_secret_policy(&mut document, policy);
-    save_conductor_generated_document(paths, &document)
+    let config_dir = conductor_config_base_dir(paths);
+    let step_outputs = effective_step_outputs_path(
+        &runtime.paths.conductor.step_outputs,
+        &config_dir,
+        &paths.runtime_root,
+    );
+    let step_outputs = step_outputs.to_str().ok_or_else(|| {
+        MediaPmError::Workflow(format!(
+            "step outputs path {} is not valid UTF-8 and cannot be written to the conductor \
+             document",
+            step_outputs.display()
+        ))
+    })?;
+    document.runtime = mediapm_conductor::config::ConductorRuntimeConfig {
+        environment: runtime.environment.conductor.clone(),
+        materialization: runtime.materialization.conductor,
+        paths: mediapm_conductor::config::RuntimePathsConfig { step_outputs: step_outputs.into() },
+        lifecycle: runtime.lifecycle.conductor,
+        cas: runtime.cas,
+        step_outputs: runtime.step_outputs,
+        instance_key_secret: runtime.instance_key_secret,
+    };
+    Ok(())
 }
 
-/// Writes the grouped step-output policy into the generated document.
+/// The directory the conductor resolves a relative runtime path against.
 ///
-/// The conductor's resolved runtime config owns the effective settings at run
-/// time, so the generated half must carry mediapm's effective policy before a
-/// boot; the user document stays authoritative for its own edits.
+/// The conductor derives it from the first document it loads, in rank order:
+/// `mediapm.conductor.ncl` then `mediapm.conductor.generated.ncl` (see
+/// [`conductor_config_sources`](crate::conductor_bridge::documents::conductor_config_sources)).
+/// Only existing documents count, so a moved
+/// conductor config directory moves the base with it. When neither document
+/// exists, this sync is about to write the generated one, so its directory is
+/// the first source the next conductor load will see; the conductor's own
+/// fallback (`conductor_dir`, the runtime root here) only applies to a load
+/// that never sees either document.
+fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
+    let outermost = if paths.conductor_user_ncl.exists() {
+        &paths.conductor_user_ncl
+    } else {
+        &paths.conductor_generated_ncl
+    };
+    outermost.parent().unwrap_or(paths.root_dir.as_path()).to_path_buf()
+}
+
+/// Resolves the step-outputs directory a document setting stands for.
+///
+/// A stated path (relative or absolute) already resolves correctly at run time
+/// against the outermost config file's directory, so it is kept as stated. An
+/// omitted setting means `<conductor dir>/outputs`, which is written relative to
+/// that same config directory so the generated document names no host path
+/// unless the two trees share none.
+fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: &Path) -> PathBuf {
+    if stated.as_os_str().is_empty() {
+        relative_path_from(config_dir, &conductor_dir.join("outputs"))
+    } else {
+        stated.to_path_buf()
+    }
+}
+
+/// Expresses `target` relative to `base` when they share a root.
+///
+/// A differing Windows drive or verbatim prefix leaves no relative path, so the
+/// target is returned absolute -- a valid spelling in the document, not a
+/// fallback. Prefix comparison is `Component` equality, which compares a drive
+/// letter case-sensitively (`C:` differs from `c:`) and a verbatim prefix by its
+/// exact text; a same-drive-different-case base therefore also yields the
+/// absolute target. That branch is Windows-only and `Component::Prefix` cannot
+/// be constructed on other hosts, so it is documented rather than tested here.
+/// An empty result (the two paths are equal) becomes `.`, because the empty
+/// string is the document's "omitted" sentinel.
+fn relative_path_from(base: &Path, target: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let base_components: Vec<Component<'_>> = base.components().collect();
+    let target_components: Vec<Component<'_>> = target.components().collect();
+    if let (Some(Component::Prefix(base_prefix)), Some(Component::Prefix(target_prefix))) =
+        (base_components.first(), target_components.first())
+        && base_prefix != target_prefix
+    {
+        return target.to_path_buf();
+    }
+    let common = base_components
+        .iter()
+        .zip(&target_components)
+        .take_while(|(base_component, target_component)| base_component == target_component)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..base_components.len() {
+        relative.push("..");
+    }
+    for component in &target_components[common..] {
+        relative.push(component.as_os_str());
+    }
+    if relative.as_os_str().is_empty() { PathBuf::from(".") } else { relative }
+}
+
+/// Writes the full conductor-owned runtime into the generated document.
+///
+/// The conductor boot merges user and generated documents; refreshing the
+/// generated half first makes the user-owned `mediapm.ncl` authoritative over
+/// every runtime setting, not only the ones this build happens to default
+/// differently.
 ///
 /// This refreshes a document that already exists: boot never creates the
 /// optional generated document, so the first sync's write is the creation path
-/// and stamps the policy itself.
+/// and stamps the runtime itself.
 ///
 /// # Errors
 ///
 /// Returns a document I/O or encode error when the generated file cannot be
 /// read or written.
-pub(crate) fn mirror_step_output_policy_into_generated_document(
+pub(crate) fn mirror_runtime_into_generated_document(
     paths: &MediaPmPaths,
-    policy: crate::config::RuntimeStepOutputConfig,
+    runtime: &MediaRuntimeStorage,
 ) -> Result<(), MediaPmError> {
     let mut document = load_conductor_generated_document(paths)?;
-    stamp_step_output_policy(&mut document, policy);
+    stamp_conductor_runtime(&mut document, runtime, paths)?;
     save_conductor_generated_document(paths, &document)
 }
 
@@ -2549,13 +2672,17 @@ pub(crate) async fn reconcile_desired_tools(
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
+    let runtime = runtime_with(
+        secret_policy,
+        platform_inherited_env_vars.clone(),
+        library_payload_staging,
+        crate::config::RuntimeStepOutputConfig::default(),
+    );
     reconcile_desired_tools_until(
         workspace_cas,
         paths,
-        secret_policy,
+        &runtime,
         desired_tools,
-        platform_inherited_env_vars,
-        library_payload_staging,
         recheck_override,
         state,
         cache_root_override,
@@ -2563,7 +2690,6 @@ pub(crate) async fn reconcile_desired_tools(
         progress_group,
         overall_bar,
         None,
-        crate::config::RuntimeStepOutputConfig::default(),
         CacheTtls::default(),
     )
     .await
@@ -2590,25 +2716,23 @@ fn tools_phase_timeout(deadline: PhaseDeadline) -> MediaPmError {
 /// succeeded within the budget finishes its writes, because a timeout reported
 /// after committed writes would call committed work a failure.
 ///
-/// `step_output_policy` is mediapm's already-resolved step-output setting. The
-/// phase stamps it on the generated document it writes, so the conductor run
-/// that follows sees the same `save` and retention the user document states,
-/// even in a workspace whose generated document did not exist at boot.
+/// `runtime` is mediapm's already-resolved runtime storage. The phase stamps
+/// every conductor-owned setting from it on the generated document it writes,
+/// so the conductor run that follows sees the same values the user document
+/// states, even in a workspace whose generated document did not exist at boot.
 #[expect(
     clippy::too_many_lines,
     reason = "reconciliation runs the provisioning phase sequence in strict order; splitting would obscure the ordering invariant"
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "reconciliation entrypoint; all 15 parameters are distinct required inputs"
+    reason = "reconciliation entrypoint; all 12 parameters are distinct required inputs"
 )]
 pub(crate) async fn reconcile_desired_tools_until(
     workspace_cas: Arc<FileSystemCas>,
     paths: &MediaPmPaths,
-    secret_policy: MediapmSecretPolicy,
+    runtime: &MediaRuntimeStorage,
     desired_tools: &BTreeMap<String, serde_json::Value>,
-    platform_inherited_env_vars: &PlatformInheritedEnvVars,
-    library_payload_staging: PayloadStaging,
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
     cache_root_override: Option<&Path>,
@@ -2616,7 +2740,6 @@ pub(crate) async fn reconcile_desired_tools_until(
     progress_group: &dyn ProgressScreenApi,
     overall_bar: Option<Arc<dyn ProgressBarApi>>,
     deadline: Option<PhaseDeadline>,
-    step_output_policy: crate::config::RuntimeStepOutputConfig,
     cache_ttls: CacheTtls,
 ) -> Result<ToolSyncOutcome, MediaPmError> {
     // A budget already spent before the phase starts is reported before any
@@ -2684,22 +2807,11 @@ pub(crate) async fn reconcile_desired_tools_until(
     // 1. Load or create generated document.
     let mut generated_doc = load_conductor_generated_document(paths)?;
 
-    // The caller resolved `mediapm.ncl` once. Mirroring that policy into the
-    // generated half means the next boot cannot pick up a stale value from a
-    // document this run is about to replace.
-    stamp_secret_policy(&mut generated_doc, secret_policy);
-
-    // The document records which env var names each platform inherits, the
-    // same fact `mediapm.ncl` declares under
-    // `environment.platform_inherited_env_vars`. It is written here rather
-    // than per tool because the map is keyed by platform, not by tool id: it
-    // describes the document as a whole, and the orchestration runtime's env
-    // fold reads it from there. The resolved value is already fully
-    // populated, so it is copied as is: an absent platform resolved to its
-    // default list and an explicitly stated list, even when empty, survived
-    // resolution unchanged.
-    generated_doc.runtime.environment.platform_inherited_env_vars =
-        platform_inherited_env_vars.clone();
+    // The caller resolved `mediapm.ncl` once. Mirroring the whole conductor-
+    // owned runtime into the generated half means the next boot cannot pick up
+    // a stale value from a document this run is about to replace, and every
+    // setting is stated explicitly, defaults included.
+    stamp_conductor_runtime(&mut generated_doc, runtime, paths)?;
 
     // 1a. Load the user-owned conductor document, if present, rejecting
     //     reserved-namespace collisions (two-file model, condition 2). The
@@ -3153,7 +3265,7 @@ pub(crate) async fn reconcile_desired_tools_until(
             &deployments,
             &live_keys,
             &tool_staging_choices,
-            library_payload_staging,
+            runtime.materialization.conductor.payload_staging,
         );
 
         // 5. Write generated runtime env file from tool runtimes (keyed by
@@ -3185,14 +3297,12 @@ pub(crate) async fn reconcile_desired_tools_until(
         // user document that names a hash only the media plan declares; the
         // reader's next attempt succeeds once the second save lands.
         //
-        // The step-output policy is stamped on every creation of this document
-        // and on every write that refreshes a policy (this tail, the media
-        // workflow reconcile, and the boot mirror). This is the first write of a
-        // fresh workspace's generated document, and boot never creates one (it
-        // only refreshes an existing file), so without this stamp the first sync
-        // would run the conductor on its defaults and ignore `mediapm.ncl`'s
-        // `save` and retention.
-        stamp_step_output_policy(&mut generated_doc, step_output_policy);
+        // The full conductor-owned runtime was stamped when the document was
+        // loaded (see `stamp_conductor_runtime`), so this save and the media
+        // workflow reconcile that follows both carry it. This is the first write
+        // of a fresh workspace's generated document, and boot never creates one
+        // (it only refreshes an existing file), so the stamp is what keeps the
+        // first conductor run from seeing its own defaults.
         save_conductor_generated_document(paths, &generated_doc)?;
 
         // 6. Prune filesystem tool directories not in the active set. The

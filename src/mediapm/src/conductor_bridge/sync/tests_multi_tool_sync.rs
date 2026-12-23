@@ -878,13 +878,17 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
     )]);
     let tracker = RecordingProgressTracker::new();
 
+    let runtime = runtime_with(
+        TEST_SECRET_POLICY,
+        PlatformInheritedEnvVars::default(),
+        PayloadStaging::InPlace,
+        crate::config::RuntimeStepOutputConfig::default(),
+    );
     let result = reconcile_desired_tools_until(
         workspace_cas,
         &paths,
-        TEST_SECRET_POLICY,
+        &runtime,
         &desired_tools,
-        &PlatformInheritedEnvVars::default(),
-        PayloadStaging::InPlace,
         override_recheck,
         &state,
         Some(cache_root_tmp.path()),
@@ -892,7 +896,6 @@ async fn assert_always_recheck_serves_a_fresh_metadata_entry(
         &tracker,
         None,
         None,
-        crate::config::RuntimeStepOutputConfig::default(),
         CacheTtls::default(),
     )
     .await;

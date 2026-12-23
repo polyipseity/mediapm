@@ -10,9 +10,11 @@
 //! Mediapm machine state (`state.json`) and conductor runtime state live in
 //! mediapm config and the conductor runtime state file respectively, not here.
 
+#[cfg(test)]
+use mediapm_conductor::encode_document;
 use mediapm_conductor::{
     ConfigSource, NickelDocument, ToolKindSpec, ToolRuntime, ToolSpec, decode_document,
-    encode_document, tools,
+    encode_document_explicit, tools,
 };
 
 use crate::conductor_bridge::constants::MEDIAPM_TOOL_ID_PREFIX;
@@ -128,6 +130,11 @@ fn load_conductor_document(
 }
 
 /// Encodes and writes a conductor NCL document to disk.
+///
+/// The user document keeps the ordinary minimal encoding; the generated one
+/// goes through [`save_conductor_generated_document`], which states the runtime
+/// explicitly. Only tests write a user document from this module.
+#[cfg(test)]
 fn save_conductor_document(
     path: &std::path::Path,
     document: &NickelDocument,
@@ -183,11 +190,23 @@ pub(crate) fn load_conductor_generated_document(
 }
 
 /// Saves the conductor generated document (`.ncl`) to disk (only if changed).
+///
+/// The generated document states every conductor-owned runtime setting in full
+/// (see [`encode_document_explicit`]): it is machine-owned, so a reader must not
+/// have to know this build's defaults to know what the workspace asked for. The
+/// user document keeps the ordinary minimal encoding.
 pub(crate) fn save_conductor_generated_document(
     paths: &MediaPmPaths,
     document: &NickelDocument,
 ) -> Result<(), MediaPmError> {
-    save_conductor_document(&paths.conductor_generated_ncl, document, "conductor generated NCL")
+    let bytes = encode_document_explicit(document.clone()).map_err(|e| {
+        MediaPmError::ConductorDocument {
+            operation: "encoding conductor generated NCL".to_string(),
+            path: paths.conductor_generated_ncl.clone(),
+            detail: e.to_string(),
+        }
+    })?;
+    write_bytes_if_changed(&paths.conductor_generated_ncl, &bytes, "saving conductor generated NCL")
 }
 
 /// Registers missing builtin tool definitions into the generated document.

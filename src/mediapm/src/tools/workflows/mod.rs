@@ -1943,8 +1943,10 @@ mod tests {
             saved.external_data.keys().any(|hash| hash.to_string() == USER_HASH),
             "the user document's referenced hash must be added as a placeholder"
         );
-        let handed =
-            mediapm_conductor::encode_document(generated_doc).expect("encode handed document");
+        // The saved file is the explicit encoding, so the handed document is
+        // compared under that same encoding rather than the minimal one.
+        let handed = mediapm_conductor::encode_document_explicit(generated_doc)
+            .expect("encode handed document");
         assert_eq!(handed, saved_bytes, "the handed document must be the saved file content");
     }
 
