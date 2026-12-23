@@ -17,7 +17,7 @@ use crate::api::{
     RuntimeStoragePaths, StepOutputsRequest,
 };
 use crate::config::documents::NickelDocument;
-use crate::config::source::ConfigSource;
+use crate::config::source::{ConfigOrigin, ConfigSource};
 use crate::config::versions;
 use crate::config::{ExternalDataEntry, InstanceKeySecretConfig};
 use crate::error::{ConductorError, ShutdownError};
@@ -961,7 +961,13 @@ where
     ///
     /// Loads the first user config document found in `conductor_dir`, appends
     /// a managed tool spec, and persists the document.  If no config document
-    /// exists yet, creates `config.ncl` as the initial document.
+    /// exists yet, creates `conductor.ncl` as the initial document.
+    ///
+    /// The legacy `config.ncl` name is still read and updated when it is the
+    /// document a project already has, but it is never created: `conductor.ncl`
+    /// is the canonical user document, and a new file is always that name. A
+    /// generated document (`*.generated.ncl`) is machine-owned and never a
+    /// tool-edit target.
     ///
     /// Every content-map hash the imported tool names is declared in that
     /// document's `external_data`, because encoding refuses a document that
@@ -992,9 +998,9 @@ where
         content_map: BTreeMap<String, String>,
     ) -> Result<(), ConductorError> {
         let config_dir = &self.storage_paths.conductor_dir;
-        // Pick the first user config file, or create config.ncl.
-        let config_path =
-            find_first_config(config_dir).unwrap_or_else(|| config_dir.join("config.ncl"));
+        // Pick the first user config file, or create conductor.ncl.
+        let config_path = find_first_config(config_dir)
+            .unwrap_or_else(|| config_dir.join(CONDUCTOR_USER_DOCUMENT_NAME));
 
         // Check for duplicate tool name across ALL existing configs (merged view).
         let config_paths = discover_config_paths(self.storage_paths())?;
@@ -2113,26 +2119,165 @@ pub(crate) fn outermost_config_dir(config_paths: &[ConfigSource], conductor_dir:
     std::path::absolute(&dir).unwrap_or(dir)
 }
 
+/// File name of the standalone user configuration document.
+///
+/// It is read from the parent of the runtime directory when present there,
+/// and from the runtime directory itself otherwise.
+pub(crate) const CONDUCTOR_USER_DOCUMENT_NAME: &str = "conductor.ncl";
+
+/// File name of the machine-owned standalone configuration document.
+pub(crate) const CONDUCTOR_GENERATED_DOCUMENT_NAME: &str = "conductor.generated.ncl";
+
+/// File name the standalone conductor used to create for the user document.
+///
+/// Kept readable (and writable when it is the document a project already has)
+/// so an existing runtime keeps working; nothing creates a new one.
+pub(crate) const LEGACY_CONDUCTOR_CONFIG_NAME: &str = "config.ncl";
+
 /// Returns the path of the first user config file in `conductor_dir`, or
 /// `None` if no such file exists.
+///
+/// Search order is fixed so `add_tool_config` and `remove_tool_config` edit
+/// the same document every run: the root `conductor.ncl` above the runtime
+/// directory, the runtime directory's own `conductor.ncl`, the legacy
+/// `config.ncl`, then any other user-owned `.ncl` fragment sorted by path.
+/// Generated documents (`*.generated.ncl`) are machine-owned and skipped.
 fn find_first_config(conductor_dir: &Path) -> Option<PathBuf> {
-    // Check for root configs at the parent first.
     if let Some(parent) = conductor_dir.parent() {
-        let candidate = parent.join("conductor.ncl");
+        let candidate = parent.join(CONDUCTOR_USER_DOCUMENT_NAME);
         if candidate.exists() {
             return Some(candidate);
         }
     }
-    // Fall back to scanning conductor_dir.
-    if let Ok(entries) = std::fs::read_dir(conductor_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "ncl") {
-                return Some(path);
-            }
-        }
+    let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
+    if user.exists() {
+        return Some(user);
     }
-    None
+    let legacy = conductor_dir.join(LEGACY_CONDUCTOR_CONFIG_NAME);
+    if legacy.exists() {
+        return Some(legacy);
+    }
+    let mut fragments: Vec<PathBuf> = std::fs::read_dir(conductor_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "ncl"))
+        .filter(|path| {
+            !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".generated."))
+        })
+        .collect();
+    fragments.sort();
+    fragments.into_iter().next()
+}
+
+/// Creates the standalone configuration documents.
+///
+/// The standalone layout has a user document (`conductor.ncl`) and a
+/// machine-owned generated document (`conductor.generated.ncl`).
+///
+/// A missing user document is created as the minimal schema-valid document
+/// (`{ version = <latest> }`, [`versions::encode_user_document`]): it is
+/// owner intent, and an all-explicit user footing at rank 0 would outrank the
+/// generated document in the ranked merge forever for values the owner never
+/// chose. This is the documented exception in
+/// [`versions::CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS`]. It is created
+/// only when the project has none at all: a legacy `config.ncl` is a user
+/// document too, and an existing user document is never rewritten.
+///
+/// The generated document is the explicit snapshot of the effective
+/// user-plus-default policy ([`versions::encode_generated_document`]). It is
+/// merged from user-owned sources only, so the generated file is never an
+/// input to its own rewrite, and it is rewritten whenever that policy changes.
+/// A write whose bytes already match is skipped, so a repeated boot leaves the
+/// timestamp alone. Its documented exceptions are
+/// [`versions::CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS`].
+///
+/// `paths.step_outputs` is recorded relative to the directory the run resolves
+/// it against (the outermost config document's directory) when the user
+/// documents do not state it, which is why it is computed here.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when discovery or merging fails, a document
+/// cannot be encoded, or a document cannot be written.
+pub(crate) fn ensure_config_documents(paths: &RuntimeStoragePaths) -> Result<(), ConductorError> {
+    // Explicitly wired documents belong to their caller; the conductor does
+    // not create defaults beside them.
+    if !paths.config_doc_paths.is_empty() {
+        return Ok(());
+    }
+    let conductor_dir = &paths.conductor_dir;
+    let user_sources: Vec<ConfigSource> = discover_config_paths(paths)?
+        .into_iter()
+        .filter(|source| source.origin() == ConfigOrigin::User)
+        .collect();
+    let config_dir = outermost_config_dir(&user_sources, conductor_dir);
+    let step_outputs_root = crate::outputs::step_outputs_root(conductor_dir);
+    let step_outputs = path_relative_to(&step_outputs_root, &config_dir);
+
+    if user_sources.is_empty() {
+        write_user_document(&conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME))?;
+    }
+
+    // Merge user-owned sources only: the generated document is one of the
+    // discovered sources, and feeding it back in would resurrect a value the
+    // owner just deleted.
+    let mut policy = versions::merge_document_sources(&user_sources)?;
+    if policy.runtime.paths.step_outputs.as_os_str().is_empty() {
+        policy.runtime.paths.step_outputs = step_outputs;
+    }
+    let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
+    write_config_document(&generated_path, &versions::encode_generated_document(policy)?)
+}
+
+/// Writes the minimal user document at `path` when it is missing.
+///
+/// The file belongs to its owner: an existing one is never rewritten.
+fn write_user_document(path: &Path) -> Result<(), ConductorError> {
+    if path.exists() {
+        return Ok(());
+    }
+    write_config_document(path, &versions::encode_user_document()?)
+}
+
+/// Writes `bytes` at `path` atomically, unless the file already holds them.
+///
+/// A repeated boot with unchanged content leaves the file's timestamp alone.
+fn write_config_document(path: &Path, bytes: &[u8]) -> Result<(), ConductorError> {
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
+    mediapm_utils::fs::write_bytes_atomically(path, bytes).map_err(|source| ConductorError::Io {
+        operation: "writing configuration document".to_string(),
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Spells `target` relative to `base` when it lives under it, and absolutely
+/// otherwise.
+///
+/// A relative path is what a document wants: it keeps a config meaningful when
+/// the workspace moves, and it is exactly what the runtime resolves against
+/// the config directory. A target outside `base` has no relative spelling the
+/// resolver would accept, so it stays absolute.
+///
+/// Both operands are absolutized first. `base` comes from
+/// [`outermost_config_dir`], which already resolves it, while `target` is
+/// built from the possibly-relative `--conductor-dir`; comparing one against
+/// the other unresolved would miss the prefix and write a cwd-relative path
+/// that the resolver then re-resolves under the config directory.
+fn path_relative_to(target: &Path, base: &Path) -> PathBuf {
+    let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
+    let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+    match target.strip_prefix(&base) {
+        Ok(relative) => relative.to_path_buf(),
+        Err(_) => target,
+    }
 }
 
 /// Locates the `mediapm-cas` binary by searching the conductor binary's
@@ -4598,5 +4743,216 @@ mod tests {
             Some(&OutputSaveMode::Full),
             "the declared policy survives the import"
         );
+    }
+
+    /// A missing standalone configuration creates a minimal unbannered user
+    /// document and an explicit generated one, and a second call rewrites
+    /// neither.
+    #[test]
+    fn ensure_config_documents_creates_minimal_user_and_explicit_generated_once() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+
+        ensure_config_documents(&paths).expect("create the config documents");
+
+        let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
+        let generated = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
+        let user_bytes = std::fs::read(&user).expect("read conductor.ncl");
+        let generated_bytes = std::fs::read(&generated).expect("read conductor.generated.ncl");
+
+        let user_source = String::from_utf8(user_bytes.clone()).expect("nickel source is utf-8");
+        assert_eq!(
+            user_source.lines().next(),
+            Some("{"),
+            "the user document opens with the Nickel record, not the generated banner: {user_source}"
+        );
+        let user_document = versions::decode_document(&user_bytes)
+            .unwrap_or_else(|error| panic!("user document must decode: {error}"));
+        assert_eq!(
+            user_document.runtime,
+            NickelDocument::default().runtime,
+            "the user document states nothing the owner did not choose"
+        );
+
+        let generated_document = versions::decode_document(&generated_bytes)
+            .unwrap_or_else(|error| panic!("generated document must decode: {error}"));
+        assert_eq!(
+            generated_document.runtime.paths.step_outputs,
+            PathBuf::from("outputs"),
+            "the omitted step-output path is written resolved, relative to the config dir"
+        );
+        let source = String::from_utf8(generated_bytes.clone()).expect("nickel source is utf-8");
+        for group in [
+            "environment",
+            "materialization",
+            "paths",
+            "lifecycle",
+            "cas",
+            "step_outputs",
+            "instance_key_secret",
+        ] {
+            assert!(source.contains(&format!("{group} =")), "{group} must be stated: {source}");
+        }
+
+        let generated_modified = std::fs::metadata(&generated)
+            .expect("generated metadata")
+            .modified()
+            .expect("generated mtime");
+        ensure_config_documents(&paths).expect("a second call is a no-op");
+        assert_eq!(
+            std::fs::read(&generated).expect("read generated again"),
+            generated_bytes,
+            "an unchanged policy is not rewritten"
+        );
+        assert_eq!(
+            std::fs::metadata(&generated).expect("generated metadata").modified().expect("mtime"),
+            generated_modified,
+            "skip-if-unchanged leaves the timestamp alone"
+        );
+        assert_eq!(
+            std::fs::read(&user).expect("read user again"),
+            user_bytes,
+            "the user document is never rewritten"
+        );
+    }
+
+    /// The generated document is the explicit snapshot of the user
+    /// document's policy, and it never reads itself back in.
+    #[test]
+    fn ensure_config_documents_snapshots_user_policy_without_feedback() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let user = conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME);
+        let user_document = NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                lifecycle: crate::config::RuntimeLifecycleConfig {
+                    instance_ttl_seconds: 42,
+                    ..crate::config::RuntimeLifecycleConfig::default()
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            &user,
+            versions::encode_document(user_document).expect("encode the user document"),
+        )
+        .expect("write the user document");
+
+        let paths = RuntimeStoragePaths::new(&conductor_dir);
+        ensure_config_documents(&paths).expect("snapshot the user policy");
+
+        let generated_path = conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME);
+        let read_generated = || {
+            versions::decode_document(&std::fs::read(&generated_path).expect("read generated"))
+                .expect("generated document decodes")
+        };
+        assert_eq!(
+            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            42,
+            "the generated document reflects the user's non-default value"
+        );
+
+        // A hand edit to the generated file is replaced by the user policy,
+        // not merged back into it.
+        let tampered = NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                lifecycle: crate::config::RuntimeLifecycleConfig {
+                    instance_ttl_seconds: 7,
+                    ..crate::config::RuntimeLifecycleConfig::default()
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..NickelDocument::default()
+        };
+        std::fs::write(
+            &generated_path,
+            versions::encode_generated_document(tampered).expect("encode the tampered document"),
+        )
+        .expect("tamper with the generated document");
+
+        ensure_config_documents(&paths).expect("rewrite the generated document");
+        assert_eq!(
+            read_generated().runtime.lifecycle.instance_ttl_seconds,
+            42,
+            "the generated file is not an input to its own rewrite"
+        );
+    }
+
+    /// A relative target under an absolutized base still gets its relative
+    /// spelling.
+    ///
+    /// `--conductor-dir` is accepted relative, while the config directory is
+    /// already resolved; comparing them unresolved would fall back to the
+    /// cwd-relative target, which the resolver then re-resolves under the
+    /// config directory.
+    #[test]
+    fn path_relative_to_absolutizes_both_operands() {
+        let cwd = std::env::current_dir().expect("current dir");
+        assert_eq!(
+            path_relative_to(Path::new(".conductor/outputs"), &cwd.join(".conductor")),
+            PathBuf::from("outputs")
+        );
+        assert_eq!(
+            path_relative_to(Path::new(".conductor/outputs"), Path::new(".conductor")),
+            PathBuf::from("outputs")
+        );
+        assert_eq!(
+            path_relative_to(Path::new("/elsewhere/outputs"), Path::new(".conductor")),
+            PathBuf::from("/elsewhere/outputs"),
+            "a target outside the base keeps its absolute spelling"
+        );
+    }
+
+    /// A legacy `config.ncl` is the project's user document: it is kept as-is
+    /// and no second user document is created beside it.
+    #[test]
+    fn ensure_config_documents_keeps_a_legacy_config_ncl_as_the_user_document() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let legacy = conductor_dir.join(LEGACY_CONDUCTOR_CONFIG_NAME);
+        let legacy_bytes =
+            versions::encode_document(NickelDocument::default()).expect("encode legacy document");
+        std::fs::write(&legacy, &legacy_bytes).expect("write legacy config.ncl");
+
+        ensure_config_documents(&RuntimeStoragePaths::new(&conductor_dir))
+            .expect("create the missing generated document");
+
+        assert!(
+            !conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME).exists(),
+            "a project that already has a user document gets no second one"
+        );
+        assert_eq!(
+            std::fs::read(&legacy).expect("read legacy document"),
+            legacy_bytes,
+            "an existing user document is never rewritten"
+        );
+        assert!(
+            conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME).exists(),
+            "the generated document is still created"
+        );
+    }
+
+    /// Explicitly wired documents belong to their caller: no defaults are
+    /// created beside them.
+    #[test]
+    fn ensure_config_documents_leaves_explicitly_wired_documents_alone() {
+        let tmp = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let conductor_dir = tmp.path().join(".conductor");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor dir");
+        let paths = RuntimeStoragePaths::new(&conductor_dir).with_config_paths(
+            vec![ConfigSource::user(conductor_dir.join("wired.ncl"))],
+            conductor_dir.join("state.json"),
+        );
+
+        ensure_config_documents(&paths).expect("nothing to do for explicit documents");
+
+        assert!(!conductor_dir.join("wired.ncl").exists());
+        assert!(!conductor_dir.join(CONDUCTOR_USER_DOCUMENT_NAME).exists());
+        assert!(!conductor_dir.join(CONDUCTOR_GENERATED_DOCUMENT_NAME).exists());
     }
 }

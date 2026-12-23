@@ -546,8 +546,8 @@ fn import_tool_declares_imported_content_map_hashes() {
     assert_eq!(run.stdout, "\u{2713} import tool    name=acme  files=2\n");
 
     // No document existed, so the import created the first one it found a slot
-    // for: `config.ncl` under the conductor directory.
-    let saved = std::fs::read(dir.path().join("config.ncl")).expect("read saved document");
+    // for: `conductor.ncl` under the conductor directory.
+    let saved = std::fs::read(dir.path().join("conductor.ncl")).expect("read saved document");
     let document = decode_document(&saved).expect("the saved document satisfies the invariant");
     let tool = document.tools.get("acme").expect("the imported tool is in the document");
     assert_eq!(tool.runtime.content_map.len(), 2);
@@ -591,10 +591,49 @@ fn remove_tool_retires_imported_external_data_declarations() {
     ]);
     assert!(removed.success, "remove tool failed; stderr: {}", removed.stderr);
 
-    let saved = std::fs::read(dir.path().join("config.ncl")).expect("read saved document");
+    let saved = std::fs::read(dir.path().join("conductor.ncl")).expect("read saved document");
     let document = decode_document(&saved).expect("the saved document is still valid");
     assert!(!document.tools.contains_key("acme"));
     assert!(document.external_data.is_empty(), "the removed tool's declarations were retired");
+}
+
+/// A boot with no configuration seeds both standalone documents, so a project
+/// needs no hand-written file to start.
+///
+/// The user document is the minimal schema-valid one (no generated banner):
+/// it is intent, and an all-explicit footing would outrank the generated
+/// document for values the owner never chose. The generated document is the
+/// explicit snapshot, so it states the resolved step-output path.
+#[test]
+fn boot_creates_the_standalone_config_documents() {
+    let dir = mediapm_utils::temp::output_dir().expect("artifact dir");
+    let root = dir.path().to_str().expect("artifact dir is utf-8");
+
+    let run = run_binary(&["--no-use-instance-key-secret", "--conductor-dir", root, "status"]);
+    assert!(run.success, "status failed; stderr: {}", run.stderr);
+
+    let user = std::fs::read(dir.path().join("conductor.ncl")).expect("boot creates conductor.ncl");
+    let generated = std::fs::read(dir.path().join("conductor.generated.ncl"))
+        .expect("boot creates conductor.generated.ncl");
+    let user_source = std::str::from_utf8(&user).expect("nickel source is utf-8");
+    assert!(
+        !user_source.contains("GENERATED FILE"),
+        "the user document is not machine-owned: {user_source}"
+    );
+    let user_document = decode_document(&user).expect("the created user document satisfies v12");
+    let generated_document =
+        decode_document(&generated).expect("the created generated document satisfies v12");
+    assert_eq!(
+        user_document.runtime,
+        mediapm_conductor::config::ConductorRuntimeConfig::default(),
+        "the user document states nothing the owner did not choose"
+    );
+    assert_eq!(
+        generated_document.runtime.paths.step_outputs,
+        std::path::PathBuf::from("outputs"),
+        "the generated document states the resolved step-output path"
+    );
+    assert!(!dir.path().join("config.ncl").exists(), "the legacy name is never created");
 }
 
 /// `status` prints the CAS convergence snapshot followed by conductor GC state.

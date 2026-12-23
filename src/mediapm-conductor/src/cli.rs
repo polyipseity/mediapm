@@ -230,6 +230,10 @@ async fn ensure_conductor() -> Result<&'static Conductor<ConfiguredCas>, Conduct
                 &conductor_dir,
                 crate::runtime_env::default_runtime_env_file_names(),
             )?;
+            // Seed the standalone config documents before discovery reads
+            // them: a missing user document gets its minimal default, and the
+            // generated document is refreshed from the user-owned policy.
+            crate::conductor_impl::ensure_config_documents(&paths)?;
             let (cas, config_paths, runtime) = open_configured_cas(&paths).await?;
             let boot = crate::conductor_impl::boot_secret_mode(
                 &config_paths,

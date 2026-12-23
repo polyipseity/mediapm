@@ -36,7 +36,7 @@ async fn add_tool_config_declares_imported_content_map_hashes() {
         .add_tool_config("acme", Some("acme"), content_map(&[("a.txt", a), ("b.txt", b)]))
         .expect("the import declares what it writes");
 
-    let document = saved_document(&tc, "config.ncl");
+    let document = saved_document(&tc, "conductor.ncl");
     assert_eq!(
         document.tools["acme"].runtime.content_map,
         content_map(&[("a.txt", a), ("b.txt", b)])
@@ -106,12 +106,36 @@ async fn add_tool_config_is_idempotent_for_repeat_imports() {
         .add_tool_config("second", Some("second"), content_map(&[("payload.bin", hash)]))
         .expect("second import of the same hash");
 
-    let document = saved_document(&tc, "config.ncl");
+    let document = saved_document(&tc, "conductor.ncl");
     assert_eq!(document.tools.len(), 2);
     assert_eq!(document.external_data.len(), 1);
     assert_eq!(
         document.external_data.get(&hash),
         Some(&ExternalDataEntry { description: None, save_mode: OutputSaveMode::Saved })
     );
+    tc.shutdown().await;
+}
+
+/// A project that still has the legacy `config.ncl` keeps it as its user
+/// document: the import edits it and creates no `conductor.ncl` beside it.
+#[tokio::test]
+async fn add_tool_config_updates_a_legacy_config_ncl_instead_of_creating_a_new_document() {
+    let tc = TestConductor::new();
+    let legacy = tc.path().join("config.ncl");
+    let legacy_bytes =
+        mediapm_conductor::encode_document(mediapm_conductor::NickelDocument::default())
+            .expect("encode the legacy document");
+    std::fs::write(&legacy, &legacy_bytes).expect("write legacy config.ncl");
+
+    tc.conductor()
+        .add_tool_config("acme", Some("acme"), content_map(&[("a.txt", Hash::from_content(b"a"))]))
+        .expect("the import edits the legacy document");
+
+    assert!(
+        !tc.path().join("conductor.ncl").exists(),
+        "a legacy user document is never shadowed by a newly created conductor.ncl"
+    );
+    let document = saved_document(&tc, "config.ncl");
+    assert!(document.tools.contains_key("acme"), "the import reached the legacy document");
     tc.shutdown().await;
 }

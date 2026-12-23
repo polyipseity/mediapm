@@ -50,7 +50,8 @@ pub use conductor_impl::Conductor;
 pub use config::documents::{NickelDocument, tool_literal_env_vars};
 pub use config::source::{ConfigOrigin, ConfigSource, ConfigSourceParseError};
 pub use config::versions::{
-    decode_document, encode_document, encode_document_explicit, merge_document_sources,
+    decode_document, encode_document, encode_document_explicit, encode_generated_document,
+    merge_document_sources,
 };
 pub use config::{
     ConfigPayloadStaging, ExternalDataEntry, InputBinding, OutputCaptureSpec, OutputPolicy,

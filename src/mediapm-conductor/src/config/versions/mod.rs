@@ -369,6 +369,100 @@ pub fn encode_document_explicit(
     encode_document_with(document, true)
 }
 
+/// One schema field an all-explicit configuration document deliberately
+/// omits.
+///
+/// The exception lists below are the only accepted reason for an explicit
+/// document to leave a schema field out. Adding an entry needs an owner
+/// justification recorded in [`reason`](Self::reason): the all-explicit ruling
+/// exists so a reader never has to know this build's defaults, and an
+/// unjustified omission puts that back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitFieldException {
+    /// Dotted path of the field within the document.
+    pub field: &'static str,
+    /// Why the field is omitted; empty is refused by the coverage test.
+    pub reason: &'static str,
+}
+
+/// Schema fields `conductor.ncl` deliberately leaves out of its explicit
+/// default.
+///
+/// The whole document is the exception: it is user-owned intent, so a missing
+/// file is created as the minimal schema-valid document
+/// ([`encode_user_document`]) rather than an all-explicit one. An all-explicit
+/// user footing at rank 0 would outrank the generated document in the ranked
+/// merge for values the owner never chose, permanently pinning this build's
+/// defaults above the generated values.
+pub const CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] =
+    &[ExplicitFieldException {
+        field: "*",
+        reason: "user-owned intent: a missing file is created as the minimal schema-valid \
+                 document, because an all-explicit user footing would outrank the generated \
+                 document in the ranked merge for values the owner never chose",
+    }];
+
+/// Schema fields `conductor.generated.ncl` deliberately leaves out of its
+/// explicit form.
+///
+/// Empty: the generated document is machine-owned, so every schema field is
+/// written and a reader never has to know this build's defaults.
+pub const CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] = &[];
+
+/// Encodes the minimal schema-valid user document, `{ version = <latest> }`.
+///
+/// The user document is intent, not machine state: every field but the
+/// version marker has a contract default, so the created file states nothing
+/// the owner did not choose. This is the documented exception to the
+/// all-explicit ruling ([`CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS`]).
+///
+/// Unlike a machine-owned document, the result carries no generated-file
+/// banner: the file belongs to its owner and is written once when missing,
+/// never rewritten.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when Nickel rendering fails.
+pub fn encode_user_document() -> Result<Vec<u8>, ConductorError> {
+    let minimal = serde_json::json!({ "version": latest_version() });
+    mediapm_utils::nickel::render_document_as_nickel(&minimal, "conductor user document")
+        .map_err(ConductorError::Serialization)
+}
+
+/// Encodes one configuration document with every schema field stated.
+///
+/// This is the all-explicit encode path for the conductor's own generated
+/// documents: the top-level envelope fields are written even when empty
+/// ([`v_latest::NickelEnvelopeExplicit`]), and the runtime block is written in
+/// full from the resolved values, defaults included. The caller resolves an
+/// omitted `paths.step_outputs` to the explicit path it stands for before
+/// calling, because only the caller knows the directories it resolves against.
+///
+/// Per-entry payloads (`tools`, `workflows`, `external_data` entries) are
+/// content: they are written as the document records them, and the ordinary
+/// contract round trip validates their shape.
+///
+/// # Errors
+///
+/// Returns [`ConductorError`] when the document cannot be converted to the
+/// latest schema, validation fails, or Nickel rendering fails.
+pub fn encode_generated_document(
+    document: crate::config::NickelDocument,
+) -> Result<Vec<u8>, ConductorError> {
+    document.validate_external_data_invariant()?;
+    document.validate_payload_staging_invariant()?;
+    let runtime = document.runtime.clone();
+    let mut envelope = into_boundary(document);
+    envelope.runtime = v_latest::ConductorRuntimeConfigLatest::from_runtime_explicit(runtime)
+        .map_err(ConductorError::Serialization)?;
+    let bytes = mediapm_utils::nickel::render_document_as_nickel(
+        &v_latest::NickelEnvelopeExplicit(envelope),
+        "configuration document",
+    )
+    .map_err(ConductorError::Serialization)?;
+    Ok(mediapm_utils::generated::prepend_banner(&bytes))
+}
+
 /// Shared body of [`encode_document`] and [`encode_document_explicit`].
 fn encode_document_with(
     document: crate::config::NickelDocument,
@@ -2507,6 +2601,294 @@ mod tests {
             .expect_err("a real difference must still conflict");
         assert!(
             format!("{error}").contains("payload_staging"),
+            "the conflict must name the field: {error}"
+        );
+    }
+
+    /// Every fixed schema field of a conductor document, as dotted paths.
+    ///
+    /// Top-level envelope keys plus every group and leaf of the runtime block.
+    /// Per-entry payloads (`tools.<name>.*`, workflow steps, external-data
+    /// entries) are content rather than schema fields: they are written as the
+    /// document records them and validated by the contract round trip below.
+    const CONDUCTOR_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
+        "version",
+        "tools",
+        "workflows",
+        "external_data",
+        "runtime",
+        "runtime.environment",
+        "runtime.environment.platform_inherited_env_vars",
+        "runtime.environment.platform_inherited_env_vars.windows",
+        "runtime.environment.platform_inherited_env_vars.linux",
+        "runtime.environment.platform_inherited_env_vars.macos",
+        "runtime.materialization",
+        "runtime.materialization.payload_staging",
+        "runtime.paths",
+        "runtime.paths.step_outputs",
+        "runtime.lifecycle",
+        "runtime.lifecycle.instance_ttl_seconds",
+        "runtime.lifecycle.conductor_maintenance_interval_seconds",
+        "runtime.lifecycle.cas_maintenance_interval_seconds",
+        "runtime.lifecycle.provisioned_tool_ttl_seconds",
+        "runtime.lifecycle.cas_reconstructed_cache_ttl_seconds",
+        "runtime.cas",
+        "runtime.cas.verify_on_read",
+        "runtime.cas.verify_on_read.always",
+        "runtime.cas.verify_on_read.modified",
+        "runtime.cas.verify_on_read.sample",
+        "runtime.cas.verify_on_read.sample.denominator",
+        "runtime.cas.verify_on_read.stale",
+        "runtime.cas.verify_on_read.stale.timeout_seconds",
+        "runtime.step_outputs",
+        "runtime.step_outputs.save",
+        "runtime.step_outputs.retention_seconds",
+        "runtime.instance_key_secret",
+        "runtime.instance_key_secret.use_secret",
+        "runtime.instance_key_secret.require_generated_format",
+    ];
+
+    /// A default document whose step-output path is resolved and spelled.
+    fn explicit_default_document(step_outputs: &str) -> NickelDocument {
+        NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                paths: crate::config::RuntimePathsConfig {
+                    step_outputs: std::path::PathBuf::from(step_outputs),
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..NickelDocument::default()
+        }
+    }
+
+    /// Collects the dotted paths of one JSON value, groups included.
+    ///
+    /// A JSON `null` is not a stated value: an optional leaf whose strategy is
+    /// disabled serializes as `null`, and that is exactly the absence the
+    /// coverage test must see.
+    fn collect_leaf_paths(
+        value: &serde_json::Value,
+        prefix: &str,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        if value.is_null() {
+            return;
+        }
+        out.insert(prefix.to_string());
+        if let serde_json::Value::Object(entries) = value {
+            for (key, entry) in entries {
+                let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                collect_leaf_paths(entry, &path, out);
+            }
+        }
+    }
+
+    /// The schema paths the production encoder actually stated.
+    ///
+    /// Decodes the Nickel source [`encode_generated_document`] wrote and
+    /// re-serializes the presence-preserving envelope: every top-level field
+    /// and runtime group is stated by construction, while a leaf appears only
+    /// when the emitted source carried it. Reading the production output is
+    /// the point: a re-implementation of the encode steps could keep passing
+    /// after the encoder lost a field.
+    fn stated_schema_paths(bytes: &[u8]) -> std::collections::BTreeSet<String> {
+        let (_version, envelope) =
+            decode_document_envelope(bytes).expect("the generated document decodes");
+        let value = serde_json::to_value(v_latest::NickelEnvelopeExplicit(envelope))
+            .expect("the explicit envelope serializes");
+        let mut paths = std::collections::BTreeSet::new();
+        collect_leaf_paths(&value, "", &mut paths);
+        // The root path is the document itself, not a field.
+        paths.remove("");
+        paths
+    }
+
+    /// Schema fields stated only when their verify strategy is enabled.
+    ///
+    /// A disabled strategy is `None`, which emits no nested leaves; the
+    /// fields are legitimate absences rather than encoder gaps in that case.
+    const CONDITIONAL_SCHEMA_FIELDS: &[(&str, &str)] = &[
+        ("runtime.cas.verify_on_read.sample", "stated only when sampled verification is enabled"),
+        (
+            "runtime.cas.verify_on_read.sample.denominator",
+            "stated only when sampled verification is enabled",
+        ),
+        ("runtime.cas.verify_on_read.stale", "stated only when stale verification is enabled"),
+        (
+            "runtime.cas.verify_on_read.stale.timeout_seconds",
+            "stated only when stale verification is enabled",
+        ),
+    ];
+
+    /// The production encoder writes every schema field except the documented
+    /// exceptions, and each exception is a real schema field with a reason.
+    ///
+    /// Both the default document and one with every verify strategy disabled
+    /// are read back from their emitted source. The disabled case moves the
+    /// strategy parameters into [`CONDITIONAL_SCHEMA_FIELDS`], because a
+    /// disabled strategy legitimately states no nested leaves.
+    #[test]
+    fn generated_document_covers_every_schema_field_except_documented_exceptions() {
+        let mut disabled = explicit_default_document("outputs");
+        disabled.runtime.cas.verify_on_read = crate::config::VerifyOnReadConfig::DISABLED;
+
+        let conditional: std::collections::BTreeSet<String> =
+            CONDITIONAL_SCHEMA_FIELDS.iter().map(|(field, _)| (*field).to_string()).collect();
+        let exceptions = CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS;
+        let exception_fields: std::collections::BTreeSet<String> =
+            exceptions.iter().map(|exception| exception.field.to_string()).collect();
+        let schema: std::collections::BTreeSet<String> =
+            CONDUCTOR_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
+
+        for (label, document, conditionally_absent) in [
+            ("defaults", explicit_default_document("outputs"), std::collections::BTreeSet::new()),
+            ("disabled verify", disabled, conditional.clone()),
+        ] {
+            let bytes = encode_generated_document(document)
+                .unwrap_or_else(|error| panic!("{label}: encode the generated document: {error}"));
+            let emitted = stated_schema_paths(&bytes);
+
+            let mut allowed_missing = exception_fields.clone();
+            allowed_missing.extend(conditionally_absent);
+            let uncovered: Vec<&String> = schema
+                .difference(&emitted)
+                .filter(|field| !allowed_missing.contains(*field))
+                .collect();
+            assert!(
+                uncovered.is_empty(),
+                "{label}: schema fields missing from the emitted document: {uncovered:?}"
+            );
+            let emitted_by_exception: Vec<&String> =
+                exception_fields.intersection(&emitted).collect();
+            assert!(
+                emitted_by_exception.is_empty(),
+                "{label}: fields listed as exceptions but still emitted: {emitted_by_exception:?}"
+            );
+            let undocumented: Vec<&String> = emitted.difference(&schema).collect();
+            assert!(
+                undocumented.is_empty(),
+                "{label}: emitted fields absent from the schema list: {undocumented:?}"
+            );
+        }
+
+        for exception in exceptions {
+            assert!(
+                !exception.reason.trim().is_empty(),
+                "exception '{}' needs an owner justification",
+                exception.field
+            );
+            assert!(
+                schema.contains(exception.field),
+                "exception '{}' is not a schema field",
+                exception.field
+            );
+        }
+        for (field, reason) in CONDITIONAL_SCHEMA_FIELDS {
+            assert!(!reason.trim().is_empty(), "conditional field '{field}' needs a reason");
+            assert!(schema.contains(*field), "conditional field '{field}' is not a schema field");
+        }
+    }
+
+    /// A missing user document is the minimal schema-valid document, without
+    /// the generated-file banner.
+    #[test]
+    fn user_document_is_minimal_and_unbannered() {
+        let bytes = encode_user_document().expect("encode the user document");
+        let source = std::str::from_utf8(&bytes).expect("nickel source is utf-8");
+        assert_eq!(
+            source.lines().next(),
+            Some("{"),
+            "the user document opens with the Nickel record, not the generated banner: {source}"
+        );
+        assert!(
+            !source.contains("GENERATED FILE"),
+            "a user document is not machine-owned and carries no banner: {source}"
+        );
+        let decoded = decode_document(&bytes).expect("the minimal document satisfies the contract");
+        assert_eq!(decoded.runtime, NickelDocument::default().runtime);
+        assert!(
+            decoded.tools.is_empty()
+                && decoded.workflows.is_empty()
+                && decoded.external_data.is_empty()
+        );
+    }
+
+    /// The generated document loads back through the contract with the same
+    /// resolved runtime it was written from.
+    #[test]
+    fn generated_document_round_trips_through_the_contract() {
+        let document = explicit_default_document("outputs");
+        let bytes = encode_generated_document(document.clone()).expect("encode generated doc");
+        let decoded = decode_document(&bytes).expect("the generated document satisfies v12");
+
+        assert_eq!(
+            decoded.runtime, document.runtime,
+            "every runtime value survives the round trip"
+        );
+        assert!(decoded.tools.is_empty(), "an empty tool map round-trips as empty");
+        assert!(decoded.workflows.is_empty(), "an empty workflow list round-trips as empty");
+        assert!(decoded.external_data.is_empty(), "an empty external-data map round-trips");
+
+        // The step-output path is written exactly as the caller spelled it,
+        // relative to the config directory, not silently emptied.
+        let source = std::str::from_utf8(&bytes).expect("nickel source is utf-8");
+        assert!(
+            source.contains("step_outputs = \"outputs\""),
+            "the resolved path must be stated: {source}"
+        );
+    }
+
+    /// A generated document's explicit defaults stay weak: a user document at
+    /// rank 0 wins over every value, and only an equal-rank disagreement is a
+    /// conflict.
+    #[test]
+    fn generated_explicit_defaults_stay_weak_under_the_ranked_merge() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let generated = dir.path().join("conductor.generated.ncl");
+        let user = dir.path().join("conductor.ncl");
+
+        std::fs::write(
+            &generated,
+            encode_generated_document(explicit_default_document("outputs")).expect("encode"),
+        )
+        .expect("write generated document");
+        let user_document = NickelDocument {
+            runtime: crate::config::ConductorRuntimeConfig {
+                lifecycle: crate::config::RuntimeLifecycleConfig {
+                    instance_ttl_seconds: 60,
+                    ..crate::config::RuntimeLifecycleConfig::default()
+                },
+                ..crate::config::ConductorRuntimeConfig::default()
+            },
+            ..NickelDocument::default()
+        };
+        std::fs::write(&user, encode_document(user_document).expect("encode user document"))
+            .expect("write user document");
+
+        let merged = merge_document_sources(&[
+            ConfigSource::generated(&generated),
+            ConfigSource::user(&user),
+        ])
+        .expect("a user value beats a generated default");
+        assert_eq!(
+            merged.runtime.lifecycle.instance_ttl_seconds, 60,
+            "rank 0 wins even though the generated document states the default explicitly"
+        );
+
+        // Two documents on the same generated footing that state different
+        // explicit values conflict instead of one silently winning.
+        let other = dir.path().join("other.generated.ncl");
+        let mut conflicting = explicit_default_document("outputs");
+        conflicting.runtime.lifecycle.instance_ttl_seconds = 60;
+        std::fs::write(&other, encode_generated_document(conflicting).expect("encode"))
+            .expect("write second generated document");
+        let error = merge_document_sources(&[
+            ConfigSource::generated(&generated),
+            ConfigSource::generated(&other),
+        ])
+        .expect_err("equal-rank explicit values that differ must conflict");
+        assert!(
+            format!("{error}").contains("instance_ttl_seconds"),
             "the conflict must name the field: {error}"
         );
     }

@@ -1084,6 +1084,34 @@ pub(crate) struct NickelEnvelopeLatest {
     pub(crate) runtime: ConductorRuntimeConfigLatest,
 }
 
+/// Envelope serializer that states every top-level field, empty collections
+/// included.
+///
+/// The ordinary [`NickelEnvelopeLatest`] serialization skips an empty `tools`
+/// or `external_data` map and keeps `workflows` minimal, which is what a
+/// hand-written user document wants. A generated document is the opposite: it
+/// must state every schema field so a reader does not have to know this
+/// build's defaults, so an empty map is still written as `{}` and an empty
+/// workflow list as `[]`.
+pub(crate) struct NickelEnvelopeExplicit(pub(crate) NickelEnvelopeLatest);
+
+impl Serialize for NickelEnvelopeExplicit {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(Some(5))?;
+        map.serialize_entry("version", &self.0.version)?;
+        map.serialize_entry("tools", &self.0.tools)?;
+        map.serialize_entry("workflows", &self.0.workflows)?;
+        map.serialize_entry("external_data", &self.0.external_data)?;
+        map.serialize_entry("runtime", &self.0.runtime)?;
+        map.end()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Bridge: persisted envelope → runtime config types
 // ---------------------------------------------------------------------------
