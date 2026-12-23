@@ -160,9 +160,7 @@ mod tests {
         let previous = crate::config::MediaPmDocument::default();
         crate::config::nickel_io::save_mediapm_document(&path, &previous)
             .expect("publish the document the test starts from");
-        let expected =
-            mediapm_utils::nickel::render_document_as_nickel(&previous, "mediapm document")
-                .expect("render the document the test starts from");
+        let expected = fs::read(&path).expect("read the document the test starts from");
 
         let directory = path.parent().expect("the document's directory").to_path_buf();
         seal_dir(&directory);

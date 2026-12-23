@@ -631,7 +631,6 @@ let MediaRuntimeStorageV15 = {
   cas | RuntimeCasConfigV15 | optional,
   step_outputs | StepOutputConfigV15 | optional,
   instance_key_secret | InstanceKeySecretConfigV15 | default = {},
-  retry_impure | Bool | optional,
   tools | { _ : ToolRequirementV15 } | default = {},
 }
 in
@@ -675,7 +674,9 @@ let _auth_config_v15 = AuthConfigV15 in
 # |||
 # ||| V15 removes the unused `environment.profiler_enabled` knob. Nothing in
 # ||| the workspace implements a profiler, so keeping the value would be
-# ||| configuration no consumer reads. Every other field is preserved.
+# ||| configuration no consumer reads. It also removes `runtime.retry_impure`,
+# ||| dead contract surface since v6: retries are bounded by `max_retries`, so
+# ||| no consumer reads the flag. Every other field is preserved.
 
 # ||| Reads `name`, or `fallback` when the record does not state it.
 let field_or_v15 = fun name fallback record =>
@@ -700,6 +701,7 @@ let migrate_v14_to_v15_fn = fun data =>
     then (drop_field_v15 "environment" runtime) & { environment = environment_v15 }
     else runtime
   in
+  let runtime_v15 = drop_field_v15 "retry_impure" runtime_v15 in
   (drop_field_v15 "version" (drop_field_v15 "runtime" data))
   & { version = 15, runtime = runtime_v15 }
 in

@@ -58,10 +58,15 @@ mod document;
 mod v_latest;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::conductor_bridge::runtime_storage::{
+    conductor_config_base_dir, resolved_step_outputs_root,
+};
 use crate::error::MediaPmError;
+use crate::paths::{MediaPmPathOverrides, MediaPmPaths};
 
 pub use document::MediaPmDocument;
 pub use v_latest::{AuthConfigLatest, MediaRuntimeStorageLatest};
@@ -432,6 +437,238 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
 
         tools: BTreeMap::new(),
     }
+}
+
+/// One schema field a generated config document deliberately does not write.
+///
+/// The exception lists below are the only accepted reason for a generated
+/// document to omit a schema value. Adding an entry needs an owner
+/// justification recorded in [`reason`](Self::reason): the all-explicit
+/// ruling exists so a reader never has to know this build's defaults, and an
+/// unjustified omission puts that back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitFieldException {
+    /// Dotted path of the field within the document.
+    pub field: &'static str,
+    /// Why the field is omitted; empty is refused by the coverage test.
+    pub reason: &'static str,
+}
+
+/// Schema fields `mediapm.ncl` deliberately leaves out of its explicit form.
+///
+/// Empty apart from fields that are not part of the current write surface.
+pub const MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] = &[
+    ExplicitFieldException {
+        field: "runtime.tools",
+        reason: "holding field for tool requirements, which the document states at the top level and the boundary never serializes",
+    },
+];
+
+/// Schema fields `mediapm.conductor.ncl` deliberately leaves out of its
+/// generated default.
+///
+/// The whole document is the exception: it is user-owned intent, so a missing
+/// file is generated as the minimal schema-valid document rather than an
+/// all-explicit one. An all-explicit user footing would outrank the generated
+/// document in the ranked merge for values the user never chose.
+pub const CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] =
+    &[ExplicitFieldException {
+        field: "*",
+        reason: "user-owned intent: a missing file is generated as the minimal schema-valid \
+                 document, because an all-explicit user footing would outrank the generated \
+                 document in the ranked merge for values the user never chose",
+    }];
+
+/// Schema fields `mediapm.conductor.generated.ncl` deliberately leaves out of
+/// its explicit form.
+///
+/// The runtime block is written in full by the conductor's explicit encoder;
+/// what remains minimal is the document content mediapm does not synthesize.
+pub const CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS: &[ExplicitFieldException] = &[
+    ExplicitFieldException {
+        field: "tools.*",
+        reason: "tool specs keep the minimal encoding so a generated default never collides \
+                 with a user document that states another value",
+    },
+    ExplicitFieldException {
+        field: "external_data",
+        reason: "machine-owned entries are written as recorded; an empty map has nothing to \
+                 state and is skipped",
+    },
+];
+
+/// Builds the all-explicit form of one `mediapm.ncl` document.
+///
+/// Every schema value is written from the resolved document model, defaults
+/// included: the runtime boundary is resolved into [`MediaRuntimeStorage`], and
+/// the resolved values are mapped back onto a boundary whose every knob is
+/// stated. Path knobs are spelled relative to `config_dir` (the directory of
+/// the document being written), computed from the layout the document itself
+/// describes, so an omitted path field gets the default the runtime would have
+/// used rather than a host-specific absolute path.
+///
+/// Presence semantics are preserved because this is a resolved model, not a
+/// fresh default: a value the document states survives resolution, and only a
+/// value it omits is filled from the default the resolver already applied.
+///
+/// [`MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS`] names the fields deliberately left
+/// out.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when a path cannot be spelled in the
+/// text document because it is not valid UTF-8.
+pub fn explicit_document(
+    document: &MediaPmDocument,
+    config_dir: &Path,
+) -> Result<MediaPmDocument, MediaPmError> {
+    let base = RuntimeBasePaths {
+        workspace_root: config_dir.to_path_buf(),
+        mediapm_dir: config_dir.join(".mediapm"),
+    };
+    let resolved = resolve_runtime_storage(&document.runtime, &document.auth, &base);
+    let layout = MediaPmPaths::from_root(config_dir).with_overrides(&path_overrides(&resolved));
+
+    // `step_outputs` is the conductor-owned shared path, so both its root and
+    // its spelling use the directory the conductor resolves it against (its
+    // outermost config document's directory), not mediapm's. Both are the
+    // workspace root in the default layout.
+    let conductor_config_dir = conductor_config_base_dir(&layout);
+    let step_outputs_root =
+        resolved_step_outputs_root(&layout, &resolved.paths.conductor.step_outputs);
+
+    let runtime = MediaRuntimeStorageLatest {
+        paths: RuntimePathsConfigLatest {
+            step_outputs: Some(document_path_string(&step_outputs_root, &conductor_config_dir)?),
+            mediapm_dir: Some(document_path_string(&layout.runtime_root, config_dir)?),
+            hierarchy_root_dir: Some(document_path_string(&layout.hierarchy_root_dir, config_dir)?),
+            mediapm_state_config: Some(document_path_string(
+                &layout.mediapm_state_json,
+                config_dir,
+            )?),
+            conductor_config: Some(document_path_string(&layout.conductor_user_ncl, config_dir)?),
+            conductor_generated_config: Some(document_path_string(
+                &layout.conductor_generated_ncl,
+                config_dir,
+            )?),
+            conductor_state_config: Some(document_path_string(
+                &layout.conductor_state_config,
+                config_dir,
+            )?),
+            conductor_schema_dir: Some(document_path_string(
+                &layout.conductor_schema_dir,
+                config_dir,
+            )?),
+            mediapm_schema_dir: layout
+                .schema_export_dir
+                .as_ref()
+                .map(|dir| document_path_string(dir, config_dir))
+                .transpose()?,
+            env_file: Some(document_path_string(&layout.env_file, config_dir)?),
+            env_generated_file: Some(document_path_string(&layout.env_generated_file, config_dir)?),
+        },
+        materialization: RuntimeMaterializationConfigLatest {
+            payload_staging: resolved.materialization.conductor.payload_staging,
+            materialization_preference_order: Some(
+                resolved.materialization.materialization_preference_order.clone(),
+            ),
+            verify_materialization: Some(resolved.materialization.verify_materialization),
+            path_sanitization: Some(resolved.materialization.path_sanitization.clone()),
+        },
+        lifecycle: RuntimeLifecycleConfigLatest {
+            instance_ttl_seconds: Some(resolved.lifecycle.conductor.instance_ttl_seconds),
+            conductor_maintenance_interval_seconds: Some(
+                resolved.lifecycle.conductor.conductor_maintenance_interval_seconds,
+            ),
+            cas_maintenance_interval_seconds: Some(
+                resolved.lifecycle.conductor.cas_maintenance_interval_seconds,
+            ),
+            provisioned_tool_ttl_seconds: Some(
+                resolved.lifecycle.conductor.provisioned_tool_ttl_seconds,
+            ),
+            cas_reconstructed_cache_ttl_seconds: Some(
+                resolved.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
+            ),
+            mediapm_metadata_cache_ttl_seconds: Some(
+                resolved.lifecycle.mediapm_metadata_cache_ttl_seconds,
+            ),
+        },
+        environment: RuntimeEnvironmentConfigLatest {
+            platform_inherited_env_vars: Some(
+                resolved.environment.conductor.platform_inherited_env_vars.clone(),
+            ),
+        },
+        cas: Some(resolved.cas),
+        step_outputs: Some(resolved.step_outputs),
+        instance_key_secret: resolved.instance_key_secret,
+        tools: BTreeMap::new(),
+    };
+
+    Ok(MediaPmDocument {
+        version: defaults::MEDIAPM_DOCUMENT_VERSION,
+        media: document.media.clone(),
+        hierarchy: document.hierarchy.clone(),
+        tools: document.tools.clone(),
+        runtime,
+        auth: AuthConfigLatest {
+            file: Some(document_path_string(&layout.auth_file, config_dir)?),
+            auto_refresh: Some(resolved.auth.auto_refresh),
+            identity_cache_ttl_seconds: Some(resolved.auth.identity_cache_ttl_seconds),
+        },
+        state: None,
+    })
+}
+
+/// Maps a resolved runtime storage onto the path-override bundle
+/// [`MediaPmPaths::with_overrides`] consumes.
+///
+/// Empty paths mean "not stated" and map to `None`, exactly as the service's
+/// own resolution does, so a document that omits a path keeps the layout
+/// default.
+fn path_overrides(resolved: &MediaRuntimeStorage) -> MediaPmPathOverrides {
+    fn stated(path: &Path) -> Option<PathBuf> {
+        if path.as_os_str().is_empty() { None } else { Some(path.to_path_buf()) }
+    }
+
+    MediaPmPathOverrides {
+        mediapm_dir: stated(&resolved.paths.mediapm_dir),
+        hierarchy_root_dir: stated(&resolved.paths.hierarchy_root_dir),
+        conductor_config: stated(&resolved.paths.conductor_config),
+        conductor_generated_config: stated(&resolved.paths.conductor_generated_config),
+        conductor_state_config: stated(&resolved.paths.conductor_state_config),
+        conductor_schema_dir: stated(&resolved.paths.conductor_schema_dir),
+        media_state_config: stated(&resolved.paths.mediapm_state_config),
+        env_file: stated(&resolved.paths.env_file),
+        env_generated_file: stated(&resolved.paths.env_generated_file),
+        auth_file: stated(&resolved.auth.file),
+        mediapm_schema_dir: stated(&resolved.paths.mediapm_schema_dir).map(Some),
+    }
+}
+
+/// Spells one path for a config document, relative to the document's own
+/// directory when the path lives under it.
+///
+/// A relative spelling keeps the document portable across hosts; a path that
+/// shares no root with the config directory is written absolute, which the
+/// schema accepts. The empty relative path is spelled `.`, because the empty
+/// string is the document's "omitted" sentinel.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError::Workflow`] when the path is not valid UTF-8: the
+/// document is text, so a path it cannot spell is refused rather than written
+/// lossily.
+fn document_path_string(path: &Path, config_dir: &Path) -> Result<String, MediaPmError> {
+    let relative = path.strip_prefix(config_dir).unwrap_or(path);
+    let text = relative.to_str().ok_or_else(|| {
+        MediaPmError::Workflow(format!(
+            "config path {} is not valid UTF-8 and cannot be written to the mediapm document",
+            relative.display()
+        ))
+    })?;
+    let text =
+        if std::path::MAIN_SEPARATOR == '\\' { text.replace('\\', "/") } else { text.to_string() };
+    Ok(if text.is_empty() { ".".to_string() } else { text })
 }
 
 /// Writes one versioned schema file, its sibling version modules, and a
@@ -918,6 +1155,7 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
     use super::v_latest::{
@@ -925,10 +1163,11 @@ mod tests {
         RuntimePathsConfigLatest,
     };
     use super::{
-        RuntimeBoundaryDeviations, apply_v11_contract, apply_v12_contract, apply_v13_contract,
-        evaluate_mod_ncl_expression, resolve_materialization_preference_order,
-        resolve_runtime_storage, runtime_boundary, spelled_path, validate_v9_document,
-        validate_v12_document, validate_v14_document,
+        MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS, RuntimeBoundaryDeviations, V15_NCL_SOURCE,
+        apply_v11_contract, apply_v12_contract, apply_v13_contract, evaluate_mod_ncl_expression,
+        explicit_document, resolve_materialization_preference_order, resolve_runtime_storage,
+        runtime_boundary, spelled_path, validate_v9_document, validate_v12_document,
+        validate_v14_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -2034,6 +2273,497 @@ mod tests {
         assert_eq!(
             crate::config::defaults::default_provisioned_tool_ttl_seconds(),
             mediapm_conductor::provision::DEFAULT_PROVISION_TTL_SECONDS
+        );
+    }
+
+    /// The full `mediapm.ncl` schema surface the all-explicit writer must cover.
+    ///
+    /// Pinned to the V15 contract (`v15.ncl`): top-level fields, the runtime
+    /// groups and their leaves, and the auth block. Entries of `media`,
+    /// `hierarchy`, and `tools` are user content written as stated, so the
+    /// groups themselves are the leaves listed here. The contract's
+    /// optional-only leaf records cannot be enumerated through Nickel
+    /// (`std.record.fields` does not see an optional field with no value), so
+    /// this list is the schema's readable form and
+    /// [`schema_field_list_matches_the_v15_contract`] derives the same surface
+    /// from the contract source and fails when the two drift.
+    const MEDIAPM_DOCUMENT_SCHEMA_FIELDS: &[&str] = &[
+        "version",
+        "media",
+        "hierarchy",
+        "tools",
+        "runtime",
+        "runtime.paths",
+        "runtime.paths.step_outputs",
+        "runtime.paths.mediapm_dir",
+        "runtime.paths.hierarchy_root_dir",
+        "runtime.paths.mediapm_state_config",
+        "runtime.paths.conductor_config",
+        "runtime.paths.conductor_generated_config",
+        "runtime.paths.conductor_state_config",
+        "runtime.paths.conductor_schema_dir",
+        "runtime.paths.mediapm_schema_dir",
+        "runtime.paths.env_file",
+        "runtime.paths.env_generated_file",
+        "runtime.materialization",
+        "runtime.materialization.payload_staging",
+        "runtime.materialization.materialization_preference_order",
+        "runtime.materialization.verify_materialization",
+        "runtime.materialization.path_sanitization",
+        "runtime.lifecycle",
+        "runtime.lifecycle.instance_ttl_seconds",
+        "runtime.lifecycle.conductor_maintenance_interval_seconds",
+        "runtime.lifecycle.cas_maintenance_interval_seconds",
+        "runtime.lifecycle.provisioned_tool_ttl_seconds",
+        "runtime.lifecycle.cas_reconstructed_cache_ttl_seconds",
+        "runtime.lifecycle.mediapm_metadata_cache_ttl_seconds",
+        "runtime.environment",
+        "runtime.environment.platform_inherited_env_vars",
+        "runtime.environment.platform_inherited_env_vars.windows",
+        "runtime.environment.platform_inherited_env_vars.linux",
+        "runtime.environment.platform_inherited_env_vars.macos",
+        "runtime.cas",
+        "runtime.cas.verify_on_read",
+        "runtime.cas.verify_on_read.always",
+        "runtime.cas.verify_on_read.modified",
+        "runtime.cas.verify_on_read.sample",
+        "runtime.cas.verify_on_read.sample.denominator",
+        "runtime.cas.verify_on_read.stale",
+        "runtime.cas.verify_on_read.stale.timeout_seconds",
+        "runtime.step_outputs",
+        "runtime.step_outputs.save",
+        "runtime.step_outputs.retention_seconds",
+        "runtime.instance_key_secret",
+        "runtime.instance_key_secret.use_secret",
+        "runtime.instance_key_secret.require_generated_format",
+        "runtime.tools",
+        "auth",
+        "auth.file",
+        "auth.auto_refresh",
+        "auth.identity_cache_ttl_seconds",
+    ];
+
+    /// Collects the dotted paths of one JSON value, groups included.
+    fn collect_leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut BTreeSet<String>) {
+        out.insert(prefix.to_string());
+        if let serde_json::Value::Object(entries) = value {
+            for (key, entry) in entries {
+                collect_leaf_paths(entry, &format!("{prefix}.{key}"), out);
+            }
+        }
+    }
+
+    /// The field paths the V15 document contract declares, derived from its
+    /// source.
+    ///
+    /// The walk starts at `MediaPmDocumentV15` and follows only what the
+    /// document can hold as a value: a named record contract is expanded, an
+    /// array or an open record (`{ _ : T }`) stops at the group, and an inline
+    /// closed record (or a union alias reaching one) contributes its own
+    /// fields. Stopping at arrays matters most: `hierarchy` is a recursive
+    /// user-content tree, not runtime schema.
+    fn v15_document_field_paths() -> BTreeSet<String> {
+        let definitions = nickel_definitions(V15_NCL_SOURCE);
+        let mut paths = BTreeSet::new();
+        expand_contract(&definitions, "MediaPmDocumentV15", "", &mut paths, &mut Vec::new());
+        paths
+    }
+
+    /// Every column-0 `let NAME = ...` definition in one Nickel source, as
+    /// `NAME -> body` text.
+    fn nickel_definitions(source: &str) -> BTreeMap<String, String> {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut definitions = BTreeMap::new();
+        let mut index = 0;
+        while index < lines.len() {
+            if let Some(rest) = lines[index].strip_prefix("let ") {
+                let rest = rest.strip_prefix("rec ").unwrap_or(rest);
+                // A definition may put nothing after `=` when its body starts
+                // on the next line.
+                let parsed = rest
+                    .split_once(" = ")
+                    .map(|(name, after_equal)| (name, after_equal.trim_end().to_string()))
+                    .or_else(|| rest.strip_suffix(" =").map(|name| (name, String::new())));
+                if let Some((name, mut body)) = parsed {
+                    index += 1;
+                    if let Some(single_line) = body.strip_suffix(" in") {
+                        body = single_line.to_string();
+                    } else {
+                        while index < lines.len() && lines[index] != "in" {
+                            body.push('\n');
+                            body.push_str(lines[index]);
+                            index += 1;
+                        }
+                    }
+                    definitions.insert(name.trim().to_string(), body);
+                }
+            }
+            index += 1;
+        }
+        definitions
+    }
+
+    /// Expands one named contract at `prefix`.
+    fn expand_contract(
+        definitions: &BTreeMap<String, String>,
+        name: &str,
+        prefix: &str,
+        out: &mut BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) {
+        if stack.iter().any(|entry| entry == name) {
+            return;
+        }
+        let Some(body) = definitions.get(name) else {
+            return;
+        };
+        stack.push(name.to_string());
+        let text = strip_nickel_comments(body);
+        let trimmed = text.trim();
+        if trimmed.starts_with('{') {
+            let close =
+                matching_delimiter(trimmed, '{', '}').expect("a contract record literal is closed");
+            for entry in split_top_level_commas(&trimmed[1..close]) {
+                expand_record_entry(definitions, &entry, prefix, out, stack);
+            }
+        } else {
+            expand_type(definitions, trimmed, prefix, out, stack);
+        }
+        stack.pop();
+    }
+
+    /// Expands whatever one field type can hold at `prefix`.
+    fn expand_type(
+        definitions: &BTreeMap<String, String>,
+        type_text: &str,
+        prefix: &str,
+        out: &mut BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) {
+        let text = strip_nickel_comments(type_text);
+        if text.trim_start().starts_with("Array") {
+            return;
+        }
+        let (records, outside) = split_record_literals(&text);
+        for record in records {
+            for entry in split_top_level_commas(&record) {
+                expand_record_entry(definitions, &entry, prefix, out, stack);
+            }
+        }
+        for token in identifier_tokens(&outside) {
+            if definitions.contains_key(&token) {
+                expand_contract(definitions, &token, prefix, out, stack);
+            }
+        }
+    }
+
+    /// Records one `name | type` record entry and expands its type.
+    fn expand_record_entry(
+        definitions: &BTreeMap<String, String>,
+        entry: &str,
+        prefix: &str,
+        out: &mut BTreeSet<String>,
+        stack: &mut Vec<String>,
+    ) {
+        let Some((name, type_text)) = entry.split_once('|') else {
+            return;
+        };
+        let name = name.trim();
+        // `_` is an open record's value field: the record is a map, not a
+        // statically enumerable group.
+        if name.is_empty() || name == "_" {
+            return;
+        }
+        let path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}.{name}") };
+        out.insert(path.clone());
+        expand_type(definitions, type_text, &path, out, stack);
+    }
+
+    /// Splits a record body into its top-level comma-separated entries.
+    fn split_top_level_commas(body: &str) -> Vec<String> {
+        let mut entries = Vec::new();
+        let mut current = String::new();
+        let mut depth = 0isize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for ch in body.chars() {
+            if in_string {
+                current.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => {
+                    in_string = true;
+                    current.push(ch);
+                }
+                '{' | '[' | '(' => {
+                    depth += 1;
+                    current.push(ch);
+                }
+                '}' | ']' | ')' => {
+                    depth -= 1;
+                    current.push(ch);
+                }
+                ',' if depth == 0 => entries.push(std::mem::take(&mut current)),
+                _ => current.push(ch),
+            }
+        }
+        if !current.trim().is_empty() {
+            entries.push(current);
+        }
+        entries
+    }
+
+    /// Splits `text` into its inline record bodies and the text around them.
+    fn split_record_literals(text: &str) -> (Vec<String>, String) {
+        let mut records = Vec::new();
+        let mut outside = String::new();
+        let mut rest = text;
+        while let Some(open) = rest.find('{') {
+            outside.push_str(&rest[..open]);
+            let Some(close) = matching_delimiter(&rest[open..], '{', '}') else {
+                break;
+            };
+            records.push(rest[open + 1..open + close].to_string());
+            rest = &rest[open + close + 1..];
+        }
+        outside.push_str(rest);
+        (records, outside)
+    }
+
+    /// Returns the byte index of the delimiter closing the one at the start.
+    fn matching_delimiter(text: &str, open: char, close: char) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (index, ch) in text.char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                ch if ch == open => depth += 1,
+                ch if ch == close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Drops Nickel comment lines and trailing comments from a source fragment.
+    fn strip_nickel_comments(text: &str) -> String {
+        let mut result = String::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            let code = match line.find('#') {
+                Some(index) => &line[..index],
+                None => line,
+            };
+            result.push_str(code);
+            result.push('\n');
+        }
+        result
+    }
+
+    /// Splits text into identifier-shaped tokens.
+    fn identifier_tokens(text: &str) -> Vec<String> {
+        text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The hand list is the readable schema, but the contract is the source of
+    /// truth: a field added to `v15.ncl` fails this guard instead of silently
+    /// escaping the coverage test.
+    #[test]
+    fn schema_field_list_matches_the_v15_contract() {
+        let listed: BTreeSet<String> =
+            MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
+        assert_eq!(
+            listed,
+            v15_document_field_paths(),
+            "the hand list and the V15 document contract must declare the same surface"
+        );
+    }
+
+    /// The explicit form writes every schema field except the documented
+    /// exceptions, and each exception is a real schema field with a reason.
+    #[test]
+    fn explicit_document_covers_every_schema_field_except_documented_exceptions() {
+        let explicit = explicit_document(&MediaPmDocument::default(), Path::new("/workspace"))
+            .expect("the explicit document is spellable");
+        let value = serde_json::to_value(&explicit).expect("the explicit document serializes");
+
+        let mut emitted = BTreeSet::new();
+        for (key, entry) in value.as_object().expect("the document is an object") {
+            if key == "runtime" || key == "auth" {
+                collect_leaf_paths(entry, key, &mut emitted);
+            } else {
+                emitted.insert(key.clone());
+            }
+        }
+
+        let exceptions: BTreeSet<String> = MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS
+            .iter()
+            .map(|exception| exception.field.to_string())
+            .collect();
+        let schema: BTreeSet<String> =
+            MEDIAPM_DOCUMENT_SCHEMA_FIELDS.iter().map(|field| (*field).to_string()).collect();
+
+        let uncovered: Vec<&String> =
+            schema.difference(&emitted).filter(|field| !exceptions.contains(*field)).collect();
+        assert!(
+            uncovered.is_empty(),
+            "schema fields missing from the explicit document: {uncovered:?}"
+        );
+
+        let emitted_by_exception: Vec<&String> = exceptions.intersection(&emitted).collect();
+        assert!(
+            emitted_by_exception.is_empty(),
+            "fields listed as exceptions but still emitted: {emitted_by_exception:?}"
+        );
+
+        let undocumented: Vec<&String> = emitted.difference(&schema).collect();
+        assert!(
+            undocumented.is_empty(),
+            "emitted fields absent from the schema list: {undocumented:?}"
+        );
+
+        for exception in MEDIAPM_DOCUMENT_EXPLICIT_EXCEPTIONS {
+            assert!(
+                !exception.reason.trim().is_empty(),
+                "exception '{}' needs an owner justification",
+                exception.field
+            );
+            assert!(
+                schema.contains(exception.field),
+                "exception '{}' is not a schema field",
+                exception.field
+            );
+        }
+    }
+
+    /// The generated default spells the documented layout relative to the
+    /// config directory, including the dynamically resolved step-output and
+    /// auth defaults.
+    #[test]
+    fn explicit_document_spells_the_default_layout_relative_to_the_config_dir() {
+        let config_dir = Path::new("/workspace/mediapm");
+        let explicit = explicit_document(&MediaPmDocument::default(), config_dir)
+            .expect("the explicit document is spellable");
+        let paths = &explicit.runtime.paths;
+
+        assert_eq!(paths.mediapm_dir.as_deref(), Some(".mediapm"));
+        assert_eq!(paths.hierarchy_root_dir.as_deref(), Some("."));
+        assert_eq!(paths.mediapm_state_config.as_deref(), Some(".mediapm/state.json"));
+        assert_eq!(paths.conductor_config.as_deref(), Some("mediapm.conductor.ncl"));
+        assert_eq!(
+            paths.conductor_generated_config.as_deref(),
+            Some("mediapm.conductor.generated.ncl")
+        );
+        assert_eq!(paths.conductor_state_config.as_deref(), Some(".mediapm/state.conductor.json"));
+        assert_eq!(paths.conductor_schema_dir.as_deref(), Some(".mediapm/config/conductor"));
+        assert_eq!(paths.mediapm_schema_dir.as_deref(), Some(".mediapm/config/mediapm"));
+        assert_eq!(paths.env_file.as_deref(), Some(".mediapm/.env"));
+        assert_eq!(paths.env_generated_file.as_deref(), Some(".mediapm/.env.generated"));
+        assert_eq!(
+            paths.step_outputs.as_deref(),
+            Some(".mediapm/outputs"),
+            "an omitted step-outputs root defaults under the mediapm dir"
+        );
+        assert_eq!(
+            explicit.auth.file.as_deref(),
+            Some(".mediapm/auth.json"),
+            "the auth file default follows the effective mediapm dir"
+        );
+    }
+
+    /// A stated path survives resolution, and the defaults that hang off it
+    /// follow it instead of the root layout.
+    #[test]
+    fn explicit_document_computes_dynamic_defaults_from_the_stated_layout() {
+        let mut document = MediaPmDocument::default();
+        document.runtime.paths.mediapm_dir = Some("custom-runtime".to_string());
+        let explicit = explicit_document(&document, Path::new("/workspace"))
+            .expect("the explicit document is spellable");
+
+        let paths = &explicit.runtime.paths;
+        assert_eq!(paths.mediapm_dir.as_deref(), Some("custom-runtime"));
+        assert_eq!(paths.mediapm_state_config.as_deref(), Some("custom-runtime/state.json"));
+        assert_eq!(paths.env_file.as_deref(), Some("custom-runtime/.env"));
+        assert_eq!(paths.step_outputs.as_deref(), Some("custom-runtime/outputs"));
+        assert_eq!(explicit.auth.file.as_deref(), Some("custom-runtime/auth.json"));
+        assert_eq!(
+            paths.conductor_config.as_deref(),
+            Some("mediapm.conductor.ncl"),
+            "a path stated independently keeps its own value"
+        );
+    }
+
+    /// A stated relative step-outputs root is anchored on the outermost
+    /// conductor config directory, exactly as the runtime resolves it, not on
+    /// mediapm's document directory.
+    #[test]
+    fn explicit_document_anchors_step_outputs_on_the_conductor_config_dir() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let config_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&config_dir).expect("create config dir");
+        let conductor_dir = tmp.path().join("conductor-config");
+        std::fs::create_dir_all(&conductor_dir).expect("create conductor config dir");
+        let conductor_document = conductor_dir.join("mediapm.conductor.ncl");
+        std::fs::write(&conductor_document, "{ version = 12 }")
+            .expect("write the conductor document");
+
+        let mut document = MediaPmDocument::default();
+        document.runtime.paths.conductor_config =
+            Some(conductor_document.to_string_lossy().into_owned());
+        document.runtime.paths.step_outputs = Some("custom/outputs".to_string());
+
+        let explicit =
+            explicit_document(&document, &config_dir).expect("the explicit document is spellable");
+
+        assert_eq!(
+            explicit.runtime.paths.step_outputs.as_deref(),
+            Some("custom/outputs"),
+            "the stated path is spelled relative to the conductor config dir it resolves against"
+        );
+    }
+
+    /// A path the text document cannot spell is refused, never written
+    /// lossily.
+    #[cfg(unix)]
+    #[test]
+    fn document_path_string_refuses_a_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', b'a', 0xff]));
+        let error = super::document_path_string(&path, Path::new("/a"))
+            .expect_err("a non-UTF-8 path must be refused");
+        assert!(
+            matches!(error, crate::error::MediaPmError::Workflow(_)),
+            "the refusal names the unspellable path, got {error}"
         );
     }
 }

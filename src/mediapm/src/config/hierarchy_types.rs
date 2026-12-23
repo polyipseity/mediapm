@@ -4,8 +4,10 @@
 //! flatten/nest utilities and sanitization config.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use regex::Regex;
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -18,8 +20,16 @@ use crate::path_component::{PathComponent, is_rejected_char, render_relative_pat
 ///
 /// Control how reserved filename characters (`<`, `>`, `:`, `"`, `/`, `\\`,
 /// `|`, `?`, `*`) are handled during materialization.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+///
+/// The wire shape is exactly what the Nickel contract admits: the string
+/// `"inherit"`, a boolean (`true` enables the default policy, `false`
+/// disables it), or a map from each replaced character to its replacement.
+/// The serde implementations below are hand-written because the derived
+/// untagged form would write unit variants as `null`, which the contract
+/// rejects. The reader still accepts `null` as the legacy spelling of
+/// [`Inherit`](Self::Inherit), because older builds wrote it; the writer never
+/// produces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SanitizeNamesConfig {
     /// No sanitization (variant outputs are named as-produced).
     Disabled,
@@ -32,6 +42,80 @@ pub enum SanitizeNamesConfig {
     ///
     /// The value is a `BTreeMap<char, char>` serialized as `{ "<": "_", ... }`.
     Custom(BTreeMap<char, char>),
+}
+
+/// The one string the contract admits for the inherit policy.
+const INHERIT_WIRE_VALUE: &str = "inherit";
+
+impl Serialize for SanitizeNamesConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Inherit => serializer.serialize_str(INHERIT_WIRE_VALUE),
+            Self::Enabled => serializer.serialize_bool(true),
+            Self::Disabled => serializer.serialize_bool(false),
+            Self::Custom(replacements) => replacements.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SanitizeNamesConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct SanitizeNamesVisitor;
+
+        impl<'de> Visitor<'de> for SanitizeNamesVisitor {
+            type Value = SanitizeNamesConfig;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    "`inherit` (or the legacy `null`), a boolean, or a map of characters to their replacements",
+                )
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == INHERIT_WIRE_VALUE {
+                    Ok(SanitizeNamesConfig::Inherit)
+                } else {
+                    Err(E::unknown_variant(value, &[INHERIT_WIRE_VALUE]))
+                }
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(if value { SanitizeNamesConfig::Enabled } else { SanitizeNamesConfig::Disabled })
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                // Older builds wrote the unit variants as `null`. Read it as
+                // the default policy so those documents keep loading; the
+                // serializer never writes it back.
+                Ok(SanitizeNamesConfig::Inherit)
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                BTreeMap::<char, char>::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(SanitizeNamesConfig::Custom)
+            }
+        }
+
+        deserializer.deserialize_any(SanitizeNamesVisitor)
+    }
 }
 
 /// Kind of one hierarchy node declaration.
@@ -2194,6 +2278,65 @@ mod tests {
         flatten_hierarchy_nodes_inner(&[node], &[], None, &SanitizeNamesConfig::Inherit, &mut out)
             .unwrap();
         assert_eq!(out[0].entry.sanitize_names, SanitizeNamesConfig::Disabled);
+    }
+
+    /// Every variant writes one of the forms the Nickel contract admits:
+    /// `"inherit"`, a boolean, or a character map. A `null` unit variant is
+    /// rejected by the contract, so it must never be written.
+    #[test]
+    fn sanitize_names_config_wire_shape_matches_the_contract() {
+        let custom = BTreeMap::from([('<', '_'), (':', '-')]);
+
+        for (policy, expected) in [
+            (SanitizeNamesConfig::Inherit, serde_json::json!("inherit")),
+            (SanitizeNamesConfig::Enabled, serde_json::json!(true)),
+            (SanitizeNamesConfig::Disabled, serde_json::json!(false)),
+            (
+                SanitizeNamesConfig::Custom(custom.clone()),
+                serde_json::json!({ "<": "_", ":": "-" }),
+            ),
+        ] {
+            let encoded = serde_json::to_value(&policy).expect("the policy serializes");
+            assert_eq!(encoded, expected, "unexpected wire shape for {policy:?}");
+
+            let decoded: SanitizeNamesConfig =
+                serde_json::from_value(encoded).expect("the written form deserializes");
+            assert_eq!(decoded, policy, "the wire form must round-trip");
+        }
+    }
+
+    /// The deserializer accepts exactly the contract's forms (plus the legacy
+    /// `null` alias for `inherit`) and nothing else.
+    #[test]
+    fn sanitize_names_config_rejects_values_the_contract_rejects() {
+        for rejected in [
+            serde_json::json!("enabled"),
+            serde_json::json!("disabled"),
+            serde_json::json!([]),
+            serde_json::json!(["<", "_"]),
+            serde_json::json!({ "<": 1 }),
+            serde_json::json!({ "too long": "_" }),
+        ] {
+            let result = serde_json::from_value::<SanitizeNamesConfig>(rejected.clone());
+            assert!(
+                result.is_err(),
+                "{rejected} must be rejected: the contract admits only `inherit`, a boolean, or a character map"
+            );
+        }
+    }
+
+    /// A document an older build wrote with `path_sanitization = null` still
+    /// loads as the default policy.
+    #[test]
+    fn sanitize_names_config_reads_legacy_null_as_inherit() {
+        let decoded: SanitizeNamesConfig =
+            serde_json::from_value(serde_json::json!(null)).expect("legacy null loads");
+        assert_eq!(decoded, SanitizeNamesConfig::Inherit);
+        assert_eq!(
+            serde_json::to_value(decoded).expect("the policy serializes"),
+            serde_json::json!("inherit"),
+            "the legacy spelling is never written back"
+        );
     }
 
     #[test]

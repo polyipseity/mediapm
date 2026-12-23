@@ -24,20 +24,40 @@ pub fn registered_builtin_ids() -> Vec<String> {
     mediapm_conductor::tools::registered_production_builtin_ids()
 }
 
-/// Ensures the mediapm document exists, loading it from disk or creating a
-/// default.
+/// Ensures the mediapm document exists, loading it from disk or creating an
+/// explicit default.
+///
+/// A missing document is generated from the resolved default model with every
+/// schema value stated (see [`crate::config::versions::explicit_document`]) and
+/// published atomically, so the first reader of a fresh workspace sees the
+/// whole surface rather than an empty file it has to interpret through
+/// defaults. An existing document is never rewritten here.
 ///
 /// # Errors
 ///
 /// Returns [`MediaPmError::Io`] if the document file exists but cannot be
-/// read, or [`MediaPmError::Serialization`] if it cannot be parsed.
+/// read, if its directory cannot be created, or if the default cannot be
+/// written, and [`MediaPmError::Serialization`] if it cannot be parsed.
 pub(crate) fn ensure_and_load_mediapm_document(
     paths: &MediaPmPaths,
 ) -> Result<MediaPmDocument, MediaPmError> {
     if paths.mediapm_ncl.exists() {
         load_mediapm_document(&paths.mediapm_ncl)
     } else {
-        Ok(MediaPmDocument::default())
+        let document = MediaPmDocument::default();
+        if let Some(parent) = paths.mediapm_ncl.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| MediaPmError::Io {
+                operation: "create mediapm document directory".to_string(),
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        crate::config::save_mediapm_document(&paths.mediapm_ncl, &document)?;
+        // Return the same explicit value that was written, so an in-memory
+        // caller and the file agree instead of the caller seeing the sparse
+        // default the writer expanded.
+        let config_dir = paths.mediapm_ncl.parent().unwrap_or(&paths.root_dir);
+        crate::config::versions::explicit_document(&document, config_dir)
     }
 }
 
@@ -145,6 +165,37 @@ mod tests {
     fn auth_file_defaults_inside_the_runtime_root() {
         let paths = crate::paths::MediaPmPaths::from_root("/workspace");
         assert_eq!(paths.auth_file, paths.runtime_root.join("auth.json"));
+    }
+
+    /// A missing document is created on disk with every schema value stated,
+    /// and loading it again reads the file instead of regenerating it.
+    #[test]
+    fn ensure_and_load_creates_the_explicit_default_document() {
+        let dir = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = crate::paths::MediaPmPaths::from_root(dir.path());
+        assert!(!paths.mediapm_ncl.exists(), "fresh root has no document");
+
+        let document = ensure_and_load_mediapm_document(&paths).expect("create the default");
+        assert!(paths.mediapm_ncl.exists(), "the default document must be written");
+        assert!(document.runtime.paths.mediapm_dir.is_some(), "the default is fully stated");
+
+        let source = std::fs::read_to_string(&paths.mediapm_ncl).expect("read the default");
+        assert!(
+            source.contains("conductor_config = \"mediapm.conductor.ncl\""),
+            "the written default states the conductor path:\n{source}"
+        );
+
+        // A second call must not rewrite an existing document: append a marker
+        // and check it survives.
+        let mut marked = source;
+        marked.push_str("\n# user marker\n");
+        std::fs::write(&paths.mediapm_ncl, &marked).expect("mark the document");
+        ensure_and_load_mediapm_document(&paths).expect("load the existing document");
+        assert_eq!(
+            std::fs::read_to_string(&paths.mediapm_ncl).expect("read again"),
+            marked,
+            "an existing document is never rewritten by ensure"
+        );
     }
 
     /// Ensures `resolve_effective_paths_for_root` works with overrides.

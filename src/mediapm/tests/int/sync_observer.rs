@@ -691,9 +691,11 @@ mod tests {
         after.sort();
         let mut new_entries: Vec<String> =
             after.iter().filter(|entry| !before.contains(entry)).cloned().collect();
-        // Sync may write/rewrite the generated conductor config before the
-        // workflow-failure abort; that is not a materialized target path.
-        new_entries.retain(|name| name != "mediapm.conductor.generated.ncl");
+        // Sync may write/rewrite the conductor config documents before the
+        // workflow-failure abort; those are not materialized target paths.
+        new_entries.retain(|name| {
+            name != "mediapm.conductor.generated.ncl" && name != "mediapm.conductor.ncl"
+        });
         assert!(
             new_entries.is_empty(),
             "no target path must be written when the workflow failed: {}: new entries {new_entries:?}",

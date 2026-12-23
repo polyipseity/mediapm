@@ -161,10 +161,12 @@ impl MediaPmPaths {
             .clone()
             .map_or_else(|| self.runtime_root.clone(), |raw| resolve_path(config_dir, raw));
 
-        let hierarchy_root_dir = overrides
-            .hierarchy_root_dir
-            .clone()
-            .map_or_else(|| config_dir.to_path_buf(), |raw| resolve_path(config_dir, raw));
+        let hierarchy_root_dir = normalize_path(
+            &overrides
+                .hierarchy_root_dir
+                .clone()
+                .map_or_else(|| config_dir.to_path_buf(), |raw| resolve_path(config_dir, raw)),
+        );
 
         let conductor_tmp_dir = mediapm_utils::temp::runtime_dir_for_workspace(&self.root_dir);
 
@@ -239,6 +241,16 @@ impl MediaPmPaths {
 fn resolve_path(base_dir: &Path, raw: impl AsRef<Path>) -> PathBuf {
     let raw = raw.as_ref();
     if raw.is_absolute() { raw.to_path_buf() } else { base_dir.join(raw) }
+}
+
+/// Removes `.` components (and a trailing separator) so two spellings of the
+/// same path compare equal.
+///
+/// A document may spell a path as `"."` for "here", which a plain `join`
+/// turns into `/workspace/.`: usable for joins, but unequal to `/workspace`.
+#[must_use]
+fn normalize_path(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 #[cfg(test)]
@@ -356,5 +368,27 @@ mod tests {
                 }
             });
         assert_eq!(resolved_no_schema.schema_export_dir, None);
+    }
+
+    /// A document spells "the workspace root" as `.`; the resolved path is the
+    /// normalized directory, so it compares equal to other spellings.
+    #[test]
+    fn hierarchy_root_dir_normalizes_a_dot_override() {
+        let root = mediapm_utils::temp::output_dir().expect("tempdir");
+        let overrides = MediaPmPathOverrides {
+            mediapm_dir: None,
+            hierarchy_root_dir: Some(PathBuf::from(".")),
+            conductor_config: None,
+            conductor_generated_config: None,
+            conductor_state_config: None,
+            conductor_schema_dir: None,
+            media_state_config: None,
+            env_file: None,
+            env_generated_file: None,
+            auth_file: None,
+            mediapm_schema_dir: None,
+        };
+        let resolved = MediaPmPaths::from_root(root.path()).with_overrides(&overrides);
+        assert_eq!(resolved.hierarchy_root_dir, root.path());
     }
 }

@@ -53,9 +53,11 @@ use crate::global::CacheTtls;
 use crate::tools::dependency::DependencyTypes;
 
 use crate::conductor_bridge::documents::{
-    load_conductor_generated_document, load_conductor_user_document,
-    register_missing_builtin_tools, save_conductor_generated_document,
+    ensure_conductor_user_document, load_conductor_generated_document,
+    load_conductor_user_document, register_missing_builtin_tools,
+    save_conductor_generated_document,
 };
+use crate::conductor_bridge::runtime_storage::conductor_config_base_dir;
 use crate::conductor_bridge::sync::lifecycle::is_builtin_source_ingest_requirement;
 use crate::conductor_bridge::sync::provision::{
     FetchedToolPayload, PreResolveOutcome, fetch_and_import_tool_payload, fill_resolve_bar,
@@ -2500,26 +2502,6 @@ pub(crate) fn stamp_conductor_runtime(
     Ok(())
 }
 
-/// The directory the conductor resolves a relative runtime path against.
-///
-/// The conductor derives it from the first document it loads, in rank order:
-/// `mediapm.conductor.ncl` then `mediapm.conductor.generated.ncl` (see
-/// [`conductor_config_sources`](crate::conductor_bridge::documents::conductor_config_sources)).
-/// Only existing documents count, so a moved
-/// conductor config directory moves the base with it. When neither document
-/// exists, this sync is about to write the generated one, so its directory is
-/// the first source the next conductor load will see; the conductor's own
-/// fallback (`conductor_dir`, the runtime root here) only applies to a load
-/// that never sees either document.
-pub(crate) fn conductor_config_base_dir(paths: &MediaPmPaths) -> PathBuf {
-    let outermost = if paths.conductor_user_ncl.exists() {
-        &paths.conductor_user_ncl
-    } else {
-        &paths.conductor_generated_ncl
-    };
-    outermost.parent().unwrap_or(paths.root_dir.as_path()).to_path_buf()
-}
-
 /// Resolves the step-outputs directory a document setting stands for.
 ///
 /// A stated path (relative or absolute) already resolves correctly at run time
@@ -2532,23 +2514,6 @@ fn effective_step_outputs_path(stated: &Path, config_dir: &Path, conductor_dir: 
         relative_path_from(config_dir, &conductor_dir.join("outputs"))
     } else {
         stated.to_path_buf()
-    }
-}
-
-/// Resolves the step-outputs root a mediapm document setting selects.
-///
-/// An empty setting is the omitted sentinel and keeps
-/// `<conductor dir>/outputs` (the runtime root here). An absolute setting is
-/// kept, and a relative one resolves against the outermost conductor config
-/// directory, exactly as the conductor resolves it at run time.
-pub(crate) fn resolved_step_outputs_root(paths: &MediaPmPaths, stated: &Path) -> PathBuf {
-    let default_root = paths.runtime_root.join("outputs");
-    if stated.as_os_str().is_empty() {
-        default_root
-    } else if stated.is_absolute() {
-        stated.to_path_buf()
-    } else {
-        conductor_config_base_dir(paths).join(stated)
     }
 }
 
@@ -2832,10 +2797,13 @@ pub(crate) async fn reconcile_desired_tools_until(
     // setting is stated explicitly, defaults included.
     stamp_conductor_runtime(&mut generated_doc, runtime, paths)?;
 
-    // 1a. Load the user-owned conductor document, if present, rejecting
-    //     reserved-namespace collisions (two-file model, condition 2). The
-    //     user doc is never a reconcile save target — manual tools belong
-    //     there and are merged by the conductor at load time.
+    // 1a. Generate the user-owned conductor document when missing, then load
+    //     it, rejecting reserved-namespace collisions (two-file model,
+    //     condition 2). The generated default is the minimal schema-valid
+    //     document, and an existing document is never rewritten. The user doc
+    //     is never a reconcile save target — manual tools belong there and are
+    //     merged by the conductor at load time.
+    ensure_conductor_user_document(paths)?;
     load_conductor_user_document(paths)?;
 
     // 2. Register missing builtin tool definitions and config stubs.

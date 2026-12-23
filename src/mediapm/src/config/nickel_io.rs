@@ -169,6 +169,12 @@ pub(crate) mod document_evaluations {
 /// via Nickel evaluation — JSON record syntax (`"key": value`) would parse as
 /// contract annotations and fail.
 ///
+/// Every schema value is written explicitly, defaults included (see
+/// [`crate::config::versions::explicit_document`]): the document is generated
+/// from the resolved model, so a reader sees the whole surface instead of a
+/// partial document whose meaning depends on this build's defaults. The one
+/// exception list lives beside that function.
+///
 /// The bytes are published through a sibling temporary and a rename, so a save
 /// that cannot finish leaves the previous document where the next sync loads
 /// it.
@@ -180,7 +186,9 @@ pub fn save_mediapm_document(
     path: &Path,
     doc: &crate::config::MediaPmDocument,
 ) -> Result<(), MediaPmError> {
-    let bytes = mediapm_utils::nickel::render_document_as_nickel(doc, "mediapm document")
+    let config_dir = path.parent().unwrap_or(Path::new("."));
+    let explicit = crate::config::versions::explicit_document(doc, config_dir)?;
+    let bytes = mediapm_utils::nickel::render_document_as_nickel(&explicit, "mediapm document")
         .map_err(MediaPmError::Serialization)?;
     mediapm_utils::fs::write_bytes_atomically(path, &bytes).map_err(|err| MediaPmError::Io {
         operation: "write mediapm document".to_string(),
@@ -692,5 +700,100 @@ mod tests {
             message.contains("tag-writer") || message.contains("media-tag-edit"),
             "diagnostic must name the colliding tool id: {message}"
         );
+    }
+
+    /// A saved default document states every schema value, satisfies the
+    /// active V15 contract, and loads back as the default.
+    #[test]
+    fn save_writes_an_explicit_default_that_validates_and_round_trips() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = root.path().join("mediapm.ncl");
+        let document = crate::config::MediaPmDocument::default();
+
+        save_mediapm_document(&path, &document).expect("save the default document");
+        let source = std::fs::read_to_string(&path).expect("read the saved document");
+
+        crate::config::versions::evaluate_mod_ncl_expression(&format!(
+            "shared.validate_document ({source})"
+        ))
+        .expect("the explicit default satisfies the active contract");
+
+        for expected in [
+            "mediapm_dir = \".mediapm\"",
+            "step_outputs = \".mediapm/outputs\"",
+            "conductor_config = \"mediapm.conductor.ncl\"",
+            "auto_refresh = true",
+            "identity_cache_ttl_seconds =",
+        ] {
+            assert!(source.contains(expected), "expected {expected:?} in:\n{source}");
+        }
+
+        let loaded = load_mediapm_document(&path).expect("the explicit default loads back");
+        assert_eq!(loaded.version, document.version);
+        assert!(loaded.media.is_empty());
+        assert!(loaded.tools.is_empty());
+        assert_eq!(
+            loaded.runtime.paths.mediapm_dir.as_deref(),
+            Some(".mediapm"),
+            "the explicit path survives the round trip"
+        );
+    }
+
+    /// A document that states one value keeps it through the explicit save:
+    /// the writer resolves the model instead of replacing it with defaults.
+    #[test]
+    fn save_preserves_stated_values_while_filling_the_rest() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let path = root.path().join("mediapm.ncl");
+        let mut document = crate::config::MediaPmDocument::default();
+        document.runtime.lifecycle.instance_ttl_seconds = Some(17);
+        document.runtime.paths.mediapm_dir = Some("custom".to_string());
+
+        save_mediapm_document(&path, &document).expect("save the stated document");
+        let loaded = load_mediapm_document(&path).expect("reload");
+
+        assert_eq!(loaded.runtime.lifecycle.instance_ttl_seconds, Some(17));
+        assert_eq!(loaded.runtime.paths.mediapm_dir.as_deref(), Some("custom"));
+        assert_eq!(
+            loaded.runtime.paths.env_file.as_deref(),
+            Some("custom/.env"),
+            "an omitted path gets the dynamic default of the stated layout"
+        );
+    }
+
+    /// Every sanitization form the contract admits is writable through the
+    /// explicit save, validates, and loads back as the same policy.
+    #[test]
+    fn save_round_trips_every_sanitization_form_the_contract_admits() {
+        let root = mediapm_utils::temp::output_dir().expect("artifact dir");
+        let policies = [
+            crate::config::SanitizeNamesConfig::Inherit,
+            crate::config::SanitizeNamesConfig::Enabled,
+            crate::config::SanitizeNamesConfig::Disabled,
+            crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([
+                ('<', '_'),
+                (':', '-'),
+            ])),
+        ];
+
+        for (index, policy) in policies.into_iter().enumerate() {
+            let path = root.path().join(format!("mediapm-{index}.ncl"));
+            let mut document = crate::config::MediaPmDocument::default();
+            document.runtime.materialization.path_sanitization = Some(policy.clone());
+
+            save_mediapm_document(&path, &document).expect("save the stated document");
+            let source = std::fs::read_to_string(&path).expect("read the saved document");
+            crate::config::versions::evaluate_mod_ncl_expression(&format!(
+                "shared.validate_document ({source})"
+            ))
+            .unwrap_or_else(|err| panic!("{policy:?} must satisfy the active contract: {err}"));
+
+            let loaded = load_mediapm_document(&path).expect("reload");
+            assert_eq!(
+                loaded.runtime.materialization.path_sanitization,
+                Some(policy),
+                "the policy must survive the explicit save"
+            );
+        }
     }
 }

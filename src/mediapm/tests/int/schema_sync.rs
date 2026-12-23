@@ -128,18 +128,18 @@ fn parity_mediapm_document_serialization_invariants() {
         );
     }
 
-    // --- MUST write the active version, and MUST NOT write a staging choice
-    // the document never made ---
+    // --- MUST write the active version, and MUST state the effective staging
+    // choice: a generated document is all-explicit, so a reader never has to
+    // know this build's defaults ---
     assert_eq!(
         obj["version"],
         serde_json::json!(mediapm::config::defaults::MEDIAPM_DOCUMENT_VERSION),
         "a default document is written at the active schema version"
     );
-    assert!(
-        !obj["runtime"]["materialization"]
-            .as_object()
-            .is_some_and(|materialization| materialization.contains_key("payload_staging")),
-        "a document that chose no staging strategy writes none, so absence keeps meaning `in_place`"
+    assert_eq!(
+        obj["runtime"]["materialization"]["payload_staging"],
+        serde_json::json!("in_place"),
+        "the effective staging strategy is written explicitly"
     );
 }
 

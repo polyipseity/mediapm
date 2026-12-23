@@ -602,7 +602,15 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
     /// [`MediaPmError::Serialization`] if it cannot be parsed.
     pub fn resolve_effective_runtime_storage(&self) -> Result<MediaRuntimeStorage, MediaPmError> {
         let effective_paths = MediaPmPaths::from_root(&self.paths.root_dir);
-        let doc = ensure_and_load_mediapm_document(&effective_paths)?;
+        // A resolver must not create the document it reads: the runtime root it
+        // would write into is a default this call exists to override. A missing
+        // document has the default meaning, and the constructor is the one place
+        // that bootstraps the file.
+        let doc = if effective_paths.mediapm_ncl.exists() {
+            load_mediapm_document(&effective_paths.mediapm_ncl)?
+        } else {
+            MediaPmDocument::default()
+        };
         Ok(self.resolve_effective_runtime_storage_from(&doc))
     }
 
@@ -1853,25 +1861,11 @@ impl MediaPmService<FileSystemCas> {
         .map_err(MediaPmError::Conductor)?;
         extend_runtime_gitignore(&effective_paths.runtime_root, MEDIAPM_EXTRA_GITIGNORE)?;
 
-        // Bootstrap the mediapm document so a fresh workspace has a default
-        // `mediapm.ncl` on disk. Reconstructed workspaces keep their existing
-        // document untouched.
-        if !effective_paths.mediapm_ncl.exists() {
-            let document = ensure_and_load_mediapm_document(&effective_paths)?;
-            if let Some(parent) = effective_paths.mediapm_ncl.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| MediaPmError::Io {
-                    operation: "create mediapm document directory".to_string(),
-                    path: parent.to_path_buf(),
-                    source: e,
-                })?;
-            }
-            save_mediapm_document(&effective_paths.mediapm_ncl, &document)?;
-        }
-
-        // The document is the user-facing lifecycle knob; load it unconditionally
-        // (the scaffold above only covers the first run), populate tools exactly as
-        // `resolve_effective_runtime_storage` does, and merge with the service
-        // overrides — the facade consumes `lifecycle.*` from that merged result.
+        // Bootstrap the mediapm document so a fresh workspace has an explicit
+        // default `mediapm.ncl` on disk. Reconstructed workspaces keep their
+        // existing document untouched. This one load is also the document the
+        // facade consumes below: `ensure_and_load_mediapm_document` returns
+        // exactly what it wrote, so loading twice would only re-evaluate it.
         let mut document = ensure_and_load_mediapm_document(&effective_paths)?;
         // Tools now live at the document level (not inside runtime).
         // Populate runtime.tools so merge_runtime_storage sees them.
@@ -1912,13 +1906,21 @@ impl MediaPmService<FileSystemCas> {
             source: e,
         })?;
         let (strategies, cache_ttl) = merged_runtime.cas_open_policy();
-        let cas = FileSystemCas::open_with_strategies_and_cache_ttl(
+        let cas = FileSystemCas::open_with_options(
             &conductor_cas_root,
-            strategies,
-            cache_ttl,
+            &mediapm_cas::CasOpenOptions {
+                verify_strategies: strategies,
+                cache_ttl,
+                maintenance_interval: std::time::Duration::from_secs(
+                    merged_runtime.lifecycle.conductor.cas_maintenance_interval_seconds,
+                ),
+            },
         )
         .await
         .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
+        // The conductor hands CAS maintenance to the store's own loop; keep a
+        // handle to trigger it after a conductor pass releases `state_gate`.
+        let cas_maintenance = cas.clone();
 
         // Build the conductor. Wire the mediapm-managed conductor documents
         // (user + generated) and the volatile state file so `run_workflow`
@@ -1947,13 +1949,16 @@ impl MediaPmService<FileSystemCas> {
                 merged_runtime.lifecycle.conductor.instance_ttl_seconds,
                 merged_runtime.lifecycle.conductor.conductor_maintenance_interval_seconds,
             )
+            .with_cas_maintenance_handoff(move || cas_maintenance.request_maintenance())
             .with_provisioned_tool_ttl_seconds(
                 merged_runtime.lifecycle.conductor.provisioned_tool_ttl_seconds,
             )
-            .with_step_outputs_root(crate::conductor_bridge::sync::resolved_step_outputs_root(
-                &effective_paths,
-                &merged_runtime.paths.conductor.step_outputs,
-            ));
+            .with_step_outputs_root(
+                crate::conductor_bridge::runtime_storage::resolved_step_outputs_root(
+                    &effective_paths,
+                    &merged_runtime.paths.conductor.step_outputs,
+                ),
+            );
 
         Ok(Self::new_with_runtime_storage_overrides_and_metadata_ttl(
             conductor,

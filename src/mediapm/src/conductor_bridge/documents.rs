@@ -108,6 +108,35 @@ pub(crate) fn load_conductor_user_document(
     Ok(Some(document))
 }
 
+/// Creates `mediapm.conductor.ncl` when it is missing.
+///
+/// The user document is intent, not machine state, so its generated default is
+/// the truly minimal schema-valid document, `{ version = <latest> }`: every
+/// other field has a contract default, so the file states nothing the user did
+/// not choose. This is the documented exception to the all-explicit ruling (see
+/// [`CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS`]). An all-explicit user
+/// footing would outrank the generated document in the ranked merge merely
+/// because the file exists.
+///
+/// An existing document is never rewritten.
+///
+/// # Errors
+///
+/// Returns a serialization error when the minimal document cannot be rendered,
+/// and an I/O error when it cannot be written.
+pub(crate) fn ensure_conductor_user_document(paths: &MediaPmPaths) -> Result<(), MediaPmError> {
+    if paths.conductor_user_ncl.exists() {
+        return Ok(());
+    }
+    let minimal =
+        serde_json::json!({ "version": mediapm_conductor::config::versions::latest_version() });
+    let rendered =
+        mediapm_utils::nickel::render_document_as_nickel(&minimal, "conductor user document")
+            .map_err(MediaPmError::Serialization)?;
+    let bytes = mediapm_utils::generated::prepend_banner(&rendered);
+    write_bytes_if_changed(&paths.conductor_user_ncl, &bytes, "saving conductor user NCL")
+}
+
 /// Loads a conductor NCL document from disk, returning default if missing.
 fn load_conductor_document(
     path: &std::path::Path,
@@ -396,5 +425,112 @@ mod tests {
 
         assert_eq!(loaded.tools["mediapm.tools.yt-dlp@somehash"].version.as_deref(), Some("v7.1"));
         assert_eq!(loaded.tools["echo"].version, None);
+    }
+
+    /// A missing user document is generated as the truly minimal schema-valid
+    /// document, and an existing one is never rewritten.
+    #[test]
+    fn ensure_conductor_user_document_writes_a_minimal_schema_valid_default_once() {
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = MediaPmPaths::from_root(tmp.path());
+        assert!(!paths.conductor_user_ncl.exists(), "fresh root has no user document");
+
+        ensure_conductor_user_document(&paths).expect("generate the user document");
+        let first = std::fs::read(&paths.conductor_user_ncl).expect("read generated document");
+        let evaluated =
+            crate::config::nickel_io::evaluate_nickel_source_to_json(&paths.conductor_user_ncl)
+                .expect("the generated document evaluates");
+        assert_eq!(
+            evaluated,
+            serde_json::json!({ "version": mediapm_conductor::config::versions::latest_version() }),
+            "the generated user document states only the required version"
+        );
+        let decoded = decode_document(&first).expect("the generated document decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("decoded to JSON"),
+            serde_json::to_value(NickelDocument::default()).expect("default to JSON"),
+            "the generated user document is the minimal schema-valid default"
+        );
+
+        ensure_conductor_user_document(&paths).expect("second ensure is a no-op");
+        assert_eq!(
+            std::fs::read(&paths.conductor_user_ncl).expect("read again"),
+            first,
+            "an existing user document must never be rewritten"
+        );
+    }
+
+    /// The generated user document states nothing, so it cannot outrank the
+    /// generated document for a value the user never chose.
+    #[test]
+    fn minimal_user_document_does_not_beat_a_generated_platform_list() {
+        use mediapm_conductor::config::{
+            ConductorRuntimeConfig, PlatformInheritedEnvVars, RuntimePlatformEnvConfig,
+        };
+
+        let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+        let paths = MediaPmPaths::from_root(tmp.path());
+        ensure_conductor_user_document(&paths).expect("generate the user document");
+
+        let generated_platforms = PlatformInheritedEnvVars {
+            windows: vec!["GENERATED_WINDOWS".to_string()],
+            linux: vec!["GENERATED_LINUX".to_string()],
+            macos: vec!["GENERATED_MACOS".to_string()],
+        };
+        let generated = NickelDocument {
+            runtime: ConductorRuntimeConfig {
+                environment: RuntimePlatformEnvConfig {
+                    platform_inherited_env_vars: generated_platforms.clone(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        save_conductor_generated_document(&paths, &generated).expect("save the generated document");
+
+        let merged = mediapm_conductor::merge_document_sources(&conductor_config_sources(&paths))
+            .expect("the user and generated documents merge");
+        assert_eq!(
+            merged.runtime.environment.platform_inherited_env_vars, generated_platforms,
+            "the minimal user document must not shadow the generated platform list"
+        );
+    }
+
+    /// Every conductor document type has an exception list whose entries carry
+    /// a justification, and the user document's documented exception is the
+    /// whole-document minimal encoding.
+    #[test]
+    fn conductor_document_exception_lists_are_documented() {
+        use crate::config::versions::{
+            CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS,
+            CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS,
+        };
+
+        assert_eq!(
+            CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS
+                .iter()
+                .map(|exception| exception.field)
+                .collect::<Vec<_>>(),
+            vec!["*"],
+            "the user document is the documented whole-document exception"
+        );
+        assert_eq!(
+            CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS
+                .iter()
+                .map(|exception| exception.field)
+                .collect::<Vec<_>>(),
+            vec!["tools.*", "external_data"]
+        );
+
+        for exception in CONDUCTOR_USER_DOCUMENT_EXPLICIT_EXCEPTIONS
+            .iter()
+            .chain(CONDUCTOR_GENERATED_DOCUMENT_EXPLICIT_EXCEPTIONS)
+        {
+            assert!(
+                !exception.reason.trim().is_empty(),
+                "exception '{}' needs an owner justification",
+                exception.field
+            );
+        }
     }
 }

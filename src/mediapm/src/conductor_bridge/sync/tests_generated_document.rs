@@ -6,6 +6,7 @@ use mediapm_conductor::{ConfigPayloadStaging, NickelDocument, ToolKindSpec, Tool
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::conductor_bridge::runtime_storage::resolved_step_outputs_root;
 
 #[test]
 fn external_data_rebuilt_independently_from_tool_specs() {
@@ -713,6 +714,58 @@ fn explicit_generated_runtime_merges_with_user_document_by_rank() {
     assert_eq!(
         round_tripped.runtime, merged.runtime,
         "the merged runtime survives a re-encode round trip"
+    );
+}
+
+/// The generated runtime block states every conductor-owned runtime field:
+/// the file is machine-owned, so a reader must not have to know the build's
+/// defaults to know what the workspace asked for.
+#[test]
+fn generated_runtime_block_states_every_conductor_runtime_field() {
+    let tmp = mediapm_utils::temp::output_dir().expect("temp dir");
+    let paths = MediaPmPaths::from_root(tmp.path());
+
+    let mut document = NickelDocument::default();
+    stamp_conductor_runtime(&mut document, &MediaRuntimeStorage::default(), &paths)
+        .expect("stamp runtime");
+    save_conductor_generated_document(&paths, &document).expect("save generated document");
+
+    let value =
+        crate::config::nickel_io::evaluate_nickel_source_to_json(&paths.conductor_generated_ncl)
+            .expect("the generated document evaluates");
+    let runtime = value["runtime"].as_object().expect("runtime is an object");
+
+    for group in [
+        "environment",
+        "materialization",
+        "paths",
+        "lifecycle",
+        "cas",
+        "step_outputs",
+        "instance_key_secret",
+    ] {
+        assert!(runtime.contains_key(group), "generated runtime omits {group}: {runtime:?}");
+    }
+
+    let lifecycle = runtime["lifecycle"].as_object().expect("lifecycle is an object");
+    for field in [
+        "instance_ttl_seconds",
+        "conductor_maintenance_interval_seconds",
+        "cas_maintenance_interval_seconds",
+        "provisioned_tool_ttl_seconds",
+        "cas_reconstructed_cache_ttl_seconds",
+    ] {
+        assert!(lifecycle.contains_key(field), "generated lifecycle omits {field}: {lifecycle:?}");
+    }
+    assert!(runtime["cas"].get("verify_on_read").is_some(), "verify-on-read is stated");
+    assert!(runtime["paths"].get("step_outputs").is_some(), "step outputs are stated");
+    assert!(
+        runtime["environment"].get("platform_inherited_env_vars").is_some(),
+        "the platform environment group is stated"
+    );
+    assert!(
+        runtime["materialization"].get("payload_staging").is_some(),
+        "payload staging is stated"
     );
 }
 
