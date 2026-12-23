@@ -629,6 +629,133 @@ let migrate_v12_to_v13_fn = fun data =>
   (drop_field_v13 "version" data) & { version = 13 }
 in
 
+# ||| Reads `name`, or `fallback` when the record does not state it.
+let field_or_v13 = fun name fallback record =>
+  if std.record.has_field name record then std.record.get name record else fallback
+in
+
+# ||| Whether a strategy value turns the strategy off.
+# |||
+# ||| The parameterless strategies also accept an empty object, which means
+# ||| "on", so only an explicit `false` disables one.
+let is_disabled_v13 = fun value =>
+  std.is_bool value && value == false
+in
+
+# ||| Unfolds the V14 strategy object into the V13 list plus companion
+# ||| scalars.  A boolean is normalized to the object it means: `true` is the
+# ||| V14 default object (every strategy at its default) and `false` disables
+# ||| them all.  Absent strategies carry the V14 defaults, so they are read as
+# ||| enabled here rather than dropped.
+# |||
+# ||| A `false` policy has no exact V13 spelling: the list form can only say
+# ||| "no strategies", and V13's boundary rejected an empty list.  The empty
+# ||| list is written anyway, because enabling a strategy to satisfy the old
+# ||| boundary would turn verification on for a document that turned it off.
+# ||| That loss is unavoidable in a down migration.
+let verify_on_read_to_list_v13 = fun policy =>
+  let policy =
+    if std.is_bool policy then
+      if policy then
+        {}
+      else
+        { always = false, modified = false, sample = false, stale = false }
+    else policy
+  in
+  let sample = field_or_v13 "sample" true policy in
+  let stale = field_or_v13 "stale" true policy in
+  {
+    strategies =
+      (if is_disabled_v13 (field_or_v13 "always" false policy) then [] else ["always"])
+      @ (if is_disabled_v13 (field_or_v13 "modified" true policy) then [] else ["modified"])
+      @ (if is_disabled_v13 sample then [] else ["sample"])
+      @ (if is_disabled_v13 stale then [] else ["stale"]),
+    denominator = if std.is_record sample then field_or_v13 "denominator" 1024 sample else 1024,
+    stale_timeout =
+      if std.is_record stale then field_or_v13 "timeout_seconds" 2592000 stale else 2592000,
+  }
+in
+
+# ||| Migration edge INTO V13 from V14 (the down hop lives in the lower
+# ||| version's file, next to the up hop of the higher one).
+let migrate_v14_to_v13_fn = fun data =>
+  let runtime = field_or_v13 "runtime" {} data in
+  let paths = field_or_v13 "paths" {} runtime in
+  let materialization = field_or_v13 "materialization" {} runtime in
+  let lifecycle = field_or_v13 "lifecycle" {} runtime in
+  let environment = field_or_v13 "environment" {} runtime in
+  let cas = field_or_v13 "cas" {} runtime in
+  let verification_v13 =
+    if std.record.has_field "verify_on_read" cas then
+      let folded = verify_on_read_to_list_v13 cas.verify_on_read in
+      {
+        verify_on_read = folded.strategies,
+        verify_on_read_sample_denominator = folded.denominator,
+        verify_on_read_stale_timeout_secs = folded.stale_timeout,
+      }
+    else {}
+  in
+  let caching_v13 =
+    if std.record.has_field "cas_reconstructed_cache_ttl_seconds" lifecycle then
+      { reconstructed_cache_ttl_seconds = lifecycle.cas_reconstructed_cache_ttl_seconds }
+    else {}
+  in
+  let lifecycle_without_cache =
+    drop_field_v13 "mediapm_metadata_cache_ttl_seconds"
+      (drop_field_v13 "cas_reconstructed_cache_ttl_seconds" lifecycle)
+  in
+  let lifecycle_v13 =
+    if std.record.has_field "conductor_maintenance_interval_seconds" lifecycle_without_cache then
+      (std.record.remove "conductor_maintenance_interval_seconds" lifecycle_without_cache)
+      & {
+        background_gc_interval_seconds =
+          lifecycle_without_cache.conductor_maintenance_interval_seconds,
+      }
+    else lifecycle_without_cache
+  in
+  let paths_v13 = drop_field_v13 "step_outputs" paths in
+  let environment_v13 =
+    if std.record.has_field "platform_inherited_env_vars" environment then
+      (std.record.remove "platform_inherited_env_vars" environment)
+      & { inherited_env_vars = environment.platform_inherited_env_vars }
+    else environment
+  in
+  let materialization_v13 = drop_field_v13 "path_sanitization" materialization in
+  let runtime_v13 =
+    # Each group is dropped from the V14 runtime before the V13 shape is
+    # merged back: Nickel merges records recursively, so a leftover V14-only
+    # child would survive beside its V13 replacement instead of being
+    # removed.
+    (drop_field_v13 "environment"
+      (drop_field_v13 "lifecycle"
+        (drop_field_v13 "materialization"
+          (drop_field_v13 "paths"
+            (drop_field_v13 "cas" (drop_field_v13 "step_outputs" runtime))))))
+    & (if std.record.has_field "step_outputs" runtime then
+         { step_output = runtime.step_outputs }
+       else {})
+    # A group the V14 document omitted stays omitted: writing an empty group
+    # back would make the down hop add records the source never stated.
+    & (if std.record.has_field "paths" runtime then { paths = paths_v13 } else {})
+    & (if std.record.has_field "materialization" runtime then
+         { materialization = materialization_v13 }
+       else {})
+    & (if std.record.has_field "lifecycle" runtime then { lifecycle = lifecycle_v13 } else {})
+    & (if std.record.has_field "environment" runtime then { environment = environment_v13 } else {})
+    & (if std.record.has_field "cas" runtime
+         && std.record.has_field "verify_on_read" cas then
+         { verification = verification_v13 }
+       else {})
+    & (if std.record.has_field "cas_reconstructed_cache_ttl_seconds" lifecycle then
+         { caching = caching_v13 }
+       else {})
+    & (if std.record.has_field "path_sanitization" materialization then
+         { path_sanitization = materialization.path_sanitization }
+       else {})
+  in
+  (drop_field_v13 "version" (drop_field_v13 "runtime" data)) & { version = 13, runtime = runtime_v13 }
+in
+
 {
   # ||| Validates one V13 mediapm document, filling in defaults.
   validate_document_v13 = fun document => document | _media_pm_document_v13,
@@ -636,6 +763,8 @@ in
   envelope_contract_v13 = _media_pm_document_v13,
   # ||| Migrates one V12 document to V13.
   migrate_v12_to_v13 = migrate_v12_to_v13_fn,
+  # ||| Migrates one V14 document down to V13.
+  migrate_v14_to_v13 = migrate_v14_to_v13_fn,
   MbidV13 = MbidV13,
   IsrcV13 = IsrcV13,
   DiscIdV13 = DiscIdV13,

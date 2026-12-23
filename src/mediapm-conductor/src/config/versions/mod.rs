@@ -59,6 +59,8 @@ pub(crate) const V9_NCL_SOURCE: &str = include_str!("v9.ncl");
 pub(crate) const V10_NCL_SOURCE: &str = include_str!("v10.ncl");
 /// Source of the v11 Nickel contract.
 pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
+/// Source of the v12 Nickel contract.
+pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
 
 /// Fixed embedded migration helper module.
 pub(crate) const MOD_NCL_SOURCE: &str = include_str!("mod.ncl");
@@ -87,6 +89,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
         ("v9.ncl", V9_NCL_SOURCE),
         ("v10.ncl", V10_NCL_SOURCE),
         ("v11.ncl", V11_NCL_SOURCE),
+        ("v12.ncl", V12_NCL_SOURCE),
     ]
 }
 
@@ -96,7 +99,7 @@ pub fn contract_sources() -> &'static [(&'static str, &'static str)] {
 /// version both read this list, so a version added to the arms alone cannot
 /// reach a document while staying out of the message that says which versions
 /// exist.
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 /// Resolves one requested schema marker to the embedded Nickel contract file name.
 pub(super) fn resolve_version_contract(
@@ -115,6 +118,7 @@ pub(super) fn resolve_version_contract(
         9 => Ok("v9.ncl"),
         10 => Ok("v10.ncl"),
         11 => Ok("v11.ncl"),
+        12 => Ok("v12.ncl"),
         _ => {
             let supported = SUPPORTED_VERSIONS.iter().map(u32::to_string).collect::<Vec<_>>();
             Err(ConductorError::Workflow(format!(
@@ -1394,15 +1398,15 @@ mod tests {
             runtime = { step_output = { save = false, retention_seconds = null } },
         }";
         let doc = decode_document(stated.as_bytes()).expect("v9 step-output document must load");
-        assert!(!doc.runtime.step_output.save, "a stated save switch wins");
+        assert!(!doc.runtime.step_outputs.save, "a stated save switch wins");
         assert_eq!(
-            doc.runtime.step_output.retention_seconds, None,
+            doc.runtime.step_outputs.retention_seconds, None,
             "null retention means never expire"
         );
 
         let absent = decode_document(br"{ version = 9 }").expect("bare v9 document must load");
         assert_eq!(
-            absent.runtime.step_output,
+            absent.runtime.step_outputs,
             crate::config::StepOutputPolicy::default(),
             "an absent group keeps the documented defaults"
         );
@@ -1412,9 +1416,9 @@ mod tests {
             runtime = { step_output = { save = false } },
         }";
         let doc = decode_document(partial.as_bytes()).expect("partial group must load");
-        assert!(!doc.runtime.step_output.save);
+        assert!(!doc.runtime.step_outputs.save);
         assert_eq!(
-            doc.runtime.step_output.retention_seconds,
+            doc.runtime.step_outputs.retention_seconds,
             crate::defaults::default_step_output_retention_seconds(),
             "an absent retention field keeps the default"
         );
@@ -1949,6 +1953,93 @@ mod tests {
         }
     }
 
+    /// A v11 runtime migrates to the v12 groups with its values intact, and
+    /// the downgrade restores the v11 spelling.
+    ///
+    /// The fixture states every moved field, including a verify strategy list
+    /// whose numeric knobs only mean something when named, so a migration
+    /// that dropped or reshuffled a value fails here.
+    #[test]
+    fn v11_runtime_migrates_to_v12_groups_preserving_values() {
+        let source = r#"{
+            version = 11,
+            runtime = {
+                platform_inherited_env_vars = { macos = ["PATH"] },
+                payload_staging = "hard_link",
+                step_output = { save = false, retention_seconds = null },
+                verify_on_read = ["always", "sample", "stale"],
+                verify_on_read_sample_denominator = 7,
+                verify_on_read_stale_timeout_secs = 42,
+                instance_key_secret = { use_secret = false },
+            },
+        }"#;
+        let doc = decode_document(source.as_bytes()).expect("the v11 runtime must migrate");
+        assert_eq!(
+            doc.runtime.materialization.payload_staging,
+            crate::config::PayloadStaging::HardLink
+        );
+        assert_eq!(
+            doc.runtime.environment.platform_inherited_env_vars.macos,
+            vec!["PATH".to_string()],
+            "the flat env-var alias moves under environment"
+        );
+        assert!(!doc.runtime.step_outputs.save, "the renamed policy keeps its fields");
+        assert_eq!(doc.runtime.step_outputs.retention_seconds, None);
+        assert_eq!(
+            doc.runtime.cas.verify_on_read,
+            crate::config::VerifyOnReadConfig {
+                always: true,
+                modified: false,
+                sample: Some(crate::config::SampleVerifyConfig { denominator: 7 }),
+                stale: Some(crate::config::StaleVerifyConfig { timeout_seconds: 42 }),
+            },
+            "the strategy list and its knobs become the strategy object"
+        );
+        assert!(!doc.runtime.instance_key_secret.use_secret, "the secret policy is unchanged");
+        assert!(
+            doc.runtime.instance_key_secret.require_generated_format,
+            "an unstated secret-policy field keeps its default"
+        );
+
+        let encoded = encode_document(doc).expect("the migrated document encodes");
+        let text = String::from_utf8(encoded).expect("encoded document is UTF-8");
+        let down =
+            crate::config::nickel_io::migrate_document_source_to_version::<serde_json::Value>(
+                &text,
+                11,
+                "configuration document",
+            )
+            .expect("the v12 document downgrades to v11");
+        let runtime = &down["runtime"];
+        assert_eq!(runtime["payload_staging"], "hard_link");
+        assert_eq!(runtime["step_output"]["save"], false);
+        assert_eq!(runtime["step_output"]["retention_seconds"], serde_json::Value::Null);
+        assert_eq!(runtime["verify_on_read"], serde_json::json!(["always", "sample", "stale"]));
+        assert_eq!(runtime["verify_on_read_sample_denominator"], 7.0);
+        assert_eq!(runtime["verify_on_read_stale_timeout_secs"], 42.0);
+        assert_eq!(
+            runtime["environment"]["platform_inherited_env_vars"]["macos"],
+            serde_json::json!(["PATH"])
+        );
+        assert_eq!(runtime["instance_key_secret"]["use_secret"], false);
+    }
+
+    /// The v12 contract refuses unknown fields inside every runtime group.
+    #[test]
+    fn v12_rejects_unknown_runtime_group_fields() {
+        for group in ["materialization", "paths", "lifecycle", "cas"] {
+            let source =
+                format!(r"{{ version = 12, runtime = {{ {group} = {{ bogus_field = 1 }} }} }}");
+            let error = decode_document(source.as_bytes())
+                .expect_err("an unknown group field must be rejected")
+                .to_string();
+            assert!(
+                error.contains("bogus_field"),
+                "the {group} group must reject an unknown field by name: {error}"
+            );
+        }
+    }
+
     /// Every v11 save mode reaches the v1 contract in its v1 spelling, and a v1
     /// document carrying each mode still migrates all the way back up.
     ///
@@ -2304,7 +2395,7 @@ mod tests {
         let path = tmp.path().join("generated.ncl");
         let on_disk = crate::config::NickelDocument {
             runtime: crate::config::ConductorRuntimeConfig {
-                step_output: crate::config::StepOutputPolicy {
+                step_outputs: crate::config::StepOutputPolicy {
                     save: true,
                     retention_seconds: None,
                 },
@@ -2327,11 +2418,11 @@ mod tests {
         );
 
         let mut changed = decoded;
-        changed.runtime.step_output.save = false;
+        changed.runtime.step_outputs.save = false;
         let merged = merge_document_sources_with_override(&paths, &path, changed)
             .expect("merge changed override");
         assert!(
-            !merged.runtime.step_output.save,
+            !merged.runtime.step_outputs.save,
             "the handed override, not the file, must be what the run sees"
         );
     }
@@ -2353,7 +2444,10 @@ mod tests {
 
         let merged = merge_document_sources(&[ConfigSource::user(&old), ConfigSource::user(&new)])
             .expect("the same effective value at two source versions must merge");
-        assert_eq!(merged.runtime.payload_staging, crate::config::PayloadStaging::Copy);
+        assert_eq!(
+            merged.runtime.materialization.payload_staging,
+            crate::config::PayloadStaging::Copy
+        );
 
         std::fs::write(&new, r#"{ version = 11, runtime = { payload_staging = "hard_link" } }"#)
             .expect("rewrite the v11 document");

@@ -1817,7 +1817,7 @@ mod tests {
         let saved = crate::conductor_bridge::documents::load_conductor_generated_document(&paths)
             .expect("load saved generated document");
         assert_eq!(
-            saved.runtime.step_output,
+            saved.runtime.step_outputs,
             mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
             "the reconcile save must carry the caller's policy, not the conductor defaults"
         );

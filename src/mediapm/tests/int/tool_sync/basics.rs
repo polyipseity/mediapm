@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use mediapm::{
     MediaRuntimeStorage, ToolRegistryEntry, ToolRequirement, load_mediapm_document,
     save_mediapm_document,
@@ -72,7 +70,7 @@ async fn sync_creates_generated_document() -> Result<(), mediapm::MediaPmError> 
 /// The config's platform-inherited names reach the generated document.
 ///
 /// `mediapm.ncl` declares which env var names a platform inherits
-/// (`runtime.environment.inherited_env_vars`, keyed by platform); the
+/// (`runtime.environment.platform_inherited_env_vars`, grouped by platform); the
 /// generated conductor document carries that same fact as a closed platform
 /// record under `runtime.environment.platform_inherited_env_vars`, which is
 /// what the orchestration runtime's env fold reads. A platform the config
@@ -86,8 +84,11 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.environment.inherited_env_vars =
-        Some(BTreeMap::from([("linux".to_string(), vec!["ACOUSTID_API_KEY".to_string()])]));
+    document.runtime.environment.platform_inherited_env_vars =
+        Some(mediapm_conductor::config::PlatformInheritedEnvVars {
+            linux: vec!["ACOUSTID_API_KEY".to_string()],
+            ..Default::default()
+        });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
@@ -111,10 +112,12 @@ async fn sync_writes_platform_inherited_env_into_the_generated_document()
 
     // An explicitly empty platform list wins over the defaults.
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.environment.inherited_env_vars = Some(BTreeMap::from([
-        ("linux".to_string(), vec!["ACOUSTID_API_KEY".to_string()]),
-        ("macos".to_string(), Vec::new()),
-    ]));
+    document.runtime.environment.platform_inherited_env_vars =
+        Some(mediapm_conductor::config::PlatformInheritedEnvVars {
+            linux: vec!["ACOUSTID_API_KEY".to_string()],
+            macos: Vec::new(),
+            ..Default::default()
+        });
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;
 
@@ -142,7 +145,7 @@ async fn sync_writes_default_platform_inherited_env_when_config_names_none()
 
     let paths = service.paths().clone();
     let mut document = load_mediapm_document(&paths.mediapm_ncl)?;
-    document.runtime.environment.inherited_env_vars = None;
+    document.runtime.environment.platform_inherited_env_vars = None;
     save_mediapm_document(&paths.mediapm_ncl, &document)?;
 
     service.sync_tools_with_progress_overrides(None, false, test_sync_progress_overrides()).await?;

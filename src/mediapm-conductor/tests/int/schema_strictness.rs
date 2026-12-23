@@ -582,15 +582,15 @@ fn regression_a_builtin_with_empty_tools_side_env_vars_still_loads() {
 fn parity_mod_ncl_exports_unversioned_aliases() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(
-        mod_source.contains("validate_document = v11_migration.validate_document_v11"),
+        mod_source.contains("validate_document = v12_migration.validate_document_v12"),
         "mod.ncl must re-export validate_document (unversioned alias)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v11_migration.envelope_contract_v11"),
+        mod_source.contains("envelope_contract = v12_migration.envelope_contract_v12"),
         "mod.ncl must re-export envelope_contract (unversioned alias)"
     );
     assert!(
-        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]"),
+        mod_source.contains("supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"),
         "mod.ncl must name every version the build carries a contract for"
     );
 }
@@ -732,7 +732,10 @@ fn regression_a_payload_carrying_tool_needs_no_recorded_root() {
         let doc = decode_document(document.as_bytes())
             .expect("a strategy that reads the payload derives its directory");
         assert_eq!(
-            doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+            doc.tools["t"]
+                .runtime
+                .payload_staging
+                .resolve(doc.runtime.materialization.payload_staging),
             if strategy == "in_place" { PayloadStaging::InPlace } else { PayloadStaging::HardLink },
             "the strategy the document names still applies",
         );
@@ -1012,12 +1015,12 @@ fn regression_a_document_naming_no_staging_decision_decodes_as_inheriting_in_pla
     let runtime = &doc.tools["t"].runtime;
     assert_eq!(runtime.payload_staging, ConfigPayloadStaging::Inherit);
     assert_eq!(
-        doc.runtime.payload_staging,
+        doc.runtime.materialization.payload_staging,
         PayloadStaging::InPlace,
         "a document naming no default stages in place",
     );
     assert_eq!(
-        runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::InPlace,
         "a tool that names nothing stages the way an absent default stages",
     );
@@ -1038,14 +1041,14 @@ fn parity_the_document_level_staging_default_round_trips() {
         runtime = { payload_staging = "hard_link" },
     }"#;
     let doc = decode_document(source.as_bytes()).expect("a document-level default must decode");
-    assert_eq!(doc.runtime.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(doc.runtime.materialization.payload_staging, PayloadStaging::HardLink);
     assert_eq!(
         doc.tools["t"].runtime.payload_staging,
         ConfigPayloadStaging::Inherit,
         "the tool names no strategy of its own, so it inherits",
     );
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::HardLink,
         "the strategy that applies is the document's",
     );
@@ -1063,12 +1066,15 @@ fn parity_the_document_level_staging_default_round_trips() {
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.runtime.payload_staging,
+        reread.runtime.materialization.payload_staging,
         PayloadStaging::HardLink,
         "the encoded document has to read back as the default it was encoded from",
     );
     assert_eq!(
-        reread.tools["t"].runtime.payload_staging.resolve(reread.runtime.payload_staging),
+        reread.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(reread.runtime.materialization.payload_staging),
         PayloadStaging::HardLink,
         "the encoded document has to read back as the strategy that applied",
     );
@@ -1096,12 +1102,18 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
     }"#;
     let doc = decode_document(with_default.as_bytes()).expect("a document default must decode");
     assert_eq!(
-        doc.tools["inherits"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["inherits"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::HardLink,
         "a tool that names no strategy takes the document default"
     );
     assert_eq!(
-        doc.tools["overrides"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["overrides"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::Copy,
         "a tool that names a strategy keeps it against the default"
     );
@@ -1115,7 +1127,10 @@ fn parity_a_tool_strategy_wins_over_the_document_default() {
     let doc = decode_document(without_default.as_bytes())
         .expect("a document naming no default must decode");
     assert_eq!(
-        doc.tools["inherits"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["inherits"]
+            .runtime
+            .payload_staging
+            .resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::InPlace,
         "a document that names neither stages in place"
     );
@@ -1187,7 +1202,7 @@ fn regression_an_inherited_in_place_tool_derives_its_payload_directory() {
     )
     .expect("an inherited in-place tool derives its payload directory");
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::InPlace,
     );
 }
@@ -1212,7 +1227,7 @@ fn regression_a_tool_inheriting_copy_needs_no_payload_root() {
     )
     .expect("a tool inheriting copy needs no payload root");
     assert_eq!(
-        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.payload_staging),
+        doc.tools["t"].runtime.payload_staging.resolve(doc.runtime.materialization.payload_staging),
         PayloadStaging::Copy,
         "the strategy that applies is the document's, which needs no root"
     );
@@ -1255,7 +1270,10 @@ fn parity_a_document_default_equal_to_the_tool_value_is_written_once() {
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.tools["t"].runtime.payload_staging.resolve(reread.runtime.payload_staging),
+        reread.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(reread.runtime.materialization.payload_staging),
         PayloadStaging::HardLink,
         "the strategy that applies survives the omission"
     );
@@ -1298,7 +1316,10 @@ fn regression_a_generated_document_without_any_staging_decision_encodes_no_stagi
 
     let reread = decode_document(&encoded).expect("decode the encoded document");
     assert_eq!(
-        reread.tools["t"].runtime.payload_staging.resolve(reread.runtime.payload_staging),
+        reread.tools["t"]
+            .runtime
+            .payload_staging
+            .resolve(reread.runtime.materialization.payload_staging),
         PayloadStaging::InPlace,
         "the strategy that applies is the one the document staged by"
     );
@@ -1703,19 +1724,24 @@ fn strict_serde_runtime_rejects_unknown_field() {
     assert!(msg.contains("bogus_field"), "error must name the unknown field: {msg}");
 }
 
-/// The active Nickel contract and Rust bridge carry all four verify strategy
-/// names and their numeric knobs through a real document decode/encode hop.
+/// The v12 contract and Rust bridge carry the verify strategy object through
+/// a real document decode/encode hop.
 #[test]
-fn strict_v6_verify_on_read_all_four_strategies_round_trip() {
-    let source = r#"{
-        version = 6,
+fn strict_v12_verify_on_read_object_round_trips() {
+    let source = r"{
+        version = 12,
         runtime = {
-            verify_on_read = ["always", "modified", "sample", "stale"],
-            verify_on_read_sample_denominator = 7,
-            verify_on_read_stale_timeout_secs = 42,
+            cas = {
+                verify_on_read = {
+                    always = true,
+                    modified = true,
+                    sample = { denominator = 7 },
+                    stale = { timeout_seconds = 42 },
+                },
+            },
         },
-    }"#;
-    let decoded = decode_document(source.as_bytes()).expect("v6 document must decode");
+    }";
+    let decoded = decode_document(source.as_bytes()).expect("v12 document must decode");
     let strategies = decoded.runtime.to_verify_strategies();
     assert_eq!(
         strategies,
@@ -1734,55 +1760,124 @@ fn strict_v6_verify_on_read_all_four_strategies_round_trip() {
     assert_eq!(again.runtime.to_verify_strategies(), strategies);
 }
 
-/// An empty trigger list says nothing about verification, so loading it would
-/// recreate the empty vector that turned verification off.
+/// An unknown strategy name is refused by the v12 contract rather than being
+/// dropped into a config that silently stops verifying.
 #[test]
-fn strict_v6_rejects_empty_verify_on_read() {
+fn strict_v12_rejects_unknown_verify_strategy() {
     let error = decode_error(
         r"{
-        version = 6,
-        runtime = { verify_on_read = [] },
+        version = 12,
+        runtime = { cas = { verify_on_read = { sometime = true } } },
     }",
     );
     assert!(
-        error.contains("verify_on_read") && error.contains("non-empty"),
-        "the contract must reject an empty trigger list and name the field: {error}"
+        error.contains("sometime"),
+        "the rejection must name the unknown strategy, not an unrelated error: {error}"
     );
 }
 
 /// A denominator too large for the CAS `u32` would be clamped to a different
 /// sampling rate, so the document must be refused rather than silently edited.
 #[test]
-fn strict_v6_rejects_oversized_sample_denominator() {
+fn strict_v12_rejects_oversized_sample_denominator() {
     let error = decode_error(
-        r#"{
-        version = 6,
-        runtime = {
-            verify_on_read = ["sample"],
-            verify_on_read_sample_denominator = 4294967296,
-        },
-    }"#,
+        r"{
+        version = 12,
+        runtime = { cas = { verify_on_read = { sample = { denominator = 4294967296 } } } },
+    }",
     );
-    assert!(
-        error.contains("verify_on_read_sample_denominator"),
-        "the rejection must name the field: {error}"
-    );
+    assert!(error.contains("denominator"), "the rejection must name the field: {error}");
 }
 
-/// An unknown strategy name is refused by the v6 contract rather than being
-/// dropped into a config that silently stops verifying.
+/// `always` and `modified` take no parameters, so a non-empty object is
+/// refused instead of being read as enabled.
 #[test]
-fn strict_v6_rejects_unknown_verify_strategy() {
+fn strict_v12_rejects_parameterized_parameterless_strategy() {
     let error = decode_error(
-        r#"{
-        version = 6,
-        runtime = { verify_on_read = ["sometime"] },
-    }"#,
+        r"{
+        version = 12,
+        runtime = { cas = { verify_on_read = { modified = { denominator = 7 } } } },
+    }",
     );
+    assert!(error.contains("modified"), "the rejection must name the strategy: {error}");
+}
+
+/// Every v12 runtime group carries its stated value through the Nickel
+/// contract into the resolved config, and `verify_on_read = false` is the
+/// all-disabled policy the CAS reads as "verify nothing".
+#[test]
+fn strict_v12_runtime_groups_carry_their_values() {
+    let source = r#"{
+        version = 12,
+        runtime = {
+            environment = { platform_inherited_env_vars = { macos = ["PATH"] } },
+            materialization = { payload_staging = "hard_link" },
+            paths = { step_outputs = "custom/outputs" },
+            lifecycle = {
+                instance_ttl_seconds = 17,
+                conductor_maintenance_interval_seconds = 18,
+                cas_maintenance_interval_seconds = 19,
+                provisioned_tool_ttl_seconds = 20,
+                cas_reconstructed_cache_ttl_seconds = 21,
+            },
+            cas = { verify_on_read = false },
+            step_outputs = { save = false, retention_seconds = null },
+            instance_key_secret = { use_secret = false },
+        },
+    }"#;
+    let decoded = decode_document(source.as_bytes()).expect("every v12 runtime group must decode");
+    let runtime = &decoded.runtime;
     assert!(
-        error.contains("sometime"),
-        "the rejection must name the unknown strategy, not an unrelated error: {error}"
+        runtime.environment.platform_inherited_env_vars.macos.contains(&"PATH".to_string()),
+        "the environment group keeps its platform list"
     );
+    assert_eq!(runtime.materialization.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(runtime.paths.step_outputs, std::path::PathBuf::from("custom/outputs"));
+    assert_eq!(runtime.lifecycle.instance_ttl_seconds, 17);
+    assert_eq!(runtime.lifecycle.conductor_maintenance_interval_seconds, 18);
+    assert_eq!(runtime.lifecycle.cas_maintenance_interval_seconds, 19);
+    assert_eq!(runtime.lifecycle.provisioned_tool_ttl_seconds, 20);
+    assert_eq!(runtime.lifecycle.cas_reconstructed_cache_ttl_seconds, 21);
+    assert!(runtime.to_verify_strategies().is_empty(), "false disables every verify strategy");
+    assert!(!runtime.step_outputs.save, "the renamed policy keeps its fields");
+    assert_eq!(runtime.step_outputs.retention_seconds, None);
+    assert!(!runtime.instance_key_secret.use_secret, "the secret policy is unchanged");
+}
+
+/// The v12 contract refuses a runtime group value the Rust boundary cannot
+/// hold instead of coercing or dropping it.
+#[test]
+fn strict_v12_rejects_bad_runtime_group_values() {
+    for (doc, field) in [
+        (
+            r"{ version = 12, runtime = { lifecycle = { instance_ttl_seconds = 1.5 } } }",
+            "instance_ttl_seconds",
+        ),
+        (r"{ version = 12, runtime = { paths = { step_outputs = 1 } } }", "step_outputs"),
+        (
+            r#"{ version = 12, runtime = { materialization = { payload_staging = "symlink" } } }"#,
+            "payload_staging",
+        ),
+        (
+            r"{ version = 12, runtime = { cas = { verify_on_read = { sample = {} } } } }",
+            "denominator",
+        ),
+        (
+            r"{ version = 12, runtime = { cas = { verify_on_read = { sample = { denominator = 0 } } } } }",
+            "denominator",
+        ),
+        (
+            r"{ version = 12, runtime = { cas = { verify_on_read = { stale = { timeout_seconds = 0 } } } } }",
+            "timeout_seconds",
+        ),
+        (
+            r"{ version = 12, runtime = { cas = { verify_on_read = { always = { denominator = 1 } } } } }",
+            "always",
+        ),
+    ] {
+        let error = decode_error(doc);
+        assert!(error.contains(field), "the rejection must name {field}: {error}");
+    }
 }
 
 /// S-D1: `OutputCaptureSpec` and `ToolInputSpec` reject unknown fields.

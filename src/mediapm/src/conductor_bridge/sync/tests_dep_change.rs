@@ -140,7 +140,7 @@ async fn run_pass(
         paths,
         TEST_SECRET_POLICY,
         &desired_tools_with_deno(deno_tag),
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         state,

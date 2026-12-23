@@ -8,28 +8,29 @@
 //! storage, so a user who extends `platform_inherited_env_vars` in `mediapm.ncl`
 //! reaches these children too.
 
-use std::collections::BTreeMap;
+use mediapm_conductor::config::PlatformInheritedEnvVars;
 
 /// Resolves the host platform's inherited environment-variable pairs.
 ///
-/// `platform_inherited_env_vars` is the resolved platform map from
-/// `MediaRuntimeStorage::environment.inherited_env_vars`. The host platform's
-/// entry is read when present; when the host platform has no entry, the
-/// conductor's platform defaults are used so a missing platform key still
-/// yields a deterministic whitelist.
+/// `platform_inherited_env_vars` is the conductor-owned platform group from
+/// `MediaRuntimeStorage::environment`. The host platform's entry is read when
+/// present; when the host platform has no entry, the conductor's platform
+/// defaults are used so a missing platform key still yields a deterministic
+/// whitelist.
 ///
 /// Only names the host currently sets are returned, with their host values.
 #[must_use]
 pub fn host_inherited_env_pairs(
-    platform_inherited_env_vars: &BTreeMap<String, Vec<String>>,
+    platform_inherited_env_vars: &PlatformInheritedEnvVars,
 ) -> Vec<(String, String)> {
     let platform_key = mediapm_conductor::config::host_platform_inherited_env_var_key();
-    let names = platform_inherited_env_vars.get(platform_key).cloned().unwrap_or_else(|| {
-        mediapm_conductor::config::default_platform_inherited_env_var_names(platform_key)
-            .iter()
-            .map(|&name| name.to_owned())
-            .collect()
-    });
+    let names =
+        platform_inherited_env_vars.env_names_for(platform_key).cloned().unwrap_or_else(|| {
+            mediapm_conductor::config::default_platform_inherited_env_var_names(platform_key)
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect()
+        });
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     mediapm_utils::child_env::host_env_pairs(&name_refs)
 }
@@ -41,7 +42,7 @@ pub fn host_inherited_env_pairs(
 /// host platform, read from the current process environment.
 #[must_use]
 pub fn default_host_inherited_env_pairs() -> Vec<(String, String)> {
-    host_inherited_env_pairs(&BTreeMap::new())
+    host_inherited_env_pairs(&PlatformInheritedEnvVars::default())
 }
 
 /// Clears `cmd`'s environment and sets only `pairs`.

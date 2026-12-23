@@ -36,9 +36,9 @@ use crate::conductor_bridge::sync::{
 use crate::config::ToolRecheck;
 use crate::config::versions;
 use crate::config::{
-    MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec, RuntimeBasePaths,
-    ToolRequirement, load_mediapm_document, load_mediapm_state_document, save_mediapm_document,
-    save_mediapm_state_document,
+    InstanceKeySecretConfig, MediaPmDocument, MediaPmState, MediaRuntimeStorage, MediaSourceSpec,
+    RuntimeBasePaths, ToolRequirement, load_mediapm_document, load_mediapm_state_document,
+    save_mediapm_document, save_mediapm_state_document,
 };
 use crate::error::MediaPmError;
 use crate::global::CacheTtls;
@@ -726,7 +726,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             let cache = match Cache::open_without_background_with_strategies(
                 &cache_root,
                 &[content_domain, metadata_domain],
-                effective.to_verify_strategies()?,
+                effective.to_verify_strategies(),
             )
             .await
             {
@@ -1078,8 +1078,9 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
 
         // Fetch metadata via ffprobe (cache hit skips the probe).
         let effective = self.resolve_effective_runtime_storage()?;
-        let env_pairs =
-            crate::child_env::host_inherited_env_pairs(&effective.environment.inherited_env_vars);
+        let env_pairs = crate::child_env::host_inherited_env_pairs(
+            &effective.environment.conductor.platform_inherited_env_vars,
+        );
         let metadata = fetch_local_source_metadata(
             path,
             ffprobe_command,
@@ -1608,7 +1609,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             })
             .collect();
 
-        let inherited_env_vars = runtime_storage.environment.inherited_env_vars.clone();
+        let platform_inherited_env_vars =
+            runtime_storage.environment.conductor.platform_inherited_env_vars.clone();
 
         // Run the reconciliation.
         // Load current state before reconciliation (needed for skip logic).
@@ -1639,8 +1641,8 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             effective_paths,
             secret_policy,
             &desired_tools,
-            &inherited_env_vars,
-            runtime_storage.materialization.payload_staging,
+            &platform_inherited_env_vars,
+            runtime_storage.materialization.conductor.payload_staging,
             recheck_override,
             &state,
             runtime_storage.cache_root_override.as_deref(),
@@ -1648,7 +1650,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             &tool_screen,
             Some(Arc::clone(&tool_overall)),
             deadline,
-            runtime_storage.step_output,
+            runtime_storage.step_outputs,
             cache_ttls,
         )
         .await;
@@ -1717,7 +1719,7 @@ impl<Cas: WorkspaceProvisioningCas + CasApi + CasMaintenanceApi + Send + Sync + 
             repin_tools,
             &invalidated_steps,
             &reuse_evidence,
-            runtime_storage.step_output,
+            runtime_storage.step_outputs,
         )?;
 
         Ok(ToolsPhaseOutcome {
@@ -1888,7 +1890,7 @@ impl MediaPmService<FileSystemCas> {
             mirror_secret_policy_into_generated_document(&effective_paths, config_policy)?;
             mirror_step_output_policy_into_generated_document(
                 &effective_paths,
-                merged_runtime.step_output,
+                merged_runtime.step_outputs,
             )?;
         }
         let policy = restrict_secret_policy(*operator_policy, config_policy);
@@ -1900,7 +1902,7 @@ impl MediaPmService<FileSystemCas> {
             path: conductor_cas_root.clone(),
             source: e,
         })?;
-        let strategies = runtime_storage_overrides.to_verify_strategies()?;
+        let strategies = runtime_storage_overrides.to_verify_strategies();
         let cas = FileSystemCas::open_with_strategies(&conductor_cas_root, strategies)
             .await
             .map_err(|e| MediaPmError::Workflow(format!("failed to open filesystem CAS: {e}")))?;
@@ -1929,11 +1931,11 @@ impl MediaPmService<FileSystemCas> {
         persist_boot_verifier(&runtime_storage.state_file_path, &cas, boot.verifier).await?;
         let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
             .with_gc_settings(
-                merged_runtime.lifecycle.instance_ttl_seconds,
-                merged_runtime.lifecycle.background_gc_interval_seconds,
+                merged_runtime.lifecycle.conductor.instance_ttl_seconds,
+                merged_runtime.lifecycle.conductor.conductor_maintenance_interval_seconds,
             )
             .with_provisioned_tool_ttl_seconds(
-                merged_runtime.lifecycle.provisioned_tool_ttl_seconds,
+                merged_runtime.lifecycle.conductor.provisioned_tool_ttl_seconds,
             );
 
         Ok(Self::new_with_runtime_storage_overrides(
@@ -2508,7 +2510,8 @@ impl MediaPmService<FileSystemCas> {
                 &self
                     .resolve_effective_runtime_storage_from(&document)
                     .environment
-                    .inherited_env_vars,
+                    .conductor
+                    .platform_inherited_env_vars,
             );
             let materialize_deadline = materialize_timeout.map(phase_deadline).transpose()?;
             let (materialize_group, materialize_overall_handle) =
@@ -2625,10 +2628,10 @@ impl MediaPmService<InMemoryCas> {
             path: paths.runtime_root.clone(),
             source,
         })?;
+        let default_instance_key_secret = InstanceKeySecretConfig::default();
         let config_policy = MediapmSecretPolicy {
-            use_secret: crate::config::defaults::default_instance_key_secret_use(),
-            require_generated_format:
-                crate::config::defaults::default_instance_key_secret_require_generated_format(),
+            use_secret: default_instance_key_secret.use_secret,
+            require_generated_format: default_instance_key_secret.require_generated_format,
         };
         // This constructor loads no document and takes no overrides, so the
         // built-in runtime defaults are the policy its conductor runs with; an
@@ -2661,10 +2664,10 @@ impl MediaPmService<InMemoryCas> {
         let lifecycle = MediaRuntimeStorage::default().lifecycle;
         let conductor = Conductor::new(runtime_storage, cas, boot.mode, boot.verifier)
             .with_gc_settings(
-                lifecycle.instance_ttl_seconds,
-                lifecycle.background_gc_interval_seconds,
+                lifecycle.conductor.instance_ttl_seconds,
+                lifecycle.conductor.conductor_maintenance_interval_seconds,
             )
-            .with_provisioned_tool_ttl_seconds(lifecycle.provisioned_tool_ttl_seconds);
+            .with_provisioned_tool_ttl_seconds(lifecycle.conductor.provisioned_tool_ttl_seconds);
         Ok(Self::new(conductor, paths))
     }
 }

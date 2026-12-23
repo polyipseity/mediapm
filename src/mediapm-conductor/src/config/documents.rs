@@ -498,13 +498,14 @@ impl NickelDocument {
     /// Resolves the strategy a tool's payload is staged by.
     ///
     /// A tool that states a strategy gets it; a tool that inherits takes
-    /// [`ConductorRuntimeConfig::payload_staging`](super::ConductorRuntimeConfig::payload_staging),
-    /// which is `in_place` when the document states no default. Every consumer
-    /// of a tool's staging goes through this function, so the document's
-    /// default and a tool's own choice cannot disagree about what a step does.
+    /// [`ConductorRuntimeConfig::materialization`](super::ConductorRuntimeConfig::materialization)'s
+    /// `payload_staging`, which is `in_place` when the document states no
+    /// default. Every consumer of a tool's staging goes through this function,
+    /// so the document's default and a tool's own choice cannot disagree about
+    /// what a step does.
     #[must_use]
     pub(crate) fn effective_payload_staging(&self, spec: &ToolSpec) -> PayloadStaging {
-        spec.runtime.payload_staging.resolve(self.runtime.payload_staging)
+        spec.runtime.payload_staging.resolve(self.runtime.materialization.payload_staging)
     }
 
     /// Validates that every tool whose payload staging reads a payload
@@ -1868,7 +1869,9 @@ mod tests {
                 tool("overriding", ConfigPayloadStaging::Copy),
             ]),
             runtime: ConductorRuntimeConfig {
-                payload_staging: PayloadStaging::HardLink,
+                materialization: crate::config::RuntimeMaterializationConfig {
+                    payload_staging: PayloadStaging::HardLink,
+                },
                 ..ConductorRuntimeConfig::default()
             },
             ..NickelDocument::default()

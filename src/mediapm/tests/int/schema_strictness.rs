@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use mediapm::{
     ConfigPayloadStaging, MediaPmDocument, MediaRuntimeStorage, MediaStep, OutputSaveConfig,
-    OutputVariantValue, PayloadStaging, ToolRegistryEntry, VerifyStrategy, apply_v1_contract,
-    apply_v2_contract, apply_v3_contract, apply_v4_contract, apply_v6_contract,
-    evaluate_mod_ncl_expression, validate_v1_document, validate_v2_document, validate_v3_document,
-    validate_v4_document, validate_v6_document,
+    OutputVariantValue, PayloadStaging, ToolRegistryEntry, apply_v1_contract, apply_v2_contract,
+    apply_v3_contract, apply_v4_contract, apply_v6_contract, evaluate_mod_ncl_expression,
+    validate_v1_document, validate_v2_document, validate_v3_document, validate_v4_document,
+    validate_v6_document,
 };
 
 /// Realistic v1 document exercising every closed contract surface.
@@ -385,8 +385,8 @@ fn parity_mod_ncl_exports_registry_surface() {
     let mod_source = ncl(include_str!("../../src/config/versions/mod.ncl"));
     assert!(mod_source.contains("current_version = "), "mod.ncl must export current_version");
     assert!(
-        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]"),
-        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]"
+        mod_source.contains("supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"),
+        "mod.ncl must export supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
     );
     assert!(mod_source.contains("migrate_to = migrate_to_fn"), "mod.ncl must export migrate_to");
     assert!(
@@ -394,11 +394,11 @@ fn parity_mod_ncl_exports_registry_surface() {
         "mod.ncl must export SupportedVersion"
     );
     assert!(
-        mod_source.contains("validate_document = v13_migration.validate_document_v13"),
+        mod_source.contains("validate_document = v14_migration.validate_document_v14"),
         "mod.ncl must re-export validate_document (unversioned alias into the active version)"
     );
     assert!(
-        mod_source.contains("envelope_contract = v13_migration.envelope_contract_v13"),
+        mod_source.contains("envelope_contract = v14_migration.envelope_contract_v14"),
         "mod.ncl must re-export envelope_contract (unversioned alias into the active version)"
     );
     assert!(
@@ -789,7 +789,11 @@ fn parity_v3_ncl_evaluates_cleanly() {
         "hardlink"
     );
 
-    let doc: MediaPmDocument = serde_json::from_value(value).expect("validated v3 must decode");
+    let migrated = evaluate_mod_ncl_expression(&format!(
+        "shared.migrate_to shared.current_version ({source})"
+    ))
+    .expect("the v3 document must migrate to the active version");
+    let doc: MediaPmDocument = serde_json::from_value(migrated).expect("validated v3 must decode");
     assert_eq!(doc.effective_payload_staging(&doc.tools["sd"]), PayloadStaging::Copy);
     assert_eq!(
         doc.effective_payload_staging(&doc.tools["ffmpeg"]),
@@ -1033,7 +1037,7 @@ fn parity_effective_payload_staging_matches_resolved_runtime() {
             mediapm_dir: "/m".into(),
         },
     );
-    assert_eq!(resolved.materialization.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(resolved.materialization.conductor.payload_staging, PayloadStaging::HardLink);
     let tool = mediapm::ToolRequirement::default();
     assert_eq!(doc.effective_payload_staging(&tool), PayloadStaging::HardLink);
 }
@@ -1209,7 +1213,7 @@ fn strict_tool_registry_entry_rejects_unknown_field() {
 fn strict_media_runtime_rejects_unknown_field() {
     serde_reject::<MediaRuntimeStorage>(
         json!({
-            "verification": { "verify_on_read": ["modified"] },
+            "cas": { "verify_on_read": { "modified": true } },
             "bogus_field": 1,
         }),
         "bogus_field",
@@ -1290,7 +1294,7 @@ fn strict_output_variants_rejects_free_form_value() {
 fn strict_verify_strategy_rejects_unknown_name() {
     serde_reject::<MediaRuntimeStorage>(
         json!({
-            "verification": { "verify_on_read": ["bogus"] },
+            "cas": { "verify_on_read": { "bogus": true } },
         }),
         "bogus",
     );
@@ -1303,7 +1307,7 @@ fn strict_verify_strategy_rejects_unknown_name() {
 fn regression_verify_on_read_unknown_no_longer_ignored() {
     serde_reject::<MediaRuntimeStorage>(
         json!({
-            "verification": { "verify_on_read": ["always", "bogus"] },
+            "cas": { "verify_on_read": { "always": true, "bogus": true } },
         }),
         "bogus",
     );
@@ -1353,22 +1357,27 @@ fn strict_output_variants_accepts_ytdlp_and_generic_shapes() {
 #[test]
 fn strict_verify_strategy_accepts_known_names() {
     let document: MediaPmDocument = serde_json::from_value(json!({
-        "runtime": { "verification": { "verify_on_read": ["always", "modified", "sample", "stale"] } },
+        "runtime": {
+            "cas": {
+                "verify_on_read": {
+                    "always": true,
+                    "modified": {},
+                    "sample": { "denominator": 7 },
+                    "stale": { "timeout_seconds": 42 },
+                },
+            },
+        },
     }))
     .expect("all CAS strategy names must decode");
-    assert_eq!(
-        *document.runtime.verification.verify_on_read.as_ref().expect("verify_on_read is present"),
-        vec![
-            VerifyStrategy::Always,
-            VerifyStrategy::Modified,
-            VerifyStrategy::Sample,
-            VerifyStrategy::Stale,
-        ]
-    );
     let back = serde_json::to_value(&document).expect("document must serialize");
     assert_eq!(
-        back["runtime"]["verification"]["verify_on_read"],
-        json!(["always", "modified", "sample", "stale"])
+        back["runtime"]["cas"]["verify_on_read"],
+        json!({
+            "always": true,
+            "modified": {},
+            "sample": { "denominator": 7 },
+            "stale": { "timeout_seconds": 42 },
+        })
     );
 }
 
@@ -1417,9 +1426,9 @@ fn regression_a_loaded_document_arrives_trimmed() {
 fn strict_runtime_rejects_fractional_denominator() {
     serde_reject::<MediaRuntimeStorage>(
         json!({
-            "verification": { "verify_on_read_sample_denominator": 1.5 },
+            "cas": { "verify_on_read": { "sample": { "denominator": 1.5 } } },
         }),
-        "invalid type",
+        "integer",
     );
 }
 

@@ -74,7 +74,7 @@ fn mediapm_v5_document_migrates_to_active_with_secret_defaults() {
         &doc.auth,
         &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
     );
-    assert_eq!(resolved.lifecycle.instance_ttl_seconds, 17);
+    assert_eq!(resolved.lifecycle.conductor.instance_ttl_seconds, 17);
 }
 
 /// The reverse edge drops the v6-only policy record and restores the v5 marker.
@@ -151,7 +151,10 @@ fn mediapm_secret_policy_merge_stays_restrictive() {
 fn provisioned_tool_ttl_precedence_is_override_then_document() {
     let document = MediaRuntimeStorage {
         lifecycle: mediapm::config::RuntimeLifecycleConfig {
-            provisioned_tool_ttl_seconds: 3_600,
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                provisioned_tool_ttl_seconds: 3_600,
+                ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+            },
             ..Default::default()
         },
         ..MediaRuntimeStorage::default()
@@ -159,7 +162,7 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
 
     let no_override = merge_runtime_storage(&document, &MediaRuntimeStorage::default());
     assert_eq!(
-        no_override.lifecycle.provisioned_tool_ttl_seconds, 3_600,
+        no_override.lifecycle.conductor.provisioned_tool_ttl_seconds, 3_600,
         "the document's value applies when nothing overrides it"
     );
 
@@ -171,6 +174,7 @@ fn provisioned_tool_ttl_precedence_is_override_then_document() {
         assert_eq!(
             merge_runtime_storage(&document, &override_value)
                 .lifecycle
+                .conductor
                 .provisioned_tool_ttl_seconds,
             stated,
             "an explicit {stated} wins over the document's 3600"

@@ -62,7 +62,9 @@ mod tests {
     use crate::builtins::media_tagger::*;
 
     fn test_env_pairs() -> Vec<(String, String)> {
-        crate::child_env::host_inherited_env_pairs(&std::collections::BTreeMap::new())
+        crate::child_env::host_inherited_env_pairs(
+            &mediapm_conductor::config::PlatformInheritedEnvVars::default(),
+        )
     }
 
     /// Protects strict autodetection policy: when `recording_mbid` is absent,

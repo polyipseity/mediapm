@@ -10,12 +10,12 @@
 //! ## DO NOT REMOVE: versions policy guard
 //!
 //! - This file is the only Rust carrier of the active schema's wire shape. The
-//!   versioned *contracts* and every migration are in `v1.ncl`–`v13.ncl`; this
+//!   versioned *contracts* and every migration are in `v1.ncl`–`v14.ncl`; this
 //!   file must never grow a second migration implementation.
 //! - `MediaRuntimeStorage::from_boundary` is the one place the boundary family
 //!   is resolved into the option-free resolved model; it lives in
 //!   `config/mod.rs` and delegates here.
-//! - Do not add fields here that the active `v13.ncl` does not also declare. A field the
+//! - Do not add fields here that the active `v14.ncl` does not also declare. A field the
 //!   Nickel contract rejects and the Rust boundary accepts is a document that
 //!   validates in one pipeline and fails in the other.
 
@@ -23,11 +23,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use mediapm_conductor::PayloadStaging;
+use mediapm_conductor::config::{InstanceKeySecretConfig, RuntimeCasConfig, StepOutputPolicy};
 
 use super::super::{
     MaterializationMethod, MediaRuntimeStorage, RuntimeBasePaths, SanitizeNamesConfig,
-    ToolRequirement, VerifyStrategy, defaults,
+    ToolRequirement, defaults,
 };
 
 // The runtime records below and their parent are closed, like every persisted
@@ -40,6 +40,14 @@ use super::super::{
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePathsConfigLatest {
+    /// Directory step outputs are written under.
+    ///
+    /// `None` means the document omitted the setting and the runtime resolves
+    /// `<mediapm dir>/outputs`. An explicit relative value resolves against
+    /// the directory holding the outermost Nickel config file; an absolute
+    /// path is allowed but not recommended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_outputs: Option<String>,
     #[serde(default)]
     pub mediapm_dir: Option<String>,
     #[serde(default)]
@@ -89,9 +97,20 @@ impl AuthConfigLatest {
     }
 }
 
+/// Wire shape of the materialization runtime group.
+///
+/// The conductor-owned staging strategy keeps its type and default; mediapm
+/// adds only its own knobs.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeMaterializationConfigLatest {
+    /// The conductor-owned default staging strategy.
+    ///
+    /// Spelled out instead of flattened: serde does not enforce
+    /// `deny_unknown_fields` across a flattened field, so a misspelt key here
+    /// would decode as the default instead of being rejected.
+    #[serde(default)]
+    pub payload_staging: mediapm_conductor::config::PayloadStaging,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -100,13 +119,9 @@ pub struct RuntimeMaterializationConfigLatest {
     pub materialization_preference_order: Option<Vec<MaterializationMethod>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_materialization: Option<bool>,
-    /// Strategy a tool takes when it names none.
-    ///
-    /// `None` means the document did not choose, and the library-wide default
-    /// applies; a present value is the library-wide choice a `"inherit"` tool
-    /// resolves to.
+    /// How mediapm sanitizes materialized path components.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload_staging: Option<PayloadStaging>,
+    pub path_sanitization: Option<SanitizeNamesConfig>,
 }
 
 /// Deserializes the boundary's optional materialization preference order.
@@ -145,8 +160,8 @@ where
 /// what a document that chose nothing actually asked for.
 pub(crate) fn resolved_library_payload_staging(
     materialization: &RuntimeMaterializationConfigLatest,
-) -> PayloadStaging {
-    materialization.payload_staging.unwrap_or_else(defaults::default_payload_staging)
+) -> mediapm_conductor::PayloadStaging {
+    materialization.payload_staging
 }
 
 /// Resolves the materialization preference order a boundary value names.
@@ -163,130 +178,46 @@ pub(crate) fn resolved_materialization_preference_order(
         .unwrap_or_else(defaults::default_materialization_preference_order)
 }
 
+/// Wire shape of the lifecycle runtime group.
+///
+/// The conductor-owned timings are spelled out instead of flattened: serde
+/// does not enforce `deny_unknown_fields` across a flattened field, so a
+/// misspelt key would decode as the default instead of being rejected. The
+/// mediapm-only metadata-cache TTL is added here and never appears in a
+/// conductor document.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[expect(
     clippy::struct_field_names,
-    reason = "the three field names are the schema contract's `verify_on_read` keys; renaming them to satisfy the lint would break schema/Rust parity, and the shared prefix is what makes them read as one group"
-)]
-pub struct RuntimeVerificationConfigLatest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_on_read: Option<Vec<VerifyStrategy>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_on_read_sample_denominator: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_on_read_stale_timeout_secs: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeCachingConfigLatest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reconstructed_cache_ttl_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "every lifecycle knob is a duration in seconds; the unit belongs in the name"
+    reason = "the field names are the schema contract's lifecycle keys; renaming them would break schema/Rust parity, and the shared `_seconds` postfix is what makes them read as one group"
 )]
 pub struct RuntimeLifecycleConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_ttl_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background_gc_interval_seconds: Option<u64>,
-    /// How long an unused provisioned tool entry survives a sweep.
-    ///
-    /// `None` means the document did not choose, and
-    /// [`defaults::default_provisioned_tool_ttl_seconds`] applies.
+    pub conductor_maintenance_interval_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas_maintenance_interval_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisioned_tool_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas_reconstructed_cache_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mediapm_metadata_cache_ttl_seconds: Option<u64>,
 }
 
+/// Wire shape of the environment runtime group.
+///
+/// The conductor-owned platform map keeps its type; `profiler_enabled` is
+/// mediapm-only. The field is spelled out instead of flattening the conductor's
+/// group so `deny_unknown_fields` still applies at this boundary.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeEnvironmentConfigLatest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inherited_env_vars: Option<BTreeMap<String, Vec<String>>>,
+    pub platform_inherited_env_vars: Option<mediapm_conductor::config::PlatformInheritedEnvVars>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profiler_enabled: Option<bool>,
-}
-
-/// Retention for written step-output run directories.
-///
-/// Three states, all meaningful: absent (the `Option` around this) keeps the
-/// documented default, `null` means "never expire", and a number is the
-/// retention in seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StepOutputRetentionLatest {
-    /// `null`: never expire.
-    Never,
-    /// A whole number of seconds.
-    Seconds(u64),
-}
-
-/// Wire shape of the grouped step-output policy.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeStepOutputConfigLatest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub save: Option<bool>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_step_output_retention"
-    )]
-    pub retention_seconds: Option<StepOutputRetentionLatest>,
-}
-
-/// Deserializes the retention field while preserving the absent/null split.
-///
-/// A plain `Option<StepOutputRetentionLatest>` reads `null` as the outer
-/// `None`, which is indistinguishable from an absent field. Running the
-/// `Option<u64>` reader first maps `null` to [`StepOutputRetentionLatest::Never`]
-/// and lets `#[serde(default)]` keep meaning "absent".
-///
-/// # Errors
-///
-/// Returns a deserialization error when the value is not `null` or an
-/// unsigned integer.
-fn deserialize_step_output_retention<'de, D>(
-    deserializer: D,
-) -> Result<Option<StepOutputRetentionLatest>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<u64>::deserialize(deserializer).map(|retention| {
-        Some(match retention {
-            None => StepOutputRetentionLatest::Never,
-            Some(seconds) => StepOutputRetentionLatest::Seconds(seconds),
-        })
-    })
-}
-
-/// Wire shape of the v6 instance-key secret policy.
-///
-/// Both fields deserialize to the built-in restrictive defaults when absent,
-/// matching the conductor boundary and keeping a migrated document loadable.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstanceKeySecretConfigLatest {
-    #[serde(default = "defaults::default_instance_key_secret_use")]
-    pub use_secret: bool,
-    #[serde(default = "defaults::default_instance_key_secret_require_generated_format")]
-    pub require_generated_format: bool,
-}
-
-impl Default for InstanceKeySecretConfigLatest {
-    fn default() -> Self {
-        Self {
-            use_secret: defaults::default_instance_key_secret_use(),
-            require_generated_format:
-                defaults::default_instance_key_secret_require_generated_format(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -297,19 +228,23 @@ pub struct MediaRuntimeStorageLatest {
     #[serde(default)]
     pub materialization: RuntimeMaterializationConfigLatest,
     #[serde(default)]
-    pub verification: RuntimeVerificationConfigLatest,
-    #[serde(default)]
-    pub caching: RuntimeCachingConfigLatest,
-    #[serde(default)]
     pub lifecycle: RuntimeLifecycleConfigLatest,
     #[serde(default)]
     pub environment: RuntimeEnvironmentConfigLatest,
+    /// Conductor-owned CAS read-verification settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas: Option<RuntimeCasConfig>,
+    /// Conductor-owned step-output policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_outputs: Option<StepOutputPolicy>,
+    /// Conductor-owned instance-key secret policy.
+    ///
+    /// The active contract declares the group with a default record, so the
+    /// boundary defaults it too: a document without a version marker is
+    /// deserialized without contract validation, and its defaults must agree
+    /// with the contract's.
     #[serde(default)]
-    pub step_output: RuntimeStepOutputConfigLatest,
-    #[serde(default)]
-    pub path_sanitization: Option<SanitizeNamesConfig>,
-    #[serde(default)]
-    pub instance_key_secret: InstanceKeySecretConfigLatest,
+    pub instance_key_secret: InstanceKeySecretConfig,
 
     // Holding field for the boundary conversion (tools live at the document
     // top level, not inside runtime); never serialized.
@@ -350,6 +285,14 @@ pub fn resolve_runtime_storage(
 ) -> MediaRuntimeStorage {
     MediaRuntimeStorage {
         paths: super::super::RuntimePathsConfig {
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: latest
+                    .paths
+                    .step_outputs
+                    .clone()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_default(),
+            },
             mediapm_dir: latest
                 .paths
                 .mediapm_dir
@@ -412,6 +355,9 @@ pub fn resolve_runtime_storage(
                 .unwrap_or_default(),
         },
         materialization: super::super::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
+                payload_staging: latest.materialization.payload_staging,
+            },
             materialization_preference_order: resolved_materialization_preference_order(
                 &latest.materialization,
             ),
@@ -419,64 +365,65 @@ pub fn resolve_runtime_storage(
                 .materialization
                 .verify_materialization
                 .unwrap_or_else(defaults::default_verify_materialization),
-            payload_staging: resolved_library_payload_staging(&latest.materialization),
-        },
-        verification: super::super::RuntimeVerificationConfig {
-            verify_on_read: latest
-                .verification
-                .verify_on_read
+            path_sanitization: latest
+                .materialization
+                .path_sanitization
                 .clone()
-                .unwrap_or_else(defaults::default_verify_on_read),
-            verify_on_read_sample_denominator: latest
-                .verification
-                .verify_on_read_sample_denominator
-                .unwrap_or_else(defaults::default_verify_on_read_sample_denominator),
-            verify_on_read_stale_timeout_secs: latest
-                .verification
-                .verify_on_read_stale_timeout_secs
-                .unwrap_or_else(defaults::default_verify_on_read_stale_timeout_secs),
-        },
-        caching: super::super::RuntimeCachingConfig {
-            reconstructed_cache_ttl_seconds: latest
-                .caching
-                .reconstructed_cache_ttl_seconds
-                .unwrap_or_else(defaults::default_reconstructed_cache_ttl_seconds),
+                .unwrap_or_else(defaults::default_path_sanitization),
         },
         lifecycle: super::super::RuntimeLifecycleConfig {
-            instance_ttl_seconds: latest
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: latest
+                    .lifecycle
+                    .instance_ttl_seconds
+                    .unwrap_or_else(mediapm_conductor::defaults::default_instance_ttl_seconds),
+                conductor_maintenance_interval_seconds: latest
+                    .lifecycle
+                    .conductor_maintenance_interval_seconds
+                    .unwrap_or_else(
+                        mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds,
+                    ),
+                cas_maintenance_interval_seconds: latest
+                    .lifecycle
+                    .cas_maintenance_interval_seconds
+                    .unwrap_or_else(
+                        mediapm_conductor::defaults::default_cas_maintenance_interval_seconds,
+                    ),
+                provisioned_tool_ttl_seconds: latest
+                    .lifecycle
+                    .provisioned_tool_ttl_seconds
+                    .unwrap_or_else(
+                        mediapm_conductor::defaults::default_provisioned_tool_ttl_seconds,
+                    ),
+                cas_reconstructed_cache_ttl_seconds: latest
+                    .lifecycle
+                    .cas_reconstructed_cache_ttl_seconds
+                    .unwrap_or_else(
+                        mediapm_conductor::defaults::default_cas_reconstructed_cache_ttl_seconds,
+                    ),
+            },
+            mediapm_metadata_cache_ttl_seconds: latest
                 .lifecycle
-                .instance_ttl_seconds
-                .unwrap_or_else(defaults::default_instance_ttl_seconds),
-            background_gc_interval_seconds: latest
-                .lifecycle
-                .background_gc_interval_seconds
-                .unwrap_or_else(defaults::default_background_gc_interval_seconds),
-            provisioned_tool_ttl_seconds: latest
-                .lifecycle
-                .provisioned_tool_ttl_seconds
-                .unwrap_or_else(defaults::default_provisioned_tool_ttl_seconds),
+                .mediapm_metadata_cache_ttl_seconds
+                .unwrap_or_else(defaults::default_mediapm_metadata_cache_ttl_seconds),
         },
         environment: super::super::RuntimeEnvironmentConfig {
-            inherited_env_vars: latest.environment.inherited_env_vars.clone().unwrap_or_default(),
+            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars: latest
+                    .environment
+                    .platform_inherited_env_vars
+                    .clone()
+                    .unwrap_or_default(),
+            },
             profiler_enabled: latest
                 .environment
                 .profiler_enabled
                 .unwrap_or_else(defaults::default_profiler_enabled),
         },
-        step_output: super::super::RuntimeStepOutputConfig {
-            save: latest.step_output.save.unwrap_or_else(defaults::default_step_output_save),
-            retention_seconds: match latest.step_output.retention_seconds {
-                None => defaults::default_step_output_retention_seconds(),
-                Some(StepOutputRetentionLatest::Never) => None,
-                Some(StepOutputRetentionLatest::Seconds(seconds)) => Some(seconds),
-            },
-        },
+        cas: latest.cas.unwrap_or_default(),
+        step_outputs: latest.step_outputs.unwrap_or_default(),
         auth: resolve_auth_config(auth),
-        path_sanitization: latest.path_sanitization.clone().unwrap_or(SanitizeNamesConfig::Inherit),
-        instance_key_secret: super::super::InstanceKeySecretConfig {
-            use_secret: latest.instance_key_secret.use_secret,
-            require_generated_format: latest.instance_key_secret.require_generated_format,
-        },
+        instance_key_secret: latest.instance_key_secret,
 
         tools: latest.tools.clone(),
         cache_root_override: None,

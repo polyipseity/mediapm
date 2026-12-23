@@ -76,9 +76,8 @@ pub use v_latest::{AuthConfigLatest, MediaRuntimeStorageLatest};
 
 use super::{MediaRuntimeStorage, RuntimeBasePaths, defaults};
 use v_latest::{
-    InstanceKeySecretConfigLatest, RuntimeCachingConfigLatest, RuntimeEnvironmentConfigLatest,
-    RuntimeLifecycleConfigLatest, RuntimeMaterializationConfigLatest, RuntimePathsConfigLatest,
-    RuntimeStepOutputConfigLatest, RuntimeVerificationConfigLatest, StepOutputRetentionLatest,
+    RuntimeEnvironmentConfigLatest, RuntimeLifecycleConfigLatest,
+    RuntimeMaterializationConfigLatest, RuntimePathsConfigLatest,
 };
 
 /// The `mod.ncl` registry: `current_version`, `supported_versions`, and the
@@ -119,9 +118,12 @@ pub(crate) const V11_NCL_SOURCE: &str = include_str!("v11.ncl");
 /// The `v12.ncl` contract, which owns the migrations up from `v11` and down
 /// from `v13`.
 pub(crate) const V12_NCL_SOURCE: &str = include_str!("v12.ncl");
-/// The `v13.ncl` contract, the active version, which owns the migration up
-/// from `v12`.
+/// The `v13.ncl` contract, which owns the migration up from `v12` and down
+/// from `v14`.
 pub(crate) const V13_NCL_SOURCE: &str = include_str!("v13.ncl");
+/// The `v14.ncl` contract, the active version, which owns the migration up
+/// from `v13`.
+pub(crate) const V14_NCL_SOURCE: &str = include_str!("v14.ncl");
 
 /// Every contract source above, under the file name the registry imports it
 /// by.
@@ -144,6 +146,7 @@ pub(crate) const CONTRACT_SOURCES: &[(&str, &str)] = &[
     ("v11.ncl", V11_NCL_SOURCE),
     ("v12.ncl", V12_NCL_SOURCE),
     ("v13.ncl", V13_NCL_SOURCE),
+    ("v14.ncl", V14_NCL_SOURCE),
 ];
 
 /// Resolves a boundary runtime-storage value into the option-free model.
@@ -255,12 +258,12 @@ pub struct RuntimeBoundaryDeviations {
     /// (`false`).
     pub profiler_enabled: Option<bool>,
 
-    /// Value for `environment.inherited_env_vars`.
+    /// Value for `environment.platform_inherited_env_vars`.
     ///
     /// The spelled-out default is unset, which leaves the host's own
     /// environment in charge. A caller that wants the document to record an
-    /// explicit host-env-var map supplies one here.
-    pub inherited_env_vars: Option<BTreeMap<String, Vec<String>>>,
+    /// explicit platform map supplies one here.
+    pub platform_inherited_env_vars: Option<mediapm_conductor::config::PlatformInheritedEnvVars>,
 }
 
 /// The standard workspace-relative runtime layout, spelled out in full.
@@ -349,11 +352,15 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
         mediapm_state_config,
         instance_ttl_seconds,
         profiler_enabled,
-        inherited_env_vars,
+        platform_inherited_env_vars,
     } = deviations;
 
     MediaRuntimeStorageLatest {
         paths: RuntimePathsConfigLatest {
+            // Left unset: the runtime computes `<mediapm dir>/outputs`, and an
+            // explicit relative default here would pin a path the layout has
+            // not resolved yet.
+            step_outputs: None,
             mediapm_dir: Some(spelled_path("mediapm_dir")),
             hierarchy_root_dir: Some(
                 hierarchy_root_dir.unwrap_or_else(|| spelled_path("hierarchy_root_dir")),
@@ -375,52 +382,42 @@ pub fn runtime_boundary(deviations: RuntimeBoundaryDeviations) -> MediaRuntimeSt
             env_generated_file: Some(spelled_path("env_generated_file")),
         },
         materialization: RuntimeMaterializationConfigLatest {
+            payload_staging: mediapm_conductor::PayloadStaging::InPlace,
             materialization_preference_order: Some(
                 defaults::default_materialization_preference_order(),
             ),
             verify_materialization: Some(defaults::default_verify_materialization()),
-            payload_staging: None,
+            path_sanitization: None,
         },
-        verification: RuntimeVerificationConfigLatest {
-            verify_on_read: Some(defaults::default_verify_on_read()),
-            verify_on_read_sample_denominator: Some(
-                defaults::default_verify_on_read_sample_denominator(),
-            ),
-            verify_on_read_stale_timeout_secs: Some(
-                defaults::default_verify_on_read_stale_timeout_secs(),
-            ),
-        },
-        caching: RuntimeCachingConfigLatest {
-            reconstructed_cache_ttl_seconds: Some(
-                defaults::default_reconstructed_cache_ttl_seconds(),
-            ),
-        },
-        lifecycle: RuntimeLifecycleConfigLatest {
-            instance_ttl_seconds: Some(
-                instance_ttl_seconds.unwrap_or(defaults::default_instance_ttl_seconds()),
-            ),
-            background_gc_interval_seconds: Some(defaults::default_background_gc_interval_seconds()),
-            provisioned_tool_ttl_seconds: Some(defaults::default_provisioned_tool_ttl_seconds()),
+        lifecycle: {
+            let conductor = mediapm_conductor::config::RuntimeLifecycleConfig::default();
+            RuntimeLifecycleConfigLatest {
+                instance_ttl_seconds: Some(
+                    instance_ttl_seconds
+                        .unwrap_or_else(mediapm_conductor::defaults::default_instance_ttl_seconds),
+                ),
+                conductor_maintenance_interval_seconds: Some(
+                    conductor.conductor_maintenance_interval_seconds,
+                ),
+                cas_maintenance_interval_seconds: Some(conductor.cas_maintenance_interval_seconds),
+                provisioned_tool_ttl_seconds: Some(conductor.provisioned_tool_ttl_seconds),
+                cas_reconstructed_cache_ttl_seconds: Some(
+                    conductor.cas_reconstructed_cache_ttl_seconds,
+                ),
+                mediapm_metadata_cache_ttl_seconds: Some(
+                    defaults::default_mediapm_metadata_cache_ttl_seconds(),
+                ),
+            }
         },
         environment: RuntimeEnvironmentConfigLatest {
-            inherited_env_vars,
+            platform_inherited_env_vars,
             profiler_enabled: Some(
                 profiler_enabled.unwrap_or(defaults::default_profiler_enabled()),
             ),
         },
-        step_output: RuntimeStepOutputConfigLatest {
-            save: Some(defaults::default_step_output_save()),
-            retention_seconds: Some(match defaults::default_step_output_retention_seconds() {
-                None => StepOutputRetentionLatest::Never,
-                Some(seconds) => StepOutputRetentionLatest::Seconds(seconds),
-            }),
-        },
-        instance_key_secret: InstanceKeySecretConfigLatest {
-            use_secret: defaults::default_instance_key_secret_use(),
-            require_generated_format:
-                defaults::default_instance_key_secret_require_generated_format(),
-        },
-        path_sanitization: None,
+        cas: Some(mediapm_conductor::config::RuntimeCasConfig::default()),
+        step_outputs: Some(mediapm_conductor::config::StepOutputPolicy::default()),
+        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig::default(),
 
         tools: BTreeMap::new(),
     }
@@ -464,6 +461,7 @@ fn apply_version_contract(
     let v11_path = dir.path().join("v11.ncl");
     let v12_path = dir.path().join("v12.ncl");
     let v13_path = dir.path().join("v13.ncl");
+    let v14_path = dir.path().join("v14.ncl");
     let mod_path = dir.path().join("mod.ncl");
     let input_path = dir.path().join("document_input.ncl");
     let wrapper_path = dir.path().join("apply_contract.ncl");
@@ -532,6 +530,11 @@ fn apply_version_contract(
     std::fs::write(&v13_path, V13_NCL_SOURCE).map_err(|err| MediaPmError::Io {
         operation: "write embedded v13.ncl".to_string(),
         path: v13_path.clone(),
+        source: err,
+    })?;
+    std::fs::write(&v14_path, V14_NCL_SOURCE).map_err(|err| MediaPmError::Io {
+        operation: "write embedded v14.ncl".to_string(),
+        path: v14_path.clone(),
         source: err,
     })?;
     std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
@@ -844,6 +847,27 @@ pub fn validate_v13_document(source: &str) -> Result<Value, MediaPmError> {
     apply_v13_contract("validate_document_v13", source)
 }
 
+/// Applies one V14 schema contract to a document source.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn apply_v14_contract(contract_name: &str, source: &str) -> Result<Value, MediaPmError> {
+    apply_version_contract("v14", contract_name, source)
+}
+
+/// Validates one V14 mediapm document source against the embedded `v14.ncl`
+/// `MediaPmDocumentV14` contract.
+///
+/// # Errors
+///
+/// Returns [`MediaPmError`] when the document source fails contract
+/// validation or cannot be evaluated.
+pub fn validate_v14_document(source: &str) -> Result<Value, MediaPmError> {
+    apply_v14_contract("validate_document_v14", source)
+}
+
 /// Evaluates one expression in the scope of the embedded `mod.ncl` registry
 /// module (importing `mod.ncl` and `v1.ncl` through `v13.ncl`).
 ///
@@ -857,91 +881,15 @@ pub fn evaluate_mod_ncl_expression(expr: &str) -> Result<Value, MediaPmError> {
         path: std::env::temp_dir(),
         source: err,
     })?;
-    let mod_path = dir.path().join("mod.ncl");
-    let v1_path = dir.path().join("v1.ncl");
-    let v2_path = dir.path().join("v2.ncl");
-    let v3_path = dir.path().join("v3.ncl");
-    let v4_path = dir.path().join("v4.ncl");
-    let v5_path = dir.path().join("v5.ncl");
-    let v6_path = dir.path().join("v6.ncl");
-    let v7_path = dir.path().join("v7.ncl");
-    let v8_path = dir.path().join("v8.ncl");
-    let v9_path = dir.path().join("v9.ncl");
-    let v10_path = dir.path().join("v10.ncl");
-    let v11_path = dir.path().join("v11.ncl");
-    let v12_path = dir.path().join("v12.ncl");
-    let v13_path = dir.path().join("v13.ncl");
+    for (name, source) in CONTRACT_SOURCES {
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).map_err(|err| MediaPmError::Io {
+            operation: format!("write embedded {name}"),
+            path,
+            source: err,
+        })?;
+    }
     let wrapper_path = dir.path().join("evaluate_expr.ncl");
-    std::fs::write(&mod_path, MOD_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded mod.ncl".to_string(),
-        path: mod_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v1_path, V1_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v1.ncl".to_string(),
-        path: v1_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v2_path, V2_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v2.ncl".to_string(),
-        path: v2_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v3_path, V3_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v3.ncl".to_string(),
-        path: v3_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v4_path, V4_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v4.ncl".to_string(),
-        path: v4_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v5_path, V5_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v5.ncl".to_string(),
-        path: v5_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v6_path, V6_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v6.ncl".to_string(),
-        path: v6_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v7_path, V7_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v7.ncl".to_string(),
-        path: v7_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v8_path, V8_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v8.ncl".to_string(),
-        path: v8_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v9_path, V9_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v9.ncl".to_string(),
-        path: v9_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v10_path, V10_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v10.ncl".to_string(),
-        path: v10_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v11_path, V11_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v11.ncl".to_string(),
-        path: v11_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v12_path, V12_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v12.ncl".to_string(),
-        path: v12_path.clone(),
-        source: err,
-    })?;
-    std::fs::write(&v13_path, V13_NCL_SOURCE).map_err(|err| MediaPmError::Io {
-        operation: "write embedded v13.ncl".to_string(),
-        path: v13_path.clone(),
-        source: err,
-    })?;
     std::fs::write(&wrapper_path, format!("let shared = import \"mod.ncl\" in\n{expr}\n"))
         .map_err(|err| MediaPmError::Io {
             operation: "write registry expression wrapper".to_string(),
@@ -957,13 +905,13 @@ mod tests {
 
     use super::v_latest::{
         AuthConfigLatest, MediaRuntimeStorageLatest, RuntimeLifecycleConfigLatest,
-        RuntimePathsConfigLatest, StepOutputRetentionLatest,
+        RuntimePathsConfigLatest,
     };
     use super::{
         RuntimeBoundaryDeviations, apply_v11_contract, apply_v12_contract, apply_v13_contract,
         evaluate_mod_ncl_expression, resolve_materialization_preference_order,
         resolve_runtime_storage, runtime_boundary, spelled_path, validate_v9_document,
-        validate_v12_document, validate_v13_document,
+        validate_v12_document, validate_v14_document,
     };
     use crate::config::{MediaPmDocument, MediaRuntimeStorage, RuntimeBasePaths};
     use crate::paths::MediaPmPaths;
@@ -999,6 +947,29 @@ mod tests {
             assert!(path.as_os_str().is_empty(), "unset boundary path must resolve to empty");
         }
         assert!(resolved.auth.file.as_os_str().is_empty(), "unset auth file must resolve to empty");
+        assert!(
+            resolved.paths.conductor.step_outputs.as_os_str().is_empty(),
+            "unset step-outputs path must resolve to empty"
+        );
+    }
+
+    /// Verifies a stated conductor path group resolves into the flattened
+    /// conductor half instead of being dropped.
+    #[test]
+    fn resolve_runtime_storage_keeps_a_stated_step_outputs_path() {
+        let boundary = MediaRuntimeStorageLatest {
+            paths: RuntimePathsConfigLatest {
+                step_outputs: Some("/out".to_string()),
+                ..RuntimePathsConfigLatest::default()
+            },
+            ..runtime_boundary(RuntimeBoundaryDeviations::default())
+        };
+        let resolved = resolve_runtime_storage(
+            &boundary,
+            &AuthConfigLatest::default(),
+            &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
+        );
+        assert_eq!(resolved.paths.conductor.step_outputs, PathBuf::from("/out"));
     }
 
     /// Verifies every scalar the boundary spells out resolves to the same
@@ -1015,38 +986,41 @@ mod tests {
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
 
-        assert_eq!(resolved.path_sanitization, crate::config::SanitizeNamesConfig::default());
+        assert_eq!(
+            resolved.materialization.path_sanitization,
+            crate::config::SanitizeNamesConfig::default()
+        );
         assert_eq!(
             resolved.materialization.materialization_preference_order,
             crate::config::defaults::default_materialization_preference_order()
         );
         assert_eq!(
-            resolved.verification.verify_on_read_sample_denominator,
-            crate::config::defaults::default_verify_on_read_sample_denominator()
+            resolved.cas.verify_on_read,
+            mediapm_conductor::config::VerifyOnReadConfig::default()
         );
         assert_eq!(
-            resolved.caching.reconstructed_cache_ttl_seconds,
-            crate::config::defaults::default_reconstructed_cache_ttl_seconds()
+            resolved.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
+            mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
         );
         assert_eq!(
-            resolved.lifecycle.instance_ttl_seconds,
+            resolved.lifecycle.conductor.instance_ttl_seconds,
             crate::config::defaults::default_instance_ttl_seconds()
         );
         assert_eq!(
-            resolved.lifecycle.background_gc_interval_seconds,
-            crate::config::defaults::default_background_gc_interval_seconds()
+            resolved.lifecycle.conductor.conductor_maintenance_interval_seconds,
+            mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
         );
         assert_eq!(
-            resolved.lifecycle.provisioned_tool_ttl_seconds,
+            resolved.lifecycle.conductor.provisioned_tool_ttl_seconds,
             crate::config::defaults::default_provisioned_tool_ttl_seconds()
         );
         assert_eq!(
             resolved.environment.profiler_enabled,
             crate::config::defaults::default_profiler_enabled()
         );
-        assert_eq!(resolved.step_output.save, crate::config::defaults::default_step_output_save());
+        assert_eq!(resolved.step_outputs.save, crate::config::defaults::default_step_output_save());
         assert_eq!(
-            resolved.step_output.retention_seconds,
+            resolved.step_outputs.retention_seconds,
             crate::config::defaults::default_step_output_retention_seconds()
         );
         assert_eq!(
@@ -1105,8 +1079,11 @@ mod tests {
             identity_cache_ttl_seconds = 3600,
           },
         }"#;
-        let value = validate_v9_document(source)
-            .expect("the active Nickel contract must accept the auth block");
+        validate_v9_document(source).expect("the v9 Nickel contract must accept the auth block");
+        let value = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to shared.current_version ({source})"
+        ))
+        .expect("the v9 document must migrate to the active version");
         assert_eq!(value["auth"]["file"], "/state/custom-auth.json");
         assert_eq!(value["auth"]["auto_refresh"], false);
         assert_eq!(value["auth"]["identity_cache_ttl_seconds"], 3600);
@@ -1156,7 +1133,7 @@ mod tests {
         let boundary = runtime_boundary(RuntimeBoundaryDeviations::default());
         let stated = MediaRuntimeStorageLatest {
             lifecycle: RuntimeLifecycleConfigLatest {
-                background_gc_interval_seconds: Some(42),
+                conductor_maintenance_interval_seconds: Some(42),
                 ..RuntimeLifecycleConfigLatest::default()
             },
             ..boundary
@@ -1169,7 +1146,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolved.lifecycle.background_gc_interval_seconds, 42,
+            resolved.lifecycle.conductor.conductor_maintenance_interval_seconds, 42,
             "a stated interval must reach the resolved model unchanged"
         );
     }
@@ -1211,6 +1188,23 @@ mod tests {
         );
     }
 
+    /// Verifies a misspelt lifecycle key is refused at the boundary.
+    ///
+    /// The lifecycle group carries the conductor's fields, and serde does not
+    /// enforce `deny_unknown_fields` across a flattened field: without the
+    /// explicit field set a misspelt key would decode as the default instead
+    /// of failing.
+    #[test]
+    fn strict_a_misspelt_lifecycle_key_is_refused_at_the_boundary() {
+        let boundary = serde_json::json!({ "lifecycle": { "instance_ttl_second": 1 } });
+        let error = serde_json::from_value::<MediaRuntimeStorageLatest>(boundary)
+            .expect_err("a misspelt lifecycle key must not decode as the default");
+        assert!(
+            error.to_string().contains("instance_ttl_second"),
+            "the message has to name the misspelt key: {error}"
+        );
+    }
+
     /// Verifies the materialization accessor resolves an unset knob to the
     /// default order and leaves a stated one alone.
     ///
@@ -1234,7 +1228,8 @@ mod tests {
                         crate::config::MaterializationMethod::Copy,
                     ]),
                     verify_materialization: None,
-                    payload_staging: None,
+                    path_sanitization: None,
+                    payload_staging: mediapm_conductor::PayloadStaging::InPlace,
                 },
                 ..MediaRuntimeStorageLatest::default()
             },
@@ -1312,31 +1307,36 @@ mod tests {
         assert_eq!(boundary.paths.mediapm_state_config.as_deref(), Some(".mediapm/state.json"));
         assert!(boundary.materialization.materialization_preference_order.is_some());
         assert!(boundary.materialization.verify_materialization.is_some());
-        assert!(boundary.verification.verify_on_read.is_some());
-        assert!(boundary.verification.verify_on_read_sample_denominator.is_some());
-        assert!(boundary.verification.verify_on_read_stale_timeout_secs.is_some());
-        assert!(boundary.caching.reconstructed_cache_ttl_seconds.is_some());
-        assert!(boundary.lifecycle.instance_ttl_seconds.is_some());
-        assert!(
-            boundary.lifecycle.provisioned_tool_ttl_seconds.is_some(),
+        assert!(boundary.cas.is_some());
+        assert_eq!(
+            boundary.lifecycle.cas_reconstructed_cache_ttl_seconds,
+            Some(mediapm_conductor::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS)
+        );
+        assert_eq!(
+            boundary.lifecycle.instance_ttl_seconds,
+            Some(mediapm_conductor::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
+        );
+        assert_eq!(
+            boundary.lifecycle.provisioned_tool_ttl_seconds,
+            Some(mediapm_conductor::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS),
             "the write direction spells out the provisioned-tool TTL"
         );
         assert!(boundary.environment.profiler_enabled.is_some());
-        assert!(boundary.step_output.save.is_some());
-        assert!(boundary.step_output.retention_seconds.is_some());
+        assert!(boundary.step_outputs.is_some());
 
-        assert!(
-            boundary.materialization.payload_staging.is_none(),
-            "the staging default stays absent: absent already means `in_place`"
+        assert_eq!(
+            boundary.materialization.payload_staging,
+            mediapm_conductor::PayloadStaging::InPlace,
+            "the staging default is the conductor's `in_place`"
         );
         assert!(
-            boundary.path_sanitization.is_none(),
+            boundary.materialization.path_sanitization.is_none(),
             "the boundary deviation carries no sanitization setting"
         );
     }
 
     /// Verifies a document built through the write-direction boundary omits an
-    /// unset legacy `auth_file` and satisfies the active v13 contract.
+    /// unset legacy `auth_file` and satisfies the active v14 contract.
     #[test]
     fn parity_boundary_document_omits_unset_auth_file_and_validates_active() {
         let mut document = MediaPmDocument {
@@ -1345,9 +1345,10 @@ mod tests {
         };
         // `path_sanitization` serializes as null through its enum shape in
         // some forms; keep this test focused on the auth/path surface.
-        document.runtime.path_sanitization = Some(crate::config::SanitizeNamesConfig::Custom(
-            std::collections::BTreeMap::from([('<', '_')]),
-        ));
+        document.runtime.materialization.path_sanitization =
+            Some(crate::config::SanitizeNamesConfig::Custom(std::collections::BTreeMap::from([(
+                '<', '_',
+            )])));
 
         let rendered =
             mediapm_utils::nickel::render_document_as_nickel(&document, "mediapm document")
@@ -1358,8 +1359,8 @@ mod tests {
             "legacy auth_file must not be rendered by the v9 boundary:\n{source}"
         );
 
-        let validated = validate_v13_document(&source)
-            .expect("a boundary-built document must satisfy the active v13 contract");
+        let validated = validate_v14_document(&source)
+            .expect("a boundary-built document must satisfy the active v14 contract");
         assert!(
             validated["runtime"]["paths"].get("auth_file").is_none(),
             "validation must not invent an auth_file key: {validated}"
@@ -1557,19 +1558,15 @@ mod tests {
 
         let document: MediaPmDocument =
             serde_json::from_value(value).expect("v11 doc must deserialize");
-        assert_eq!(document.runtime.step_output.save, None, "absent keeps the default");
-        assert_eq!(
-            document.runtime.step_output.retention_seconds, None,
-            "absent retention stays unstated so the default applies"
-        );
+        assert!(document.runtime.step_outputs.is_none(), "absent keeps the default policy");
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &document.auth,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/w/.mediapm".into() },
         );
-        assert!(resolved.step_output.save);
+        assert!(resolved.step_outputs.save);
         assert_eq!(
-            resolved.step_output.retention_seconds,
+            resolved.step_outputs.retention_seconds,
             Some(mediapm_conductor::defaults::DEFAULT_STEP_OUTPUT_RETENTION_SECONDS)
         );
     }
@@ -1591,18 +1588,20 @@ mod tests {
     /// `null` retention means "never expire" and survives the boundary.
     #[test]
     fn v11_step_output_null_retention_resolves_to_never() {
-        let value = apply_v11_contract(
+        apply_v11_contract(
             "validate_document_v11",
             r"{ version = 11, runtime = { step_output = { save = false, retention_seconds = null } } }",
         )
         .expect("null retention is a valid policy");
+        let value = evaluate_mod_ncl_expression(
+            r"shared.migrate_to 14 ({ version = 11, runtime = { step_output = { save = false, retention_seconds = null } } })",
+        )
+        .expect("the v11 policy migrates to the active version");
         let document: MediaPmDocument =
-            serde_json::from_value(value).expect("v11 doc must deserialize");
-        assert_eq!(document.runtime.step_output.save, Some(false));
-        assert_eq!(
-            document.runtime.step_output.retention_seconds,
-            Some(StepOutputRetentionLatest::Never)
-        );
+            serde_json::from_value(value).expect("migrated doc must deserialize");
+        let policy = document.runtime.step_outputs.expect("the policy survives the migration");
+        assert!(!policy.save);
+        assert_eq!(policy.retention_seconds, None, "null means never expire");
     }
 
     /// A negative or fractional retention is refused by the contract instead
@@ -1770,16 +1769,23 @@ mod tests {
         let up = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
             .expect("migrate up");
         assert_eq!(up["version"], 13);
-        let document: MediaPmDocument = serde_json::from_value(up.clone())
-            .expect("the v13 boundary accepts the migrated document");
+        // The active boundary reads the active version, so the v13 value is
+        // carried one hop further before deserializing. Reading it as active
+        // would only work if the boundary silently ignored v13-only keys.
+        let active = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 14 (shared.migrate_to 13 ({source}))"
+        ))
+        .expect("migrate up to the active version");
+        let document: MediaPmDocument = serde_json::from_value(active)
+            .expect("the active boundary accepts the migrated document");
         let resolved = resolve_runtime_storage(
             &document.runtime,
             &document.auth,
             &RuntimeBasePaths { workspace_root: "/w".into(), mediapm_dir: "/m".into() },
         );
-        assert_eq!(resolved.lifecycle.instance_ttl_seconds, 17);
+        assert_eq!(resolved.lifecycle.conductor.instance_ttl_seconds, 17);
         assert_eq!(
-            resolved.lifecycle.provisioned_tool_ttl_seconds,
+            resolved.lifecycle.conductor.provisioned_tool_ttl_seconds,
             crate::config::defaults::default_provisioned_tool_ttl_seconds(),
             "an absent TTL resolves to the built-in default"
         );
@@ -1837,16 +1843,132 @@ mod tests {
         );
     }
 
-    /// `validate_v13_document` accepts a minimal document and the active
+    /// Every runtime value a V13 document states survives the V14 round trip.
+    #[test]
+    fn v13_runtime_round_trips_through_v14_losslessly() {
+        let source = r#"{
+          version = 13,
+          runtime = {
+            paths = { mediapm_dir = "/m" },
+            materialization = {
+              materialization_preference_order = ["hardlink"],
+              verify_materialization = false,
+              payload_staging = "in_place",
+            },
+            verification = {
+              verify_on_read = ["always", "sample", "stale"],
+              verify_on_read_sample_denominator = 7,
+              verify_on_read_stale_timeout_secs = 60,
+            },
+            caching = { reconstructed_cache_ttl_seconds = 42 },
+            lifecycle = {
+              instance_ttl_seconds = 17,
+              background_gc_interval_seconds = 5,
+              provisioned_tool_ttl_seconds = 9,
+            },
+            environment = { profiler_enabled = true },
+            step_output = { save = false, retention_seconds = null },
+            path_sanitization = "inherit",
+            instance_key_secret = { use_secret = false },
+          },
+        }"#;
+        let original = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
+            .expect("a v13 document is the identity migration's fixed point");
+        let upgraded = evaluate_mod_ncl_expression(&format!("shared.migrate_to 14 ({source})"))
+            .expect("a v13 document migrates up");
+        assert_eq!(
+            upgraded["runtime"]["cas"]["verify_on_read"]["sample"]["denominator"], 7,
+            "the sample denominator moves into the strategy object unchanged"
+        );
+        let downgraded = evaluate_mod_ncl_expression(&format!(
+            "shared.migrate_to 13 (shared.migrate_to 14 ({source}))"
+        ))
+        .expect("the v14 document migrates down");
+        assert_eq!(
+            downgraded["runtime"], original["runtime"],
+            "the round trip must preserve every stated runtime value"
+        );
+    }
+
+    /// A group the document omits stays omitted through the round trip.
+    ///
+    /// The recursive merge is the risk here: a V14-only child left beside its
+    /// V13 replacement would show up as a materialized empty group the source
+    /// never stated.
+    #[test]
+    fn v13_round_trip_covers_omitted_groups() {
+        for source in [
+            r"{ version = 13, runtime = { environment = { profiler_enabled = true } } }",
+            r"{ version = 13, runtime = { lifecycle = { instance_ttl_seconds = 17 } } }",
+        ] {
+            let original = evaluate_mod_ncl_expression(&format!("shared.migrate_to 13 ({source})"))
+                .expect("a v13 document is the identity migration's fixed point");
+            let downgraded = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to 13 (shared.migrate_to 14 ({source}))"
+            ))
+            .expect("the v14 document migrates down");
+            assert_eq!(
+                downgraded["runtime"], original["runtime"],
+                "the round trip must preserve runtime for {source}"
+            );
+        }
+    }
+
+    /// Boolean and partial verify-on-read policies fold into the V13 list with
+    /// the V14 meaning.
+    ///
+    /// `true` is the V14 default object (stale included), not the old mediapm
+    /// two-strategy default; a partial object keeps the defaults of the
+    /// strategies it omits.
+    #[test]
+    fn verify_on_read_booleans_and_partials_fold_into_the_v13_list() {
+        let cases = [
+            ("true", serde_json::json!(["modified", "sample", "stale"]), 1024, 2_592_000),
+            ("false", serde_json::json!([]), 1024, 2_592_000),
+            (
+                "{ always = true, modified = false, sample = { denominator = 5 } }",
+                serde_json::json!(["always", "sample", "stale"]),
+                5,
+                2_592_000,
+            ),
+        ];
+        for (policy, strategies, denominator, stale_timeout) in cases {
+            let down = evaluate_mod_ncl_expression(&format!(
+                "shared.migrate_to 13 ({{ version = 14, runtime = {{ cas = {{ verify_on_read = {policy} }} }} }})"
+            ))
+            .expect("a verify policy migrates down");
+            let verification = &down["runtime"]["verification"];
+            assert_eq!(verification["verify_on_read"], strategies, "policy {policy}");
+            assert_eq!(
+                verification["verify_on_read_sample_denominator"], denominator,
+                "policy {policy}"
+            );
+            assert_eq!(
+                verification["verify_on_read_stale_timeout_secs"], stale_timeout,
+                "policy {policy}"
+            );
+        }
+
+        // A `true` policy survives the round trip as the V14 default object.
+        let back = evaluate_mod_ncl_expression(
+            "shared.migrate_to 14 (shared.migrate_to 13 ({ version = 14, runtime = { cas = { verify_on_read = true } } }))",
+        )
+        .expect("the folded list migrates back up");
+        let policy = &back["runtime"]["cas"]["verify_on_read"];
+        assert_eq!(policy["sample"]["denominator"], 1024);
+        assert_eq!(policy["stale"]["timeout_seconds"], 2_592_000);
+    }
+
+    /// `validate_v14_document` accepts a minimal document and the active
     /// registry aliases point at it.
     #[test]
-    fn validate_v13_document_accepts_a_minimal_document() {
-        let value = validate_v13_document("{ version = 13 }")
-            .expect("a minimal v13 document satisfies the active contract");
-        assert_eq!(value["version"], 13);
+    fn validate_v14_document_accepts_a_minimal_document() {
+        let value = validate_v14_document("{ version = 14 }")
+            .expect("a minimal v14 document satisfies the active contract");
+        assert_eq!(value["version"], 14);
         let current = evaluate_mod_ncl_expression("shared.current_version")
             .expect("the registry states its current version");
-        assert_eq!(current, 13);
+        assert_eq!(current, 14);
     }
 
     /// The mediapm serde default delegates to the conductor's sweep constant,

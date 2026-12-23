@@ -6,10 +6,11 @@
 # - All version files must be present in the workspace alongside mod.ncl.
 let SupportedVersion_pred =
   std.contract.from_predicate (fun value =>
-    value == 1 || value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7 || value == 8 || value == 9 || value == 10 || value == 11
+    value == 1 || value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7 || value == 8 || value == 9 || value == 10 || value == 11 || value == 12
   )
 in
 
+let v12_migration = import "v12.ncl" in
 let v11_migration = import "v11.ncl" in
 let v10_migration = import "v10.ncl" in
 let v9_migration = import "v9.ncl" in
@@ -230,7 +231,7 @@ in
 # |||
 # ||| v11 is reached through v10: every pair below v11 is already defined by
 # ||| `migrate_to_v10_fn`, and v11 owns only the hop to and from v10.
-let migrate_to_fn = fun requested_version => fun data =>
+let migrate_to_v11_fn = fun requested_version => fun data =>
   let version = data.version | SupportedVersion_pred in
   let target = requested_version | SupportedVersion_pred in
   if version == target then
@@ -243,8 +244,25 @@ let migrate_to_fn = fun requested_version => fun data =>
     migrate_to_v10_fn target data
 in
 
-let current_version_val = (11 | SupportedVersion_pred) in
-let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] in
+# ||| Migration edge over the full ladder.
+# |||
+# ||| v12 is reached through v11: every pair below v12 is already defined by
+# ||| `migrate_to_v11_fn`, and v12 owns only the hop to and from v11.
+let migrate_to_fn = fun requested_version => fun data =>
+  let version = data.version | SupportedVersion_pred in
+  let target = requested_version | SupportedVersion_pred in
+  if version == target then
+    data
+  else if target == 12 then
+    v12_migration.migrate_v11_to_v12 (migrate_to_v11_fn 11 data)
+  else if version == 12 then
+    migrate_to_v11_fn target (v12_migration.migrate_v12_to_v11 data)
+  else
+    migrate_to_v11_fn target data
+in
+
+let current_version_val = (12 | SupportedVersion_pred) in
+let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] in
 
 {
   current_version = current_version_val,
@@ -252,7 +270,7 @@ let supported_versions_val = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] in
   migrate_to = migrate_to_fn,
   SupportedVersion = SupportedVersion_pred,
   # ||| Unversioned alias for the latest-schema document validator.
-  validate_document = v11_migration.validate_document_v11,
+  validate_document = v12_migration.validate_document_v12,
   # ||| Unversioned alias for the latest-schema envelope contract.
-  envelope_contract = v11_migration.envelope_contract_v11,
+  envelope_contract = v12_migration.envelope_contract_v12,
 }

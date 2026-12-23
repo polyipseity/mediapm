@@ -69,7 +69,7 @@ fn regression_stamp_payload_staging_records_the_choice() {
         "the tool's choice is stamped over the strategy its spec builder declared"
     );
     assert_eq!(
-        document.runtime.payload_staging,
+        document.runtime.materialization.payload_staging,
         PayloadStaging::Copy,
         "the library default is recorded once on the document, over the value it held"
     );
@@ -164,7 +164,7 @@ fn staged_document(
     tools: &[(&str, ConfigPayloadStaging, u8)],
 ) -> NickelDocument {
     let mut document = NickelDocument::default();
-    document.runtime.payload_staging = document_default;
+    document.runtime.materialization.payload_staging = document_default;
     for (key, staging, hash_byte) in tools {
         let content_map = BTreeMap::from([(
             format!("{key}/bin"),
@@ -214,7 +214,7 @@ fn regression_a_hard_link_request_survives_a_sync() {
     );
 
     assert_eq!(
-        document.runtime.payload_staging,
+        document.runtime.materialization.payload_staging,
         PayloadStaging::HardLink,
         "the library records its request once, at the document level"
     );
@@ -226,7 +226,7 @@ fn regression_a_hard_link_request_survives_a_sync() {
         "the default is written once and the tool that repeats it is omitted:\n{encoded}"
     );
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
-    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::HardLink);
+    assert_eq!(decoded.runtime.materialization.payload_staging, PayloadStaging::HardLink);
     assert_eq!(
         decoded.tools[conductor_tool_id].runtime.payload_staging,
         ConfigPayloadStaging::Inherit,
@@ -286,7 +286,7 @@ fn regression_an_override_is_written_once_in_the_emitted_document() {
     );
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
-    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::Copy);
+    assert_eq!(decoded.runtime.materialization.payload_staging, PayloadStaging::Copy);
     assert_eq!(decoded.tools[overriding].runtime.payload_staging, ConfigPayloadStaging::InPlace);
     assert_eq!(decoded.tools[inheriting].runtime.payload_staging, ConfigPayloadStaging::Inherit);
 }
@@ -313,7 +313,7 @@ fn regression_a_document_with_no_staging_decision_emits_no_staging_field() {
     );
 
     let decoded = decode_document(encoded.as_bytes()).expect("the emitted document loads");
-    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::InPlace);
+    assert_eq!(decoded.runtime.materialization.payload_staging, PayloadStaging::InPlace);
     assert_eq!(
         decoded.tools["plain@blake3:cc"].runtime.payload_staging,
         ConfigPayloadStaging::Inherit
@@ -352,7 +352,7 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let encoded = encode_source(copying);
     let decoded = decode_document(encoded.as_bytes())
         .expect("a copy-staged tool names no payload root and still loads");
-    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::Copy);
+    assert_eq!(decoded.runtime.materialization.payload_staging, PayloadStaging::Copy);
 
     let places = staged_document(
         PayloadStaging::InPlace,
@@ -361,5 +361,5 @@ fn strict_a_copy_staged_tool_needs_no_payload_root() {
     let encoded = encode_source(places);
     let decoded = decode_document(encoded.as_bytes())
         .expect("an in-place tool derives its payload directory and loads");
-    assert_eq!(decoded.runtime.payload_staging, PayloadStaging::InPlace);
+    assert_eq!(decoded.runtime.materialization.payload_staging, PayloadStaging::InPlace);
 }

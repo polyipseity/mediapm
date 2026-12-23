@@ -19,14 +19,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     CaptureKind, ConfigPayloadStaging, DEFAULT_TOOL_MAX_RETRIES, InstanceKeySecretConfig,
-    NickelDocument, OutputCaptureSpec, PayloadStaging, SaveMode, StepOutputPolicy, ToolInputKind,
-    ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, VerifyStrategy, WorkflowSpec,
+    NickelDocument, OutputCaptureSpec, PayloadStaging, RuntimeCasConfig, RuntimeLifecycleConfig,
+    RuntimeMaterializationConfig, RuntimePathsConfig, SaveMode, StepOutputPolicy, ToolInputKind,
+    ToolInputSpec, ToolKindSpec, ToolRuntime, ToolSpec, VerifyOnReadConfig, WorkflowSpec,
     WorkflowStepSpec,
 };
 use crate::error::ConductorError;
 
 /// Latest persisted Nickel schema marker supported by the Rust bridge.
-pub(crate) const NICKEL_VERSION_LATEST: u32 = 11;
+pub(crate) const NICKEL_VERSION_LATEST: u32 = 12;
 
 // ---------------------------------------------------------------------------
 // Persisted envelope types — these match the `v4.ncl` Nickel contract exactly
@@ -535,35 +536,103 @@ impl StepOutputPolicyLatest {
     }
 }
 
+/// Latest persisted materialization settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimeMaterializationConfigLatest {
+    /// How a step stages a tool's payload when the tool names no strategy.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_via_json"
+    )]
+    pub(crate) payload_staging: Option<PayloadStagingLatest>,
+}
+
+/// Latest persisted path settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimePathsConfigLatest {
+    /// Step-output directory, as the document spells it. `None` means omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) step_outputs: Option<String>,
+}
+
+/// Latest persisted lifecycle timings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimeLifecycleConfigLatest {
+    /// How long an unreferenced instance survives, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "instance_ttl_seconds")]
+    pub(crate) instance_ttl: Option<u64>,
+    /// Interval between conductor maintenance passes, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "conductor_maintenance_interval_seconds")]
+    pub(crate) conductor_maintenance_interval: Option<u64>,
+    /// Interval between CAS maintenance passes, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "cas_maintenance_interval_seconds")]
+    pub(crate) cas_maintenance_interval: Option<u64>,
+    /// How long an unused provisioned tool entry survives, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "provisioned_tool_ttl_seconds")]
+    pub(crate) provisioned_tool_ttl: Option<u64>,
+    /// TTL of the CAS reconstructed-bytes cache, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "cas_reconstructed_cache_ttl_seconds")]
+    pub(crate) cas_reconstructed_cache_ttl: Option<u64>,
+}
+
+/// Latest persisted CAS settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuntimeCasConfigLatest {
+    /// How cache reads are verified. `None` means the document states no
+    /// policy, which resolves to the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_on_read: Option<VerifyOnReadConfig>,
+}
+
+/// Deserializes an enum-typed field through JSON.
+///
+/// The Nickel deserializer hands an enum a bare string, which serde's enum
+/// reader refuses; the JSON intermediate is the form it accepts.
+fn deserialize_optional_via_json<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(raw).map(Some).map_err(serde::de::Error::custom)
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct ConductorRuntimeConfigLatest {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
     pub(crate) environment: RuntimePlatformEnvConfigLatest,
-    /// How a step stages the payload of a tool that names no strategy of its
-    /// own. `None` means the document states no default, which resolves to
-    /// `in_place`.
+    /// Materialization settings (payload staging default).
+    #[serde(default)]
+    pub(crate) materialization: RuntimeMaterializationConfigLatest,
+    /// Path settings (step-output directory).
+    #[serde(default)]
+    pub(crate) paths: RuntimePathsConfigLatest,
+    /// Lifecycle timings.
+    #[serde(default)]
+    pub(crate) lifecycle: RuntimeLifecycleConfigLatest,
+    /// CAS read-verification settings.
+    #[serde(default)]
+    pub(crate) cas: RuntimeCasConfigLatest,
+    /// Step-output policy. `None` means the document states no policy, which
+    /// resolves to the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) payload_staging: Option<PayloadStagingLatest>,
+    pub(crate) step_outputs: Option<StepOutputPolicyLatest>,
     /// Conductor-owned secret policy. `None` means the document states no
     /// policy, which resolves to the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) instance_key_secret: Option<InstanceKeySecretConfigLatest>,
-    /// Step-output policy. `None` means the document states no policy, which
-    /// resolves to the defaults.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) step_output: Option<StepOutputPolicyLatest>,
-    /// Verify-on-read triggers. `None` means the document states no policy,
-    /// which resolves to modified plus a one-in-a-hundred sample.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) verify_on_read: Option<Vec<VerifyStrategy>>,
-    /// Denominator for the sampled verify-on-read strategy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) verify_on_read_sample_denominator: Option<u64>,
-    /// Stale timeout, in seconds, for the stale verify-on-read strategy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) verify_on_read_stale_timeout_secs: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
@@ -587,94 +656,57 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfigLatest {
             where
                 A: MapAccess<'de>,
             {
-                let mut environment = RuntimePlatformEnvConfigLatest::default();
-                let mut payload_staging = None;
-                let mut instance_key_secret = None;
-                let mut step_output = None;
-                let mut verify_on_read: Option<Vec<VerifyStrategy>> = None;
-                let mut verify_on_read_sample_denominator = None;
-                let mut verify_on_read_stale_timeout_secs = None;
+                let mut config = ConductorRuntimeConfigLatest::default();
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "environment" => {
-                            environment = map.next_value()?;
+                            config.environment = map.next_value()?;
                         }
                         // Flat form accepted for direct serde tests (S-D3):
                         // `platform_inherited_env_vars` at the top level maps
                         // into the nested `environment` sub-record.
                         "platform_inherited_env_vars" => {
-                            environment.platform_inherited_env_vars = Some(map.next_value()?);
+                            config.environment.platform_inherited_env_vars =
+                                Some(map.next_value()?);
                         }
-                        "payload_staging" => {
-                            // A Nickel string reaches an enum field as a
-                            // string, which serde's enum reader refuses (it
-                            // expects `'Tag` or a single-key record), so the
-                            // value goes through JSON first — the same
-                            // intermediate the tool spec uses for the field
-                            // on its own runtime.
-                            let raw: serde_json::Value = map.next_value()?;
-                            payload_staging =
-                                Some(serde_json::from_value(raw).map_err(|error| {
-                                    A::Error::custom(format!("invalid payload_staging: {error}"))
-                                })?);
+                        "materialization" => {
+                            config.materialization = map.next_value()?;
+                        }
+                        "paths" => {
+                            config.paths = map.next_value()?;
+                        }
+                        "lifecycle" => {
+                            config.lifecycle = map.next_value()?;
+                        }
+                        "cas" => {
+                            config.cas = map.next_value()?;
+                        }
+                        "step_outputs" => {
+                            config.step_outputs = Some(map.next_value()?);
                         }
                         "instance_key_secret" => {
-                            instance_key_secret = Some(map.next_value()?);
-                        }
-                        "step_output" => {
-                            step_output = Some(map.next_value()?);
-                        }
-                        "verify_on_read" => {
-                            // A Nickel string reaches the enum field as a
-                            // bare string, which serde's enum reader refuses
-                            // here; the JSON hop is the one `payload_staging`
-                            // already uses for the same shape.
-                            let raw: serde_json::Value = map.next_value()?;
-                            verify_on_read =
-                                Some(serde_json::from_value(raw).map_err(|error| {
-                                    A::Error::custom(format!("invalid verify_on_read: {error}"))
-                                })?);
-                        }
-                        "verify_on_read_sample_denominator" => {
-                            verify_on_read_sample_denominator = Some(map.next_value()?);
-                        }
-                        "verify_on_read_stale_timeout_secs" => {
-                            verify_on_read_stale_timeout_secs = Some(map.next_value()?);
+                            config.instance_key_secret = Some(map.next_value()?);
                         }
                         other => {
                             return Err(A::Error::unknown_field(
                                 other,
                                 &[
                                     "environment",
-                                    "payload_staging",
                                     "platform_inherited_env_vars",
+                                    "materialization",
+                                    "paths",
+                                    "lifecycle",
+                                    "cas",
+                                    "step_outputs",
                                     "instance_key_secret",
-                                    "step_output",
-                                    "verify_on_read",
-                                    "verify_on_read_sample_denominator",
-                                    "verify_on_read_stale_timeout_secs",
                                 ],
                             ));
                         }
                     }
                 }
 
-                if let Some(strategies) = &verify_on_read {
-                    crate::config::validate_verify_on_read::<A::Error>(strategies)?;
-                }
-                if let Some(denominator) = verify_on_read_sample_denominator {
-                    crate::config::validate_verify_sample_denominator::<A::Error>(denominator)?;
-                }
-                Ok(ConductorRuntimeConfigLatest {
-                    environment,
-                    payload_staging,
-                    instance_key_secret,
-                    step_output,
-                    verify_on_read,
-                    verify_on_read_sample_denominator,
-                    verify_on_read_stale_timeout_secs,
-                })
+                Ok(config)
             }
         }
 
@@ -1107,7 +1139,7 @@ impl From<NickelDocument> for NickelEnvelopeLatest {
         // Read the default before moving the document: every tool's staging
         // choice is resolved against it, and the encoder omits the choices that
         // repeat it.
-        let document_default = doc.runtime.payload_staging;
+        let document_default = doc.runtime.materialization.payload_staging;
         NickelEnvelopeLatest {
             version: NICKEL_VERSION_LATEST,
             tools: doc
@@ -1160,25 +1192,52 @@ impl From<ConductorRuntimeConfigLatest> for super::super::ConductorRuntimeConfig
                     .platform_inherited_env_vars
                     .unwrap_or_default(),
             },
-            // `None` (absent in config) resolves to `in_place` at the boundary.
-            payload_staging: rt
-                .payload_staging
-                .map_or(PayloadStaging::default(), PayloadStaging::from),
+            materialization: RuntimeMaterializationConfig {
+                // `None` (absent in config) resolves to `in_place`.
+                payload_staging: rt
+                    .materialization
+                    .payload_staging
+                    .map_or(PayloadStaging::default(), PayloadStaging::from),
+            },
+            paths: RuntimePathsConfig {
+                // An omitted path is the empty sentinel, which the runtime
+                // resolves to `<conductor dir>/outputs`.
+                step_outputs: rt
+                    .paths
+                    .step_outputs
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from),
+            },
+            lifecycle: RuntimeLifecycleConfig {
+                instance_ttl_seconds: rt
+                    .lifecycle
+                    .instance_ttl
+                    .unwrap_or_else(crate::defaults::default_instance_ttl_seconds),
+                conductor_maintenance_interval_seconds: rt
+                    .lifecycle
+                    .conductor_maintenance_interval
+                    .unwrap_or_else(
+                        crate::defaults::default_conductor_maintenance_interval_seconds,
+                    ),
+                cas_maintenance_interval_seconds: rt
+                    .lifecycle
+                    .cas_maintenance_interval
+                    .unwrap_or_else(crate::defaults::default_cas_maintenance_interval_seconds),
+                provisioned_tool_ttl_seconds: rt
+                    .lifecycle
+                    .provisioned_tool_ttl
+                    .unwrap_or_else(crate::defaults::default_provisioned_tool_ttl_seconds),
+                cas_reconstructed_cache_ttl_seconds: rt
+                    .lifecycle
+                    .cas_reconstructed_cache_ttl
+                    .unwrap_or_else(crate::defaults::default_cas_reconstructed_cache_ttl_seconds),
+            },
+            cas: RuntimeCasConfig { verify_on_read: rt.cas.verify_on_read.unwrap_or_default() },
+            step_outputs: rt
+                .step_outputs
+                .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
             instance_key_secret: rt
                 .instance_key_secret
                 .map_or_else(InstanceKeySecretConfig::default, InstanceKeySecretConfig::from),
-            step_output: rt
-                .step_output
-                .map_or_else(StepOutputPolicy::default, StepOutputPolicyLatest::resolved),
-            verify_on_read: rt
-                .verify_on_read
-                .unwrap_or_else(crate::defaults::default_verify_on_read),
-            verify_on_read_sample_denominator: rt
-                .verify_on_read_sample_denominator
-                .unwrap_or_else(crate::defaults::default_verify_on_read_sample_denominator),
-            verify_on_read_stale_timeout_secs: rt
-                .verify_on_read_stale_timeout_secs
-                .unwrap_or_else(crate::defaults::default_verify_on_read_stale_timeout_secs),
         }
     }
 }
@@ -1191,19 +1250,50 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                 // document carries the defaults explicitly when they apply.
                 platform_inherited_env_vars: Some(rt.environment.platform_inherited_env_vars),
             },
-            // `in_place` is what an absent field means, so writing it would
-            // restate the default the contract already carries.
-            payload_staging: (rt.payload_staging != PayloadStaging::InPlace)
-                .then(|| PayloadStagingLatest::from(rt.payload_staging)),
-            // An all-default policy is already what an absent field means, so
-            // writing it would restate the contract's default.
-            instance_key_secret: (rt.instance_key_secret != InstanceKeySecretConfig::default())
-                .then(|| InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
+            materialization: RuntimeMaterializationConfigLatest {
+                // `in_place` is what an absent field means, so writing it would
+                // restate the default the contract already carries.
+                payload_staging: (rt.materialization.payload_staging != PayloadStaging::InPlace)
+                    .then(|| PayloadStagingLatest::from(rt.materialization.payload_staging)),
+            },
+            paths: RuntimePathsConfigLatest {
+                // An empty path is the omitted sentinel; only an explicit path
+                // is written back.
+                step_outputs: rt
+                    .paths
+                    .step_outputs
+                    .to_str()
+                    .and_then(|path| (!path.is_empty()).then(|| path.to_string())),
+            },
+            lifecycle: RuntimeLifecycleConfigLatest {
+                instance_ttl: (rt.lifecycle.instance_ttl_seconds
+                    != crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS)
+                    .then_some(rt.lifecycle.instance_ttl_seconds),
+                conductor_maintenance_interval: (rt
+                    .lifecycle
+                    .conductor_maintenance_interval_seconds
+                    != crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS)
+                    .then_some(rt.lifecycle.conductor_maintenance_interval_seconds),
+                cas_maintenance_interval: (rt.lifecycle.cas_maintenance_interval_seconds
+                    != crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS)
+                    .then_some(rt.lifecycle.cas_maintenance_interval_seconds),
+                provisioned_tool_ttl: (rt.lifecycle.provisioned_tool_ttl_seconds
+                    != crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS)
+                    .then_some(rt.lifecycle.provisioned_tool_ttl_seconds),
+                cas_reconstructed_cache_ttl: (rt.lifecycle.cas_reconstructed_cache_ttl_seconds
+                    != crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS)
+                    .then_some(rt.lifecycle.cas_reconstructed_cache_ttl_seconds),
+            },
+            cas: RuntimeCasConfigLatest {
+                // The default policy is already what an absent field means.
+                verify_on_read: (rt.cas.verify_on_read != VerifyOnReadConfig::default())
+                    .then_some(rt.cas.verify_on_read),
+            },
             // An all-default policy is already what an absent field means.
-            step_output: (rt.step_output != StepOutputPolicy::default()).then_some(
+            step_outputs: (rt.step_outputs != StepOutputPolicy::default()).then_some(
                 StepOutputPolicyLatest {
-                    save: rt.step_output.save,
-                    retention_seconds: match rt.step_output.retention_seconds {
+                    save: rt.step_outputs.save,
+                    retention_seconds: match rt.step_outputs.retention_seconds {
                         None => RetentionSecondsLatest::Never,
                         Some(seconds)
                             if Some(seconds)
@@ -1215,16 +1305,9 @@ impl From<super::super::ConductorRuntimeConfig> for ConductorRuntimeConfigLatest
                     },
                 },
             ),
-            // The default policy is already what an absent field means, so
-            // writing it would restate the contract's default.
-            verify_on_read: (rt.verify_on_read != crate::defaults::default_verify_on_read())
-                .then_some(rt.verify_on_read),
-            verify_on_read_sample_denominator: (rt.verify_on_read_sample_denominator
-                != crate::defaults::default_verify_on_read_sample_denominator())
-            .then_some(rt.verify_on_read_sample_denominator),
-            verify_on_read_stale_timeout_secs: (rt.verify_on_read_stale_timeout_secs
-                != crate::defaults::default_verify_on_read_stale_timeout_secs())
-            .then_some(rt.verify_on_read_stale_timeout_secs),
+            // An all-default policy is already what an absent field means.
+            instance_key_secret: (rt.instance_key_secret != InstanceKeySecretConfig::default())
+                .then(|| InstanceKeySecretConfigLatest::from(rt.instance_key_secret)),
         }
     }
 }
@@ -1496,77 +1579,86 @@ mod tests {
         assert_eq!(redecoded, back, "strict serde round-trip must be lossless");
     }
 
-    /// The conductor wire surface accepts all four CAS strategy names and
-    /// preserves them, with their numeric knobs, through the boundary into the
+    /// The conductor wire surface accepts the strategy object and preserves
+    /// each enabled strategy with its parameter through the boundary into the
     /// resolved runtime config and back to wire form.
     #[test]
-    fn verify_on_read_all_four_strategies_round_trip_at_boundary() {
+    fn verify_on_read_object_round_trips_at_boundary() {
         let latest: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
-            "verify_on_read": ["always", "modified", "sample", "stale"],
-            "verify_on_read_sample_denominator": 7,
-            "verify_on_read_stale_timeout_secs": 42,
+            "cas": {
+                "verify_on_read": {
+                    "always": true,
+                    "modified": true,
+                    "sample": { "denominator": 7 },
+                    "stale": { "timeout_seconds": 42 },
+                },
+            },
         }))
-        .expect("all four verify strategies must decode at the boundary");
+        .expect("the strategy object must decode at the boundary");
 
         let resolved: crate::config::ConductorRuntimeConfig = latest.clone().into();
-        let resolved_json = serde_json::to_value(&resolved).expect("resolved config serializes");
         assert_eq!(
-            resolved_json["verify_on_read"],
-            serde_json::json!(["always", "modified", "sample", "stale"])
+            resolved.to_verify_strategies(),
+            vec![
+                mediapm_cas::VerifyTriggerStrategy::Always,
+                mediapm_cas::VerifyTriggerStrategy::Modified,
+                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 7 },
+                mediapm_cas::VerifyTriggerStrategy::Stale {
+                    timeout: std::time::Duration::from_secs(42),
+                },
+            ]
         );
-        assert_eq!(resolved_json["verify_on_read_sample_denominator"], 7);
-        assert_eq!(resolved_json["verify_on_read_stale_timeout_secs"], 42);
 
         let back = serde_json::to_value(&latest).expect("wire config serializes");
         assert_eq!(
-            back["verify_on_read"],
-            serde_json::json!(["always", "modified", "sample", "stale"])
+            back["cas"]["verify_on_read"],
+            serde_json::json!({
+                "always": true,
+                "modified": {},
+                "sample": { "denominator": 7 },
+                "stale": { "timeout_seconds": 42 },
+            })
         );
-        assert_eq!(back["verify_on_read_sample_denominator"], 7);
-        assert_eq!(back["verify_on_read_stale_timeout_secs"], 42);
     }
 
-    /// A conductor document that names no verify policy resolves to the same
-    /// modified-plus-sample policy the mediapm surface defaults to.
+    /// A conductor document that names no verify policy resolves to the
+    /// documented defaults: modified, a one-in-1024 sample, and a 30-day
+    /// stale check, with `always` off.
     #[test]
-    fn verify_on_read_absent_resolves_to_modified_and_sample() {
+    fn verify_on_read_absent_resolves_to_the_defaults() {
         let latest: ConductorRuntimeConfigLatest =
             serde_json::from_value(serde_json::json!({})).expect("empty runtime decodes");
         let resolved: crate::config::ConductorRuntimeConfig = latest.into();
-        let value = serde_json::to_value(&resolved).expect("resolved config serializes");
-        assert_eq!(value["verify_on_read"], serde_json::json!(["modified", "sample"]));
-        assert_eq!(value["verify_on_read_sample_denominator"], 100);
-        assert_eq!(value["verify_on_read_stale_timeout_secs"], 604_800);
-    }
-
-    /// An empty trigger list fails at the wire boundary instead of resolving
-    /// to the empty vector that turned verification off.
-    #[test]
-    fn verify_on_read_empty_is_rejected_at_boundary() {
-        let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
-            "verify_on_read": [],
-        }))
-        .expect_err("an empty verify list must be rejected at the boundary");
-        assert!(
-            format!("{error}").contains("verify_on_read"),
-            "the error must name the field: {error}"
+        assert_eq!(resolved.cas.verify_on_read, crate::config::VerifyOnReadConfig::default());
+        assert_eq!(
+            resolved.to_verify_strategies(),
+            vec![
+                mediapm_cas::VerifyTriggerStrategy::Modified,
+                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 1024 },
+                mediapm_cas::VerifyTriggerStrategy::Stale {
+                    timeout: std::time::Duration::from_hours(720),
+                },
+            ]
         );
     }
 
-    /// A denominator above `u32::MAX` used to clamp to a different sample
-    /// rate, so the wire boundary refuses it.
+    /// `false` and `true` are the two shorthands: every strategy off, and the
+    /// defaults.
     #[test]
-    fn verify_on_read_oversized_denominator_is_rejected_at_boundary() {
-        let oversized = u64::from(u32::MAX) + 1;
-        let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
-            "verify_on_read": ["sample"],
-            "verify_on_read_sample_denominator": oversized,
+    fn verify_on_read_shorthands_resolve() {
+        let disabled: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
+            "cas": { "verify_on_read": false },
         }))
-        .expect_err("an oversized denominator must be rejected at the boundary");
-        assert!(
-            format!("{error}").contains("verify_on_read_sample_denominator"),
-            "the error must name the field: {error}"
-        );
+        .expect("false decodes");
+        let resolved: crate::config::ConductorRuntimeConfig = disabled.into();
+        assert!(resolved.to_verify_strategies().is_empty(), "false disables every strategy");
+
+        let defaults: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
+            "cas": { "verify_on_read": true },
+        }))
+        .expect("true decodes");
+        let resolved: crate::config::ConductorRuntimeConfig = defaults.into();
+        assert_eq!(resolved.cas.verify_on_read, crate::config::VerifyOnReadConfig::default());
     }
 
     /// A misspelled strategy name fails at the boundary instead of silently
@@ -1574,10 +1666,24 @@ mod tests {
     #[test]
     fn verify_on_read_rejects_unknown_strategy_name() {
         let error = serde_json::from_value::<ConductorRuntimeConfigLatest>(serde_json::json!({
-            "verify_on_read": ["sometime"],
+            "cas": { "verify_on_read": { "sometime": true } },
         }))
         .expect_err("unknown verify strategy must be rejected");
         assert!(format!("{error}").contains("sometime"), "unexpected error: {error}");
+    }
+
+    /// The object forms of `sample`/`stale` must state a positive parameter.
+    #[test]
+    fn verify_on_read_rejects_missing_or_bad_parameters() {
+        for value in [
+            serde_json::json!({ "cas": { "verify_on_read": { "sample": {} } } }),
+            serde_json::json!({ "cas": { "verify_on_read": { "stale": {} } } }),
+            serde_json::json!({ "cas": { "verify_on_read": { "sample": { "denominator": 0 } } } }),
+            serde_json::json!({ "cas": { "verify_on_read": { "stale": { "timeout_seconds": 0 } } } }),
+        ] {
+            serde_json::from_value::<ConductorRuntimeConfigLatest>(value)
+                .expect_err("a missing or non-positive parameter must be rejected");
+        }
     }
 
     /// Verifies the shared generated-file banner: every encoded document
@@ -2013,23 +2119,43 @@ mod tests {
         assert_eq!(decoded.retention_seconds, RetentionSecondsLatest::Never);
     }
 
+    /// The v11 flat keys are not part of the v12 boundary: each one is
+    /// rejected by name instead of being silently dropped.
+    #[test]
+    fn runtime_boundary_rejects_the_old_flat_keys() {
+        for value in [
+            serde_json::json!({ "payload_staging": "copy" }),
+            serde_json::json!({ "step_output": { "save": true } }),
+            serde_json::json!({ "verify_on_read": ["modified"] }),
+            serde_json::json!({ "verify_on_read_sample_denominator": 7 }),
+            serde_json::json!({ "verify_on_read_stale_timeout_secs": 42 }),
+        ] {
+            serde_json::from_value::<ConductorRuntimeConfigLatest>(value)
+                .expect_err("a v11 flat key must not be accepted at the v12 boundary");
+        }
+    }
+
     /// Documents that a boundary `ConductorRuntimeConfigLatest` with no
-    /// `payload_staging` and absent `platform_inherited_env_vars` resolves to
-    /// `in_place` and the platform-default inherited env names through the
-    /// `From` impl (no `Option` leaks into the resolved type).
+    /// stated groups resolves to `in_place`, the platform-default inherited
+    /// env names, and the lifecycle defaults through the `From` impl (no
+    /// `Option` leaks into the resolved type).
     #[test]
     fn conductor_runtime_config_from_latest_absent_resolves_defaults() {
-        let latest = ConductorRuntimeConfigLatest {
-            environment: RuntimePlatformEnvConfigLatest::default(),
-            payload_staging: None,
-            instance_key_secret: None,
-            ..Default::default()
-        };
+        let latest = ConductorRuntimeConfigLatest::default();
         let cfg: crate::config::ConductorRuntimeConfig = latest.into();
         assert_eq!(
-            cfg.payload_staging,
+            cfg.materialization.payload_staging,
             PayloadStaging::InPlace,
             "a document naming no default stages in place",
+        );
+        assert!(
+            cfg.paths.step_outputs.as_os_str().is_empty(),
+            "an omitted step-output path stays the empty sentinel",
+        );
+        assert_eq!(
+            cfg.lifecycle,
+            crate::config::RuntimeLifecycleConfig::default(),
+            "an absent lifecycle group keeps the documented defaults",
         );
         assert_eq!(
             cfg.environment.platform_inherited_env_vars.windows.len(),
@@ -2046,6 +2172,25 @@ mod tests {
             40,
             "absent platform_inherited_env_vars resolves to the macOS defaults"
         );
+    }
+
+    /// An explicit step-output path survives the boundary round trip, while
+    /// the omitted sentinel is never written back.
+    #[test]
+    fn step_outputs_path_round_trips_at_boundary() {
+        let stated: ConductorRuntimeConfigLatest = serde_json::from_value(serde_json::json!({
+            "paths": { "step_outputs": "custom/outputs" },
+        }))
+        .expect("an explicit step-output path decodes");
+        let resolved: crate::config::ConductorRuntimeConfig = stated.into();
+        assert_eq!(resolved.paths.step_outputs, std::path::PathBuf::from("custom/outputs"));
+
+        let back: ConductorRuntimeConfigLatest = resolved.into();
+        assert_eq!(back.paths.step_outputs, Some("custom/outputs".to_string()));
+
+        let omitted: ConductorRuntimeConfigLatest =
+            crate::config::ConductorRuntimeConfig::default().into();
+        assert_eq!(omitted.paths.step_outputs, None, "the empty sentinel is not written");
     }
 
     use proptest::prelude::*;

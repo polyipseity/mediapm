@@ -1374,9 +1374,10 @@ async fn assert_materialized_output_hardlinked_to_cas(
 /// The demo writes all three platforms so the same `mediapm.ncl` can be synced
 /// from any host. `extra` names extend every platform for the stub chain's
 /// manifest and log paths.
-fn all_platform_inherited_env_vars(extra: &[&str]) -> BTreeMap<String, Vec<String>> {
-    let mut map = BTreeMap::new();
-    for platform in ["linux", "macos", "windows"] {
+fn all_platform_inherited_env_vars(
+    extra: &[&str],
+) -> mediapm_conductor::config::PlatformInheritedEnvVars {
+    let names_for = |platform: &str| {
         let mut names =
             mediapm_conductor::config::default_platform_inherited_env_var_names(platform)
                 .iter()
@@ -1389,9 +1390,13 @@ fn all_platform_inherited_env_vars(extra: &[&str]) -> BTreeMap<String, Vec<Strin
         }
         names.sort();
         names.dedup();
-        map.insert(platform.to_owned(), names);
+        names
+    };
+    mediapm_conductor::config::PlatformInheritedEnvVars {
+        windows: names_for("windows"),
+        linux: names_for("linux"),
+        macos: names_for("macos"),
     }
-    map
 }
 
 /// Writes the demo's `mediapm.ncl` into `workspace_root` and returns the tool ids
@@ -2017,7 +2022,7 @@ fn configure_document_for_online_demo(
         instance_ttl_seconds: Some(3600),
         // Write every platform so the document can be synced from any host; the
         // stub env names are present on all platforms for offline runs.
-        inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
+        platform_inherited_env_vars: Some(all_platform_inherited_env_vars(stub_env_names)),
         ..RuntimeBoundaryDeviations::default()
     });
 
@@ -6254,13 +6259,17 @@ mod tests {
         super::configure_document_for_online_demo(workspace_root, None)?;
 
         let document = super::load_mediapm_document(&workspace_root.join("mediapm.ncl"))?;
-        let envs =
-            document.runtime.environment.inherited_env_vars.as_ref().expect("inherited env vars");
+        let envs = document
+            .runtime
+            .environment
+            .platform_inherited_env_vars
+            .as_ref()
+            .expect("platform inherited env vars");
         let stub_env_names =
             mediapm_test_support::stub_media::OfflineToolChain::inherited_env_names();
         for platform in ["windows", "linux", "macos"] {
             let names = envs
-                .get(platform)
+                .env_names_for(platform)
                 .unwrap_or_else(|| panic!("mediapm.ncl missing platform {platform}"));
             let mut expected =
                 mediapm_conductor::config::default_platform_inherited_env_var_names(platform)

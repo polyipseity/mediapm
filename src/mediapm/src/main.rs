@@ -409,6 +409,7 @@ async fn main_cli() -> anyhow::Result<()> {
     // block with only these fields set would have produced.
     let rt = MediaRuntimeStorage {
         paths: RuntimePathsConfig {
+            conductor: mediapm_conductor::config::RuntimePathsConfig::default(),
             mediapm_dir: cli_mediapm_dir.clone().unwrap_or_default(),
             hierarchy_root_dir: cli.hierarchy_root_dir.clone().unwrap_or_default(),
             mediapm_state_config: cli.media_state_config.clone().unwrap_or_default(),

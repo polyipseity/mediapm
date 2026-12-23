@@ -248,7 +248,7 @@ fn runtime_value<T>(slot: Option<Ranked<T>>) -> Option<T> {
 /// - **Runtime** — per-field, with the same rank rule: a lower rank wins, an
 ///   equal rank with different values errors
 ///   ([`MergeConflict::ConflictingRuntime`]), and a higher rank's differing
-///   value is ignored. `step_output` policies compare resolved, so `{ save }`
+///   value is ignored. `step_outputs` policies compare resolved, so `{ save }`
 ///   and `{ save, retention_seconds = <default> }` agree. The
 ///   `instance_key_secret` booleans combine by logical AND instead, so any
 ///   document's `false` restricts the policy and `true` never conflicts with
@@ -295,8 +295,22 @@ struct MergeState {
 
     /// Winning declaration of the platform env-var map.
     runtime_platform: Option<Ranked<PlatformInheritedEnvVars>>,
-    /// Winning declaration of the staging default.
-    runtime_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
+    /// Winning declaration of the payload-staging default.
+    runtime_payload_staging: Option<Ranked<super::v_latest::PayloadStagingLatest>>,
+    /// Winning declaration of the step-output directory.
+    runtime_step_outputs_path: Option<Ranked<String>>,
+    /// Winning declaration of the instance TTL.
+    runtime_instance_ttl: Option<Ranked<u64>>,
+    /// Winning declaration of the conductor maintenance interval.
+    runtime_conductor_maintenance_interval: Option<Ranked<u64>>,
+    /// Winning declaration of the CAS maintenance interval.
+    runtime_cas_maintenance_interval: Option<Ranked<u64>>,
+    /// Winning declaration of the provisioned-tool TTL.
+    runtime_provisioned_tool_ttl: Option<Ranked<u64>>,
+    /// Winning declaration of the reconstructed-cache TTL.
+    runtime_cas_reconstructed_cache_ttl: Option<Ranked<u64>>,
+    /// Winning declaration of the verify-on-read policy.
+    runtime_verify_on_read: Option<Ranked<crate::config::VerifyOnReadConfig>>,
     /// Winning declaration of the step-output policy, compared resolved.
     runtime_step_output: Option<Ranked<ResolvedStepOutput>>,
     /// Conflicts accumulated while merging.
@@ -318,7 +332,14 @@ impl MergeState {
             external_data_sources: BTreeMap::new(),
 
             runtime_platform: None,
-            runtime_staging: None,
+            runtime_payload_staging: None,
+            runtime_step_outputs_path: None,
+            runtime_instance_ttl: None,
+            runtime_conductor_maintenance_interval: None,
+            runtime_cas_maintenance_interval: None,
+            runtime_provisioned_tool_ttl: None,
+            runtime_cas_reconstructed_cache_ttl: None,
+            runtime_verify_on_read: None,
             runtime_step_output: None,
             conflicts: Vec::new(),
         }
@@ -467,9 +488,9 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.payload_staging {
+        if let Some(value) = rt.materialization.payload_staging {
             fold_runtime(
-                &mut self.runtime_staging,
+                &mut self.runtime_payload_staging,
                 "payload_staging",
                 rank,
                 path,
@@ -477,14 +498,65 @@ impl MergeState {
                 &mut self.conflicts,
             );
         }
-        if let Some(value) = rt.step_output {
+        if let Some(value) = &rt.paths.step_outputs {
+            fold_runtime(
+                &mut self.runtime_step_outputs_path,
+                "paths.step_outputs",
+                rank,
+                path,
+                value.clone(),
+                &mut self.conflicts,
+            );
+        }
+        for (field, slot, value) in [
+            (
+                "lifecycle.instance_ttl_seconds",
+                &mut self.runtime_instance_ttl,
+                rt.lifecycle.instance_ttl,
+            ),
+            (
+                "lifecycle.conductor_maintenance_interval_seconds",
+                &mut self.runtime_conductor_maintenance_interval,
+                rt.lifecycle.conductor_maintenance_interval,
+            ),
+            (
+                "lifecycle.cas_maintenance_interval_seconds",
+                &mut self.runtime_cas_maintenance_interval,
+                rt.lifecycle.cas_maintenance_interval,
+            ),
+            (
+                "lifecycle.provisioned_tool_ttl_seconds",
+                &mut self.runtime_provisioned_tool_ttl,
+                rt.lifecycle.provisioned_tool_ttl,
+            ),
+            (
+                "lifecycle.cas_reconstructed_cache_ttl_seconds",
+                &mut self.runtime_cas_reconstructed_cache_ttl,
+                rt.lifecycle.cas_reconstructed_cache_ttl,
+            ),
+        ] {
+            if let Some(value) = value {
+                fold_runtime(slot, field, rank, path, value, &mut self.conflicts);
+            }
+        }
+        if let Some(value) = rt.cas.verify_on_read {
+            fold_runtime(
+                &mut self.runtime_verify_on_read,
+                "cas.verify_on_read",
+                rank,
+                path,
+                value,
+                &mut self.conflicts,
+            );
+        }
+        if let Some(value) = rt.step_outputs {
             // Compare resolved policies: `{ save }` and
             // `{ save, retention_seconds = 604800 }` are the same effective
             // policy, so the wire difference between an unstated retention and
             // the default must not read as a conflict.
             fold_runtime(
                 &mut self.runtime_step_output,
-                "step_output",
+                "step_outputs",
                 rank,
                 path,
                 ResolvedStepOutput(value),
@@ -553,8 +625,20 @@ impl MergeState {
         if let Some(ranked) = self.runtime_platform {
             self.merged.runtime.environment.platform_inherited_env_vars = Some(ranked.value);
         }
-        self.merged.runtime.payload_staging = runtime_value(self.runtime_staging);
-        self.merged.runtime.step_output =
+        self.merged.runtime.materialization.payload_staging =
+            runtime_value(self.runtime_payload_staging);
+        self.merged.runtime.paths.step_outputs = runtime_value(self.runtime_step_outputs_path);
+        self.merged.runtime.lifecycle = super::v_latest::RuntimeLifecycleConfigLatest {
+            instance_ttl: runtime_value(self.runtime_instance_ttl),
+            conductor_maintenance_interval: runtime_value(
+                self.runtime_conductor_maintenance_interval,
+            ),
+            cas_maintenance_interval: runtime_value(self.runtime_cas_maintenance_interval),
+            provisioned_tool_ttl: runtime_value(self.runtime_provisioned_tool_ttl),
+            cas_reconstructed_cache_ttl: runtime_value(self.runtime_cas_reconstructed_cache_ttl),
+        };
+        self.merged.runtime.cas.verify_on_read = runtime_value(self.runtime_verify_on_read);
+        self.merged.runtime.step_outputs =
             runtime_value(self.runtime_step_output).map(|policy| policy.0);
         // Defaults applied once at the end: the merged document is definite
         // for all merge-relevant fields (save_mode and the staging default).
@@ -588,11 +672,12 @@ mod tests {
     use crate::config::PayloadStaging;
     use crate::config::PlatformInheritedEnvVars;
     use crate::config::ToolKindSpec;
+    use crate::config::VerifyOnReadConfig;
     use crate::config::versions::v_latest::{
         ConductorRuntimeConfigLatest, ExternalDataEntryLatest, InstanceKeySecretConfigLatest,
         NICKEL_VERSION_LATEST, NickelEnvelopeLatest, OutputPolicyLatest, PayloadStagingLatest,
-        RuntimePlatformEnvConfigLatest, ToolKindLatest, ToolRuntimeLatest, ToolSpecLatest,
-        WorkflowSpecLatest, WorkflowStepSpecLatest,
+        RuntimeMaterializationConfigLatest, RuntimePlatformEnvConfigLatest, ToolKindLatest,
+        ToolRuntimeLatest, ToolSpecLatest, WorkflowSpecLatest, WorkflowStepSpecLatest,
     };
 
     /// Verifies `merge_documents` with an empty list returns a default document.
@@ -615,7 +700,9 @@ mod tests {
             external_data: BTreeMap::new(),
             runtime: ConductorRuntimeConfigLatest {
                 environment: RuntimePlatformEnvConfigLatest::default(),
-                payload_staging: Some(PayloadStagingLatest::HardLink),
+                materialization: RuntimeMaterializationConfigLatest {
+                    payload_staging: Some(PayloadStagingLatest::HardLink),
+                },
                 instance_key_secret: None,
                 ..Default::default()
             },
@@ -628,7 +715,7 @@ mod tests {
                     ..Default::default()
                 }),
             },
-            payload_staging: None,
+            materialization: RuntimeMaterializationConfigLatest::default(),
             instance_key_secret: None,
             ..Default::default()
         };
@@ -636,7 +723,10 @@ mod tests {
         let doc = merge_documents(&[source("a.ncl", env_staging), source("b.ncl", env_platform)])
             .expect("merge succeeds");
 
-        assert_eq!(doc.runtime.payload_staging, crate::config::PayloadStaging::HardLink);
+        assert_eq!(
+            doc.runtime.materialization.payload_staging,
+            crate::config::PayloadStaging::HardLink
+        );
         assert!(
             doc.runtime.environment.platform_inherited_env_vars.macos.contains(&"PATH".to_string()),
             "platform env vars must survive merge"
@@ -688,7 +778,7 @@ mod tests {
     fn merge_runtime_staging_default_is_explicit_over_implicit_and_conflicts_on_a_difference() {
         let staged = |staging: PayloadStagingLatest| {
             let mut document = envelope();
-            document.runtime.payload_staging = Some(staging);
+            document.runtime.materialization.payload_staging = Some(staging);
             document
         };
 
@@ -698,7 +788,7 @@ mod tests {
         ])
         .expect("an explicit default next to an absent one merges");
         assert_eq!(
-            merged.runtime.payload_staging,
+            merged.runtime.materialization.payload_staging,
             PayloadStaging::HardLink,
             "the document that states a default must beat the one that states none",
         );
@@ -729,7 +819,7 @@ mod tests {
 
         let stated = |policy: StepOutputPolicyLatest| {
             let mut document = envelope();
-            document.runtime.step_output = Some(policy);
+            document.runtime.step_outputs = Some(policy);
             document
         };
         let implicit_retention = StepOutputPolicyLatest {
@@ -749,7 +839,7 @@ mod tests {
         ])
         .expect("the same effective policy in two wire shapes must merge");
         assert_eq!(
-            merged.runtime.step_output,
+            merged.runtime.step_outputs,
             crate::config::StepOutputPolicy::default(),
             "the merged document resolves to the one policy both stated",
         );
@@ -767,7 +857,75 @@ mod tests {
         .expect_err("different retentions must conflict");
         let message = format!("{err}");
         assert!(
-            message.contains("step_output")
+            message.contains("step_outputs")
+                && message.contains("short.ncl")
+                && message.contains("long.ncl"),
+            "the conflict must name the field and both documents: {message}",
+        );
+    }
+
+    /// The verify-on-read policy merges like every other runtime field: a
+    /// lower rank wins, and an equal rank stating two different policies
+    /// conflicts instead of one silently standing.
+    #[test]
+    fn merge_runtime_verify_on_read_follows_the_rank_rule() {
+        let stated = |policy: VerifyOnReadConfig| {
+            let mut document = envelope();
+            document.runtime.cas.verify_on_read = Some(policy);
+            document
+        };
+        let disabled = VerifyOnReadConfig::DISABLED;
+        let default = VerifyOnReadConfig::default();
+
+        let merged = merge_documents(&[
+            ranked_source("low.ncl", 0, stated(disabled)),
+            ranked_source("high.ncl", 1, stated(default)),
+        ])
+        .expect("the lower rank wins without a conflict");
+        assert_eq!(merged.runtime.cas.verify_on_read, disabled, "rank 0 outranks rank 1");
+
+        let err = merge_documents(&[
+            source("off.ncl", stated(disabled)),
+            source("on.ncl", stated(default)),
+        ])
+        .expect_err("two policies at equal rank must conflict");
+        let message = format!("{err}");
+        assert!(
+            message.contains("cas.verify_on_read")
+                && message.contains("off.ncl")
+                && message.contains("on.ncl"),
+            "the conflict must name the field and both documents: {message}",
+        );
+    }
+
+    /// Lifecycle timings merge field by field under the same rank rule, so a
+    /// document that states one timing does not discard another's.
+    #[test]
+    fn merge_runtime_lifecycle_merges_each_field_and_conflicts_on_a_difference() {
+        let instance_ttl = |value: u64| {
+            let mut document = envelope();
+            document.runtime.lifecycle.instance_ttl = Some(value);
+            document
+        };
+        let mut cas_interval = envelope();
+        cas_interval.runtime.lifecycle.cas_maintenance_interval = Some(19);
+
+        let merged = merge_documents(&[
+            source("ttl.ncl", instance_ttl(17)),
+            source("interval.ncl", cas_interval),
+        ])
+        .expect("different fields from different documents merge");
+        assert_eq!(merged.runtime.lifecycle.instance_ttl_seconds, 17);
+        assert_eq!(merged.runtime.lifecycle.cas_maintenance_interval_seconds, 19);
+
+        let err = merge_documents(&[
+            source("short.ncl", instance_ttl(17)),
+            source("long.ncl", instance_ttl(259_200)),
+        ])
+        .expect_err("two different instance TTLs must conflict");
+        let message = format!("{err}");
+        assert!(
+            message.contains("lifecycle.instance_ttl_seconds")
                 && message.contains("short.ncl")
                 && message.contains("long.ncl"),
             "the conflict must name the field and both documents: {message}",
@@ -1232,16 +1390,19 @@ mod tests {
     #[test]
     fn a_lower_rank_wins_a_runtime_conflict() {
         let mut user = envelope();
-        user.runtime.payload_staging = Some(PayloadStagingLatest::Copy);
+        user.runtime.materialization.payload_staging = Some(PayloadStagingLatest::Copy);
         let mut generated = envelope();
-        generated.runtime.payload_staging = Some(PayloadStagingLatest::HardLink);
+        generated.runtime.materialization.payload_staging = Some(PayloadStagingLatest::HardLink);
 
         let merged = merge_documents(&[
             ranked_source("generated.ncl", 1, generated),
             ranked_source("user.ncl", 0, user),
         ])
         .expect("the lower rank resolves the runtime field");
-        assert_eq!(merged.runtime.payload_staging, crate::config::PayloadStaging::Copy);
+        assert_eq!(
+            merged.runtime.materialization.payload_staging,
+            crate::config::PayloadStaging::Copy
+        );
     }
 
     /// The external-data save policy follows the rank: a lower rank's explicit

@@ -40,7 +40,7 @@ Single-writer discipline, no stale lock takeover; facade state gate for read-mod
 
 ## Work materialization and CAS IO
 
-- Staging `runtime.payload_staging` default/per-tool (`inherit`/`in_place`, `hard_link`, `copy`); `copy` materializes `tool_content_map` into sandbox, `in_place` from the derived payload dir, `hard_link` links; cwd stays sandbox for outputs/capture; path/payload-argument qualification per step worker/provision code.
+- Staging `runtime.materialization.payload_staging` default/per-tool (`inherit`/`in_place`, `hard_link`, `copy`); `copy` materializes `tool_content_map` into sandbox, `in_place` from the derived payload dir, `hard_link` links; cwd stays sandbox for outputs/capture; path/payload-argument qualification per step worker/provision code.
 - Outputs are explicit capture specs; settlement/cache probe/materialization honor recorded identity, `allow_empty`, persistence facts, required outputs; missing required blobs on work-skipping paths downgrade to re-execution/invalidation.
 - Pointers `provision/`, `provision/helpers.rs`, `orchestration/step_worker/{executor,process,cache,template}.rs`, `orchestration/coordinator.rs`.
 

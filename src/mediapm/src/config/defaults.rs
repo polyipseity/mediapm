@@ -4,14 +4,13 @@
 //! throughout the config layer. Boundary callers may also reference them
 //! directly when constructing config objects outside deserialization.
 
-use mediapm_conductor::{ConfigPayloadStaging, PayloadStaging};
+use mediapm_conductor::ConfigPayloadStaging;
 
 use super::MaterializationMethod;
-use super::VerifyStrategy;
 use super::hierarchy_types::SanitizeNamesConfig;
 
 /// Current persisted schema marker for `mediapm.ncl`.
-pub const MEDIAPM_DOCUMENT_VERSION: u32 = 13;
+pub const MEDIAPM_DOCUMENT_VERSION: u32 = 14;
 
 /// Serde default function for `version` field.
 #[must_use]
@@ -93,19 +92,11 @@ pub const DEFAULT_MATERIALIZATION_PREFERENCE_ORDER: [MaterializationMethod; 4] =
     MaterializationMethod::Copy,
 ];
 
-/// Default verify-on-read strategy list.
-pub const DEFAULT_VERIFY_ON_READ: [VerifyStrategy; 2] =
-    [VerifyStrategy::Modified, VerifyStrategy::Sample];
-
-/// Default verify-on-read sampling denominator (1 out of N reads).
-pub const DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR: u64 = 100;
-
-/// Default stale timeout (seconds) for the "stale" verify-on-read strategy.
-pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
-
-/// Default reconstructed cache TTL (seconds).
-/// Renamed from `DEFAULT_RECONSTRUCTED_BYTES_CACHE_TTL_SECS` to match CAS crate naming.
-pub const DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3600;
+/// Default TTL (seconds) for mediapm's local source-metadata cache.
+///
+/// Mediapm-only: the conductor owns every other lifecycle timing, so this is
+/// the one cache TTL that never appears in a conductor document.
+pub const DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
 
 /// Default TTL (seconds) for GitHub metadata entries in the user-wide tool
 /// cache (1 day).
@@ -115,33 +106,9 @@ pub const DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3600;
 /// separate and longer, because downloaded payloads are content-addressed.
 pub const DEFAULT_TOOL_METADATA_CACHE_TTL_SECONDS: u64 = 86_400;
 
-/// Whether instance keys use the conductor-owned secret by default.
-pub const DEFAULT_INSTANCE_KEY_SECRET_USE: bool = true;
-
-/// Whether the generated secret format is required by default.
-pub const DEFAULT_INSTANCE_KEY_SECRET_REQUIRE_GENERATED_FORMAT: bool = true;
-
-/// Serde default function for instance-key secret use.
-#[must_use]
-pub fn default_instance_key_secret_use() -> bool {
-    DEFAULT_INSTANCE_KEY_SECRET_USE
-}
-
-/// Serde default function for the generated-format check.
-#[must_use]
-pub fn default_instance_key_secret_require_generated_format() -> bool {
-    DEFAULT_INSTANCE_KEY_SECRET_REQUIRE_GENERATED_FORMAT
-}
-
-/// Default instance GC time-to-live in seconds (3 days).
-///
-/// A cached step is content-addressed, so this only governs how long an
-/// unreferenced instance survives; three days keeps a working set warm across a
-/// long weekend without pinning a store that has moved on.
-pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 = 259_200;
-
-/// Default interval between background GC passes in seconds (1 day).
-pub const DEFAULT_BACKGROUND_GC_INTERVAL_SECONDS: u64 = 86_400;
+/// Default instance GC time-to-live in seconds, from the conductor.
+pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 =
+    mediapm_conductor::defaults::DEFAULT_INSTANCE_TTL_SECONDS;
 
 /// Default TTL (seconds) for unused provisioned tool entries in a workspace.
 ///
@@ -155,6 +122,12 @@ pub const DEFAULT_PROVISIONED_TOOL_TTL_SECONDS: u64 =
 #[must_use]
 pub const fn default_provisioned_tool_ttl_seconds() -> u64 {
     DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
+}
+
+/// Serde default function for `runtime.lifecycle.mediapm_metadata_cache_ttl_seconds`.
+#[must_use]
+pub const fn default_mediapm_metadata_cache_ttl_seconds() -> u64 {
+    DEFAULT_MEDIAPM_METADATA_CACHE_TTL_SECONDS
 }
 
 /// Default profiler enabled state.
@@ -188,30 +161,6 @@ pub fn default_materialization_preference_order() -> Vec<MaterializationMethod> 
     DEFAULT_MATERIALIZATION_PREFERENCE_ORDER.to_vec()
 }
 
-/// Serde default function returning the verify-on-read strategy list.
-#[must_use]
-pub fn default_verify_on_read() -> Vec<VerifyStrategy> {
-    DEFAULT_VERIFY_ON_READ.to_vec()
-}
-
-/// Serde default function returning the verify-on-read sampling denominator.
-#[must_use]
-pub fn default_verify_on_read_sample_denominator() -> u64 {
-    DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR
-}
-
-/// Serde default function returning the verify-on-read stale timeout seconds.
-#[must_use]
-pub fn default_verify_on_read_stale_timeout_secs() -> u64 {
-    DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS
-}
-
-/// Serde default function returning the reconstructed cache TTL seconds.
-#[must_use]
-pub fn default_reconstructed_cache_ttl_seconds() -> u64 {
-    DEFAULT_RECONSTRUCTED_CACHE_TTL_SECONDS
-}
-
 /// Serde default function returning the tool metadata cache TTL seconds.
 #[must_use]
 pub fn default_tool_metadata_cache_ttl_seconds() -> u64 {
@@ -224,12 +173,6 @@ pub fn default_instance_ttl_seconds() -> u64 {
     DEFAULT_INSTANCE_TTL_SECONDS
 }
 
-/// Serde default function returning the background GC interval seconds.
-#[must_use]
-pub fn default_background_gc_interval_seconds() -> u64 {
-    DEFAULT_BACKGROUND_GC_INTERVAL_SECONDS
-}
-
 /// Serde default function returning the profiler enabled state.
 #[must_use]
 pub fn default_profiler_enabled() -> bool {
@@ -240,16 +183,6 @@ pub fn default_profiler_enabled() -> bool {
 #[must_use]
 pub fn default_verify_materialization() -> bool {
     DEFAULT_VERIFY_MATERIALIZATION
-}
-
-/// Default payload staging strategy: run the command under the provisioned
-/// payload directory, so nothing is written into the step sandbox.
-///
-/// `in_place` is the strategy every document that predates the field ran with,
-/// so a document that states nothing keeps behaving exactly as it did.
-#[must_use]
-pub fn default_payload_staging() -> PayloadStaging {
-    PayloadStaging::InPlace
 }
 
 /// Serde default function returning the per-tool staging choice: inherit the

@@ -7,7 +7,7 @@
 //! document back through `state compile`, whose JSON is the effective
 //! configuration the CLI prints.
 //!
-//! A retention value stands in for "some observable value": `step_output` is a
+//! A retention value stands in for "some observable value": `step_outputs` is a
 //! ranked runtime field, so it both wins by rank and conflicts at equal rank,
 //! and its number is unambiguous in the printed JSON.
 
@@ -30,7 +30,7 @@ const OTHER_RETENTION: u64 = 200;
 fn write_retention_doc(path: &Path, retention_seconds: u64) {
     let document = NickelDocument {
         runtime: ConductorRuntimeConfig {
-            step_output: StepOutputPolicy {
+            step_outputs: StepOutputPolicy {
                 save: true,
                 retention_seconds: Some(retention_seconds),
             },
@@ -46,7 +46,7 @@ fn write_retention_doc(path: &Path, retention_seconds: u64) {
 fn compiled_retention(stdout: &str) -> serde_json::Value {
     let value: serde_json::Value =
         serde_json::from_str(stdout).expect("`state compile` prints JSON");
-    value["runtime"]["step_output"]["retention_seconds"].clone()
+    value["runtime"]["step_outputs"]["retention_seconds"].clone()
 }
 
 /// A rank-0 document beats a rank-1 document that states another value.
@@ -117,7 +117,7 @@ fn equal_rank_config_conflict_fails_the_spawned_cli() {
         run.stderr
     );
     assert!(
-        run.stderr.contains("runtime field 'step_output'"),
+        run.stderr.contains("runtime field 'step_outputs'"),
         "the error must name the conflicting field; stderr: {}",
         run.stderr
     );

@@ -103,7 +103,7 @@ where
     /// Seconds the background maintenance loop waits after each pass.
     ///
     /// Production leaves this at
-    /// [`DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS);
+    /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS);
     /// tests shorten it because a day is not a test duration.
     background_gc_interval_secs: u64,
     /// Seconds an unreferenced instance's grace period lasts before either GC
@@ -158,7 +158,8 @@ where
             last_run_config: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             maintenance_probe: Arc::new(MaintenanceProbe::default()),
-            background_gc_interval_secs: crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS,
+            background_gc_interval_secs:
+                crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
             gc_ttl_seconds: crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS,
             provisioned_tool_ttl_seconds: crate::provision::DEFAULT_PROVISION_TTL_SECONDS,
             instance_key_mode,
@@ -179,7 +180,7 @@ where
     /// background loop waits after each pass. The defaults are unchanged at
     /// [`DEFAULT_CONDUCTOR_GC_TTL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_TTL_SECONDS)
     /// and
-    /// [`DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS),
+    /// [`DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS`](crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS),
     /// so a caller that configures nothing keeps today's behaviour.
     ///
     /// Consumes and returns the facade so a construction site can chain it
@@ -566,7 +567,7 @@ where
             outermost_config_dir(&config_paths, &self.storage_paths().conductor_dir);
         // The resolved policy the run wrote its documents from; read before the
         // document is handed to the actor.
-        let step_output_policy = unified.runtime.step_output;
+        let step_output_policy = unified.runtime.step_outputs;
         let (mut summary, mut updated_state) = match client
             .run_workflow(
                 workflow_name,

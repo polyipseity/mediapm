@@ -130,7 +130,7 @@ async fn document_lifecycle_values_reach_the_conductor_facade() {
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
     doc.runtime.lifecycle.instance_ttl_seconds = Some(90_000);
-    doc.runtime.lifecycle.background_gc_interval_seconds = Some(42);
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = Some(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let service = MediaPmService::new_fs_at(root.path()).await.expect("reopen");
     assert_eq!(
@@ -155,12 +155,15 @@ async fn a_stated_override_beats_the_document() {
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
     doc.runtime.lifecycle.instance_ttl_seconds = Some(90_000);
-    doc.runtime.lifecycle.background_gc_interval_seconds = Some(42);
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = Some(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         lifecycle: RuntimeLifecycleConfig {
-            instance_ttl_seconds: 77,
-            background_gc_interval_seconds: 88,
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: 77,
+                conductor_maintenance_interval_seconds: 88,
+                ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+            },
             ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()
@@ -191,7 +194,7 @@ async fn defaults_hold_when_nothing_states_a_value() {
         service.conductor().gc_settings(),
         (
             mediapm::config::defaults::default_instance_ttl_seconds(),
-            mediapm::config::defaults::default_background_gc_interval_seconds()
+            mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds()
         ),
         "an unstated pair resolves to the built-in defaults"
     );
@@ -255,11 +258,14 @@ async fn an_explicit_default_provisioned_tool_ttl_beats_the_document() {
 #[test]
 fn merge_keeps_document_lifecycle_when_the_override_states_nothing() {
     let mut config = MediaRuntimeStorage::default();
-    config.lifecycle.instance_ttl_seconds = 90_000;
-    config.lifecycle.background_gc_interval_seconds = 42;
+    config.lifecycle.conductor.instance_ttl_seconds = 90_000;
+    config.lifecycle.conductor.conductor_maintenance_interval_seconds = 42;
     let merged = mediapm::merge_runtime_storage(&config, &MediaRuntimeStorage::default());
     assert_eq!(
-        (merged.lifecycle.instance_ttl_seconds, merged.lifecycle.background_gc_interval_seconds),
+        (
+            merged.lifecycle.conductor.instance_ttl_seconds,
+            merged.lifecycle.conductor.conductor_maintenance_interval_seconds
+        ),
         (90_000, 42),
         "the document half must survive the merge"
     );
@@ -277,14 +283,17 @@ async fn an_override_equal_to_the_default_does_not_usurp_a_stated_document() {
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
     doc.runtime.lifecycle.instance_ttl_seconds = Some(90_000);
-    doc.runtime.lifecycle.background_gc_interval_seconds = Some(42);
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = Some(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         lifecycle: RuntimeLifecycleConfig {
             // Both equal to the built-in defaults: the unstated sentinel.
-            instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
-            background_gc_interval_seconds:
-                mediapm::config::defaults::default_background_gc_interval_seconds(),
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
+                conductor_maintenance_interval_seconds:
+                    mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
+                ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+            },
             ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()
@@ -318,14 +327,17 @@ async fn a_mixed_override_resolves_each_field_on_its_own_terms() {
     let ncl = root.path().join("mediapm.ncl");
     let mut doc = load_mediapm_document(&ncl).expect("scaffolded document loads");
     doc.runtime.lifecycle.instance_ttl_seconds = Some(90_000);
-    doc.runtime.lifecycle.background_gc_interval_seconds = Some(42);
+    doc.runtime.lifecycle.conductor_maintenance_interval_seconds = Some(42);
     save_mediapm_document(&ncl, &doc).expect("stated document saves");
     let overrides = MediaRuntimeStorage {
         lifecycle: RuntimeLifecycleConfig {
-            // Sentinel side: equal to the built-in default, so unstated.
-            instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
-            // Stated side: not the default, so it wins over the document.
-            background_gc_interval_seconds: 88,
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                // Sentinel side: equal to the built-in default, so unstated.
+                instance_ttl_seconds: mediapm::config::defaults::default_instance_ttl_seconds(),
+                // Stated side: not the default, so it wins over the document.
+                conductor_maintenance_interval_seconds: 88,
+                ..mediapm_conductor::config::RuntimeLifecycleConfig::default()
+            },
             ..RuntimeLifecycleConfig::default()
         },
         ..MediaRuntimeStorage::default()

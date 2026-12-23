@@ -490,14 +490,15 @@ async fn seed_object_into_cas(cas: &FileSystemCas, payload: &[u8]) -> ExampleRes
     Ok(hash)
 }
 
-/// Builds the full platform inherited-env-var map for the demo document.
+/// Builds the full platform inherited-env-var group for the demo document.
 ///
 /// The demo writes all three platforms so the same `mediapm.ncl` can be synced
 /// from any host. Values are the conductor platform defaults; `extra` names are
 /// added to every platform (deduped, sorted) for host-provided stub secrets.
-fn all_platform_inherited_env_vars(extra: &[&str]) -> BTreeMap<String, Vec<String>> {
-    let mut map = BTreeMap::new();
-    for platform in ["linux", "macos", "windows"] {
+fn all_platform_inherited_env_vars(
+    extra: &[&str],
+) -> mediapm_conductor::config::PlatformInheritedEnvVars {
+    let names_for = |platform: &str| {
         let mut names =
             mediapm_conductor::config::default_platform_inherited_env_var_names(platform)
                 .iter()
@@ -510,9 +511,13 @@ fn all_platform_inherited_env_vars(extra: &[&str]) -> BTreeMap<String, Vec<Strin
         }
         names.sort();
         names.dedup();
-        map.insert(platform.to_owned(), names);
+        names
+    };
+    mediapm_conductor::config::PlatformInheritedEnvVars {
+        windows: names_for("windows"),
+        linux: names_for("linux"),
+        macos: names_for("macos"),
     }
-    map
 }
 
 /// Builds the offline demo's media document: one import step the hierarchy links,
@@ -709,7 +714,7 @@ fn configure_document_for_local_tool_chain(
         // Default: 259200 (3 days).
         instance_ttl_seconds: Some(3600),
         // Write every platform so the document can be synced from any host.
-        inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
+        platform_inherited_env_vars: Some(all_platform_inherited_env_vars(&[])),
         ..RuntimeBoundaryDeviations::default()
     });
 
@@ -1305,10 +1310,15 @@ mod tests {
             super::generate_demo_outputs(false, &roots).await.expect("configure demo outputs");
         let doc = mediapm::load_mediapm_document(&run.output_root.join("mediapm.ncl"))
             .expect("load mediapm.ncl");
-        let envs = doc.runtime.environment.inherited_env_vars.as_ref().expect("inherited env vars");
+        let envs = doc
+            .runtime
+            .environment
+            .platform_inherited_env_vars
+            .as_ref()
+            .expect("platform inherited env vars");
         for platform in ["windows", "linux", "macos"] {
             let names = envs
-                .get(platform)
+                .env_names_for(platform)
                 .unwrap_or_else(|| panic!("mediapm.ncl missing platform {platform}"));
             let mut expected =
                 mediapm_conductor::config::default_platform_inherited_env_var_names(platform)

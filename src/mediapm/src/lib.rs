@@ -94,10 +94,9 @@ pub use config::{
     MediaSourceSpec, MediaStep, MediaStepTool, OutputCaptureKind, OutputSaveConfig,
     OutputVariantValue, PayloadStaging, PlatformInheritedEnvVars, PlaylistFormat, PlaylistItemRef,
     PlaylistOutputMode, ReleaseChoice, SanitizeNamesConfig, ToolRegistryEntry, ToolRequirement,
-    TransformInputValue, VerifyStrategy, YtDlpOutputKind, YtDlpOutputVariantConfig,
-    flatten_hierarchy_value, load_mediapm_document, load_mediapm_state_document,
-    nest_hierarchy_value, regex_variant_selector, save_mediapm_document,
-    save_mediapm_state_document,
+    TransformInputValue, YtDlpOutputKind, YtDlpOutputVariantConfig, flatten_hierarchy_value,
+    load_mediapm_document, load_mediapm_state_document, nest_hierarchy_value,
+    regex_variant_selector, save_mediapm_document, save_mediapm_state_document,
 };
 pub use error::MediaPmError;
 pub use global::{
@@ -565,13 +564,19 @@ pub fn merge_runtime_storage(
     config_value: &MediaRuntimeStorage,
     override_value: &MediaRuntimeStorage,
 ) -> MediaRuntimeStorage {
-    let merged_inherited_env_vars = merge_platform_inherited_env_var_maps(
-        Some(&config_value.environment.inherited_env_vars),
-        Some(&override_value.environment.inherited_env_vars),
+    let merged_platform_inherited_env_vars = merge_platform_inherited_env_vars(
+        &config_value.environment.conductor.platform_inherited_env_vars,
+        &override_value.environment.conductor.platform_inherited_env_vars,
     );
 
     MediaRuntimeStorage {
         paths: config::RuntimePathsConfig {
+            conductor: mediapm_conductor::config::RuntimePathsConfig {
+                step_outputs: pick_path(
+                    &override_value.paths.conductor.step_outputs,
+                    &config_value.paths.conductor.step_outputs,
+                ),
+            },
             mediapm_dir: pick_path(
                 &override_value.paths.mediapm_dir,
                 &config_value.paths.mediapm_dir,
@@ -608,57 +613,72 @@ pub fn merge_runtime_storage(
             ),
         },
         materialization: config::RuntimeMaterializationConfig {
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig {
+                payload_staging: override_value.materialization.conductor.payload_staging,
+            },
             materialization_preference_order: override_value
                 .materialization
                 .materialization_preference_order
                 .clone(),
             verify_materialization: override_value.materialization.verify_materialization,
-            payload_staging: override_value.materialization.payload_staging,
-        },
-        verification: config::RuntimeVerificationConfig {
-            verify_on_read: override_value.verification.verify_on_read.clone(),
-            verify_on_read_sample_denominator: override_value
-                .verification
-                .verify_on_read_sample_denominator,
-            verify_on_read_stale_timeout_secs: override_value
-                .verification
-                .verify_on_read_stale_timeout_secs,
-        },
-        caching: config::RuntimeCachingConfig {
-            reconstructed_cache_ttl_seconds: override_value.caching.reconstructed_cache_ttl_seconds,
+            path_sanitization: override_value.materialization.path_sanitization.clone(),
         },
         lifecycle: config::RuntimeLifecycleConfig {
-            instance_ttl_seconds: pick_lifecycle(
-                override_value.lifecycle.instance_ttl_seconds,
-                config_value.lifecycle.instance_ttl_seconds,
-                config::defaults::default_instance_ttl_seconds(),
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig {
+                instance_ttl_seconds: pick_lifecycle(
+                    override_value.lifecycle.conductor.instance_ttl_seconds,
+                    config_value.lifecycle.conductor.instance_ttl_seconds,
+                    mediapm_conductor::defaults::default_instance_ttl_seconds(),
+                ),
+                conductor_maintenance_interval_seconds: pick_lifecycle(
+                    override_value.lifecycle.conductor.conductor_maintenance_interval_seconds,
+                    config_value.lifecycle.conductor.conductor_maintenance_interval_seconds,
+                    mediapm_conductor::defaults::default_conductor_maintenance_interval_seconds(),
+                ),
+                cas_maintenance_interval_seconds: pick_lifecycle(
+                    override_value.lifecycle.conductor.cas_maintenance_interval_seconds,
+                    config_value.lifecycle.conductor.cas_maintenance_interval_seconds,
+                    mediapm_conductor::defaults::default_cas_maintenance_interval_seconds(),
+                ),
+                cas_reconstructed_cache_ttl_seconds: pick_lifecycle(
+                    override_value.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
+                    config_value.lifecycle.conductor.cas_reconstructed_cache_ttl_seconds,
+                    mediapm_conductor::defaults::default_cas_reconstructed_cache_ttl_seconds(),
+                ),
+                // Unlike the others, this one reads the explicit override rather
+                // than a default-valued sentinel, so an explicit 86400 still beats
+                // a document that states another value.
+                provisioned_tool_ttl_seconds: override_value
+                    .provisioned_tool_ttl_override
+                    .unwrap_or(config_value.lifecycle.conductor.provisioned_tool_ttl_seconds),
+            },
+            mediapm_metadata_cache_ttl_seconds: pick_lifecycle(
+                override_value.lifecycle.mediapm_metadata_cache_ttl_seconds,
+                config_value.lifecycle.mediapm_metadata_cache_ttl_seconds,
+                config::defaults::default_mediapm_metadata_cache_ttl_seconds(),
             ),
-            background_gc_interval_seconds: pick_lifecycle(
-                override_value.lifecycle.background_gc_interval_seconds,
-                config_value.lifecycle.background_gc_interval_seconds,
-                config::defaults::default_background_gc_interval_seconds(),
-            ),
-            // Unlike the two above, this one reads the explicit override rather
-            // than a default-valued sentinel, so an explicit 86400 still beats
-            // a document that states another value.
-            provisioned_tool_ttl_seconds: override_value
-                .provisioned_tool_ttl_override
-                .unwrap_or(config_value.lifecycle.provisioned_tool_ttl_seconds),
         },
         environment: config::RuntimeEnvironmentConfig {
-            inherited_env_vars: merged_inherited_env_vars.unwrap_or_default(),
+            conductor: mediapm_conductor::config::RuntimePlatformEnvConfig {
+                platform_inherited_env_vars: merged_platform_inherited_env_vars,
+            },
             profiler_enabled: override_value.environment.profiler_enabled,
         },
-        step_output: config::RuntimeStepOutputConfig {
+        cas: if override_value.cas == mediapm_conductor::config::RuntimeCasConfig::default() {
+            config_value.cas
+        } else {
+            override_value.cas
+        },
+        step_outputs: mediapm_conductor::config::StepOutputPolicy {
             save: pick_step_output(
-                override_value.step_output.save,
-                config_value.step_output.save,
-                &config::defaults::default_step_output_save(),
+                override_value.step_outputs.save,
+                config_value.step_outputs.save,
+                &mediapm_conductor::defaults::default_step_output_save(),
             ),
             retention_seconds: pick_step_output(
-                override_value.step_output.retention_seconds,
-                config_value.step_output.retention_seconds,
-                &config::defaults::default_step_output_retention_seconds(),
+                override_value.step_outputs.retention_seconds,
+                config_value.step_outputs.retention_seconds,
+                &mediapm_conductor::defaults::default_step_output_retention_seconds(),
             ),
         },
         auth: config::AuthConfig {
@@ -670,13 +690,12 @@ pub fn merge_runtime_storage(
                 config::defaults::default_auth_identity_cache_ttl_seconds(),
             ),
         },
-        instance_key_secret: config::InstanceKeySecretConfig {
+        instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig {
             use_secret: config_value.instance_key_secret.use_secret
                 && override_value.instance_key_secret.use_secret,
             require_generated_format: config_value.instance_key_secret.require_generated_format
                 && override_value.instance_key_secret.require_generated_format,
         },
-        path_sanitization: override_value.path_sanitization.clone(),
         tools: merge_tool_requirements(&config_value.tools, &override_value.tools),
         cache_root_override: override_value.cache_root_override.clone(),
         // Consumed into `lifecycle.provisioned_tool_ttl_seconds` above, so the
@@ -735,50 +754,22 @@ fn pick_step_output<T: PartialEq>(override_value: T, config_value: T, default_va
     if override_value == *default_value { config_value } else { override_value }
 }
 
-/// Merges optional platform-keyed inherited env-var maps with deterministic
-/// order and case-insensitive de-duplication.
+/// Merges two platform-grouped inherited env-var configurations.
 ///
-/// A platform key present in either source is kept even when its name list is
-/// empty, because an explicitly empty list means "inherit nothing on this
-/// platform" rather than "not stated".
+/// The conductor's model has no per-platform "not stated" state once resolved:
+/// an absent platform already reads as its default list. So the override is
+/// taken only when it differs from the default group, the same
+/// default-means-unstated sentinel [`pick_lifecycle`] uses; otherwise the
+/// document's group applies.
 #[must_use]
-pub fn merge_platform_inherited_env_var_maps(
-    config_value: Option<&BTreeMap<String, Vec<String>>>,
-    override_value: Option<&BTreeMap<String, Vec<String>>>,
-) -> Option<BTreeMap<String, Vec<String>>> {
-    let mut merged = BTreeMap::<String, Vec<String>>::new();
-    let mut explicitly_present = std::collections::BTreeSet::<String>::new();
-
-    for candidate in [config_value, override_value].into_iter().flatten() {
-        for (raw_platform, names) in candidate {
-            let platform = raw_platform.trim().to_ascii_lowercase();
-            if platform.is_empty() {
-                continue;
-            }
-
-            explicitly_present.insert(platform.clone());
-            let entry = merged.entry(platform).or_default();
-            append_unique_env_var_names(entry, names);
-        }
-    }
-
-    merged.retain(|platform, names| !names.is_empty() || explicitly_present.contains(platform));
-
-    if merged.is_empty() { None } else { Some(merged) }
-}
-
-/// Appends trimmed environment-variable names with case-insensitive
-/// de-duplication while preserving first-seen casing and order.
-pub(crate) fn append_unique_env_var_names(target: &mut Vec<String>, source: &[String]) {
-    for raw_name in source {
-        let trimmed = raw_name.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if target.iter().any(|existing: &String| existing.eq_ignore_ascii_case(trimmed)) {
-            continue;
-        }
-        target.push(trimmed.to_string());
+pub fn merge_platform_inherited_env_vars(
+    config_value: &mediapm_conductor::config::PlatformInheritedEnvVars,
+    override_value: &mediapm_conductor::config::PlatformInheritedEnvVars,
+) -> mediapm_conductor::config::PlatformInheritedEnvVars {
+    if *override_value == mediapm_conductor::config::PlatformInheritedEnvVars::default() {
+        config_value.clone()
+    } else {
+        override_value.clone()
     }
 }
 

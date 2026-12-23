@@ -5,7 +5,7 @@
 
 use mediapm_cas::VerifyTriggerStrategy;
 
-use crate::config::VerifyStrategy;
+use crate::config::VerifyOnReadConfig;
 
 /// Default conductor config directory name.
 pub const DEFAULT_CONDUCTOR_DIR_NAME: &str = ".conductor";
@@ -40,62 +40,79 @@ pub const DEFAULT_UNKNOWN_STEP_COST_MS: f64 = 10.0;
 /// Default scheduler trace ring-buffer capacity.
 pub const DEFAULT_SCHEDULER_TRACE_CAPACITY: usize = 1024;
 
-/// Default GC interval in seconds (24h).
-pub const DEFAULT_CONDUCTOR_GC_INTERVAL_SECONDS: u64 = 86_400;
+/// Default conductor maintenance interval in seconds (24h).
+pub const DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
 
 /// Default conductor GC TTL (grace period) in seconds (7 days).
 /// Instances unreferenced after this window are evicted.
 pub const DEFAULT_CONDUCTOR_GC_TTL_SECONDS: u64 = 604_800;
 
+/// Default instance TTL in seconds (3 days).
+///
+/// This is the `runtime.lifecycle.instance_ttl_seconds` default: instances
+/// unreferenced for this long are evicted.
+pub const DEFAULT_INSTANCE_TTL_SECONDS: u64 = 259_200;
+
+/// Default interval between CAS maintenance passes in seconds (24h).
+pub const DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS: u64 = 86_400;
+
+/// Default TTL for unused provisioned tool entries in seconds (24h).
+pub const DEFAULT_PROVISIONED_TOOL_TTL_SECONDS: u64 = 86_400;
+
+/// Serde default for `runtime.lifecycle.instance_ttl_seconds`.
+#[must_use]
+pub const fn default_instance_ttl_seconds() -> u64 {
+    DEFAULT_INSTANCE_TTL_SECONDS
+}
+
+/// Serde default for `runtime.lifecycle.conductor_maintenance_interval_seconds`.
+#[must_use]
+pub const fn default_conductor_maintenance_interval_seconds() -> u64 {
+    DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS
+}
+
+/// Serde default for `runtime.lifecycle.cas_maintenance_interval_seconds`.
+#[must_use]
+pub const fn default_cas_maintenance_interval_seconds() -> u64 {
+    DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS
+}
+
+/// Serde default for `runtime.lifecycle.provisioned_tool_ttl_seconds`.
+#[must_use]
+pub const fn default_provisioned_tool_ttl_seconds() -> u64 {
+    DEFAULT_PROVISIONED_TOOL_TTL_SECONDS
+}
+
+/// Serde default for `runtime.lifecycle.cas_reconstructed_cache_ttl_seconds`.
+#[must_use]
+pub const fn default_cas_reconstructed_cache_ttl_seconds() -> u64 {
+    DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS
+}
+
+/// Default TTL for the CAS reconstructed-bytes cache in seconds (1h).
+pub const DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS: u64 = 3_600;
+
 /// Default maximum concurrent extraction tasks for tool content cache.
 pub const DEFAULT_TOOL_CACHE_MAX_CONCURRENT: usize = 8;
 
-/// Default verify-on-read strategies for conductor caches.
-///
-/// Matches the mediapm surface: check once after a restart or a changed
-/// artifact, plus a deterministic one-in-a-hundred sample.
-pub const DEFAULT_VERIFY_ON_READ: [VerifyStrategy; 2] =
-    [VerifyStrategy::Modified, VerifyStrategy::Sample];
-
 /// Default denominator for the sampled verify-on-read strategy.
 ///
-/// Typed as the CAS denominator so the default cannot state a rate the CAS
-/// cannot represent.
-pub const DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR: u32 = 100;
+/// A one-in-1024 sample keeps verification cheap while still checking a
+/// deterministic spread of reads.
+pub const DEFAULT_VERIFY_SAMPLE_DENOMINATOR: u32 = 1024;
 
-/// Default stale timeout, in seconds, for the stale verify-on-read strategy.
-pub const DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS: u64 = 604_800;
-
-/// Serde default for the verify-on-read strategy list.
-#[must_use]
-pub fn default_verify_on_read() -> Vec<VerifyStrategy> {
-    DEFAULT_VERIFY_ON_READ.to_vec()
-}
-
-/// Serde default for the sampled verify-on-read denominator.
-#[must_use]
-pub fn default_verify_on_read_sample_denominator() -> u64 {
-    u64::from(DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR)
-}
-
-/// Serde default for the stale verify-on-read timeout in seconds.
-#[must_use]
-pub fn default_verify_on_read_stale_timeout_secs() -> u64 {
-    DEFAULT_VERIFY_ON_READ_STALE_TIMEOUT_SECS
-}
+/// Default stale timeout, in seconds, for the stale verify-on-read strategy
+/// (30 days).
+pub const DEFAULT_VERIFY_STALE_TIMEOUT_SECONDS: u64 = 2_592_000;
 
 /// Strategies a cache uses when the caller names none.
 ///
-/// Derives from the same constants as the config defaults, so an open that
-/// does not carry a document verifies the same way as an unset document.
+/// Derives from the same [`VerifyOnReadConfig`] default a document without a
+/// policy resolves to, so an open that does not carry a document verifies the
+/// same way as an unset document.
 #[must_use]
 pub fn default_verify_strategies() -> Vec<VerifyTriggerStrategy> {
-    vec![
-        VerifyTriggerStrategy::Modified,
-        VerifyTriggerStrategy::Sample {
-            denominator: DEFAULT_VERIFY_ON_READ_SAMPLE_DENOMINATOR.max(1),
-        },
-    ]
+    VerifyOnReadConfig::default().to_verify_strategies()
 }
 
 /// Default (primary) output variant name.

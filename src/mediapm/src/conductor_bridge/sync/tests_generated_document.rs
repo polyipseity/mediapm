@@ -323,7 +323,7 @@ async fn reconcile_stamps_the_caller_policy_without_a_mediapm_document() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &BTreeMap::new(),
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -372,7 +372,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &BTreeMap::new(),
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -389,7 +389,7 @@ async fn first_reconcile_stamps_the_caller_step_output_policy() {
 
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
-        document.runtime.step_output,
+        document.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
         "the first written generated document must carry the caller's policy"
     );
@@ -412,7 +412,7 @@ async fn reconcile_hands_back_the_generated_document_it_saved() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &BTreeMap::new(),
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -454,7 +454,7 @@ fn mirror_step_output_policy_carries_the_effective_values() {
     .expect("mirror step-output policy");
     let document = load_conductor_generated_document(&paths).expect("load generated document");
     assert_eq!(
-        document.runtime.step_output,
+        document.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: None },
         "the generated document must carry the effective policy, including never-expire"
     );
@@ -466,7 +466,7 @@ fn mirror_step_output_policy_carries_the_effective_values() {
     .expect("mirror the default policy");
     let document = load_conductor_generated_document(&paths).expect("reload generated document");
     assert_eq!(
-        document.runtime.step_output,
+        document.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy::default(),
         "a default policy must resolve back to the default, not to a stale value"
     );
@@ -541,7 +541,7 @@ async fn stale_generated_document_with_old_tag_writer_tool_id_is_regenerated() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &BTreeMap::new(),
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -595,7 +595,7 @@ async fn regression_stale_builtin_shaped_media_tool_entry_is_replaced() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &desired,
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -659,7 +659,7 @@ async fn regression_after_sync_self_binary_media_tool_runtimes_match_presets() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &desired,
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -1005,7 +1005,7 @@ async fn user_runtime_override_reaches_executable_spec() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &desired,
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -1071,7 +1071,7 @@ async fn runtime_override_omitted_fields_keep_preset_and_env_union_preserves_pre
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &desired,
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),
@@ -1132,7 +1132,7 @@ async fn user_runtime_override_reaches_builtin_spec() {
         &paths,
         MediapmSecretPolicy { use_secret: false, require_generated_format: false },
         &desired,
-        &BTreeMap::new(),
+        &PlatformInheritedEnvVars::default(),
         PayloadStaging::InPlace,
         None,
         &MediaPmState::default(),

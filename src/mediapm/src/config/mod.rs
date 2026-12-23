@@ -66,8 +66,6 @@ use mediapm_conductor::tools::provider::ConfigVersionSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::MediaPmError;
-
 /// Payload staging choice carried by a tool requirement.
 ///
 /// Re-exported because [`ToolRequirement::payload_staging`] is part of the
@@ -204,45 +202,47 @@ pub struct PlatformInheritedEnvVars {
     pub windows: Vec<String>,
 }
 
-/// Verify-on-read trigger strategy name (S-E3).
+/// Mediapm runtime path overrides.
 ///
-/// Mirrors the [`mediapm_cas::VerifyTriggerStrategy`] variant set: `always`,
-/// `modified`, `sample`, `stale`.  Unknown names fail fast at the serde
-/// boundary instead of being silently ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifyStrategy {
-    /// Verify every read.
-    Always,
-    /// Verify when the on-disk artifact differs from the recorded hash.
-    Modified,
-    /// Verify a sampled fraction of reads.
-    Sample,
-    /// Verify when the recorded artifact is older than the stale timeout.
-    Stale,
-}
-
+/// Mediapm-owned path fields plus the conductor-owned shared path group. The
+/// shared group is carried as
+/// [`mediapm_conductor::config::RuntimePathsConfig`], so `step_outputs` keeps
+/// one definition and one default: an empty value means the runtime resolves
+/// `<mediapm dir>/outputs`, and an explicit relative value resolves against
+/// the directory holding the outermost Nickel config file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
 pub struct RuntimePathsConfig {
+    /// Shared conductor-owned path settings (`step_outputs`).
+    #[serde(flatten)]
+    pub conductor: mediapm_conductor::config::RuntimePathsConfig,
+    /// Override for the mediapm runtime/state root.
     #[serde(default)]
     pub mediapm_dir: PathBuf,
+    /// Override for the materialized library root.
     #[serde(default)]
     pub hierarchy_root_dir: PathBuf,
+    /// Override for the mediapm state document.
     #[serde(default)]
     pub mediapm_state_config: PathBuf,
+    /// Override for the conductor user config document.
     #[serde(default)]
     pub conductor_config: PathBuf,
+    /// Override for the conductor generated config document.
     #[serde(default)]
     pub conductor_generated_config: PathBuf,
+    /// Override for the conductor volatile state document.
     #[serde(default)]
     pub conductor_state_config: PathBuf,
+    /// Override for the conductor contract export directory.
     #[serde(default)]
     pub conductor_schema_dir: PathBuf,
+    /// Override for the mediapm contract export directory.
     #[serde(default)]
     pub mediapm_schema_dir: PathBuf,
+    /// Override for the runtime dotenv file.
     #[serde(default)]
     pub env_file: PathBuf,
+    /// Override for the generated runtime dotenv file.
     #[serde(default)]
     pub env_generated_file: PathBuf,
 }
@@ -277,194 +277,88 @@ impl Default for AuthConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+/// Mediapm materialization settings.
+///
+/// The conductor-owned staging default is inherited through
+/// [`mediapm_conductor::config::RuntimeMaterializationConfig`]; the rest are
+/// mediapm-only knobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeMaterializationConfig {
+    /// Shared conductor-owned materialization settings (`payload_staging`).
+    #[serde(flatten)]
+    pub conductor: mediapm_conductor::config::RuntimeMaterializationConfig,
+    /// Fallback order for filesystem materialization methods.
     #[serde(
         default = "defaults::default_materialization_preference_order",
         deserialize_with = "deserialize_materialization_preference_order"
     )]
     pub materialization_preference_order: Vec<MaterializationMethod>,
+    /// Whether materialized bytes are verified after writing.
     #[serde(default = "defaults::default_verify_materialization")]
     pub verify_materialization: bool,
-    /// Strategy a tool takes when it names none.
-    ///
-    /// This is the library-wide default every `inherit` tool resolves to, and
-    /// `in_place` when the document states nothing.
-    #[serde(default = "defaults::default_payload_staging")]
-    pub payload_staging: PayloadStaging,
+    /// How mediapm sanitizes materialized path components.
+    #[serde(default = "defaults::default_path_sanitization")]
+    pub path_sanitization: SanitizeNamesConfig,
 }
 
-/// Builds the config-validation error for a verification list that disables checks.
-fn empty_verify_on_read_error() -> MediaPmError {
-    MediaPmError::ConfigValidation {
-        code: "MPM-E004",
-        context: "verify_on_read in mediapm runtime config".to_string(),
-        detail: "verify_on_read must be non-empty: name at least one verify strategy".to_string(),
-        suggestion: "use one or more of: always, modified, sample, stale".to_string(),
-    }
-}
-
-/// Builds the config-validation error for a sampling rate the CAS cannot hold.
-fn oversized_sample_denominator_error(denominator: u64) -> MediaPmError {
-    MediaPmError::ConfigValidation {
-        code: "MPM-E004",
-        context: "verify_on_read_sample_denominator in mediapm runtime config".to_string(),
-        detail: format!(
-            "verify_on_read_sample_denominator {denominator} exceeds u32::MAX ({})",
-            u32::MAX
-        ),
-        suggestion: format!("use a denominator from 0 through {}", u32::MAX),
-    }
-}
-
-/// Refuses verification config that would turn checks off or change the sampled rate.
-///
-/// This is checked at the config boundary, where the `u64` document value meets
-/// the CAS's `u32` denominator, so an oversized value fails instead of being
-/// silently clamped to a different sampling rate.
-///
-/// # Errors
-///
-/// Returns a [`MediaPmError::ConfigValidation`] when the strategy list is empty
-/// or the sample denominator is above `u32::MAX`.
-fn validate_verify_config(config: &RuntimeVerificationConfig) -> Result<(), MediaPmError> {
-    if config.verify_on_read.is_empty() {
-        return Err(empty_verify_on_read_error());
-    }
-    if config.verify_on_read_sample_denominator > u64::from(u32::MAX) {
-        return Err(oversized_sample_denominator_error(config.verify_on_read_sample_denominator));
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeVerificationConfig {
-    #[serde(default = "defaults::default_verify_on_read")]
-    pub verify_on_read: Vec<VerifyStrategy>,
-    #[serde(default = "defaults::default_verify_on_read_sample_denominator")]
-    pub verify_on_read_sample_denominator: u64,
-    #[serde(default = "defaults::default_verify_on_read_stale_timeout_secs")]
-    pub verify_on_read_stale_timeout_secs: u64,
-}
-
-/// The derived default would zero every field and leave no trigger at all,
-/// silently turning verification off for callers that build storage with
-/// `..Default::default()`. These are the same values the serde defaults and
-/// the conductor surface resolve, so an unset knob always verifies.
-impl Default for RuntimeVerificationConfig {
+impl Default for RuntimeMaterializationConfig {
     fn default() -> Self {
         Self {
-            verify_on_read: defaults::default_verify_on_read(),
-            verify_on_read_sample_denominator: defaults::default_verify_on_read_sample_denominator(
-            ),
-            verify_on_read_stale_timeout_secs: defaults::default_verify_on_read_stale_timeout_secs(
-            ),
+            conductor: mediapm_conductor::config::RuntimeMaterializationConfig::default(),
+            materialization_preference_order: defaults::default_materialization_preference_order(),
+            verify_materialization: defaults::default_verify_materialization(),
+            path_sanitization: defaults::default_path_sanitization(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeCachingConfig {
-    #[serde(default = "defaults::default_reconstructed_cache_ttl_seconds")]
-    pub reconstructed_cache_ttl_seconds: u64,
-}
-
-/// Runtime lifecycle (instance GC and the background sweep cadence).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeLifecycleConfig {
-    /// Conductor instance GC time-to-live in seconds (default 259200, 3 days).
-    #[serde(default = "defaults::default_instance_ttl_seconds")]
-    pub instance_ttl_seconds: u64,
-    /// Seconds between background GC passes (default 86400, one day).
-    #[serde(default = "defaults::default_background_gc_interval_seconds")]
-    pub background_gc_interval_seconds: u64,
-    /// How long an unused provisioned tool entry survives a sweep (default
-    /// 86400, one day). Zero expires every entry at the next sweep.
-    #[serde(default = "defaults::default_provisioned_tool_ttl_seconds")]
-    pub provisioned_tool_ttl_seconds: u64,
-}
-
-/// Every lifecycle knob defaults to the documented value rather than `0`.
+/// Mediapm lifecycle settings.
 ///
-/// The derived `Default` would zero the plain `u64` fields, and this type sits
-/// behind `MediaRuntimeStorage::default()`, which every constructor path and
-/// the CLI's `MediaRuntimeStorage { ..Default::default() }` build on. A zero
-/// TTL handed to the conductor means immediate eviction on the first sweep, so
-/// the built-in defaults (259200 / 86400 / 86400) are what an unset lifecycle
-/// must resolve to.
+/// The conductor-owned timings are inherited through
+/// [`mediapm_conductor::config::RuntimeLifecycleConfig`];
+/// `mediapm_metadata_cache_ttl_seconds` is mediapm-only and never appears in
+/// a conductor document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeLifecycleConfig {
+    /// Shared conductor-owned lifecycle timings.
+    #[serde(flatten)]
+    pub conductor: mediapm_conductor::config::RuntimeLifecycleConfig,
+    /// TTL of mediapm's local source-metadata cache, in seconds.
+    #[serde(default = "defaults::default_mediapm_metadata_cache_ttl_seconds")]
+    pub mediapm_metadata_cache_ttl_seconds: u64,
+}
+
 impl Default for RuntimeLifecycleConfig {
     fn default() -> Self {
         Self {
-            instance_ttl_seconds: defaults::default_instance_ttl_seconds(),
-            background_gc_interval_seconds: defaults::default_background_gc_interval_seconds(),
-            provisioned_tool_ttl_seconds: defaults::default_provisioned_tool_ttl_seconds(),
+            conductor: mediapm_conductor::config::RuntimeLifecycleConfig::default(),
+            mediapm_metadata_cache_ttl_seconds:
+                defaults::default_mediapm_metadata_cache_ttl_seconds(),
         }
     }
 }
 
+/// Environment settings for mediapm runtime children.
+///
+/// The conductor-owned platform environment group is flattened in, so its
+/// field names and defaults have one definition; `profiler_enabled` is the
+/// only mediapm-only knob here.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeEnvironmentConfig {
-    #[serde(default)]
-    pub inherited_env_vars: BTreeMap<String, Vec<String>>,
+    /// Conductor-owned platform environment settings.
+    #[serde(flatten)]
+    pub conductor: mediapm_conductor::config::RuntimePlatformEnvConfig,
+    /// Whether the profiler is enabled.
     #[serde(default = "defaults::default_profiler_enabled")]
     pub profiler_enabled: bool,
 }
 
-/// Policy for the conductor-owned instance-key secret.
-///
-/// Mirrors the conductor's two policy booleans so a `mediapm.ncl` can narrow
-/// the keyed mode just as a conductor document can. Secret bytes never appear
-/// here: this is policy only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstanceKeySecretConfig {
-    /// Whether keyed derivation is enabled.
-    #[serde(default = "defaults::default_instance_key_secret_use")]
-    pub use_secret: bool,
-    /// Whether generated-format and entropy checks apply.
-    #[serde(default = "defaults::default_instance_key_secret_require_generated_format")]
-    pub require_generated_format: bool,
-}
+/// Conductor-owned step-output policy, under mediapm's historical name.
+pub use mediapm_conductor::config::StepOutputPolicy as RuntimeStepOutputConfig;
 
-impl Default for InstanceKeySecretConfig {
-    fn default() -> Self {
-        Self {
-            use_secret: defaults::default_instance_key_secret_use(),
-            require_generated_format:
-                defaults::default_instance_key_secret_require_generated_format(),
-        }
-    }
-}
-
-/// Grouped step-output policy shared with the conductor.
-///
-/// The conductor owns the effective settings at run time; mediapm carries the
-/// same grouped fields so a document states one policy and sync stamps it into
-/// the generated conductor document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeStepOutputConfig {
-    /// Whether a successful run's captured outputs are written.
-    #[serde(default = "defaults::default_step_output_save")]
-    pub save: bool,
-    /// Retention for written run directories, in seconds; `None` never expires.
-    #[serde(default = "defaults::default_step_output_retention_seconds")]
-    pub retention_seconds: Option<u64>,
-}
-
-impl Default for RuntimeStepOutputConfig {
-    fn default() -> Self {
-        Self {
-            save: defaults::default_step_output_save(),
-            retention_seconds: defaults::default_step_output_retention_seconds(),
-        }
-    }
-}
+/// Conductor-owned instance-key secret policy.
+pub use mediapm_conductor::config::InstanceKeySecretConfig;
 
 /// Runtime storage and behavior overrides for mediapm document processing.
 ///
@@ -474,26 +368,30 @@ impl Default for RuntimeStepOutputConfig {
 /// service resolves an empty value to `None` when it builds
 /// `MediaPmPathOverrides`, and [`MediaPmPaths`](crate::paths::MediaPmPaths)
 /// computes the default for every path whose override is `None`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// The conductor-owned groups (`paths.step_outputs`,
+/// `materialization.payload_staging`, `lifecycle` timings, `cas`,
+/// `step_outputs`, `instance_key_secret`) reuse the conductor's types and
+/// defaults instead of restating them; mediapm adds only its own fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MediaRuntimeStorage {
     pub paths: RuntimePathsConfig,
     pub materialization: RuntimeMaterializationConfig,
-    pub verification: RuntimeVerificationConfig,
-    pub caching: RuntimeCachingConfig,
     pub lifecycle: RuntimeLifecycleConfig,
     pub environment: RuntimeEnvironmentConfig,
-    /// Grouped step-output policy mirrored into the conductor document.
+    /// Conductor-owned CAS read-verification settings.
     #[serde(default)]
-    pub step_output: RuntimeStepOutputConfig,
+    pub cas: mediapm_conductor::config::RuntimeCasConfig,
+    /// Conductor-owned step-output policy.
+    #[serde(default)]
+    pub step_outputs: mediapm_conductor::config::StepOutputPolicy,
     /// Auth settings (credential store path, refresh policy, identity cache).
     #[serde(default)]
     pub auth: AuthConfig,
     /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
-    pub instance_key_secret: InstanceKeySecretConfig,
-    #[serde(default = "defaults::default_path_sanitization")]
-    pub path_sanitization: SanitizeNamesConfig,
+    pub instance_key_secret: mediapm_conductor::config::InstanceKeySecretConfig,
 
     #[serde(default, skip)]
     pub tools: BTreeMap<String, ToolRequirement>,
@@ -532,69 +430,14 @@ pub struct MediaRuntimeStorage {
 }
 
 impl MediaRuntimeStorage {
-    /// Map the typed verify-on-read configuration to CAS enum variants.
+    /// Maps the typed verify-on-read policy to CAS trigger strategies.
     ///
-    /// The strategy names are closed at the serde boundary (S-E3), so every
-    /// decoded name maps to exactly one CAS variant. A zero denominator still
-    /// means "sample every read"; values above `u32::MAX` are refused before
-    /// the narrowing conversion, never truncated.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`MediaPmError::ConfigValidation`] when the strategy list is
-    /// empty or the sample denominator cannot fit in the CAS's `u32` field.
-    pub fn to_verify_strategies(
-        &self,
-    ) -> Result<Vec<mediapm_cas::VerifyTriggerStrategy>, MediaPmError> {
-        use mediapm_cas::VerifyTriggerStrategy;
-
-        validate_verify_config(&self.verification)?;
-        let denominator = u32::try_from(self.verification.verify_on_read_sample_denominator)
-            .map_err(|_| {
-                oversized_sample_denominator_error(
-                    self.verification.verify_on_read_sample_denominator,
-                )
-            })?;
-
-        Ok(self
-            .verification
-            .verify_on_read
-            .iter()
-            .map(|strategy| match strategy {
-                VerifyStrategy::Always => VerifyTriggerStrategy::Always,
-                VerifyStrategy::Modified => VerifyTriggerStrategy::Modified,
-                VerifyStrategy::Sample => {
-                    VerifyTriggerStrategy::Sample { denominator: denominator.max(1) }
-                }
-                VerifyStrategy::Stale => VerifyTriggerStrategy::Stale {
-                    timeout: std::time::Duration::from_secs(
-                        self.verification.verify_on_read_stale_timeout_secs,
-                    ),
-                },
-            })
-            .collect())
-    }
-}
-
-impl Default for MediaRuntimeStorage {
-    fn default() -> Self {
-        MediaRuntimeStorage {
-            paths: RuntimePathsConfig::default(),
-            materialization: RuntimeMaterializationConfig::default(),
-            verification: RuntimeVerificationConfig::default(),
-            caching: RuntimeCachingConfig::default(),
-            lifecycle: RuntimeLifecycleConfig::default(),
-            environment: RuntimeEnvironmentConfig::default(),
-            step_output: RuntimeStepOutputConfig::default(),
-            auth: AuthConfig::default(),
-            instance_key_secret: InstanceKeySecretConfig::default(),
-            path_sanitization: defaults::default_path_sanitization(),
-
-            tools: BTreeMap::new(),
-            cache_root_override: None,
-            provisioned_tool_ttl_override: None,
-            self_binary_dir_override: None,
-        }
+    /// The policy is the conductor's own type, so the OR semantics and the
+    /// parameter validation live there; this delegates rather than restating
+    /// them. An all-disabled policy yields no strategy.
+    #[must_use]
+    pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
+        self.cas.verify_on_read.to_verify_strategies()
     }
 }
 
@@ -1050,74 +893,75 @@ mod tests {
     }
 
     #[test]
-    fn config_to_verify_strategies_rejects_empty_verify_on_read() {
-        let mut storage = MediaRuntimeStorage::default();
-        storage.verification.verify_on_read.clear();
-
-        let error =
-            storage.to_verify_strategies().expect_err("an empty strategy list must be rejected");
-
-        assert_eq!(error.code(), "MPM-E004");
-        match error {
-            MediaPmError::ConfigValidation { code, context, detail, suggestion } => {
-                assert_eq!(code, "MPM-E004");
-                assert!(context.contains("verify_on_read"));
-                assert!(detail.contains("verify_on_read must be non-empty"));
-                assert!(suggestion.contains("always"));
-            }
-            other => panic!("expected a config validation error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn config_to_verify_strategies_rejects_oversized_sample_denominator() {
-        let mut storage = MediaRuntimeStorage::default();
-        storage.verification.verify_on_read = vec![VerifyStrategy::Sample];
-        let oversized = u64::from(u32::MAX) + 1;
-        storage.verification.verify_on_read_sample_denominator = oversized;
-
-        let error = storage
-            .to_verify_strategies()
-            .expect_err("a denominator above u32::MAX must be rejected");
-
-        assert_eq!(error.code(), "MPM-E004");
-        match error {
-            MediaPmError::ConfigValidation { code, context, detail, suggestion } => {
-                assert_eq!(code, "MPM-E004");
-                assert!(context.contains("verify_on_read_sample_denominator"));
-                assert!(detail.contains(&format!("{oversized}")));
-                assert!(detail.contains("u32::MAX"));
-                assert!(suggestion.contains(&format!("{}", u32::MAX)));
-            }
-            other => panic!("expected a config validation error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn config_to_verify_strategies_keeps_default_strategies() {
-        let strategies = MediaRuntimeStorage::default()
-            .to_verify_strategies()
-            .expect("the default strategy list must stay valid");
+    fn config_to_verify_strategies_uses_conductor_defaults() {
+        let strategies = MediaRuntimeStorage::default().to_verify_strategies();
 
         assert_eq!(
             strategies,
             vec![
                 VerifyTriggerStrategy::Modified,
-                VerifyTriggerStrategy::Sample { denominator: 100 },
+                VerifyTriggerStrategy::Sample { denominator: 1024 },
+                VerifyTriggerStrategy::Stale { timeout: std::time::Duration::from_hours(720) },
+            ]
+        );
+    }
+
+    #[test]
+    fn config_to_verify_strategies_disabled_policy_yields_nothing() {
+        let mut storage = MediaRuntimeStorage::default();
+        storage.cas.verify_on_read = mediapm_conductor::config::VerifyOnReadConfig::DISABLED;
+
+        assert_eq!(storage.to_verify_strategies(), Vec::<VerifyTriggerStrategy>::new());
+    }
+
+    #[test]
+    fn config_to_verify_strategies_reads_false_and_true() {
+        let defaults = MediaRuntimeStorage::default().to_verify_strategies();
+        for (value, expected) in
+            [(serde_json::json!(false), Vec::new()), (serde_json::json!(true), defaults)]
+        {
+            let storage = MediaRuntimeStorage {
+                cas: serde_json::from_value(serde_json::json!({ "verify_on_read": value }))
+                    .expect("the shorthand decodes"),
+                ..MediaRuntimeStorage::default()
+            };
+            assert_eq!(storage.to_verify_strategies(), expected);
+        }
+    }
+
+    #[test]
+    fn config_to_verify_strategies_reads_a_partial_object() {
+        let storage = MediaRuntimeStorage {
+            cas: serde_json::from_value(serde_json::json!({
+                "verify_on_read": { "sample": { "denominator": 10 } },
+            }))
+            .expect("a partial object decodes"),
+            ..MediaRuntimeStorage::default()
+        };
+
+        assert_eq!(
+            storage.to_verify_strategies(),
+            vec![
+                VerifyTriggerStrategy::Modified,
+                VerifyTriggerStrategy::Sample { denominator: 10 },
+                VerifyTriggerStrategy::Stale { timeout: std::time::Duration::from_hours(720) },
             ]
         );
     }
 
     #[test]
     fn config_to_verify_strategies_keeps_max_sample_denominator() {
-        let mut storage = MediaRuntimeStorage::default();
-        storage.verification.verify_on_read = vec![VerifyStrategy::Sample];
-        storage.verification.verify_on_read_sample_denominator = u64::from(u32::MAX);
+        let storage = MediaRuntimeStorage {
+            cas: serde_json::from_value(serde_json::json!({
+                "verify_on_read": { "always": false, "modified": false, "sample": { "denominator": u32::MAX }, "stale": false },
+            }))
+            .expect("u32::MAX is the largest denominator the CAS accepts"),
+            ..MediaRuntimeStorage::default()
+        };
 
-        let strategies = storage
-            .to_verify_strategies()
-            .expect("u32::MAX is the largest denominator the CAS accepts");
-
-        assert_eq!(strategies, vec![VerifyTriggerStrategy::Sample { denominator: u32::MAX }]);
+        assert_eq!(
+            storage.to_verify_strategies(),
+            vec![VerifyTriggerStrategy::Sample { denominator: u32::MAX }]
+        );
     }
 }

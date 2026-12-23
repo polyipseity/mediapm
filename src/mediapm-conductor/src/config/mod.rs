@@ -895,53 +895,259 @@ impl Default for InstanceKeySecretConfig {
     }
 }
 
-/// Verify-on-read trigger name on the conductor config surface.
+/// Verify-on-read policy for CAS-backed reads.
 ///
-/// Mirrors `mediapm_cas::VerifyTriggerStrategy`: `always`, `modified`,
-/// `sample`, `stale`. Unknown names are rejected at the serde boundary
-/// instead of silently disabling verification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifyStrategy {
+/// Each field is one CAS trigger strategy: `always` and `modified` are plain
+/// switches, and `sample`/`stale` carry their parameter when enabled.
+/// Strategies are independent and OR together, so a read is verified when any
+/// enabled strategy asks for it. Every strategy disabled is a valid policy: it
+/// turns verification off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyOnReadConfig {
     /// Verify every read.
-    Always,
-    /// Verify when the artifact changed since it was last recorded.
-    Modified,
-    /// Verify a sampled fraction of reads.
-    Sample,
-    /// Verify when the recorded artifact is older than the stale timeout.
-    Stale,
+    pub always: bool,
+    /// Verify a read whose artifact changed since it was last recorded.
+    pub modified: bool,
+    /// Verify a sampled fraction of reads, when enabled.
+    pub sample: Option<SampleVerifyConfig>,
+    /// Verify a read of an artifact older than the timeout, when enabled.
+    pub stale: Option<StaleVerifyConfig>,
 }
 
-/// Refuses a strategy list that names no trigger.
-///
-/// An empty list is the old `Vec::new()` that disabled verification; every
-/// deserializer of this knob must reject it rather than turn checks off.
-pub(crate) fn validate_verify_on_read<E: serde::de::Error>(
-    strategies: &[VerifyStrategy],
-) -> Result<(), E> {
-    if strategies.is_empty() {
-        return Err(E::custom(
-            "verify_on_read must be non-empty: name at least one verify strategy",
-        ));
-    }
-    Ok(())
+/// Parameters of the sampled verify-on-read strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampleVerifyConfig {
+    /// One read in `denominator` is verified.
+    pub denominator: u32,
 }
 
-/// Refuses a sample denominator the CAS cannot hold.
-///
-/// The CAS denominator is a `u32`; a larger `u64` would otherwise clamp to
-/// `u32::MAX` and verify at a different rate from the one configured.
-pub(crate) fn validate_verify_sample_denominator<E: serde::de::Error>(
-    denominator: u64,
-) -> Result<(), E> {
-    if denominator > u64::from(u32::MAX) {
-        return Err(E::custom(format!(
-            "verify_on_read_sample_denominator {denominator} exceeds u32::MAX ({})",
-            u32::MAX
-        )));
+impl Default for SampleVerifyConfig {
+    fn default() -> Self {
+        Self { denominator: crate::defaults::DEFAULT_VERIFY_SAMPLE_DENOMINATOR }
     }
-    Ok(())
+}
+
+/// Parameters of the stale verify-on-read strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaleVerifyConfig {
+    /// A read is verified when the artifact's age exceeds this many seconds.
+    pub timeout_seconds: u64,
+}
+
+impl Default for StaleVerifyConfig {
+    fn default() -> Self {
+        Self { timeout_seconds: crate::defaults::DEFAULT_VERIFY_STALE_TIMEOUT_SECONDS }
+    }
+}
+
+impl Default for VerifyOnReadConfig {
+    fn default() -> Self {
+        Self {
+            always: false,
+            modified: true,
+            sample: Some(SampleVerifyConfig::default()),
+            stale: Some(StaleVerifyConfig::default()),
+        }
+    }
+}
+
+impl VerifyOnReadConfig {
+    /// Every strategy disabled: verification is off.
+    pub const DISABLED: Self = Self { always: false, modified: false, sample: None, stale: None };
+
+    /// Maps the policy to the CAS trigger strategies it enables.
+    ///
+    /// The result is the OR of the enabled strategies: the CAS verifies a read
+    /// when any returned strategy matches.
+    #[must_use]
+    pub fn to_verify_strategies(self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
+        use mediapm_cas::VerifyTriggerStrategy;
+
+        let mut strategies = Vec::new();
+        if self.always {
+            strategies.push(VerifyTriggerStrategy::Always);
+        }
+        if self.modified {
+            strategies.push(VerifyTriggerStrategy::Modified);
+        }
+        if let Some(sample) = self.sample {
+            strategies.push(VerifyTriggerStrategy::Sample { denominator: sample.denominator });
+        }
+        if let Some(stale) = self.stale {
+            strategies.push(VerifyTriggerStrategy::Stale {
+                timeout: std::time::Duration::from_secs(stale.timeout_seconds),
+            });
+        }
+        strategies
+    }
+
+    /// Reads the documented wire forms: `false`, `true`, or a strategy object.
+    ///
+    /// A strategy object is partial: omitted strategies keep the default.
+    /// `always`/`modified` accept only a boolean or an empty object, while
+    /// `sample`/`stale` state their parameter in object form.
+    fn from_wire_value(value: &serde_json::Value) -> Result<Self, String> {
+        match value {
+            serde_json::Value::Bool(false) => Ok(Self::DISABLED),
+            serde_json::Value::Bool(true) => Ok(Self::default()),
+            serde_json::Value::Object(map) => {
+                let mut config = Self::default();
+                for (name, stated) in map {
+                    match name.as_str() {
+                        "always" => {
+                            config.always = parse_parameterless_verify_strategy("always", stated)?;
+                        }
+                        "modified" => {
+                            config.modified =
+                                parse_parameterless_verify_strategy("modified", stated)?;
+                        }
+                        "sample" => config.sample = parse_sample_verify_strategy(stated)?,
+                        "stale" => config.stale = parse_stale_verify_strategy(stated)?,
+                        other => {
+                            return Err(format!(
+                                "verify_on_read has no strategy {other:?}; expected always, \
+                                 modified, sample, or stale"
+                            ));
+                        }
+                    }
+                }
+                Ok(config)
+            }
+            other => Err(format!(
+                "verify_on_read must be false, true, or an object of strategies, not {other}"
+            )),
+        }
+    }
+}
+
+/// Reads one parameter-free strategy: a boolean, or `{}` for enabled.
+fn parse_parameterless_verify_strategy(
+    name: &str,
+    value: &serde_json::Value,
+) -> Result<bool, String> {
+    match value {
+        serde_json::Value::Bool(enabled) => Ok(*enabled),
+        serde_json::Value::Object(map) if map.is_empty() => Ok(true),
+        serde_json::Value::Object(_) => Err(format!(
+            "verify_on_read.{name} takes no parameters: use a boolean or an empty object"
+        )),
+        other => {
+            Err(format!("verify_on_read.{name} must be a boolean or an empty object, not {other}"))
+        }
+    }
+}
+
+/// Reads the sampled strategy: `false`, `true`, or `{ denominator }`.
+fn parse_sample_verify_strategy(
+    value: &serde_json::Value,
+) -> Result<Option<SampleVerifyConfig>, String> {
+    match value {
+        serde_json::Value::Bool(false) => Ok(None),
+        serde_json::Value::Bool(true) => Ok(Some(SampleVerifyConfig::default())),
+        serde_json::Value::Object(map) => {
+            if let Some(key) = map.keys().find(|key| key.as_str() != "denominator") {
+                return Err(format!(
+                    "verify_on_read.sample has no parameter {key:?}; only denominator is accepted"
+                ));
+            }
+            let raw = map.get("denominator").ok_or_else(|| {
+                "verify_on_read.sample states an object, so it must state denominator".to_string()
+            })?;
+            let denominator = wire_integer(raw).ok_or_else(|| {
+                format!("verify_on_read.sample.denominator must be an integer, not {raw}")
+            })?;
+            if denominator == 0 {
+                return Err("verify_on_read.sample.denominator must be at least 1".to_string());
+            }
+            let denominator = u32::try_from(denominator).map_err(|_| {
+                format!(
+                    "verify_on_read.sample.denominator {denominator} exceeds u32::MAX ({})",
+                    u32::MAX
+                )
+            })?;
+            Ok(Some(SampleVerifyConfig { denominator }))
+        }
+        other => Err(format!("verify_on_read.sample must be a boolean or an object, not {other}")),
+    }
+}
+
+/// Reads the stale strategy: `false`, `true`, or `{ timeout_seconds }`.
+fn parse_stale_verify_strategy(
+    value: &serde_json::Value,
+) -> Result<Option<StaleVerifyConfig>, String> {
+    match value {
+        serde_json::Value::Bool(false) => Ok(None),
+        serde_json::Value::Bool(true) => Ok(Some(StaleVerifyConfig::default())),
+        serde_json::Value::Object(map) => {
+            if let Some(key) = map.keys().find(|key| key.as_str() != "timeout_seconds") {
+                return Err(format!(
+                    "verify_on_read.stale has no parameter {key:?}; only timeout_seconds is \
+                     accepted"
+                ));
+            }
+            let raw = map.get("timeout_seconds").ok_or_else(|| {
+                "verify_on_read.stale states an object, so it must state timeout_seconds"
+                    .to_string()
+            })?;
+            let timeout_seconds = wire_integer(raw).ok_or_else(|| {
+                format!("verify_on_read.stale.timeout_seconds must be an integer, not {raw}")
+            })?;
+            if timeout_seconds == 0 {
+                return Err("verify_on_read.stale.timeout_seconds must be at least 1".to_string());
+            }
+            Ok(Some(StaleVerifyConfig { timeout_seconds }))
+        }
+        other => Err(format!("verify_on_read.stale must be a boolean or an object, not {other}")),
+    }
+}
+
+/// Reads a non-negative whole number from a Nickel-exported JSON value.
+///
+/// Nickel exports every number as a float, so an integer arrives as `7.0`;
+/// `serde_json::Value::as_u64` would refuse it.
+fn wire_integer(value: &serde_json::Value) -> Option<u64> {
+    let number = value.as_f64()?;
+    if !number.is_finite() || number.fract() != 0.0 || number < 0.0 {
+        return None;
+    }
+    // The value is a whole non-negative float, so its decimal text is the
+    // integer it spells; parsing refuses anything that does not fit `u64`
+    // without a lossy cast.
+    number.to_string().parse().ok()
+}
+
+impl<'de> Deserialize<'de> for VerifyOnReadConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Self::from_wire_value(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for VerifyOnReadConfig {
+    /// Writes the canonical strategy object: every strategy is stated.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = serde_json::json!({
+            "always": self.always,
+            "modified": if self.modified { serde_json::json!({}) } else { serde_json::Value::Bool(false) },
+            "sample": match self.sample {
+                Some(sample) => serde_json::json!({ "denominator": sample.denominator }),
+                None => serde_json::Value::Bool(false),
+            },
+            "stale": match self.stale {
+                Some(stale) => serde_json::json!({ "timeout_seconds": stale.timeout_seconds }),
+                None => serde_json::Value::Bool(false),
+            },
+        });
+        value.serialize(serializer)
+    }
 }
 
 /// Policy for the conductor-owned step-output directory.
@@ -969,83 +1175,112 @@ impl Default for StepOutputPolicy {
     }
 }
 
+/// Materialization settings shared by conductor consumers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeMaterializationConfig {
+    /// How a step stages a tool's payload when the tool names no strategy of
+    /// its own.
+    ///
+    /// This is the document-level default, not a per-tool decision: a tool's
+    /// own [`ToolRuntime::payload_staging`] wins where it states one.
+    #[serde(default)]
+    pub payload_staging: PayloadStaging,
+}
+
+/// Path settings shared by conductor consumers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimePathsConfig {
+    /// Directory step outputs are written under.
+    ///
+    /// An empty path means the document omitted the setting, and the runtime
+    /// resolves `<conductor dir>/outputs`. An explicit relative path resolves
+    /// against the directory holding the outermost config file.
+    #[serde(default)]
+    pub step_outputs: std::path::PathBuf,
+}
+
+/// Lifecycle timings shared by conductor consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeLifecycleConfig {
+    /// How long an unreferenced instance survives, in seconds.
+    #[serde(default = "crate::defaults::default_instance_ttl_seconds")]
+    pub instance_ttl_seconds: u64,
+    /// Interval between conductor maintenance passes, in seconds.
+    #[serde(default = "crate::defaults::default_conductor_maintenance_interval_seconds")]
+    pub conductor_maintenance_interval_seconds: u64,
+    /// Interval between CAS maintenance passes, in seconds.
+    #[serde(default = "crate::defaults::default_cas_maintenance_interval_seconds")]
+    pub cas_maintenance_interval_seconds: u64,
+    /// How long an unused provisioned tool entry survives, in seconds.
+    #[serde(default = "crate::defaults::default_provisioned_tool_ttl_seconds")]
+    pub provisioned_tool_ttl_seconds: u64,
+    /// TTL of the CAS reconstructed-bytes cache, in seconds.
+    #[serde(default = "crate::defaults::default_cas_reconstructed_cache_ttl_seconds")]
+    pub cas_reconstructed_cache_ttl_seconds: u64,
+}
+
+impl Default for RuntimeLifecycleConfig {
+    fn default() -> Self {
+        Self {
+            instance_ttl_seconds: crate::defaults::DEFAULT_INSTANCE_TTL_SECONDS,
+            conductor_maintenance_interval_seconds:
+                crate::defaults::DEFAULT_CONDUCTOR_MAINTENANCE_INTERVAL_SECONDS,
+            cas_maintenance_interval_seconds:
+                crate::defaults::DEFAULT_CAS_MAINTENANCE_INTERVAL_SECONDS,
+            provisioned_tool_ttl_seconds: crate::defaults::DEFAULT_PROVISIONED_TOOL_TTL_SECONDS,
+            cas_reconstructed_cache_ttl_seconds:
+                crate::defaults::DEFAULT_CAS_RECONSTRUCTED_CACHE_TTL_SECONDS,
+        }
+    }
+}
+
+/// CAS read-verification settings shared by conductor consumers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeCasConfig {
+    /// How cache reads are verified.
+    #[serde(default)]
+    pub verify_on_read: VerifyOnReadConfig,
+}
+
 /// Runtime configuration for the conductor itself (not per-tool).
 ///
 /// This is a serde-deserialization boundary type. Fields with meaningful
 /// defaults are resolved to their resolved values at the boundary — no
 /// `Option<T>` wraps a value that has a sensible default.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ConductorRuntimeConfig {
     /// Platform environment configuration (inherited env var names).
     #[serde(default)]
     pub environment: RuntimePlatformEnvConfig,
-    /// How a step stages the payload of a tool that names no strategy of its
-    /// own.
-    ///
-    /// This is the document-level default, not a per-tool decision: a tool's
-    /// own [`ToolRuntime::payload_staging`] wins where it states one. Absent
-    /// resolves to [`PayloadStaging::InPlace`] at the boundary.
+    /// Materialization settings (payload staging default).
     #[serde(default)]
-    pub payload_staging: PayloadStaging,
+    pub materialization: RuntimeMaterializationConfig,
+    /// Path settings (step-output directory).
+    #[serde(default)]
+    pub paths: RuntimePathsConfig,
+    /// Lifecycle timings (instance, maintenance, tool, and cache TTLs).
+    #[serde(default)]
+    pub lifecycle: RuntimeLifecycleConfig,
+    /// CAS read-verification settings.
+    #[serde(default)]
+    pub cas: RuntimeCasConfig,
+    /// Whether and how long captured step outputs are written.
+    #[serde(default)]
+    pub step_outputs: StepOutputPolicy,
     /// Policy for the conductor-owned instance-key secret.
     #[serde(default)]
     pub instance_key_secret: InstanceKeySecretConfig,
-    /// Whether and how long captured step outputs are written.
-    #[serde(default)]
-    pub step_output: StepOutputPolicy,
-    /// Triggers for CAS integrity verification on cache reads.
-    #[serde(default = "crate::defaults::default_verify_on_read")]
-    pub verify_on_read: Vec<VerifyStrategy>,
-    /// Denominator for the sampled verify-on-read strategy.
-    #[serde(default = "crate::defaults::default_verify_on_read_sample_denominator")]
-    pub verify_on_read_sample_denominator: u64,
-    /// Timeout, in seconds, for the stale verify-on-read strategy.
-    #[serde(default = "crate::defaults::default_verify_on_read_stale_timeout_secs")]
-    pub verify_on_read_stale_timeout_secs: u64,
-}
-
-impl Default for ConductorRuntimeConfig {
-    fn default() -> Self {
-        Self {
-            environment: RuntimePlatformEnvConfig::default(),
-            payload_staging: PayloadStaging::default(),
-            instance_key_secret: InstanceKeySecretConfig::default(),
-            step_output: StepOutputPolicy::default(),
-            verify_on_read: crate::defaults::default_verify_on_read(),
-            verify_on_read_sample_denominator:
-                crate::defaults::default_verify_on_read_sample_denominator(),
-            verify_on_read_stale_timeout_secs:
-                crate::defaults::default_verify_on_read_stale_timeout_secs(),
-        }
-    }
 }
 
 impl ConductorRuntimeConfig {
-    /// Maps the typed verify-on-read configuration to CAS enum variants.
-    ///
-    /// The strategy names are closed at the serde boundary, so every decoded
-    /// name maps to exactly one CAS variant. A zero denominator or timeout
-    /// still states a meaningful policy: sample every read, verify on every
-    /// stale check.
+    /// Maps the verify-on-read policy to CAS enum variants.
     #[must_use]
     pub fn to_verify_strategies(&self) -> Vec<mediapm_cas::VerifyTriggerStrategy> {
-        use mediapm_cas::VerifyTriggerStrategy;
-
-        self.verify_on_read
-            .iter()
-            .map(|strategy| match strategy {
-                VerifyStrategy::Always => VerifyTriggerStrategy::Always,
-                VerifyStrategy::Modified => VerifyTriggerStrategy::Modified,
-                VerifyStrategy::Sample => VerifyTriggerStrategy::Sample {
-                    denominator: u32::try_from(self.verify_on_read_sample_denominator)
-                        .unwrap_or(u32::MAX)
-                        .max(1),
-                },
-                VerifyStrategy::Stale => VerifyTriggerStrategy::Stale {
-                    timeout: std::time::Duration::from_secs(self.verify_on_read_stale_timeout_secs),
-                },
-            })
-            .collect()
+        self.cas.verify_on_read.to_verify_strategies()
     }
 }
 
@@ -1054,7 +1289,7 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::{Error as _, MapAccess, Visitor};
+        use serde::de::{MapAccess, Visitor};
         use std::fmt;
 
         struct ConductorRuntimeConfigVisitor;
@@ -1083,46 +1318,42 @@ impl<'de> Deserialize<'de> for ConductorRuntimeConfig {
                         "platform_inherited_env_vars" => {
                             config.environment.platform_inherited_env_vars = map.next_value()?;
                         }
-                        "payload_staging" => {
-                            config.payload_staging = map.next_value()?;
+                        "materialization" => {
+                            config.materialization = map.next_value()?;
+                        }
+                        "paths" => {
+                            config.paths = map.next_value()?;
+                        }
+                        "lifecycle" => {
+                            config.lifecycle = map.next_value()?;
+                        }
+                        "cas" => {
+                            config.cas = map.next_value()?;
+                        }
+                        "step_outputs" => {
+                            config.step_outputs = map.next_value()?;
                         }
                         "instance_key_secret" => {
                             config.instance_key_secret = map.next_value()?;
                         }
-                        "step_output" => {
-                            config.step_output = map.next_value()?;
-                        }
-                        "verify_on_read" => {
-                            config.verify_on_read = map.next_value()?;
-                        }
-                        "verify_on_read_sample_denominator" => {
-                            config.verify_on_read_sample_denominator = map.next_value()?;
-                        }
-                        "verify_on_read_stale_timeout_secs" => {
-                            config.verify_on_read_stale_timeout_secs = map.next_value()?;
-                        }
                         other => {
-                            return Err(A::Error::unknown_field(
+                            return Err(serde::de::Error::unknown_field(
                                 other,
                                 &[
                                     "environment",
-                                    "payload_staging",
                                     "platform_inherited_env_vars",
+                                    "materialization",
+                                    "paths",
+                                    "lifecycle",
+                                    "cas",
+                                    "step_outputs",
                                     "instance_key_secret",
-                                    "step_output",
-                                    "verify_on_read",
-                                    "verify_on_read_sample_denominator",
-                                    "verify_on_read_stale_timeout_secs",
                                 ],
                             ));
                         }
                     }
                 }
 
-                validate_verify_on_read::<A::Error>(&config.verify_on_read)?;
-                validate_verify_sample_denominator::<A::Error>(
-                    config.verify_on_read_sample_denominator,
-                )?;
                 Ok(config)
             }
         }
@@ -2026,14 +2257,19 @@ mod tests {
 
     // ── ConductorRuntimeConfig (resolved, no-Option) ─────────────────────
 
-    /// All four conductor strategy names map to the CAS enum with their
-    /// configured numbers, instead of collapsing to the two numeric knobs.
+    /// Every enabled strategy maps to the CAS enum with its configured
+    /// parameter.
     #[test]
     fn conductor_runtime_config_maps_all_verify_strategies_to_cas() {
         let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
-            "verify_on_read": ["always", "modified", "sample", "stale"],
-            "verify_on_read_sample_denominator": 7,
-            "verify_on_read_stale_timeout_secs": 42,
+            "cas": {
+                "verify_on_read": {
+                    "always": true,
+                    "modified": true,
+                    "sample": { "denominator": 7 },
+                    "stale": { "timeout_seconds": 42 },
+                },
+            },
         }))
         .expect("all four strategies decode");
         assert_eq!(
@@ -2049,60 +2285,122 @@ mod tests {
         );
     }
 
-    /// An empty trigger list is the old `Vec::new()` that disabled
-    /// verification, so the resolved serde boundary refuses it.
+    /// `false` disables every strategy and is a valid policy: verification
+    /// simply stays off.
     #[test]
-    fn conductor_runtime_config_rejects_empty_verify_on_read() {
-        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
-            "verify_on_read": [],
+    fn conductor_runtime_config_all_disabled_verify_is_valid() {
+        let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "cas": { "verify_on_read": false },
         }))
-        .expect_err("an empty verify list must be rejected");
+        .expect("an all-disabled policy decodes");
+        assert_eq!(config.to_verify_strategies().len(), 0);
+    }
+
+    /// `true` selects the documented defaults.
+    #[test]
+    fn conductor_runtime_config_true_verify_selects_defaults() {
+        let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "cas": { "verify_on_read": true },
+        }))
+        .expect("the shorthand decodes");
+        assert_eq!(config.cas.verify_on_read, VerifyOnReadConfig::default());
+    }
+
+    /// A strategy name outside the closed set is an error, not a silently
+    /// ignored trigger.
+    #[test]
+    fn conductor_runtime_config_rejects_unknown_verify_strategy() {
+        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
+            "cas": { "verify_on_read": { "sometime": true } },
+        }))
+        .expect_err("an unknown strategy must be rejected");
+        assert!(format!("{error}").contains("sometime"), "unexpected error: {error}");
+    }
+
+    /// `always` and `modified` take no parameters, so a non-empty object is
+    /// rejected instead of being read as enabled.
+    #[test]
+    fn conductor_runtime_config_rejects_parameterized_parameterless_strategy() {
+        let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
+            "cas": { "verify_on_read": { "modified": { "denominator": 7 } } },
+        }))
+        .expect_err("a parameterized parameter-free strategy must be rejected");
         assert!(
-            format!("{error}").contains("verify_on_read"),
-            "the error must name the field: {error}"
+            format!("{error}").contains("modified"),
+            "the error must name the strategy: {error}"
         );
     }
 
-    /// A denominator above `u32::MAX` used to clamp to a different sample
-    /// rate, so the resolved serde boundary refuses it.
+    /// A denominator above `u32::MAX` cannot reach the CAS, so the boundary
+    /// refuses it rather than clamping to a different rate.
     #[test]
     fn conductor_runtime_config_rejects_oversized_sample_denominator() {
         let oversized = u64::from(u32::MAX) + 1;
         let error = serde_json::from_value::<ConductorRuntimeConfig>(serde_json::json!({
-            "verify_on_read": ["sample"],
-            "verify_on_read_sample_denominator": oversized,
+            "cas": { "verify_on_read": { "sample": { "denominator": oversized } } },
         }))
         .expect_err("an oversized denominator must be rejected");
         assert!(
-            format!("{error}").contains("verify_on_read_sample_denominator"),
-            "the error must name the field: {error}"
+            format!("{error}").contains("denominator"),
+            "the error must name the parameter: {error}"
         );
+    }
+
+    /// A zero denominator or timeout states no rate, so it is refused.
+    #[test]
+    fn conductor_runtime_config_rejects_zero_verify_parameters() {
+        for value in [
+            serde_json::json!({ "cas": { "verify_on_read": { "sample": { "denominator": 0 } } } }),
+            serde_json::json!({ "cas": { "verify_on_read": { "stale": { "timeout_seconds": 0 } } } }),
+        ] {
+            serde_json::from_value::<ConductorRuntimeConfig>(value)
+                .expect_err("a zero parameter must be rejected");
+        }
     }
 
     /// The largest denominator the CAS can represent still decodes unchanged.
     #[test]
     fn conductor_runtime_config_accepts_max_sample_denominator() {
         let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
-            "verify_on_read": ["sample"],
-            "verify_on_read_sample_denominator": u32::MAX,
+            "cas": { "verify_on_read": { "sample": { "denominator": u32::MAX } } },
         }))
         .expect("the largest u32 denominator must decode");
         assert_eq!(
-            config.to_verify_strategies(),
-            vec![mediapm_cas::VerifyTriggerStrategy::Sample { denominator: u32::MAX }]
+            config.cas.verify_on_read.sample,
+            Some(SampleVerifyConfig { denominator: u32::MAX })
         );
     }
 
-    /// An unset conductor runtime resolves to modified plus a one-in-100
-    /// sample at the CAS boundary too.
+    /// An unset conductor runtime resolves to the documented default policy:
+    /// `modified`, a one-in-1024 `sample`, and a 30-day `stale` check.
     #[test]
-    fn conductor_runtime_config_default_maps_to_modified_and_sample() {
+    fn conductor_runtime_config_default_maps_to_the_default_policy() {
         assert_eq!(
             ConductorRuntimeConfig::default().to_verify_strategies(),
             vec![
                 mediapm_cas::VerifyTriggerStrategy::Modified,
-                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 100 },
+                mediapm_cas::VerifyTriggerStrategy::Sample { denominator: 1024 },
+                mediapm_cas::VerifyTriggerStrategy::Stale {
+                    timeout: std::time::Duration::from_hours(720),
+                },
             ]
+        );
+    }
+
+    /// A partial strategy object keeps the defaults of the strategies it
+    /// omits.
+    #[test]
+    fn conductor_runtime_config_partial_verify_object_keeps_defaults() {
+        let config: ConductorRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "cas": { "verify_on_read": { "sample": { "denominator": 10 } } },
+        }))
+        .expect("a partial object decodes");
+        assert_eq!(
+            config.cas.verify_on_read,
+            VerifyOnReadConfig {
+                sample: Some(SampleVerifyConfig { denominator: 10 }),
+                ..VerifyOnReadConfig::default()
+            }
         );
     }
 
@@ -2112,7 +2410,7 @@ mod tests {
     #[test]
     fn conductor_runtime_config_default_has_platform_default_inherited_env_vars() {
         let cfg = ConductorRuntimeConfig::default();
-        assert_eq!(cfg.payload_staging, PayloadStaging::InPlace);
+        assert_eq!(cfg.materialization.payload_staging, PayloadStaging::InPlace);
         assert_eq!(cfg.environment.platform_inherited_env_vars.windows.len(), 46);
         assert_eq!(cfg.environment.platform_inherited_env_vars.linux.len(), 51);
         assert_eq!(cfg.environment.platform_inherited_env_vars.macos.len(), 40);
@@ -2120,6 +2418,29 @@ mod tests {
             !cfg.environment.platform_inherited_env_vars.is_empty(),
             "default platform lists are stated, so the struct is not empty"
         );
+    }
+
+    /// The lifecycle defaults are the documented values, stated once so a
+    /// silent change to any TTL fails a test.
+    #[test]
+    fn runtime_lifecycle_defaults_are_the_documented_values() {
+        let lifecycle = RuntimeLifecycleConfig::default();
+        assert_eq!(lifecycle.instance_ttl_seconds, 259_200);
+        assert_eq!(lifecycle.conductor_maintenance_interval_seconds, 86_400);
+        assert_eq!(lifecycle.cas_maintenance_interval_seconds, 86_400);
+        assert_eq!(lifecycle.provisioned_tool_ttl_seconds, 86_400);
+        assert_eq!(lifecycle.cas_reconstructed_cache_ttl_seconds, 3_600);
+    }
+
+    /// The verify defaults: `modified` on, a one-in-1024 sample, a 30-day
+    /// stale check, `always` off.
+    #[test]
+    fn verify_on_read_defaults_are_the_documented_values() {
+        let policy = VerifyOnReadConfig::default();
+        assert!(!policy.always);
+        assert!(policy.modified);
+        assert_eq!(policy.sample, Some(SampleVerifyConfig { denominator: 1024 }));
+        assert_eq!(policy.stale, Some(StaleVerifyConfig { timeout_seconds: 2_592_000 }));
     }
 
     /// The resolved runtime config enables the conductor-owned secret and its

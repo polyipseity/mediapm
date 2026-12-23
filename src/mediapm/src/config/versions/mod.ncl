@@ -4,7 +4,7 @@
 # set, the current version, the `migrate_to` edge, and unversioned aliases
 # into the current version's module.  Version-local contracts and migration
 # edges are defined in `v1.ncl`, `v2.ncl`, `v3.ncl`, `v4.ncl`, `v5.ncl`,
-# `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, `v11.ncl`, `v12.ncl`, and `v13.ncl` (each
+# `v6.ncl`, `v7.ncl`, `v8.ncl`, `v9.ncl`, `v10.ncl`, `v11.ncl`, `v12.ncl`, `v13.ncl`, and `v14.ncl` (each
 # version file owns the migration into that version; this module only
 # dispatches).
 #
@@ -26,6 +26,7 @@ let v10_migration = import "v10.ncl" in
 let v11_migration = import "v11.ncl" in
 let v12_migration = import "v12.ncl" in
 let v13_migration = import "v13.ncl" in
+let v14_migration = import "v14.ncl" in
 
 # ||| Version marker contract: any non-negative integer.  Guards fractional
 # floats like 1.5 which the old `%typeof%`-based contract accepted.
@@ -45,12 +46,12 @@ let DocumentEnvelopeContract = {
 in
 
 # ||| Numeric predicate accepting exactly the currently supported document
-# versions (1 through 13).  Built with `std.contract.from_predicate` so it can
+# versions (1 through 14).  Built with `std.contract.from_predicate` so it can
 # be applied with `|` (a plain function used as a contract would receive the
 # contract label instead of the value).
 let SupportedVersion_pred =
   std.contract.from_predicate (
-    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13
+    fun version => version == 1 || version == 2 || version == 3 || version == 4 || version == 5 || version == 6 || version == 7 || version == 8 || version == 9 || version == 10 || version == 11 || version == 12 || version == 13 || version == 14
   )
 in
 
@@ -66,7 +67,7 @@ in
 # ||| Migration edge: identity when the requested version equals the
 # document's version; otherwise dispatches to the target-version module that
 # owns the edge.  This module never implements an edge itself.
-let migrate_to_fn = fun target_version data =>
+let migrate_to_through_v13_fn = fun target_version data =>
   let version = data.version | SupportedVersion_pred in
   let target = target_version | SupportedVersion_pred in
   if version == target then
@@ -387,6 +388,21 @@ let migrate_to_fn = fun target_version data =>
     data | UnreachableMigrationPair
 in
 
+# ||| Migration edge over the whole supported set: the V14 hops wrap the
+# ||| V13 registry, so every pair keeps one implementation.
+let migrate_to_fn = fun target_version data =>
+  let version = data.version | SupportedVersion_pred in
+  let target = target_version | SupportedVersion_pred in
+  if version == 14 && target == 14 then
+    data
+  else if version == 14 then
+    migrate_to_through_v13_fn target (v13_migration.migrate_v14_to_v13 data)
+  else if target == 14 then
+    v14_migration.migrate_v13_to_v14 (migrate_to_through_v13_fn 13 data)
+  else
+    migrate_to_through_v13_fn target data
+in
+
 # Record-field shorthand (`{ VersionContract, }`) self-references the field
 # and fails with "missing definition", so contract values are aliased under
 # distinct names and bound explicitly.  Literal exports (current_version,
@@ -399,12 +415,12 @@ let _document_envelope_contract = DocumentEnvelopeContract in
   DocumentEnvelopeContract = _document_envelope_contract,
 
   SupportedVersion = SupportedVersion_pred,
-  current_version = (13 | SupportedVersion_pred),
-  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+  current_version = (14 | SupportedVersion_pred),
+  supported_versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
 
   migrate_to = migrate_to_fn,
 
-  # ||| Unversioned aliases resolve to the active (V13) module.
-  validate_document = v13_migration.validate_document_v13,
-  envelope_contract = v13_migration.envelope_contract_v13,
+  # ||| Unversioned aliases resolve to the active (V14) module.
+  validate_document = v14_migration.validate_document_v14,
+  envelope_contract = v14_migration.envelope_contract_v14,
 }

@@ -388,8 +388,10 @@ async fn generated_conductor_document_mirrors_mediapm_secret_policy()
     let mut service = service_at(root.path(), None).await?;
     let ncl = root.path().join("mediapm.ncl");
     let mut document = load_mediapm_document(&ncl)?;
-    document.runtime.instance_key_secret.require_generated_format = false;
-    document.runtime.instance_key_secret.use_secret = false;
+    document.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        require_generated_format: false,
+        use_secret: false,
+    };
     save_mediapm_document(&ncl, &document)?;
 
     service.sync_tools().await?;
@@ -445,8 +447,10 @@ async fn boot_refreshes_a_stale_generated_document_from_mediapm_config()
     let paths = MediaPmPaths::from_root(root.path());
 
     let mut config = mediapm::MediaPmDocument::default();
-    config.runtime.instance_key_secret.use_secret = false;
-    config.runtime.instance_key_secret.require_generated_format = false;
+    config.runtime.instance_key_secret = mediapm_conductor::config::InstanceKeySecretConfig {
+        use_secret: false,
+        require_generated_format: false,
+    };
     save_mediapm_document(&paths.mediapm_ncl, &config)?;
 
     let mut stale = mediapm_conductor::NickelDocument::default();
@@ -591,7 +595,7 @@ async fn boot_mirrors_merged_secret_policy_into_generated_document()
 async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 -> Result<(), mediapm::MediaPmError> {
     let (mut service, _root, _cache) = service_with_cache(mediapm::MediaRuntimeStorage {
-        step_output: mediapm::config::RuntimeStepOutputConfig {
+        step_outputs: mediapm::config::RuntimeStepOutputConfig {
             save: false,
             retention_seconds: Some(3600),
         },
@@ -621,7 +625,7 @@ async fn first_sync_writes_a_disabled_step_output_policy_before_the_run()
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.step_output,
+        generated.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy { save: false, retention_seconds: Some(3600) },
         "the first written generated document must carry the resolved policy"
     );
@@ -671,7 +675,7 @@ async fn first_sync_writes_the_default_step_output_policy_and_one_run_directory(
 
     let generated = read_generated_doc(&service);
     assert_eq!(
-        generated.runtime.step_output,
+        generated.runtime.step_outputs,
         mediapm_conductor::config::StepOutputPolicy::default(),
         "the first written generated document must carry the default policy"
     );

@@ -2480,7 +2480,7 @@ pub(crate) fn stamp_step_output_policy(
     document: &mut NickelDocument,
     policy: crate::config::RuntimeStepOutputConfig,
 ) {
-    document.runtime.step_output = mediapm_conductor::config::StepOutputPolicy {
+    document.runtime.step_outputs = mediapm_conductor::config::StepOutputPolicy {
         save: policy.save,
         retention_seconds: policy.retention_seconds,
     };
@@ -2540,7 +2540,7 @@ pub(crate) async fn reconcile_desired_tools(
     paths: &MediaPmPaths,
     secret_policy: MediapmSecretPolicy,
     desired_tools: &BTreeMap<String, serde_json::Value>,
-    inherited_env_vars: &BTreeMap<String, Vec<String>>,
+    platform_inherited_env_vars: &PlatformInheritedEnvVars,
     library_payload_staging: PayloadStaging,
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
@@ -2554,7 +2554,7 @@ pub(crate) async fn reconcile_desired_tools(
         paths,
         secret_policy,
         desired_tools,
-        inherited_env_vars,
+        platform_inherited_env_vars,
         library_payload_staging,
         recheck_override,
         state,
@@ -2607,7 +2607,7 @@ pub(crate) async fn reconcile_desired_tools_until(
     paths: &MediaPmPaths,
     secret_policy: MediapmSecretPolicy,
     desired_tools: &BTreeMap<String, serde_json::Value>,
-    inherited_env_vars: &BTreeMap<String, Vec<String>>,
+    platform_inherited_env_vars: &PlatformInheritedEnvVars,
     library_payload_staging: PayloadStaging,
     recheck_override: Option<ToolRecheck>,
     state: &MediaPmState,
@@ -2690,32 +2690,16 @@ pub(crate) async fn reconcile_desired_tools_until(
     stamp_secret_policy(&mut generated_doc, secret_policy);
 
     // The document records which env var names each platform inherits, the
-    // same fact `mediapm.ncl` declares under `inherited_env_vars`. It is
-    // written here rather than per tool because the map is keyed by platform,
-    // not by tool id: it describes the document as a whole, and the
-    // orchestration runtime's env fold reads it from there. A platform absent
-    // from the mediapm config takes that platform's default list; an
-    // explicitly stated platform list, even when empty, wins.
-    generated_doc.runtime.environment.platform_inherited_env_vars = PlatformInheritedEnvVars {
-        windows: inherited_env_vars.get("windows").cloned().unwrap_or_else(|| {
-            mediapm_conductor::config::default_platform_inherited_env_var_names("windows")
-                .iter()
-                .map(|&name| name.to_string())
-                .collect()
-        }),
-        linux: inherited_env_vars.get("linux").cloned().unwrap_or_else(|| {
-            mediapm_conductor::config::default_platform_inherited_env_var_names("linux")
-                .iter()
-                .map(|&name| name.to_string())
-                .collect()
-        }),
-        macos: inherited_env_vars.get("macos").cloned().unwrap_or_else(|| {
-            mediapm_conductor::config::default_platform_inherited_env_var_names("macos")
-                .iter()
-                .map(|&name| name.to_string())
-                .collect()
-        }),
-    };
+    // same fact `mediapm.ncl` declares under
+    // `environment.platform_inherited_env_vars`. It is written here rather
+    // than per tool because the map is keyed by platform, not by tool id: it
+    // describes the document as a whole, and the orchestration runtime's env
+    // fold reads it from there. The resolved value is already fully
+    // populated, so it is copied as is: an absent platform resolved to its
+    // default list and an explicitly stated list, even when empty, survived
+    // resolution unchanged.
+    generated_doc.runtime.environment.platform_inherited_env_vars =
+        platform_inherited_env_vars.clone();
 
     // 1a. Load the user-owned conductor document, if present, rejecting
     //     reserved-namespace collisions (two-file model, condition 2). The
@@ -3306,7 +3290,7 @@ fn stamp_payload_staging(
     tool_staging_choices: &BTreeMap<String, ConfigPayloadStaging>,
     library_payload_staging: PayloadStaging,
 ) {
-    generated_doc.runtime.payload_staging = library_payload_staging;
+    generated_doc.runtime.materialization.payload_staging = library_payload_staging;
     for conductor_tool_id in live_keys {
         let Some(spec_key) = active_spec_key(generated_doc, deployments, conductor_tool_id) else {
             continue;
