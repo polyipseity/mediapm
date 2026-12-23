@@ -6,11 +6,9 @@
 //! declared: the document, not the removed tool, is the judge of sharing.
 //! The CLI path is in `cli_entry_point`.
 //!
-//! Each test ends by dropping the fixture. These are synchronous config calls
-//! that leave no workflow running, and `TestConductor` declares the conductor
-//! before the tempdir it writes into, so the conductor's `Drop` runs before the
-//! directory is removed. There is nothing for an awaited teardown to settle, so
-//! no test here awaits one.
+//! Each test ends by stopping the fixture before its directory goes, so the
+//! background maintenance pass is settled instead of being abandoned to
+//! `Drop` while the tempdir is removed.
 
 use std::collections::BTreeMap;
 
@@ -49,7 +47,7 @@ async fn remove_tool_config_retires_its_external_data_declarations() {
     let document = saved_document(&tc, "config.ncl");
     assert!(!document.tools.contains_key("acme"));
     assert_eq!(document.external_data.keys().copied().collect::<Vec<_>>(), vec![kept]);
-    drop(tc);
+    tc.shutdown().await;
 }
 
 /// A hash two tools share stays declared until the last tool naming it is
@@ -77,5 +75,5 @@ async fn remove_tool_config_keeps_a_shared_external_data_hash() {
     tc.conductor().remove_tool_config("second", false).expect("remove second");
     let document = saved_document(&tc, "config.ncl");
     assert!(document.external_data.is_empty(), "the last owner retired the declaration");
-    drop(tc);
+    tc.shutdown().await;
 }
