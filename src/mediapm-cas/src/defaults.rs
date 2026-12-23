@@ -18,6 +18,13 @@ pub const LOCATOR_PARSE_OPTIONS: CasLocatorParseOptions =
 /// Default reconstructed-bytes cache TTL (1 minute).
 pub const CACHE_TTL: Duration = Duration::from_mins(1);
 
+/// Default interval between scheduled full maintenance passes (24 hours).
+///
+/// The interval is counted after a pass completes, never from its start, so a
+/// long pass cannot shorten the idle gap that follows it. Zero disables the
+/// scheduled pass; an explicit request still runs one.
+pub const MAINTENANCE_INTERVAL: Duration = Duration::from_hours(24);
+
 /// Default maximum WAL segment size (64 MiB).
 pub const WAL_MAX_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 

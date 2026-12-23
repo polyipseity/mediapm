@@ -396,6 +396,18 @@ impl MetadataStore for FileSystemMetadataStore {
         Ok(pruned)
     }
 
+    async fn prune_target(
+        &self,
+        target: Hash,
+        live: &HashSet<Hash>,
+    ) -> Result<PrunedConstraints, CasError> {
+        let pruned = self.inner.prune_target(target, live).await?;
+        // The target's own fan-out directory is the one the edit touched, and
+        // `flush_dir` removes its snapshot when the edit left it empty.
+        self.flush_dir(&target, false).await?;
+        Ok(pruned)
+    }
+
     async fn migrate_legacy_snapshots(&self) -> Result<usize, CasError> {
         Self::migrate_legacy_snapshots(self).await
     }

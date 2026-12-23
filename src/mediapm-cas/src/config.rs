@@ -11,11 +11,40 @@ use std::ops::Deref;
 use crate::api::{
     CasApi, CasConvergenceApi, CasDurability, CasMaintenanceApi, ConstraintApi, ConstraintPatch,
     ConvergenceReport, ConvergenceStatus, ObjectMeta, OptimizeReport, PruneReport,
+    VerifyTriggerStrategy,
 };
 use crate::error::CasError;
 use crate::hash::Hash;
 use crate::storage::file_system::FileSystemCas;
 use crate::storage::in_memory::InMemoryCas;
+
+/// Options for opening a file-system CAS store.
+///
+/// Every field has a default, so a caller names only what it configures. This
+/// is the boundary type for policy that the runtime document owns: the cache
+/// TTL, the verify-on-read strategies, and the maintenance interval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CasOpenOptions {
+    /// Ordered verify-on-read trigger strategies.
+    pub verify_strategies: Vec<VerifyTriggerStrategy>,
+    /// Reconstructed-bytes cache TTL; zero disables the cache.
+    pub cache_ttl: std::time::Duration,
+    /// Interval between scheduled full maintenance passes, counted after a
+    /// pass completes. Zero disables the scheduled pass; an explicit
+    /// [`request_maintenance`](crate::storage::file_system::FileSystemCas::request_maintenance)
+    /// still runs one.
+    pub maintenance_interval: std::time::Duration,
+}
+
+impl Default for CasOpenOptions {
+    fn default() -> Self {
+        Self {
+            verify_strategies: Vec::new(),
+            cache_ttl: crate::defaults::CACHE_TTL,
+            maintenance_interval: crate::defaults::MAINTENANCE_INTERVAL,
+        }
+    }
+}
 
 /// Configuration for CAS integrity verification.
 ///
@@ -72,6 +101,10 @@ pub struct CasConfig {
     pub integrity: CasIntegrityConfig,
     /// Reconstructed-bytes cache TTL for the file-system backend.
     pub cache_ttl: std::time::Duration,
+    /// Interval between scheduled full maintenance passes for the file-system
+    /// backend, counted after a pass completes. Zero disables the scheduled
+    /// pass.
+    pub maintenance_interval: std::time::Duration,
 }
 
 impl CasConfig {
@@ -96,6 +129,7 @@ impl CasConfig {
                 storage_locator: CasStorageLocator::InMemory,
                 integrity,
                 cache_ttl: crate::defaults::CACHE_TTL,
+                maintenance_interval: crate::defaults::MAINTENANCE_INTERVAL,
             });
         }
 
@@ -106,6 +140,7 @@ impl CasConfig {
                 },
                 integrity,
                 cache_ttl: crate::defaults::CACHE_TTL,
+                maintenance_interval: crate::defaults::MAINTENANCE_INTERVAL,
             });
         }
 
@@ -134,10 +169,13 @@ impl CasConfig {
         match &self.storage_locator {
             CasStorageLocator::InMemory => Ok(ConfiguredCas::InMemory(Box::default())),
             CasStorageLocator::FileSystem { path } => Ok(ConfiguredCas::FileSystem(
-                FileSystemCas::open_with_strategies_and_cache_ttl(
+                FileSystemCas::open_with_options(
                     path,
-                    self.integrity.verify_on_read.clone(),
-                    self.cache_ttl,
+                    &CasOpenOptions {
+                        verify_strategies: self.integrity.verify_on_read.clone(),
+                        cache_ttl: self.cache_ttl,
+                        maintenance_interval: self.maintenance_interval,
+                    },
                 )
                 .await?,
             )),
@@ -158,6 +196,17 @@ pub enum ConfiguredCas {
 }
 
 impl ConfiguredCas {
+    /// Request one full maintenance pass from the file-system backend.
+    ///
+    /// A no-op for the in-memory backend, which has no background loop and
+    /// nothing to maintain on disk.
+    pub fn request_maintenance(&self) {
+        match self {
+            Self::InMemory(_) => {}
+            Self::FileSystem(cas) => cas.request_maintenance(),
+        }
+    }
+
     /// Return the on-disk path for a hash's full blob, if this backend
     /// exposes filesystem paths. In-memory stores return `None`.
     #[must_use]

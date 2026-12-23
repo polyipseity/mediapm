@@ -54,7 +54,8 @@ pub use api::{
 };
 pub use background::BackgroundMaintenanceGuard;
 pub use config::{
-    CasConfig, CasIntegrityConfig, CasLocatorParseOptions, CasStorageLocator, ConfiguredCas,
+    CasConfig, CasIntegrityConfig, CasLocatorParseOptions, CasOpenOptions, CasStorageLocator,
+    ConfiguredCas,
 };
 pub use error::CasError;
 pub use hash::{Hash, HashParseError};

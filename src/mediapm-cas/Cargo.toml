@@ -40,6 +40,9 @@ zstd.workspace = true
 mediapm-example-support = { path = "../mediapm-example-support" }
 same-file.workspace = true
 tempfile.workspace = true
+# Paused-time tests: `#[tokio::test(start_paused = true)]` plus `tokio::time::advance`
+# drive the maintenance loop's grace period and interval without real sleeps.
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 build-utils = { path = "../../scripts/build-utils" }

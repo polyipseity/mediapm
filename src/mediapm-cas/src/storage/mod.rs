@@ -6,6 +6,7 @@ pub mod blob_store;
 pub(crate) mod directory_lock;
 pub mod file_system;
 pub mod in_memory;
+pub(crate) mod maintenance;
 pub mod metadata_store;
 pub(crate) mod pending_ops;
 pub(crate) mod read_view;

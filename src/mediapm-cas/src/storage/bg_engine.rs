@@ -25,6 +25,7 @@ use crate::error::CasError;
 use crate::hash::Hash;
 
 use super::blob_store::BlobStore;
+use super::maintenance::{MaintenanceControl, MaintenancePhase, MaintenanceProgress};
 use super::metadata_store::{MetadataEntry, MetadataStore};
 use super::read_view::ReadView;
 use super::reconstructed_cache::{
@@ -93,6 +94,32 @@ pub(crate) struct MaintenanceOutcome {
     pub(crate) streamed_objects: usize,
     /// Hashes currently recorded as having no sound physical form.
     pub(crate) corrupted_objects: usize,
+}
+
+/// What one cooperative full maintenance pass reports.
+///
+/// Distinct from [`MaintenanceOutcome`] because a pass can stop before the
+/// end: `completed` tells the loop whether to clear the cursor or keep it for
+/// the next pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MaintenancePassOutcome {
+    /// WAL entries replayed by this pass (always drained first, even on resume).
+    pub(crate) wal_entries: u64,
+    /// Optimizer targets this pass visited (after the resume marker).
+    pub(crate) optimizer_units: usize,
+    /// Collapse targets this pass visited (after the resume marker).
+    pub(crate) collapse_units: usize,
+    /// Constraint targets this pass pruned (after the resume marker).
+    pub(crate) prune_units: usize,
+    /// Whether the pass changed stored state.
+    pub(crate) did_work: bool,
+    /// Full targets whose delta trial was declined by a bound in this pass.
+    pub(crate) streamed_objects: usize,
+    /// Hashes currently recorded as having no sound physical form.
+    pub(crate) corrupted_objects: usize,
+    /// Whether every phase ran to the end. `false` means the pass yielded and
+    /// the cursor holds the resume point.
+    pub(crate) completed: bool,
 }
 
 /// Bookkeeping for one convergence pass, shared by the loop and drains.
@@ -275,6 +302,20 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     ///
     /// Returns the number of entries consumed.
     pub async fn run_wal_consumer(&self) -> Result<u64, CasError> {
+        self.run_wal_consumer_pausable(None).await
+    }
+
+    /// [`run_wal_consumer`](Self::run_wal_consumer) that also yields between
+    /// entries when `pause` is set.
+    ///
+    /// The maintenance pass passes its cooperation flag here so a long replay
+    /// can be interrupted at a per-entry boundary. A segment that was only
+    /// partly replayed is **not** trimmed: its checkpoint has advanced past the
+    /// processed entries in memory, and trimming to the segment end would
+    /// discard the entries after it. The untrimmed segment is replayed from
+    /// the checkpoint on the next call, which is why a stale checkpoint after
+    /// a restart only repeats idempotent work.
+    async fn run_wal_consumer_pausable(&self, pause: Option<&AtomicBool>) -> Result<u64, CasError> {
         let _replay_guard = self.consume_lock.lock().await;
         let committed = self.wal.committed_position().await;
         let ckpt = WalPosition::from_u64(self.checkpoint.load(Ordering::SeqCst));
@@ -297,8 +338,8 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
         // accumulation of all WAL entries in a single Vec.
         let boundaries = self.wal.segment_boundaries(ckpt).await;
         let mut total_consumed = 0u64;
-        for (seg_start, seg_end) in &boundaries {
-            if self.is_cancelled() {
+        'segments: for (seg_start, seg_end) in &boundaries {
+            if self.is_cancelled() || pause.is_some_and(|pause| pause.load(Ordering::SeqCst)) {
                 break;
             }
             // Use max(seg_start, ckpt) as the effective start to avoid
@@ -309,8 +350,10 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
             if entries.is_empty() {
                 continue;
             }
+            let mut segment_complete = true;
             for (pos, entry) in &entries {
-                if self.is_cancelled() {
+                if self.is_cancelled() || pause.is_some_and(|pause| pause.load(Ordering::SeqCst)) {
+                    segment_complete = false;
                     break;
                 }
                 match entry {
@@ -387,12 +430,16 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
                 }
                 // Advance checkpoint to the next position after this entry.
                 self.checkpoint.store(pos.next().as_u64(), Ordering::SeqCst);
+                total_consumed += 1;
             }
-            // Trim the segment after processing.
-            if let Some((last_pos, _)) = entries.last() {
+            // Trim only a fully replayed segment. A partial replay leaves the
+            // segment in place so its unprocessed entries stay readable from
+            // the checkpoint.
+            if segment_complete && let Some((last_pos, _)) = entries.last() {
                 self.wal.trim(*last_pos).await?;
+            } else {
+                break 'segments;
             }
-            total_consumed += entries.len() as u64;
         }
 
         for hash in affected {
@@ -773,34 +820,144 @@ impl<J: Wal, M: MetadataStore, B: BlobStore> BackgroundEngine<J, M, B> {
     /// Returns a [`MaintenanceOutcome`] describing the work done and the number
     /// of hashes currently recorded as corrupt.
     pub(crate) async fn run_maintenance(&self) -> Result<MaintenanceOutcome, CasError> {
-        // Drain WAL first so we have a consistent view.
-        self.run_wal_consumer().await?;
-        self.refresh_cache_budget().await;
+        let control = MaintenanceControl::transient(Arc::clone(&self.cancelled));
+        let outcome = self.run_maintenance_pass(&control).await?;
+        Ok(MaintenanceOutcome {
+            did_work: outcome.did_work,
+            streamed_objects: outcome.streamed_objects,
+            corrupted_objects: outcome.corrupted_objects,
+        })
+    }
 
-        let mut did_work = false;
-        let mut streamed_objects = 0;
-        if self.is_cancelled() {
-            return Ok(MaintenanceOutcome {
-                did_work,
-                streamed_objects,
-                corrupted_objects: self.metadata.list_corrupted().await?.len(),
-            });
+    /// Run one full maintenance pass, cooperating through `control`.
+    ///
+    /// The pass is the same sequence [`run_maintenance`](Self::run_maintenance)
+    /// runs, split into resumable units: one WAL entry, one optimizer target,
+    /// one collapse target, one prune target. After each unit `control` records
+    /// the unit in the cursor and answers whether to yield. A yielded pass
+    /// returns [`MaintenancePassOutcome::completed`] `false` with no error; the
+    /// next pass resumes from the cursor.
+    ///
+    /// Resuming at a later phase still drains the WAL first, because the later
+    /// phases read the metadata the replay settles. The cursor is not touched
+    /// by that pre-drain, so the recorded resume point survives it.
+    ///
+    /// Foreground writes need no lock released here: the pass holds
+    /// `consume_lock` only inside each WAL replay call, and the optimizer,
+    /// collapse, and prune take no pass-wide lock at all, so a yield between
+    /// units is enough for them to proceed.
+    ///
+    /// # Errors
+    ///
+    /// Delegates to WAL consumer, metadata store, and blob store operations.
+    pub(crate) async fn run_maintenance_pass(
+        &self,
+        control: &MaintenanceControl,
+    ) -> Result<MaintenancePassOutcome, CasError> {
+        let mut progress = control.resume();
+        let mut outcome = MaintenancePassOutcome::default();
+
+        if progress.phase == MaintenancePhase::Wal {
+            control.begin(MaintenancePhase::Wal).await;
         }
+        outcome.wal_entries = self.run_wal_consumer_pausable(Some(control.pause_flag())).await?;
+        if control.should_stop() {
+            return self.paused_outcome(outcome).await;
+        }
+        if progress.phase == MaintenancePhase::Wal {
+            progress = MaintenanceProgress { phase: MaintenancePhase::Optimizer, after: None };
+            control.begin(progress.phase).await;
+        }
+        self.refresh_cache_budget().await;
 
         let live: HashSet<Hash> = self.metadata.list_hashes().await?.into_iter().collect();
         let mut targets: Vec<Hash> = live.iter().copied().collect();
         targets.sort_unstable();
-        self.run_optimizer(&live, &targets, &mut did_work, &mut streamed_objects).await?;
-        if self.collapse_blob_forms(&targets).await? {
-            did_work = true;
-        }
-        let corrupted_objects = self.metadata.list_corrupted().await?.len();
-        let pruned = self.metadata.prune_targets(&live).await?;
-        if pruned.targets > 0 || pruned.bases > 0 {
-            did_work = true;
+
+        if progress.phase <= MaintenancePhase::Optimizer {
+            if progress.phase < MaintenancePhase::Optimizer {
+                progress = MaintenanceProgress { phase: MaintenancePhase::Optimizer, after: None };
+                control.begin(progress.phase).await;
+            }
+            for target in &targets {
+                if progress.after.is_some_and(|after| *target <= after) {
+                    continue;
+                }
+                // One target at a time: the optimizer keeps no state across
+                // targets, so a per-target call is the same work with a
+                // resumable boundary between each.
+                self.run_optimizer(
+                    &live,
+                    &[*target],
+                    &mut outcome.did_work,
+                    &mut outcome.streamed_objects,
+                )
+                .await?;
+                outcome.optimizer_units += 1;
+                if control.unit_completed(MaintenancePhase::Optimizer, *target).await {
+                    return self.paused_outcome(outcome).await;
+                }
+            }
+            progress = MaintenanceProgress { phase: MaintenancePhase::Collapse, after: None };
+            control.begin(progress.phase).await;
         }
 
-        Ok(MaintenanceOutcome { did_work, streamed_objects, corrupted_objects })
+        if progress.phase <= MaintenancePhase::Collapse {
+            if progress.phase < MaintenancePhase::Collapse {
+                progress = MaintenanceProgress { phase: MaintenancePhase::Collapse, after: None };
+                control.begin(progress.phase).await;
+            }
+            for target in &targets {
+                if progress.after.is_some_and(|after| *target <= after) {
+                    continue;
+                }
+                if self.collapse_blob_forms(&[*target]).await? {
+                    outcome.did_work = true;
+                }
+                outcome.collapse_units += 1;
+                if control.unit_completed(MaintenancePhase::Collapse, *target).await {
+                    return self.paused_outcome(outcome).await;
+                }
+            }
+            progress = MaintenanceProgress { phase: MaintenancePhase::Prune, after: None };
+            control.begin(progress.phase).await;
+        }
+
+        if progress.phase <= MaintenancePhase::Prune {
+            if progress.phase < MaintenancePhase::Prune {
+                progress = MaintenanceProgress { phase: MaintenancePhase::Prune, after: None };
+                control.begin(progress.phase).await;
+            }
+            let mut constraint_targets = self.metadata.list_targets().await?;
+            constraint_targets.sort_unstable();
+            for target in constraint_targets {
+                if progress.after.is_some_and(|after| target <= after) {
+                    continue;
+                }
+                let pruned = self.metadata.prune_target(target, &live).await?;
+                if pruned.targets > 0 || pruned.bases > 0 {
+                    outcome.did_work = true;
+                }
+                outcome.prune_units += 1;
+                if control.unit_completed(MaintenancePhase::Prune, target).await {
+                    return self.paused_outcome(outcome).await;
+                }
+            }
+        }
+
+        outcome.corrupted_objects = self.metadata.list_corrupted().await?.len();
+        outcome.completed = true;
+        Ok(outcome)
+    }
+
+    /// Outcome of a pass that yielded at a unit boundary.
+    async fn paused_outcome(
+        &self,
+        mut outcome: MaintenancePassOutcome,
+    ) -> Result<MaintenancePassOutcome, CasError> {
+        outcome.corrupted_objects = self.metadata.list_corrupted().await?.len();
+        outcome.completed = false;
+        Ok(outcome)
     }
 
     /// Refresh the reconstructed-bytes budget from current store bytes.
@@ -1905,6 +2062,14 @@ mod tests {
             self.inner.prune_targets(live).await
         }
 
+        async fn prune_target(
+            &self,
+            target: Hash,
+            live: &HashSet<Hash>,
+        ) -> Result<PrunedConstraints, CasError> {
+            self.inner.prune_target(target, live).await
+        }
+
         async fn clear_corrupted(&self, _hash: &Hash) -> Result<(), CasError> {
             Err(CasError::internal("simulated clear_corrupted failure"))
         }
@@ -2538,5 +2703,94 @@ mod tests {
         assert_eq!(delta_base_similarity(&target, &ends_match), 128);
         assert_eq!(delta_base_similarity(&target, &two_mismatches), 126);
         assert_eq!(delta_base_similarity(&target, &[2u8; 256]), 0);
+    }
+
+    /// Control that resumes from a pre-seeded cursor, as a reopened process
+    /// would after an interrupted pass.
+    async fn resumed_control(
+        dir: &std::path::Path,
+        phase: MaintenancePhase,
+        after: Option<Hash>,
+    ) -> MaintenanceControl {
+        let cursor = crate::storage::maintenance::MaintenanceCursor::new(dir);
+        let progress = MaintenanceProgress { phase, after };
+        cursor.save(progress).await.unwrap();
+        MaintenanceControl::new(
+            cursor,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            progress,
+        )
+    }
+
+    /// A store with `count` objects, returning it with their sorted hashes.
+    async fn store_with_objects(count: usize) -> (InMemoryCas, Vec<Hash>) {
+        let (store, _wal, _metadata, _blob) = shared_mem_store();
+        let cas = InMemoryCas(store);
+        for index in 0..count {
+            cas.put(Bytes::from(format!("resume-{index}"))).await.unwrap();
+        }
+        let mut hashes = cas.list_hashes().await.unwrap();
+        hashes.sort_unstable();
+        (cas, hashes)
+    }
+
+    #[tokio::test]
+    async fn full_pass_visits_every_phase_unit() {
+        let (cas, hashes) = store_with_objects(5).await;
+        for hash in hashes.iter().take(3) {
+            cas.set_constraint(*hash, [Hash::empty()].into()).await.unwrap();
+        }
+        let control = MaintenanceControl::transient(Arc::new(AtomicBool::new(false)));
+        let outcome = cas.0.bg_engine().run_maintenance_pass(&control).await.unwrap();
+        assert!(outcome.completed);
+        assert_eq!(outcome.optimizer_units, hashes.len());
+        assert_eq!(outcome.collapse_units, hashes.len());
+        assert_eq!(outcome.prune_units, 3, "one prune unit per constraint target");
+    }
+
+    #[tokio::test]
+    async fn resumed_pass_skips_optimizer_units_up_to_the_marker() {
+        let (cas, hashes) = store_with_objects(6).await;
+        let marker = hashes[2];
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let control = resumed_control(dir.path(), MaintenancePhase::Optimizer, Some(marker)).await;
+        let outcome = cas.0.bg_engine().run_maintenance_pass(&control).await.unwrap();
+        assert!(outcome.completed);
+        assert_eq!(outcome.optimizer_units, hashes.iter().filter(|hash| **hash > marker).count());
+        // The marker belongs to the optimizer phase only: later phases start
+        // over and visit every target.
+        assert_eq!(outcome.collapse_units, hashes.len());
+    }
+
+    #[tokio::test]
+    async fn resumed_pass_skips_completed_phases_and_collapse_units() {
+        let (cas, hashes) = store_with_objects(6).await;
+        let marker = hashes[1];
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let control = resumed_control(dir.path(), MaintenancePhase::Collapse, Some(marker)).await;
+        let outcome = cas.0.bg_engine().run_maintenance_pass(&control).await.unwrap();
+        assert!(outcome.completed);
+        assert_eq!(outcome.optimizer_units, 0, "a collapse cursor skips the optimizer");
+        assert_eq!(outcome.collapse_units, hashes.iter().filter(|hash| **hash > marker).count());
+    }
+
+    #[tokio::test]
+    async fn resumed_pass_skips_prune_units_up_to_the_marker() {
+        let (cas, hashes) = store_with_objects(6).await;
+        let mut targets = Vec::new();
+        for hash in hashes.iter().take(4) {
+            cas.set_constraint(*hash, [Hash::empty()].into()).await.unwrap();
+            targets.push(*hash);
+        }
+        targets.sort_unstable();
+        let marker = targets[1];
+        let dir = mediapm_utils::temp::output_dir().unwrap();
+        let control = resumed_control(dir.path(), MaintenancePhase::Prune, Some(marker)).await;
+        let outcome = cas.0.bg_engine().run_maintenance_pass(&control).await.unwrap();
+        assert!(outcome.completed);
+        assert_eq!(outcome.optimizer_units, 0, "a prune cursor skips the optimizer");
+        assert_eq!(outcome.collapse_units, 0, "a prune cursor skips the collapse");
+        assert_eq!(outcome.prune_units, targets.iter().filter(|hash| **hash > marker).count());
     }
 }

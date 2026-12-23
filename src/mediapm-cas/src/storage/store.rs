@@ -636,6 +636,14 @@ mod tests {
             self.inner.prune_targets(live).await
         }
 
+        async fn prune_target(
+            &self,
+            target: Hash,
+            live: &HashSet<Hash>,
+        ) -> Result<PrunedConstraints, CasError> {
+            self.inner.prune_target(target, live).await
+        }
+
         async fn mark_corrupted(&self, hash: Hash) -> Result<(), CasError> {
             self.inner.mark_corrupted(hash).await
         }

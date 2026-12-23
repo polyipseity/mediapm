@@ -123,6 +123,20 @@ pub trait MetadataStore: Send + Sync {
     /// (full) rather than widened to any base.
     async fn prune_targets(&self, live: &HashSet<Hash>) -> Result<PrunedConstraints, CasError>;
 
+    /// [`prune_targets`](Self::prune_targets) for one target, so a resumable
+    /// caller can record progress between targets instead of between whole
+    /// passes.
+    ///
+    /// Same edit and same counts as the whole-store walk, restricted to
+    /// `target`: remove its constraint when `live` does not hold it, otherwise
+    /// drop dead hashes from its bases (pinning `{Hash::empty()}` when every
+    /// base was dead). A target with no constraint is a no-op.
+    async fn prune_target(
+        &self,
+        target: Hash,
+        live: &HashSet<Hash>,
+    ) -> Result<PrunedConstraints, CasError>;
+
     /// Rewrite every legacy snapshot this store can see into the current
     /// format, then delete the legacy file. Returns how many were migrated.
     ///

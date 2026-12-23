@@ -147,6 +147,32 @@ impl MetadataStore for InMemoryMetadataStore {
         Ok(PrunedConstraints { targets, bases })
     }
 
+    async fn prune_target(
+        &self,
+        target: Hash,
+        live: &HashSet<Hash>,
+    ) -> Result<PrunedConstraints, CasError> {
+        let mut pruned = PrunedConstraints::default();
+        if !live.contains(&target) {
+            if self.constraints.remove(&target).is_some() {
+                pruned.targets += 1;
+            }
+            return Ok(pruned);
+        }
+        // Same edit as the whole-store walk, for one entry: keep the empty
+        // sentinel, and pin `{empty}` when every base was dead so the prune
+        // never widens a constraint to "any base".
+        if let Some(mut live_bases) = self.constraints.get_mut(&target) {
+            let before = live_bases.len();
+            live_bases.retain(|b| *b == Hash::empty() || live.contains(b));
+            pruned.bases += before - live_bases.len();
+            if before > 0 && live_bases.is_empty() {
+                live_bases.insert(Hash::empty());
+            }
+        }
+        Ok(pruned)
+    }
+
     async fn mark_corrupted(&self, hash: Hash) -> Result<(), CasError> {
         self.corrupted.insert(hash);
         Ok(())
